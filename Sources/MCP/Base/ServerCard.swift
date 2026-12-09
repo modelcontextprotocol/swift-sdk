@@ -650,82 +650,46 @@ extension ServerCard {
         if let etag {
             request.setValue(etag, forHTTPHeaderField: HTTPHeaderName.ifNoneMatch)
         }
-        // The configuration's credentials are the request's, so that a
-        // redirect to another origin drops them.
-        let (configuration, credentials) = HTTPRedirect.separatingCredentials(of: session.configuration)
-        HTTPRedirect.addingCredentials(credentials, to: &request)
-        #if canImport(FoundationNetworking)
-            // The streaming session, on `configuration`, sends the request.
-            return try await load(request, from: url, ifNoneMatch: etag, session: session, configuration: configuration)
-        #else
-            guard !credentials.isEmpty else {
-                return try await load(
-                    request, from: url, ifNoneMatch: etag, session: session, configuration: configuration)
-            }
-            let delegate = ForwardingSessionDelegate(forwardingTo: session.delegate)
-            let fetchSession = URLSession(
-                configuration: configuration, delegate: delegate, delegateQueue: session.delegateQueue)
-            let result: Result<FetchResult, any Error>
-            do {
-                result = .success(
-                    try await load(
-                        request, from: url, ifNoneMatch: etag, session: fetchSession, configuration: configuration))
-            } catch {
-                result = .failure(error)
-            }
-            await delegate.invalidate(fetchSession)
-            return try result.get()
-        #endif
-    }
-
-    /// The card of `request` to `url`, sent through `session`, whose
-    /// configuration's credentials are in `configuration` no longer.
-    private static func load(
-        _ request: URLRequest, from url: URL, ifNoneMatch etag: String?, session: URLSession,
-        configuration: URLSessionConfiguration
-    ) async throws -> FetchResult {
         // Each hop is checked before it is requested, as for OAuth discovery.
         let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
-        let streaming = StreamingSession(configuration: configuration, redirects: redirects)
-        defer { streaming.invalidate() }
-        let (body, response) = try await session.responseBody(for: request, streaming: streaming)
-        defer { body.cancel() }
-        guard let http = response as? HTTPURLResponse else {
-            throw ServerCardError(.httpStatus, "The response is not an HTTP response")
+        return try await session.withStreamedResponse(for: request, redirects: redirects) { body, response in
+            guard let http = response as? HTTPURLResponse else {
+                throw ServerCardError(.httpStatus, "The response is not an HTTP response")
+            }
+            // A refused redirect is the response.
+            if (300..<400).contains(http.statusCode), http.statusCode != 304,
+                let location = http.value(forHTTPHeaderField: "Location"),
+                let target = URL(string: location, relativeTo: http.url ?? url)?.absoluteURL,
+                // The hop the guard judged it from, not the first URL.
+                !redirects.allows(from: http.url ?? url, to: target)
+            {
+                throw ServerCardError(
+                    .insecureURL,
+                    "A Server Card redirect needs https, or loopback http from loopback http, and no private address: \(target.absoluteString)"
+                )
+            }
+            if let final = http.url { try checkSecure(final) }
+            if http.statusCode == 304, etag != nil { return .notModified }
+            guard http.statusCode == 200 else {
+                throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(url.absoluteString)")
+            }
+            guard http.expectedContentLength <= Int64(maximumByteCount) else {
+                throw ServerCardError(
+                    .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumByteCount)")
+            }
+            let data = try await body.collect(limit: maximumByteCount + 1)
+            guard data.count <= maximumByteCount else {
+                throw ServerCardError(.tooLarge, "The card has more than \(maximumByteCount) bytes")
+            }
+            let card: ServerCard
+            do {
+                card = try JSONDecoder().decode(ServerCard.self, from: data)
+            } catch {
+                throw ServerCardError(.notACard, "The body is not a Server Card: \(error)")
+            }
+            try card.validate()
+            return .card(card, etag: http.value(forHTTPHeaderField: HTTPHeaderName.etag))
         }
-        // A refused redirect is the response.
-        if (300..<400).contains(http.statusCode), http.statusCode != 304,
-            let location = http.value(forHTTPHeaderField: "Location"),
-            let target = URL(string: location, relativeTo: http.url ?? url)?.absoluteURL,
-            // The hop the guard judged it from, not the first URL.
-            !redirects.allows(from: http.url ?? url, to: target)
-        {
-            throw ServerCardError(
-                .insecureURL,
-                "A Server Card redirect needs https, or loopback http from loopback http, and no private address: \(target.absoluteString)"
-            )
-        }
-        if let final = http.url { try checkSecure(final) }
-        if http.statusCode == 304, etag != nil { return .notModified }
-        guard http.statusCode == 200 else {
-            throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(url.absoluteString)")
-        }
-        guard http.expectedContentLength <= Int64(maximumByteCount) else {
-            throw ServerCardError(
-                .tooLarge, "The card has \(http.expectedContentLength) bytes, more than \(maximumByteCount)")
-        }
-        let data = try await body.collect(limit: maximumByteCount + 1)
-        guard data.count <= maximumByteCount else {
-            throw ServerCardError(.tooLarge, "The card has more than \(maximumByteCount) bytes")
-        }
-        let card: ServerCard
-        do {
-            card = try JSONDecoder().decode(ServerCard.self, from: data)
-        } catch {
-            throw ServerCardError(.notACard, "The body is not a Server Card: \(error)")
-        }
-        try card.validate()
-        return .card(card, etag: http.value(forHTTPHeaderField: HTTPHeaderName.etag))
     }
 
     /// The rules of a redirect target (`OAuthRedirectGuard`) for the URL the

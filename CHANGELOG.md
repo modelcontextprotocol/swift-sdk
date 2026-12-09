@@ -129,11 +129,11 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`); `text` and `blob` are
   unavailable with compiler diagnostics pointing to `body`
   ([details](docs/migration.md#resourcecontent)).
-- `Value.data(mimeType:_:)` is removed: every JSON string, including `data:` URLs, decodes as
-  `Value.string`. Parse and format `data:` URLs explicitly with `DataURL`; `Value.dataValue`,
-  `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and `Data.dataURLEncoded(mimeType:)` are
-  unavailable with compiler diagnostics pointing to `DataURL`
-  ([details](docs/migration.md#valuedata-and-dataurl)).
+- `Value.data(mimeType:_:)` and the `Data` RFC 2397 helpers (`Data.isDataURL(string:)`,
+  `Data.parseDataURL(_:)`, `Data.dataURLEncoded(mimeType:)`) are removed: every JSON string,
+  including `data:` URLs, decodes as `Value.string`, and binary MCP payloads use typed `Data`
+  fields. `Value.dataValue` and the three `Data` helpers are unavailable with compiler
+  diagnostics ([details](docs/migration.md#valuedata)).
 - `Server.cancelRequest(_:reason:)` is removed (unavailable with a compiler diagnostic); cancel the
   task awaiting `requestSampling`, `requestElicitation`, or `listRoots` instead
   ([details](docs/migration.md#server-to-client-request-cancellation)).
@@ -303,6 +303,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- Signed Apple apps can persist OAuth access and refresh tokens with `KeychainOAuthTokenStorage`.
+  Call `verifyAccess()` to check write and delete access for the configured group at launch.
 - High-level `Server` registration API: `addTool` (raw `[String: Value]`, typed `Decodable`,
   structured `Decodable`+`Encodable`, and `FoundationModels.Tool` / `Generable` overloads),
   `addPrompt`, `addResource`, `addResourceTemplate` (with ReDoS-free RFC 6570 `{var}`, `{+var}`,
@@ -392,6 +394,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - Request association (SEP-2260): a sampling or elicitation request sent on `Server` outside a
   handler context logs one warning for each method. At 2025-11-25 it is still sent. At 2026-07-28
   a request to the client throws -32600, also from code that handles no request.
+- A stateless request refused with -32601 because the server does not declare its capability logs
+  a warning once for each method when the application registered a handler or high-level
+  registration for it.
 - Tool names (SEP-986): `Tool.isValidName(_:)`; server and client log a warning once for each
   listed name that does not have the format of the specification.
 - Foundation Models, on macOS 26, iOS 26, visionOS 26 and watchOS 27 and later
@@ -433,8 +438,6 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of the
   `initialize` request that created it; requests from another principal get the 404 of an unknown
   session.
-- `DataURL`: explicit RFC 2397 `data:` URL value type (`Codable`, `Hashable`, `Sendable`) with
-  strict RFC 2045 token header validation and MIME type normalization.
 - From `main` after 0.12.1: `Implementation` carries `description`, `websiteURL` and `icons`, sent
   in `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226);
@@ -551,8 +554,6 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - A response the client cannot decode (an error `code` that is a string, no `jsonrpc`) fails the
   request it names with `internalError("The server sent an invalid response")` instead of leaving
   it to wait for its timeout, and the warning logs a sanitized prefix, not the whole message.
-- `DataURL` accepts only an empty or `type/subtype` media type made of RFC 2045 tokens
-  (RFC 2397 §3), so prose such as `data: 3 rows, 2 columns` is rejected.
 - Outbound millisecond duration conversions (`timeToLive`, `pollInterval`) clamp negative durations
   to `0` and saturate at `Int.max` instead of trapping on overflow, while lenient decoding returns
   `nil` for negative or out-of-range values and clamps values above `Int.max` on 32-bit platforms;
@@ -617,8 +618,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   cache, nor do the sessions the OAuth requests run in. `ServerCard.fetch(from:session:)` on
   Linux therefore no longer answers from the session's cache; `fetch(from:ifNoneMatch:session:)`
   revalidates a card the caller kept.
-- From `main` after 0.12.1: `DataURL` reads `;base64` from the header only and decodes any
-  percent-escaped byte (#309, #310); `client_secret_basic` percent-encodes the client
+- From `main` after 0.12.1: `client_secret_basic` percent-encodes the client
   credentials (RFC 6749 §2.3.1, #300); PKCE verifier characters are uniformly distributed (#303);
   `WWW-Authenticate` parameter values unescape every quoted pair, not only `\"` (#305);
   `NetworkTransport` without reconnection cancels its connection when the receive loop gives up,

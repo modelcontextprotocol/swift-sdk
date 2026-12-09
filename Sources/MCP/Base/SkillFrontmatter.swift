@@ -1,6 +1,15 @@
 import CYaml
 import Foundation
+import Synchronization
 import Yams
+
+#if canImport(Darwin)
+    import Darwin
+#elseif canImport(Glibc)
+    import Glibc
+#elseif canImport(Musl)
+    import Musl
+#endif
 
 /// The YAML frontmatter of a `SKILL.md` (SEP-2640), as JSON.
 ///
@@ -17,9 +26,9 @@ import Yams
 /// that is a collection, or an alias of one, is refused before Yams composes
 /// the tree: Yams hashes every key to find duplicates, aliases expanded.
 /// Yams composes recursively, and 1000 levels overflow the 512 KiB stack of a
-/// secondary thread, so ``parse(document:schema:)`` and ``parse(_:schema:)``
-/// run on a thread of their own with a larger stack and suspend until it
-/// finishes. ``parseSynchronously(document:schema:)`` parses on the caller's
+/// secondary thread, so ``parse(document:schema:pool:)`` and ``parse(_:schema:pool:)``
+/// run on a bounded pool of worker threads with a larger stack and suspend
+/// until parsing finishes. ``parseSynchronously(document:schema:)`` parses on the caller's
 /// thread with a smaller nesting limit (``maximumSynchronousDepth``) for
 /// synchronous server-side setup.
 enum SkillFrontmatter {
@@ -128,26 +137,34 @@ enum SkillFrontmatter {
 
     // MARK: - Parsing
 
-    /// The frontmatter of `document` as a JSON object, parsed on a thread with
-    /// a ``parsingStackSize`` stack without blocking the caller's thread.
-    static func parse(document: String, schema: Schema = .core) async throws -> [String: Value] {
+    /// The frontmatter of `document` as a JSON object, parsed on a worker thread
+    /// with a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(
+        document: String,
+        schema: Schema = .core,
+        pool: ParsingWorkerPool = parsingPool
+    ) async throws -> [String: Value] {
+        try Task.checkCancellation()
         guard let block = block(in: document) else { throw Failure.missing }
-        return try await parse(String(block), schema: schema)
+        return try await parse(String(block), schema: schema, pool: pool)
     }
 
-    /// The deepest expanded nesting accepted by ``parse(_:schema:)`` and
-    /// ``parse(document:schema:)``, matching libyaml's syntactic nesting cap
+    /// The deepest expanded nesting accepted by ``parse(_:schema:pool:)`` and
+    /// ``parse(document:schema:pool:)``, matching libyaml's syntactic nesting cap
     /// even when YAML aliases chain collections.
     static let maximumDepth = 1000
 
-    /// `yaml`, a frontmatter block, as a JSON object, parsed on a thread with
-    /// a ``parsingStackSize`` stack without blocking the caller's thread.
-    static func parse(_ yaml: String, schema: Schema = .core) async throws -> [String: Value] {
+    /// `yaml`, a frontmatter block, as a JSON object, parsed on a worker thread
+    /// with a ``parsingStackSize`` stack without blocking the caller's thread.
+    static func parse(
+        _ yaml: String,
+        schema: Schema = .core,
+        pool: ParsingWorkerPool = parsingPool
+    ) async throws -> [String: Value] {
+        try Task.checkCancellation()
         guard yaml.utf8.count <= maximumSize else { throw Failure.tooLarge(yaml.utf8.count) }
-        return try await withCheckedThrowingContinuation { continuation in
-            startParsingThread {
-                continuation.resume(with: Result { try compose(yaml, schema: schema, maximumDepth: maximumDepth) })
-            }
+        return try await pool.run {
+            try compose(yaml, schema: schema, maximumDepth: maximumDepth)
         }
     }
 
@@ -168,15 +185,478 @@ enum SkillFrontmatter {
         return try compose(yaml, schema: schema, maximumDepth: maximumSynchronousDepth)
     }
 
-    /// The stack of the parsing thread: 1000 levels of Yams and of the
+    /// The stack of each parsing worker thread: 1000 levels of Yams and of the
     /// converter, with room to spare.
     static let parsingStackSize = 16 << 20
 
-    /// Runs `body` on a new thread with a ``parsingStackSize`` stack.
-    private static func startParsingThread(_ body: @escaping @Sendable () -> Void) {
-        let thread = Thread(block: body)
-        thread.stackSize = parsingStackSize
-        thread.start()
+    /// Shared bounded pool of ``parsingStackSize``-stack worker threads.
+    static let parsingPool = ParsingWorkerPool()
+
+    /// A bounded pool of dedicated OS threads with ``parsingStackSize`` stacks
+    /// for running recursive YAML parsing off Swift's cooperative thread pool.
+    ///
+    /// Workers are spawned lazily on demand up to `maxWorkers` so processes
+    /// that never parse skills spawn zero threads. Dedicated worker threads
+    /// sleep on `NSCondition` while idle; async callers only acquire the lock
+    /// briefly for O(1) enqueue and cancellation operations.
+    ///
+    /// Worker threads retain the inner `Core` rather than the outer handle, so
+    /// dropping a `ParsingWorkerPool` without calling `shutdown()` triggers
+    /// `deinit` and tears down all workers cleanly.
+    final class ParsingWorkerPool: Sendable {
+        static let defaultMaxWorkers = min(4, max(2, ProcessInfo.processInfo.activeProcessorCount))
+
+        private enum JobState {
+            case created
+            case queued
+            case running
+            case failed
+            case cancelled
+        }
+
+        /// `@unchecked Sendable`: every mutable field on `Job` is accessed
+        /// exclusively while holding the owning `Core`'s `condition` lock.
+        private final class Job: @unchecked Sendable {
+            var state: JobState = .created
+            weak var prev: Job?
+            var next: Job?
+            var execute: (@Sendable () -> Void)?
+            var fail: (@Sendable (any Error) -> Void)?
+
+            func takeExecution() -> (execute: @Sendable () -> Void, droppedFail: (@Sendable (any Error) -> Void)?) {
+                state = .running
+                let execute = self.execute
+                let fail = self.fail
+                self.execute = nil
+                self.fail = nil
+                return (execute ?? {}, fail)
+            }
+
+            func takeFailure() -> (fail: (@Sendable (any Error) -> Void)?, droppedExecute: (@Sendable () -> Void)?) {
+                let fail = self.fail
+                let execute = self.execute
+                self.fail = nil
+                self.execute = nil
+                return (fail, execute)
+            }
+        }
+
+        private final class ThreadBodyBox: Sendable {
+            let body: @Sendable () -> Void
+
+            init(_ body: @escaping @Sendable () -> Void) {
+                self.body = body
+            }
+        }
+
+        /// One-shot ownership box transferring `work` into `Job.execute` so
+        /// suspended `run` / `withTaskCancellationHandler` frames do not retain
+        /// caller captures after enqueueing.
+        private final class WorkBox<T: Sendable>: Sendable {
+            private let storage: Mutex<(@Sendable () throws -> T)?>
+
+            init(_ work: consuming @escaping @Sendable () throws -> T) {
+                self.storage = Mutex(consume work)
+            }
+
+            func take() -> (@Sendable () throws -> T)? {
+                storage.withLock { work in
+                    let taken = work
+                    work = nil
+                    return taken
+                }
+            }
+        }
+
+        /// Shared mutable state owned by the handle and live worker threads.
+        ///
+        /// `@unchecked Sendable`: `NSCondition` is an `NSObject` (not `Sendable`
+        /// on Linux); every mutable field is read and written exclusively while
+        /// holding `condition`'s lock, and immutable fields are `Sendable`.
+        private final class Core: @unchecked Sendable {
+            let maxWorkers: Int
+            private let stackSize: Int
+            private let spawnThread: @Sendable (Int, @escaping @Sendable () -> Void) -> Int32
+
+            private let condition = NSCondition()
+            private var head: Job?
+            private var tail: Job?
+            private var queuedJobCount = 0
+            private var spawnedWorkers = 0
+            private var idleWorkers = 0
+            private var isShutDown = false
+
+            init(
+                maxWorkers: Int,
+                stackSize: Int,
+                spawnThread: @escaping @Sendable (Int, @escaping @Sendable () -> Void) -> Int32
+            ) {
+                self.maxWorkers = max(1, maxWorkers)
+                self.stackSize = stackSize
+                self.spawnThread = spawnThread
+            }
+
+            var workerCount: Int {
+                condition.lock()
+                defer { condition.unlock() }
+                return spawnedWorkers
+            }
+
+            var queuedCount: Int {
+                condition.lock()
+                defer { condition.unlock() }
+                return queuedJobCount
+            }
+
+            func run<T: Sendable>(_ work: consuming @escaping @Sendable () throws -> T) async throws -> T {
+                try Task.checkCancellation()
+                let job = Job()
+                let workBox = WorkBox(consume work)
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        enqueue(job, workBox: workBox, continuation: continuation)
+                    }
+                } onCancel: {
+                    cancel(job)
+                }
+            }
+
+            func shutdown() {
+                condition.lock()
+                guard !isShutDown else {
+                    condition.unlock()
+                    return
+                }
+                isShutDown = true
+                var drained = drainQueueLocked(newState: .cancelled)
+                condition.broadcast()
+                condition.unlock()
+
+                let failures = drained.map(\.fail)
+                withExtendedLifetime(drained) {}
+                drained.removeAll()
+                for fail in failures {
+                    fail?(CancellationError())
+                }
+            }
+
+            private func enqueue<T: Sendable>(
+                _ job: Job,
+                workBox: WorkBox<T>,
+                continuation: CheckedContinuation<T, any Error>
+            ) {
+                let shouldSpawn = enqueueJob(job, workBox: workBox, continuation: continuation)
+                if shouldSpawn {
+                    condition.lock()
+                    if isShutDown || queuedJobCount == 0 {
+                        spawnedWorkers -= 1
+                        condition.unlock()
+                        return
+                    }
+                    condition.unlock()
+
+                    let core = self
+                    let status = spawnThread(stackSize) { [core] in
+                        core.workerLoop()
+                    }
+                    if status != 0 {
+                        handleWorkerSpawnFailure(status: status)
+                    }
+                }
+            }
+
+            /// Moves `work` into `job.execute` and clears `work` before returning so
+            /// `enqueueJob` holds no reference to the closure when it unlocks `condition`.
+            private static func installExecute<T: Sendable>(
+                from work: inout (@Sendable () throws -> T)?,
+                into job: Job,
+                continuation: CheckedContinuation<T, any Error>
+            ) -> Bool {
+                guard let ownedWork = work else { return false }
+                work = nil
+                job.execute = {
+                    continuation.resume(with: Result { try ownedWork() })
+                }
+                return true
+            }
+
+            /// Moves `work` out of `workBox` into `job.execute` and unlocks before
+            /// returning so no local reference to `work` survives on the stack while
+            /// `spawnThread` / `handleWorkerSpawnFailure` runs or after unlocking.
+            private func enqueueJob<T: Sendable>(
+                _ job: Job,
+                workBox: WorkBox<T>,
+                continuation: CheckedContinuation<T, any Error>
+            ) -> Bool {
+                var work = workBox.take()
+                condition.lock()
+                if job.state == .cancelled || isShutDown {
+                    job.state = .cancelled
+                    condition.unlock()
+                    withExtendedLifetime(work) {}
+                    work = nil
+                    continuation.resume(throwing: CancellationError())
+                    return false
+                }
+
+                guard Self.installExecute(from: &work, into: job, continuation: continuation) else {
+                    condition.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return false
+                }
+                job.fail = { error in
+                    continuation.resume(throwing: error)
+                }
+                job.state = .queued
+                enqueueLocked(job)
+
+                let shouldSpawn = idleWorkers < queuedJobCount && spawnedWorkers < maxWorkers
+                if shouldSpawn {
+                    spawnedWorkers += 1
+                }
+                condition.signal()
+                condition.unlock()
+                return shouldSpawn
+            }
+
+            private func cancel(_ job: Job) {
+                condition.lock()
+                var drained: (fail: (@Sendable (any Error) -> Void)?, droppedExecute: (@Sendable () -> Void)?)
+                switch job.state {
+                case .created:
+                    job.state = .cancelled
+                    drained = (nil, nil)
+                case .queued:
+                    removeLocked(job)
+                    job.state = .cancelled
+                    drained = job.takeFailure()
+                case .running, .failed, .cancelled:
+                    drained = (nil, nil)
+                }
+                condition.unlock()
+                withExtendedLifetime(drained.droppedExecute) {}
+                drained.droppedExecute = nil
+                drained.fail?(CancellationError())
+            }
+
+            private func handleWorkerSpawnFailure(status: Int32) {
+                condition.lock()
+                spawnedWorkers -= 1
+                guard spawnedWorkers == 0 else {
+                    condition.signal()
+                    condition.unlock()
+                    return
+                }
+                var drained = drainQueueLocked(newState: .failed)
+                condition.unlock()
+
+                let failures = drained.map(\.fail)
+                withExtendedLifetime(drained) {}
+                drained.removeAll()
+                let error = MCPError.internalError(
+                    "Unable to start frontmatter parsing thread (errno: \(status))"
+                )
+                for fail in failures {
+                    fail?(error)
+                }
+            }
+
+            private func nextExecution() -> (execute: @Sendable () -> Void, droppedFail: (@Sendable (any Error) -> Void)?)? {
+                condition.lock()
+                defer { condition.unlock() }
+                while head == nil && !isShutDown {
+                    idleWorkers += 1
+                    condition.wait()
+                    idleWorkers -= 1
+                }
+                if isShutDown {
+                    spawnedWorkers -= 1
+                    return nil
+                }
+                guard let job = dequeueLocked() else {
+                    return nil
+                }
+                return job.takeExecution()
+            }
+
+            private func workerLoop() {
+                while true {
+                    guard let next = nextExecution() else {
+                        return
+                    }
+                    #if canImport(ObjectiveC)
+                        autoreleasepool {
+                            next.execute()
+                        }
+                    #else
+                        next.execute()
+                    #endif
+                    withExtendedLifetime(next.droppedFail) {}
+                }
+            }
+
+            private func enqueueLocked(_ job: Job) {
+                job.prev = tail
+                job.next = nil
+                if let tail {
+                    tail.next = job
+                } else {
+                    head = job
+                }
+                tail = job
+                queuedJobCount += 1
+            }
+
+            private func dequeueLocked() -> Job? {
+                guard let job = head else { return nil }
+                head = job.next
+                if let head {
+                    head.prev = nil
+                } else {
+                    tail = nil
+                }
+                job.prev = nil
+                job.next = nil
+                queuedJobCount -= 1
+                return job
+            }
+
+            private func removeLocked(_ job: Job) {
+                let prev = job.prev
+                let next = job.next
+                if let prev {
+                    prev.next = next
+                } else {
+                    head = next
+                }
+                if let next {
+                    next.prev = prev
+                } else {
+                    tail = prev
+                }
+                job.prev = nil
+                job.next = nil
+                queuedJobCount -= 1
+            }
+
+            private func drainQueueLocked(
+                newState: JobState
+            ) -> [(fail: (@Sendable (any Error) -> Void)?, droppedExecute: (@Sendable () -> Void)?)] {
+                var drained: [(fail: (@Sendable (any Error) -> Void)?, droppedExecute: (@Sendable () -> Void)?)] = []
+                while let job = dequeueLocked() {
+                    job.state = newState
+                    drained.append(job.takeFailure())
+                }
+                return drained
+            }
+        }
+
+        private let core: Core
+
+        var maxWorkers: Int { core.maxWorkers }
+
+        /// The number of live worker threads currently owned by this pool.
+        var workerCount: Int { core.workerCount }
+
+        /// The number of queued jobs waiting for a worker thread.
+        var queuedCount: Int { core.queuedCount }
+
+        init(
+            maxWorkers: Int = defaultMaxWorkers,
+            stackSize: Int = SkillFrontmatter.parsingStackSize,
+            spawnThread: @escaping @Sendable (Int, @escaping @Sendable () -> Void) -> Int32 = ParsingWorkerPool.defaultSpawnThread
+        ) {
+            self.core = Core(maxWorkers: maxWorkers, stackSize: stackSize, spawnThread: spawnThread)
+        }
+
+        deinit {
+            core.shutdown()
+        }
+
+        /// Executes `work` on a worker thread with `stackSize` stack space.
+        ///
+        /// If the calling task is already cancelled or is cancelled before a
+        /// worker dequeues the job, `work` is never executed and
+        /// `CancellationError` is thrown.
+        func run<T: Sendable>(_ work: consuming @escaping @Sendable () throws -> T) async throws -> T {
+            defer { withExtendedLifetime(self) {} }
+            return try await core.run(consume work)
+        }
+
+        /// Stops idle workers and fails any queued jobs with `CancellationError`.
+        func shutdown() {
+            core.shutdown()
+        }
+
+        /// Starts a detached worker thread with `stackSize` bytes of stack,
+        /// returning `0` on success or the failing POSIX status code.
+        static func defaultSpawnThread(
+            stackSize: Int,
+            _ body: @escaping @Sendable () -> Void
+        ) -> Int32 {
+            #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+                var attr = pthread_attr_t()
+                let initStatus = pthread_attr_init(&attr)
+                guard initStatus == 0 else { return initStatus }
+                defer { _ = pthread_attr_destroy(&attr) }
+
+                let detachStatus = pthread_attr_setdetachstate(&attr, Int32(PTHREAD_CREATE_DETACHED))
+                guard detachStatus == 0 else { return detachStatus }
+
+                let stackStatus = pthread_attr_setstacksize(&attr, stackSize)
+                guard stackStatus == 0 else { return stackStatus }
+
+                let box = Unmanaged.passRetained(ThreadBodyBox(body))
+                let opaque = box.toOpaque()
+                let status: Int32
+                #if canImport(Darwin)
+                    var thread: pthread_t?
+                    status = pthread_create(
+                        &thread,
+                        &attr,
+                        { raw in
+                            pthread_setname_np("mcp.frontmatter")
+                            let box = Unmanaged<ThreadBodyBox>.fromOpaque(raw).takeRetainedValue()
+                            box.body()
+                            return nil
+                        },
+                        opaque
+                    )
+                #else
+                    #if canImport(Musl)
+                        var thread: OpaquePointer? = nil
+                    #else
+                        var thread = pthread_t()
+                    #endif
+                    status = pthread_create(
+                        &thread,
+                        &attr,
+                        { raw in
+                            // `Glibc` / `Musl` Swift overlays do not import `pthread_setname_np`
+                            // (`_GNU_SOURCE`); `Thread.current.name` delegates to it once per worker.
+                            Thread.current.name = "mcp.frontmatter"
+                            guard let raw else { return nil }
+                            let box = Unmanaged<ThreadBodyBox>.fromOpaque(raw).takeRetainedValue()
+                            box.body()
+                            return nil
+                        },
+                        opaque
+                    )
+                #endif
+
+                if status != 0 {
+                    box.release()
+                    return status
+                }
+                return 0
+            #else
+                let thread = Thread(block: body)
+                thread.name = "mcp.frontmatter"
+                thread.stackSize = stackSize
+                thread.start()
+                return 0
+            #endif
+        }
     }
 
     private static func compose(_ yaml: String, schema: Schema, maximumDepth: Int? = nil) throws -> [String: Value] {

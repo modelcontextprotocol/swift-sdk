@@ -161,7 +161,7 @@ reaches the peer as -32603 with the error's description.
 | Detail | Cause | Fix |
 |---|---|---|
 | `<method> is not available at protocol version 2026-07-28` | The method was removed at 2026-07-28: `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe`. | Use the client methods, which switch per era: `ping()` sends `server/discover`, `setLoggingLevel(_:)` sets the `_meta` level, `subscribeToResource(uri:)` opens a listen stream. |
-| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. | Omit `capabilities:` on `Server.init` to derive capabilities from registered handlers, or declare the capability in explicit `capabilities:`. |
+| `<method>: capability not declared by the server` | A stateless request for a feature whose capability the server does not declare. If a handler is registered, the server logs a warning once for each method (`<method> has a handler, but the server does not declare the capability it belongs to, ...`). | Omit `capabilities:` on `Server.init` to derive capabilities from registered handlers, or declare the capability in explicit `capabilities:`. |
 | `<method> requires protocol version 2026-07-28 or later` | `server/discover` or `subscriptions/listen` in the handshake era. | Connect with `.automatic`, the default; see [protocol_versions.md](protocol_versions.md#protocol-modes). |
 | `Unknown method: <method>` | No handler is registered. `Server` has no built-in handler for `resources/subscribe` or `resources/unsubscribe` (it registers `logging/setLevel` automatically only when `capabilities.logging` is declared). On the client, a server request without a client handler: for example an elicitation the server sends for an input-required result. | Register the handler with `setHandler(for:_:)`, or on the client `setElicitationHandler(_:)`, `withSamplingHandler`, `withRootsHandler`. |
 | `<Feature> is not supported by the server` | A `.strict` client checked the server's capabilities before sending. | Check `connectionInfo?.capabilities` first, or use the default configuration. |
@@ -313,8 +313,8 @@ A POST response stream that ends before its response, and that the transport
 cannot resume, fails its request with -32603: `The server closed the response
 stream without a response or an event ID to resume from` (the stream had no
 event IDs), or `The response stream could not be resumed` (the server refused
-the GET with `Last-Event-ID`, or closed the stream 10 times in a row without a
-new message). The server keeps
+the GET with `Last-Event-ID`, closed the stream 10 times in a row without a
+new message, or the stream reached the 1000-resumption lifetime cap). The server keeps
 no events for replay; the Go SDK's server, for example, has no event store by
 default. At 2026-07-28 there is no resumption, and the message is
 `The server closed the response stream without a response`.
@@ -452,8 +452,10 @@ Other causes of requests that do not complete:
 - A stdio server that writes logs to standard output. The client cannot
   decode those lines and logs `Unexpected message received by client` at
   `warning`.
-- `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests,
-  and `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
+- `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests
+  (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
+  and SSE GET streams, preserving larger finite values), and
+  `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
   wait for a session ID before the GET stream opens.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls

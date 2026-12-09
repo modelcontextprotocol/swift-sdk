@@ -59,19 +59,70 @@ enum StatelessRequests {
             throw MCPError.unsupportedProtocolVersion(supported: served, requested: version)
         }
 
-        guard let capabilities = meta.clientCapabilities else {
+        let capabilities: Client.Capabilities
+        if let rawCaps = meta[MetaKey.clientCapabilities], case .object(let capFields) = rawCaps, capFields.isEmpty {
+            capabilities = Client.Capabilities()
+        } else if let decodedCaps = meta.clientCapabilities {
+            capabilities = decodedCaps
+        } else {
             throw MCPError.invalidParams(
                 "Missing or invalid _meta field \"\(MetaKey.clientCapabilities)\"")
         }
-        if meta[MetaKey.clientInfo] != nil, meta.clientInfo == nil {
-            throw MCPError.invalidParams("Invalid _meta field \"\(MetaKey.clientInfo)\"")
+
+        let clientInfo: Implementation?
+        if let rawInfo = meta[MetaKey.clientInfo] {
+            if let fast = Self.decodeSimpleImplementation(rawInfo) {
+                clientInfo = fast
+            } else if let decoded = meta.clientInfo {
+                clientInfo = decoded
+            } else {
+                throw MCPError.invalidParams("Invalid _meta field \"\(MetaKey.clientInfo)\"")
+            }
+        } else {
+            clientInfo = nil
         }
+
         return .stateless(
             StatelessRequestInfo(
                 protocolVersion: version,
                 clientCapabilities: capabilities,
-                clientInfo: meta.clientInfo,
+                clientInfo: clientInfo,
                 logLevel: meta.logLevel))
+    }
+
+    /// Fast path decoding an `Implementation` directly from a `Value.object` when no `icons`
+    /// array is present, avoiding a `JSONEncoder` + `JSONDecoder` round-trip on every request.
+    private static func decodeSimpleImplementation(_ value: Value) -> Implementation? {
+        guard case .object(let fields) = value,
+            let name = fields["name"]?.stringValue,
+            let version = fields["version"]?.stringValue
+        else { return nil }
+        if let icons = fields["icons"], icons != .null {
+            return nil
+        }
+        let title: String?
+        if let v = fields["title"], v != .null {
+            guard let s = v.stringValue else { return nil }
+            title = s
+        } else {
+            title = nil
+        }
+        let description: String?
+        if let v = fields["description"], v != .null {
+            guard let s = v.stringValue else { return nil }
+            description = s
+        } else {
+            description = nil
+        }
+        let websiteURL: String?
+        if let v = fields["websiteUrl"], v != .null {
+            guard let s = v.stringValue else { return nil }
+            websiteURL = s
+        } else {
+            websiteURL = nil
+        }
+        return Implementation(
+            name: name, version: version, title: title, description: description, websiteURL: websiteURL)
     }
 
     /// The -32602 answer to a request without
@@ -106,14 +157,18 @@ enum StatelessRequests {
     /// Adds the members every stateless result carries, unless the handler set them:
     /// `resultType`, `_meta.serverInfo` and, for cacheable methods, cache hints.
     static func annotate(
-        _ result: Value, method: String, serverInfo: Implementation, cacheHint: CacheHint
+        _ result: Value,
+        method: String,
+        serverInfo: Implementation,
+        serverInfoValue: Value? = nil,
+        cacheHint: CacheHint
     ) -> Value {
         guard case .object(var object) = result else { return result }
         if object[ResultKeys.resultType] == nil {
             object[ResultKeys.resultType] = .string(ResultType.complete.rawValue)
         }
         var meta = object["_meta"]?.objectValue ?? [:]
-        if meta[MetaKey.serverInfo] == nil, let info = try? Value(encoding: serverInfo) {
+        if meta[MetaKey.serverInfo] == nil, let info = serverInfoValue ?? (try? Value(encoding: serverInfo)) {
             meta[MetaKey.serverInfo] = info
             object["_meta"] = .object(meta)
         }

@@ -279,36 +279,42 @@ struct CancellationTests {
         "A cancellation for a batched request that has not started yet is kept",
         .timeLimit(.minutes(2)))
     func testCancellationOfQueuedBatchRequest() async throws {
+        let transport = GatedContextTransport(gating: .string("b"))
         let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
-            if params.name == "first" {
-                // The batch runs its items one after another: "second" waits for this.
-                _ = await eventually { await gate.isOpen }
-            }
             return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
-        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
-        try await server.start(transport: serverEnd)
-        let peer = RawPeer(clientEnd)
-        try await peer.start()
-        try await peer.initialize()
+        try await server.start(transport: transport)
+        await server.addNotificationHandler(for: CancelledNotification.self) { _ in
+            transport.note("cancellation handled")
+        }
 
-        try await peer.send(
-            #"[{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"first"}},{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"second"}}]"#
-        )
-        #expect(await eventually { await !gate.names.isEmpty })
-        try await peer.send(
-            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"b"}}"#)
-        try await peer.sync("after-cancel")
-        await gate.open()
+        var events = transport.events.makeAsyncIterator()
+        await transport.deliver(
+            Data(
+                #"[{"jsonrpc":"2.0","id":"a","method":"tools/call","params":{"name":"first"}},{"jsonrpc":"2.0","id":"b","method":"tools/call","params":{"name":"second"}}]"#
+                    .utf8))
+        // "b" is admitted into startingRequests and paused before its handler task registers.
+        while let event = await events.next(), event != "context b" {}
+        await transport.deliver(
+            Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"b"}}"#.utf8))
+        while let event = await events.next(), event != "cancellation handled" {}
+        await transport.release()
 
-        let batch = await peer.first { $0.arrayValue != nil }
+        var batch: Value?
+        while let event = await events.next() {
+            guard event.hasPrefix("sent ") else { continue }
+            let payload = Data(event.dropFirst("sent ".count).utf8)
+            if let value = try? JSONDecoder().decode(Value.self, from: payload), value.arrayValue != nil {
+                batch = value
+                break
+            }
+        }
         let ids = batch?.arrayValue?.compactMap { $0.objectValue?["id"]?.stringValue }
         #expect(ids == ["a"])
         #expect(await gate.names == ["first"])
-        await peer.stop()
         await server.stop()
     }
 
@@ -338,9 +344,10 @@ struct CancellationTests {
     func testDuplicateInFlightIDIsRefused(stateless: Bool) async throws {
         let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
+        defer { Task { await gate.open() } }
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
-            _ = await eventually { await gate.isOpen }
+            await gate.waitUntilOpen()
             return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let peer = try await connect(server)
@@ -348,11 +355,13 @@ struct CancellationTests {
         try await peer.send(call("x", "first", stateless: stateless))
         #expect(await eventually { await gate.names == ["first"] })
         try await peer.send(call("x", "second", stateless: stateless))
-        // The refusal is sent before the receive loop reads the ping.
+        // Error replies are sent off the receive loop, so wait for the refusal
+        // directly before synchronizing with a ping.
+        let refusal = await peer.first { $0.objectValue?["id"] == "x" }
         try await peer.sync("after-duplicate")
         let refusals = await peer.received.filter { $0.objectValue?["id"] == "x" }
         #expect(refusals.count == 1)
-        let error = refusals.first?.objectValue?["error"]?.objectValue
+        let error = refusal?.objectValue?["error"]?.objectValue
         #expect(error?["code"] == -32600)
         #expect(error?["message"]?.stringValue?.contains("A request with id x is already in progress") == true)
         #expect(await gate.names == ["first"])
@@ -373,9 +382,10 @@ struct CancellationTests {
     func testFailedRefusalIsLogged() async throws {
         let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
+        defer { Task { await gate.open() } }
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
-            _ = await eventually { await gate.isOpen }
+            await gate.waitUntilOpen()
             return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
         let transport = ControlledSendTransport(failing: { $0.contains("already in progress") })
@@ -387,14 +397,19 @@ struct CancellationTests {
         await transport.deliver(call("x", "second"))
         await transport.deliver(#"{"jsonrpc":"2.0","id":"after","method":"ping"}"#)
 
-        // The receive loop sends the refusal before it reads the ping.
-        var seen: [String] = []
+        // Error replies are sent off the receive loop, so the failed refusal
+        // and the subsequent ping reply may finish in either order.
+        var sawPing = false
+        var sawFailed = false
+        var sawLogged = false
         while let event = await events.next() {
-            seen.append(event)
-            if event.hasPrefix("sent "), event.contains(#""id":"after""#) { break }
+            if event.hasPrefix("sent "), event.contains(#""id":"after""#) { sawPing = true }
+            if event.hasPrefix("failed "), event.contains("already in progress") { sawFailed = true }
+            if event == "log Failed to send error response" { sawLogged = true }
+            if sawPing && sawFailed && sawLogged { break }
         }
-        #expect(seen.contains { $0.hasPrefix("failed ") && $0.contains("already in progress") })
-        #expect(seen.contains("log Failed to send error response"))
+        #expect(sawFailed)
+        #expect(sawLogged)
         #expect(await gate.names == ["first"])
         await gate.open()
         await server.stop()
@@ -457,6 +472,7 @@ struct CancellationTests {
         try await peer.send(call("x", "first"))
         #expect(await eventually { await started.names == ["first"] })
         try await peer.send(call("x", "second"))
+        #expect(await peer.first { $0.objectValue?["id"] == "x" } != nil)
         try await peer.sync("after-duplicate")
         try await peer.send(
             #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"x"}}"#)
@@ -477,10 +493,11 @@ struct CancellationTests {
     func testDuplicateIDsInBatchAreRefused() async throws {
         let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
+        defer { Task { await gate.open() } }
         await server.setHandler(for: CallTool.self) { params, _ in
             await gate.ran(params.name)
             if params.name == "first" {
-                _ = await eventually { await gate.isOpen }
+                await gate.waitUntilOpen()
             }
             return CallTool.Result(content: [.text(params.name, annotations: nil, meta: nil)])
         }
@@ -555,7 +572,7 @@ struct CancellationTests {
         let peer = try await connect(server)
 
         try await peer.send("[\(call("a", "swallow")),\(call("b", "other"))]")
-        #expect(await eventually { await gate.names == ["swallow"] })
+        #expect(await eventually { await gate.names.contains("swallow") })
         try await peer.send(
             #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"a"}}"#)
 
@@ -572,6 +589,7 @@ struct CancellationTests {
     func testReusedIDOfCancelledRequestCanBeCancelled() async throws {
         let server = Server(info: .init(name: "TestServer", version: "1.0"), capabilities: .init(tools: .init()))
         let gate = BatchGate()
+        defer { Task { await gate.open() } }
         let cancelled = BatchGate()
         let firstReturned = Flag()
         await server.setHandler(for: CallTool.self) { params, _ in
@@ -582,7 +600,7 @@ struct CancellationTests {
                 await cancelled.ran(params.name)
                 if params.name == "first" {
                     // Keeps running after its cancellation until the gate opens.
-                    _ = await eventually { await gate.isOpen }
+                    await gate.waitUntilOpen()
                     await firstReturned.set()
                     return CallTool.Result(content: [])
                 }
@@ -1267,7 +1285,19 @@ actor GatedSendTransport: TransportWrapper {
 private actor BatchGate {
     private(set) var isOpen = false
     private(set) var names: [String] = []
-    func open() { isOpen = true }
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func open() {
+        isOpen = true
+        let toResume = waiters
+        waiters = []
+        for waiter in toResume {
+            waiter.resume()
+        }
+    }
+    func waitUntilOpen() async {
+        if isOpen { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
     func ran(_ name: String) { names.append(name) }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 
 @testable import MCP
@@ -357,7 +358,7 @@ struct StatelessGatingTests {
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#.utf8))
         let barrier2 = try await exchange(transport, call(id: 4, client: "allowed"))
         expectWire(barrier2, matches: try wireJSON(#"{"id":4,"result":{}}"#))
-        #expect(await notifications.count == 1)
+        #expect(await eventually { await notifications.count == 1 })
     }
 
     @Test("Without an admission check stateless requests are served")
@@ -551,6 +552,68 @@ struct StatelessGatingTests {
         #expect(
             typed.objectValue?["error"]?.objectValue?["message"]?.stringValue
                 == "Invalid params: Invalid params for tools/call: wrong type at params.name")
+    }
+
+    @Test(
+        "A request refused for an undeclared capability warns once, only when a handler is registered",
+        arguments: [(true, 1), (false, 0)])
+    func undeclaredCapabilityWarning(registersHandler: Bool, expectedWarnings: Int) async throws {
+        let log = CapturingLogHandler()
+        let server = Server(info: .init(name: "undeclared", version: "1"), capabilities: [])
+        if registersHandler {
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
+        }
+        let transport = MockTransport(logger: Logger(label: "test") { _ in log })
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        for id in [1, 2] {
+            let reply = try await exchange(transport, call(id: id))
+            #expect(reply.objectValue?["error"]?.objectValue?["code"]?.intValue == -32601)
+        }
+        #expect(log.messages.count == expectedWarnings)
+        #expect(log.messages.allSatisfy { $0.hasPrefix("tools/call has a handler") })
+    }
+
+    @Test("A request refused for an undeclared capability warns once for a high-level registration and stops after removal")
+    func undeclaredCapabilityWarningForHighLevelRegistration() async throws {
+        let log = CapturingLogHandler()
+        let server = Server(info: .init(name: "undeclared", version: "1"), capabilities: [])
+        let registration = await server.addTool(
+            Tool(name: "echo", description: nil)
+        ) { _, _ in .init(content: []) }
+
+        let transport1 = MockTransport(logger: Logger(label: "test") { _ in log })
+        try await server.start(transport: transport1)
+        for id in [1, 2] {
+            let reply = try await exchange(transport1, call(id: id))
+            #expect(reply.objectValue?["error"]?.objectValue?["code"]?.intValue == -32601)
+        }
+        await server.stop()
+        try #require(log.messages.count == 1)
+        #expect(log.messages[0].hasPrefix("tools/call has a handler"))
+
+        await registration.remove()
+        let transport2 = MockTransport(logger: Logger(label: "test") { _ in log })
+        try await server.start(transport: transport2)
+        let reply = try await exchange(transport2, call(id: 3))
+        #expect(reply.objectValue?["error"]?.objectValue?["code"]?.intValue == -32601)
+        await server.stop()
+        #expect(log.messages.count == 1)
+    }
+
+    @Test("The undeclared capability warning is logged again on the next connection")
+    func undeclaredCapabilityWarningPerConnection() async throws {
+        let log = CapturingLogHandler()
+        let server = Server(info: .init(name: "undeclared", version: "1"), capabilities: [])
+        await server.setHandler(for: CallTool.self) { _, _ in .init(content: []) }
+        for _ in 0..<2 {
+            let transport = MockTransport(logger: Logger(label: "test") { _ in log })
+            try await server.start(transport: transport)
+            _ = try await exchange(transport, call(id: 1))
+            await server.stop()
+        }
+        #expect(log.messages.count == 2)
     }
 
     @Test("A server/discover result with unknown cache hints still decodes")

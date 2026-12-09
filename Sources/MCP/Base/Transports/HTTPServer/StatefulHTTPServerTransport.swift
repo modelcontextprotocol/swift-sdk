@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 
 /// A stateful HTTP server transport for one session, using SSE for streaming responses.
 ///
@@ -10,6 +11,10 @@ import Logging
 ///   that are not related to an in-flight request
 /// - DELETE requests terminate the session
 /// - Built-in event store for resumability (reconnection with `Last-Event-ID`)
+/// - Buffers at most 1,024 outbound SSE events per live stream for a slow
+///   consumer; if the buffer fills, the transport detaches and finishes the
+///   stalled stream after delivering its contiguous buffered prefix so the
+///   client can reconnect with `Last-Event-ID` to replay remaining stored events
 ///
 /// ## Usage
 ///
@@ -81,6 +86,12 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     private let incomingContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
 
     // MARK: - SSE streams for POST request responses
+
+    /// The most SSE events buffered on a live outbound SSE stream while its
+    /// client reads slowly. When full, the transport detaches and finishes the
+    /// stalled stream so the client receives a contiguous prefix and can
+    /// reconnect with `Last-Event-ID` to replay remaining stored events.
+    static let maxBufferedSSEEvents = 1024
 
     /// Maps request ID → SSE stream continuation for active POST request streams.
     private var requestSSEContinuations: [ID: AsyncThrowingStream<Data, Swift.Error>.Continuation] = [:]
@@ -186,8 +197,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         var eventID: String { stream.eventID(counter: counter) }
     }
 
-    /// Stored events, oldest first, from `storedEventsHead`.
-    private var storedEvents: [StoredEvent] = []
+    /// Stored events, oldest first, from `storedEventsHead`. Evicted slots below
+    /// `storedEventsHead` are cleared to `nil` immediately so their `Data` payloads
+    /// are released without waiting for array compaction.
+    private var storedEvents: [StoredEvent?] = []
     private var storedEventsHead = 0
     private var storedBytes = 0
     /// Stored events per stream.
@@ -299,6 +312,14 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         self.incomingStream = stream
         self.incomingContinuation = continuation
+    }
+
+    deinit {
+        for continuation in requestSSEContinuations.values {
+            continuation.finish()
+        }
+        standaloneSSEContinuation?.finish()
+        incomingContinuation.finish()
     }
 
     /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:sessionPrincipal:logger:)``.
@@ -590,7 +611,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // Classify the body to tell validators whether this is initialize,
         // but let them reject the headers before returning a parse error.
         let body = request.body
-        let messageKind = body.flatMap(JSONRPCMessageKind.init(data:))
+        let classified = body.flatMap(JSONRPCMessageKind.classifyWithMetaProtocolVersion)
+        let messageKind = classified?.kind
 
         // Requests at 2026-07-28 and later carry no session; this transport
         // serves handshake revisions only, whether the stateless version is
@@ -599,10 +621,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         // get -32022, whose data lets the client fall back to `initialize`.
         // Validators see the handshake revisions, the ones this transport
         // serves, so the context does not change with `Version.supported`.
-        if let body, let messageKind, case .request(let id, _) = messageKind,
+        if let messageKind, case .request(let id, _) = messageKind,
             !messageKind.isInitializeRequest,
             let version = request.statelessProtocolVersion
-                ?? JSONRPCMessageFields.metaProtocolVersion(in: body).flatMap({
+                ?? classified?.metaProtocolVersion.flatMap({
                     Version.handshake.contains($0) ? nil : $0
                 })
         {
@@ -653,8 +675,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         // Handle initialization request specially. A second `initialize`
         // validated while the first created the session gets 400 here.
-        if messageKind.isInitializeRequest {
-            return handleInitializationRequest(body, request: request, principal: validated.principal)
+        if messageKind.isInitializeRequest, case .request(let initRequestID, _) = messageKind {
+            return handleInitializationRequest(
+                body, requestID: initRequestID, request: request, principal: validated.principal)
         }
 
         // Handle by message type
@@ -682,7 +705,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 sessionID: echoedSessionID(for: request))
 
         case .request(let id, _):
-            return handleJSONRPCRequest(body, requestID: id, request: request)
+            return handleJSONRPCRequest(body, requestID: id, request: request, isInitialize: false)
 
         case .invalid(_, let id, let reason):
             // JSON-RPC 2.0 §5: a request whose `id` cannot be read is
@@ -699,7 +722,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     private func handleInitializationRequest(
-        _ body: Data, request: HTTPRequest, principal: String?
+        _ body: Data, requestID: ID, request: HTTPRequest, principal: String?
     ) -> HTTPResponse {
         // Reject re-initialization at the transport level
         if sessionID != nil {
@@ -727,29 +750,22 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         stateGeneration += 1
         logger.info("Session initialized")
 
-        // Extract request ID for routing the response
-        guard case .request(let requestID, _) = JSONRPCMessageKind(data: body) else {
-            return .error(
-                statusCode: 400,
-                .parseError("Invalid initialize request"),
-                sessionID: echoedSessionID(for: request)
-            )
-        }
-
         // For the initialize request, use SSE streaming like any other request
         initializeRequestID = requestID
-        return handleJSONRPCRequest(body, requestID: requestID, request: request)
+        return handleJSONRPCRequest(body, requestID: requestID, request: request, isInitialize: true)
     }
 
-    private func handleJSONRPCRequest(_ body: Data, requestID: ID, request: HTTPRequest) -> HTTPResponse {
-        // Create SSE stream for this request
-        let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+    private func handleJSONRPCRequest(
+        _ body: Data, requestID: ID, request: HTTPRequest, isInitialize: Bool
+    ) -> HTTPResponse {
+        // Create bounded SSE stream for this request
+        let (sseStream, sseContinuation) = Self.makeSSEStream()
         register(sseContinuation, for: .request(requestID))
         httpRequestContexts[requestID] = request
         openRequestIDs.insert(requestID)
 
         // Extract protocol version for priming event decision
-        let protocolVersion = extractProtocolVersion(from: body, request: request)
+        let protocolVersion = extractProtocolVersion(from: body, request: request, isInitialize: isInitialize)
 
         // Send priming event for resumability
         sendPrimingEvent(
@@ -802,8 +818,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             )
         }
 
-        // Create standalone SSE stream
-        let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+        // Create bounded standalone SSE stream
+        let (sseStream, sseContinuation) = Self.makeSSEStream()
         register(sseContinuation, for: .standalone)
 
         // Extract protocol version for priming event
@@ -852,9 +868,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// Registers `continuation` as the current stream for `stream` and
     /// unregisters it when the client disconnects. A stream it replaces is
     /// finished: nothing is sent on it any more.
+    @discardableResult
     private func register(
         _ continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation, for stream: StreamKey
-    ) {
+    ) -> Int {
         streamGenerationCounter += 1
         let generation = streamGenerationCounter
         streamGenerations[stream] = generation
@@ -871,11 +888,16 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             guard case .cancelled = termination else { return }
             Task { await self?.streamDisconnected(stream, generation: generation) }
         }
+        return generation
     }
+
+    /// Total invocations of `streamDisconnected(_:generation:)` (including superseded generations), for tests.
+    private(set) var streamDisconnectedCallCount = 0
 
     /// Forgets a stream the client disconnected. Messages for it are still
     /// stored, so a client that resumes receives them.
     private func streamDisconnected(_ stream: StreamKey, generation: Int) {
+        streamDisconnectedCallCount += 1
         guard streamGenerations[stream] == generation else { return }
         streamGenerations[stream] = nil
         switch stream {
@@ -915,7 +937,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         // Format as SSE and yield (but don't close the stream)
         let sseEvent = SSEEvent.message(data: data, id: eventID)
-        continuation.yield(sseEvent.formatted())
+        yieldSSE(sseEvent.formatted(), to: continuation, stream: .request(requestID))
     }
 
     /// Routes a response to a specific request's SSE stream and closes it.
@@ -943,7 +965,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
 
         let sseEvent = SSEEvent.message(data: data, id: eventID)
-        continuation.yield(sseEvent.formatted())
+        yieldSSE(sseEvent.formatted(), to: continuation, stream: .standalone)
     }
 
     // MARK: - Resumability
@@ -957,34 +979,45 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             )
         }
 
-        let (sseStream, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-
-        // Replay stored events
-        for (eventID, message) in replay.events {
-            let sseEvent = SSEEvent.message(data: message, id: eventID)
-            sseContinuation.yield(sseEvent.formatted())
-        }
+        let isOpen = isOpenStream(replay.stream)
 
         // A request stream whose request is answered or cancelled has
-        // nothing more to send: replay it and close it.
-        if !isOpenStream(replay.stream) {
-            sseContinuation.finish()
+        // nothing more to send: replay all stored events lazily and close it.
+        if !isOpen {
+            let sseStream = Self.makeReplayStream(replayingReversed: replay.reversedEvents)
             var headers = sessionHeaders()
             headers[HTTPHeaderName.contentType] = ContentType.sse
             headers[HTTPHeaderName.cacheControl] = "no-cache, no-transform"
             return .stream(sseStream, headers: headers)
         }
 
-        // Re-register the stream for future messages
-        register(sseContinuation, for: replay.stream)
+        // Create and register the live stream with the fixed per-stream cap,
+        // decoupled from the number of replayed events.
+        let (liveStream, liveContinuation) = Self.makeSSEStream()
+        let generation = register(liveContinuation, for: replay.stream)
 
         // Send a new priming event so the client can resume again if disconnected
         let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
         sendPrimingEvent(
             on: replay.stream,
-            continuation: sseContinuation,
+            continuation: liveContinuation,
             protocolVersion: protocolVersion
         )
+
+        let sseStream: AsyncThrowingStream<Data, Swift.Error>
+        if replay.reversedEvents.isEmpty {
+            sseStream = liveStream
+        } else {
+            let streamKey = replay.stream
+            sseStream = Self.makeReplayStream(
+                replayingReversed: replay.reversedEvents,
+                then: liveStream,
+                onCancel: { [weak self] in
+                    liveContinuation.finish()
+                    Task { await self?.streamDisconnected(streamKey, generation: generation) }
+                }
+            )
+        }
 
         var headers = sessionHeaders()
         headers[HTTPHeaderName.contentType] = ContentType.sse
@@ -998,7 +1031,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     /// The IDs of the events kept for replay, oldest first (for tests).
     var storedEventIDs: [String] {
-        storedEvents[storedEventsHead...].map(\.eventID)
+        storedEvents[storedEventsHead...].compactMap { $0?.eventID }
+    }
+
+    /// Total bytes retained across all slots of `storedEvents`, including any
+    /// prefix below `storedEventsHead` (for eviction regression tests).
+    var retainedStoredEventBytes: Int {
+        storedEvents.reduce(0) { $0 + ($1?.message.count ?? 0) }
     }
 
     /// Stores `message` for replay on `stream` and returns its event ID.
@@ -1022,7 +1061,11 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     private func evictOldestEvent() {
-        let event = storedEvents[storedEventsHead]
+        guard let event = storedEvents[storedEventsHead] else {
+            storedEventsHead += 1
+            return
+        }
+        storedEvents[storedEventsHead] = nil
         storedEventsHead += 1
         storedBytes -= event.message.count
         let remaining = (storedEventCounts[event.stream] ?? 1) - 1
@@ -1048,10 +1091,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
     }
 
-    /// The stream of `lastEventID` and its stored events after it, or `nil`
-    /// when the event ID is not one the transport made, the stream is
+    /// The stream of `lastEventID` and its stored events after it in newest-first
+    /// order (ready for O(1) `popLast()` delivery in oldest-to-newest wire order),
+    /// or `nil` when the event ID is not one the transport made, the stream is
     /// unknown, or an event after it was dropped.
-    private func replayEventsAfter(_ lastEventID: String) -> (stream: StreamKey, events: [(eventID: String, message: Data)])? {
+    private func replayEventsAfter(
+        _ lastEventID: String
+    ) -> (stream: StreamKey, reversedEvents: [(eventID: String, message: Data)])? {
         guard let separator = lastEventID.lastIndex(of: "_") else { return nil }
         let counterText = lastEventID[lastEventID.index(after: separator)...]
         // Only the counter's own spelling: positive, no sign, no leading zero.
@@ -1061,13 +1107,182 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         else { return nil }
         guard isOpenStream(stream) || storedEventCounts[stream] != nil else { return nil }
         if let evicted = evictedThrough[stream], evicted > counter { return nil }
-        let events = storedEvents[storedEventsHead...]
-            .filter { $0.stream == stream && $0.counter > counter }
-            .map { (eventID: $0.eventID, message: $0.message) }
-        return (stream, events)
+        var reversedEvents: [(eventID: String, message: Data)] = []
+        for case let event? in storedEvents[storedEventsHead...].reversed() {
+            if event.counter <= counter { break }
+            guard event.stream == stream else { continue }
+            reversedEvents.append((eventID: event.eventID, message: event.message))
+        }
+        return (stream, reversedEvents)
     }
 
     // MARK: - SSE Helpers
+
+    private static func makeSSEStream(
+        capacity: Int = StatefulHTTPServerTransport.maxBufferedSSEEvents
+    ) -> (
+        stream: AsyncThrowingStream<Data, Swift.Error>,
+        continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+    ) {
+        AsyncThrowingStream<Data, Swift.Error>.makeStream(
+            bufferingPolicy: .bufferingOldest(capacity)
+        )
+    }
+
+    private final class ReplayCancellationGuard: Sendable {
+        private let onCancel: @Sendable () -> Void
+        private let finished = Mutex(false)
+
+        init(_ onCancel: @escaping @Sendable () -> Void) {
+            self.onCancel = onCancel
+        }
+
+        func cancel() {
+            let shouldRun = finished.withLock { already in
+                if already { return false }
+                already = true
+                return true
+            }
+            if shouldRun {
+                onCancel()
+            }
+        }
+
+        func disarm() {
+            finished.withLock { $0 = true }
+        }
+
+        deinit {
+            cancel()
+        }
+    }
+
+    private actor ReplayStreamPump {
+        /// Wraps `AsyncThrowingStream.AsyncIterator` for transfer into
+        /// `iterator.next()`. Access is strictly serialized: `ReplayStreamPump`
+        /// moves the box out of `liveIterator` before `await` and restores it
+        /// afterward, and `AsyncThrowingStream(unfolding:)` never invokes
+        /// `next()` concurrently.
+        private struct LiveIteratorBox: @unchecked Sendable {
+            var iterator: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
+        }
+
+        private var remaining: [(eventID: String, message: Data)]
+        private var liveStream: AsyncThrowingStream<Data, Swift.Error>?
+        private var liveIterator: LiveIteratorBox?
+        private let guardToken: ReplayCancellationGuard?
+
+        /// - Parameters:
+        ///   - reversedEvents: Stored events ordered **newest-first** so `popLast()`
+        ///     delivers them in chronological (oldest-first) wire order in O(1) per step.
+        ///   - liveStream: Optional live stream to drain after `reversedEvents`.
+        ///   - guardToken: Cancellation guard for unregistering `liveStream`.
+        init(
+            reversedEvents: [(eventID: String, message: Data)],
+            liveStream: AsyncThrowingStream<Data, Swift.Error>?,
+            guardToken: ReplayCancellationGuard?
+        ) {
+            self.remaining = reversedEvents
+            self.liveStream = liveStream
+            self.guardToken = guardToken
+        }
+
+        func next() async throws -> Data? {
+            if Task.isCancelled {
+                guardToken?.cancel()
+                remaining.removeAll(keepingCapacity: false)
+                liveIterator = nil
+                liveStream = nil
+                return nil
+            }
+            if let (eventID, message) = remaining.popLast() {
+                if remaining.isEmpty {
+                    remaining.removeAll(keepingCapacity: false)
+                }
+                return SSEEvent.message(data: message, id: eventID).formatted()
+            }
+            guard let stream = liveStream else {
+                guardToken?.disarm()
+                return nil
+            }
+            let box = liveIterator ?? LiveIteratorBox(iterator: stream.makeAsyncIterator())
+            liveIterator = nil
+            let guardToken = self.guardToken
+            do {
+                let (next, updatedBox) = try await withTaskCancellationHandler {
+                    var localBox = box
+                    let element = try await localBox.iterator.next()
+                    return (element, localBox)
+                } onCancel: {
+                    guardToken?.cancel()
+                }
+                if next == nil {
+                    liveStream = nil
+                    guardToken?.disarm()
+                } else {
+                    liveIterator = updatedBox
+                }
+                return next
+            } catch {
+                liveStream = nil
+                guardToken?.cancel()
+                throw error
+            }
+        }
+    }
+
+    /// - Parameter reversedEvents: Stored events in newest-first order
+    ///   (see ``ReplayStreamPump``).
+    private static func makeReplayStream(
+        replayingReversed reversedEvents: [(eventID: String, message: Data)],
+        then liveStream: AsyncThrowingStream<Data, Swift.Error>? = nil,
+        onCancel: (@Sendable () -> Void)? = nil
+    ) -> AsyncThrowingStream<Data, Swift.Error> {
+        let pump = ReplayStreamPump(
+            reversedEvents: reversedEvents,
+            liveStream: liveStream,
+            guardToken: onCancel.map(ReplayCancellationGuard.init)
+        )
+        // Unlike `AsyncStream`, `AsyncThrowingStream.init(unfolding:)` does not accept
+        // an `onCancel:` callback; `ReplayCancellationGuard` handles in-flight live
+        // cancellation via `withTaskCancellationHandler` and stream drop via `deinit`.
+        return AsyncThrowingStream {
+            try await pump.next()
+        }
+    }
+
+    private func yieldSSE(
+        _ data: Data,
+        to continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation,
+        stream: StreamKey
+    ) {
+        if case .dropped = continuation.yield(data) {
+            logger.warning(
+                "SSE stream buffer full; closing stream for Last-Event-ID resumption",
+                metadata: ["stream": "\(stream)", "capacity": "\(Self.maxBufferedSSEEvents)"]
+            )
+            detachSSEStream(for: stream, continuation: continuation)
+        }
+    }
+
+    /// Detaches and finishes a live SSE stream without closing the logical
+    /// stream or discarding `openRequestIDs` / `storedEvents`, so the client
+    /// receives its contiguous buffered prefix and clean EOF and can reconnect
+    /// with `Last-Event-ID`.
+    private func detachSSEStream(
+        for stream: StreamKey,
+        continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+    ) {
+        streamGenerations[stream] = nil
+        switch stream {
+        case .standalone:
+            standaloneSSEContinuation = nil
+        case .request(let requestID):
+            requestSSEContinuations.removeValue(forKey: requestID)
+            httpRequestContexts.removeValue(forKey: requestID)
+        }
+        continuation.finish()
+    }
 
     private func sendPrimingEvent(
         on stream: StreamKey,
@@ -1078,15 +1293,15 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         let primingEventID = unstoredEventID(on: stream)
         let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval?.wholeMilliseconds)
-        continuation.yield(primingEvent.formatted())
+        yieldSSE(primingEvent.formatted(), to: continuation, stream: stream)
     }
 
-    private func extractProtocolVersion(from body: Data, request: HTTPRequest) -> String {
-        // For initialize requests, extract from the request body params
-        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-           let method = json["method"] as? String, method == "initialize",
-           let params = json["params"] as? [String: Any],
-           let version = params["protocolVersion"] as? String
+    private func extractProtocolVersion(from body: Data, request: HTTPRequest, isInitialize: Bool) -> String {
+        // Only initialize requests carry protocolVersion in params; skip JSON parsing on all other requests.
+        if isInitialize,
+            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+            let params = json["params"] as? [String: Any],
+            let version = params["protocolVersion"] as? String
         {
             // The revision the session is negotiated to, but a client asking
             // for an older one than any served keeps its own.
@@ -1142,10 +1357,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// when eventually sent, will be stored and replayed to the reconnected stream.
     package func closeSSEStream(forRequestID requestID: ID) {
         guard let continuation = requestSSEContinuations[requestID] else { return }
-        streamGenerations[.request(requestID)] = nil
-        continuation.finish()
-        requestSSEContinuations.removeValue(forKey: requestID)
-        httpRequestContexts.removeValue(forKey: requestID)
+        detachSSEStream(for: .request(requestID), continuation: continuation)
     }
 
     // MARK: - HTTP Context
@@ -1215,6 +1427,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
         // Clear stored events
         storedEvents.removeAll()
+        storedEventsHead = 0
+        storedBytes = 0
+        storedEventCounts.removeAll()
+        evictedThrough.removeAll()
 
         // Close incoming stream
         incomingContinuation.finish()

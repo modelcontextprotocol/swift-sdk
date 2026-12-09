@@ -214,7 +214,9 @@ extension Client {
         if Task.isCancelled {
             return try await handle.value
         }
-        guard isRequestActive(id: handle.id) else {
+        guard let (expectedGeneration, expectedToken) = handle.registrationIdentity,
+            isRequestActive(id: handle.id, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+        else {
             return try await handle.value
         }
 
@@ -233,7 +235,10 @@ extension Client {
                     return
                 }
                 guard !Task.isCancelled, let self else { return }
-                guard await self.isRequestActive(id: requestID) else { return }
+                guard
+                    await self.isRequestActive(
+                        id: requestID, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+                else { return }
 
                 // An interactive sign-in can outlast the timeout: cancelling
                 // it would sign in again for `initialize`. When authorization
@@ -249,7 +254,10 @@ extension Client {
                     }
                 }
                 guard !Task.isCancelled else { return }
-                guard await self.isRequestActive(id: requestID) else { return }
+                guard
+                    await self.isRequestActive(
+                        id: requestID, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+                else { return }
                 break
             }
 
@@ -259,7 +267,9 @@ extension Client {
                 method: DiscoverServer.name,
                 timeout: effectiveTimeout,
                 cancelsOnTimeout: false,
-                didTimeout: didTimeout
+                didTimeout: didTimeout,
+                expectedGeneration: expectedGeneration,
+                expectedToken: expectedToken
             )
         }
         defer { timer.cancel() }
@@ -293,7 +303,9 @@ extension Client {
         if Task.isCancelled {
             return try await handle.value
         }
-        guard isRequestActive(id: handle.id) else {
+        guard let (expectedGeneration, expectedToken) = handle.registrationIdentity,
+            isRequestActive(id: handle.id, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+        else {
             return try await handle.value
         }
 
@@ -325,13 +337,19 @@ extension Client {
                     return
                 }
                 guard !Task.isCancelled, let self else { return }
-                guard await self.isRequestActive(id: requestID) else { return }
+                guard
+                    await self.isRequestActive(
+                        id: requestID, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+                else { return }
 
                 var computed: (deadline: ContinuousClock.Instant, reportedTimeout: Duration)
                 var now: ContinuousClock.Instant
                 while true {
                     guard !Task.isCancelled else { return }
-                    guard await self.isRequestActive(id: requestID) else { return }
+                    guard
+                        await self.isRequestActive(
+                            id: requestID, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+                    else { return }
 
                     // Exclude time spent running local client input handlers
                     // (such as user elicitation or local sampling during MRTR).
@@ -442,7 +460,10 @@ extension Client {
                     }
 
                     guard !Task.isCancelled else { return }
-                    guard await self.isRequestActive(id: requestID) else { return }
+                    guard
+                        await self.isRequestActive(
+                            id: requestID, expectedGeneration: expectedGeneration, expectedToken: expectedToken)
+                    else { return }
 
                     computed = Self.clampedDeadline(
                         hardAnchor: hardAnchor,
@@ -492,7 +513,9 @@ extension Client {
                 method: method,
                 timeout: reportedTimeout,
                 cancelsOnTimeout: cancelsOnTimeout,
-                didTimeout: didTimeout
+                didTimeout: didTimeout,
+                expectedGeneration: expectedGeneration,
+                expectedToken: expectedToken
             )
         }
         defer { timer.cancel() }

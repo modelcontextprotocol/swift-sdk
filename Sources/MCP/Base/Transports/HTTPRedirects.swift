@@ -8,7 +8,7 @@ import Synchronization
 
 /// Decides the HTTP redirects of a request sent through ``StreamingSession``.
 ///
-/// On Apple platforms an ``HTTPRedirectTaskDelegate`` asks the conformer for
+/// On Apple platforms a ``DarwinStreamingTaskDelegate`` asks the conformer for
 /// each redirect of one request. On swift-corelibs-foundation
 /// ``URLSession/responseBody(for:streaming:)`` follows each redirect itself
 /// and asks the conformer: that platform sends no body after a redirect it
@@ -245,71 +245,65 @@ enum HTTPRedirect {
             }
         }
     }
+#endif
 
-    /// The task delegate of one request on Apple platforms: it decides the
-    /// request's redirects with a policy and keeps their chain.
+extension URLSession {
+    /// Runs `operation` with credential headers separated from `configuration`
+    /// onto `request`, so a redirect to another origin drops them.
     ///
-    /// Each redirect is decided in a task of its own, which ``cancel()``
-    /// cancels. When a task is cancelled, URLSession neither cancels its
-    /// pending `willPerformHTTPRedirection` nor tells the task delegate that
-    /// the task ended, so the request's caller ends the decision.
-    final class HTTPRedirectTaskDelegate: NSObject, URLSessionTaskDelegate, Sendable {
-        private struct State {
-            var chain = HTTPRedirectChain()
-            var decision: Task<(URLRequest?, HTTPRedirectChain), Never>?
-            var ended = false
-        }
-
-        private let policy: any HTTPRedirectDeciding
-        private let state = Mutex(State())
-
-        init(policy: any HTTPRedirectDeciding) {
-            self.policy = policy
-        }
-
-        /// What the redirects so far did with the request's credentials.
-        var chain: HTTPRedirectChain { state.withLock { $0.chain } }
-
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest
-        ) async -> URLRequest? {
-            let original = task.originalRequest
-            let policy = self.policy
-            let decision = state.withLock { state -> Task<(URLRequest?, HTTPRedirectChain), Never>? in
-                guard !state.ended else { return nil }
-                let chain = state.chain
-                let decision = Task {
-                    var chain = chain
-                    let next = await policy.request(
-                        redirectedTo: request, by: response, original: original, chain: &chain)
-                    return (next, chain)
-                }
-                state.decision = decision
-                return decision
+    /// On Apple platforms, when `configuration.httpAdditionalHeaders` carries
+    /// credential headers, creates a temporary `URLSession` with the stripped
+    /// configuration and a ``ForwardingSessionDelegate`` and invalidates it
+    /// before returning (even when `operation` throws or the task is
+    /// cancelled). On `swift-corelibs-foundation`, the caller's
+    /// ``StreamingSession`` uses the stripped `configuration` directly.
+    private func withSeparatedCredentials<T>(
+        for request: URLRequest,
+        _ operation: (URLRequest, URLSession, URLSessionConfiguration) async throws -> T
+    ) async throws -> T {
+        var request = request
+        let (strippedConfiguration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)
+        HTTPRedirect.addingCredentials(credentials, to: &request)
+        #if canImport(FoundationNetworking)
+            return try await operation(request, self, strippedConfiguration)
+        #else
+            guard !credentials.isEmpty else {
+                return try await operation(request, self, strippedConfiguration)
             }
-            guard let decision else { return nil }
-            let (next, chain) = await decision.value
-            let ended = state.withLock {
-                $0.chain = chain
-                $0.decision = nil
-                return $0.ended
+            let sessionDelegate = ForwardingSessionDelegate(forwardingTo: delegate)
+            let fetchSession = URLSession(
+                configuration: strippedConfiguration,
+                delegate: sessionDelegate,
+                delegateQueue: delegateQueue
+            )
+            let result: Result<T, any Error>
+            do {
+                result = .success(try await operation(request, fetchSession, strippedConfiguration))
+            } catch {
+                result = .failure(error)
             }
-            // A cancelled decision follows no redirect.
-            return (ended || decision.isCancelled) ? nil : next
-        }
+            await sessionDelegate.invalidate(fetchSession)
+            return try result.get()
+        #endif
+    }
 
-        /// Ends the request: cancels the decision in progress, and follows
-        /// no later redirect.
-        func cancel() {
-            let decision = state.withLock { state in
-                state.ended = true
-                return state.decision
-            }
-            decision?.cancel()
+    /// Streams `request` with credential separation, `redirects` validation,
+    /// and deterministic ``StreamingSession`` and ``ResponseBody`` teardown,
+    /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
+    func withStreamedResponse<T>(
+        for request: URLRequest,
+        redirects: any HTTPRedirectDeciding,
+        _ bodyHandler: (ResponseBody, URLResponse) async throws -> T
+    ) async throws -> T {
+        try await withSeparatedCredentials(for: request) { request, session, configuration in
+            let streaming = StreamingSession(configuration: configuration, redirects: redirects)
+            defer { streaming.invalidate() }
+            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            defer { body.cancel() }
+            return try await bodyHandler(body, response)
         }
     }
-#endif
+}
 
 /// The redirects of ``HTTPClientTransport``'s requests: every redirect to an
 /// `http` or `https` URL is followed, except one to a loopback host from a

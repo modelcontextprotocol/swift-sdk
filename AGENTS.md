@@ -284,6 +284,11 @@ Outside `Sources/MCP`, in files that import Foundation, qualify `MCP.Method` and
   `Elicitation`).
 - Add a typed convenience method to `Client` or `Server` that callers use instead of building
   requests by hand. Requests are sent with `try await send(request).value`.
+- Use `MCPJSON.makeEncoder()` / `MCPJSON.makeSortedEncoder()` (`Sources/MCP/Base/MCPJSON.swift`)
+  instead of bare `JSONEncoder()` for internal wire encoding so slashes are not escaped. If you add
+  or change inspected JSON-RPC envelope/`params`/`_meta` fields or stateless result annotations,
+  keep `TopLevelJSONScanner` (`MCPJSON.swift` + `Tests/MCPTests/MCPJSONTests.swift`),
+  `StatelessDirectEncodable`, and `MetaMergingParameters` in sync (see `CLAUDE.md`).
 - Server handlers are registered with `setHandler(for:_:)`, which replaces any existing handler for
   that method. Notification handlers registered with `addNotificationHandler(for:_:)` are appended
   and return a `NotificationHandlerRegistration`. `Server.start` registers default handlers

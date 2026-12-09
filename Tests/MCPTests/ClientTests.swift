@@ -1096,7 +1096,7 @@ struct ClientUndecodableResponseTests {
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","result":{"empty":true}}"#.utf8))
         #expect(try await emptyContext.value == ["empty": true])
         #expect(log.messages.contains { $0.contains("Received response with null ID") })
-        #expect(!log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(!log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         #expect(!log.messages.contains { $0.contains("Unexpected message received by client") })
         await client.disconnect()
     }
@@ -1168,7 +1168,7 @@ struct ClientUndecodableResponseTests {
 
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"","result":{"empty":true}}"#.utf8))
         #expect(try await emptyContext.value == ["empty": true])
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         await client.disconnect()
     }
 
@@ -1192,7 +1192,7 @@ struct ClientUndecodableResponseTests {
         let pingContext = try await client.send(ping)
         try await transport.queue(response: Ping.response(id: ping.id))
         _ = try await pingContext.value
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         await client.disconnect()
     }
 
@@ -1224,7 +1224,7 @@ struct ClientUndecodableResponseTests {
         await transport.queue(
             data: Data(#"[1,"text",null,{"jsonrpc":"2.0","id":"real","result":{"ok":true}}]"#.utf8))
         #expect(try await realContext.value == ["ok": true])
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         await client.disconnect()
     }
 
@@ -1238,7 +1238,7 @@ struct ClientUndecodableResponseTests {
         await transport.queue(data: Data(#"[{"jsonrpc":"1.0","id":"real","method":"ping"}]"#.utf8))
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","id":"real","result":{"ok":true}}"#.utf8))
         #expect(try await realContext.value == ["ok": true])
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         await client.disconnect()
     }
 
@@ -1255,7 +1255,7 @@ struct ClientUndecodableResponseTests {
         let pingContext = try await client.send(ping)
         try await transport.queue(response: Ping.response(id: ping.id))
         _ = try await pingContext.value
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         await client.disconnect()
     }
 
@@ -1300,7 +1300,7 @@ struct ClientUndecodableResponseTests {
         let result = try await context.value
         #expect(result.content.isEmpty)
         await client.disconnect()
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         #expect(!log.messages.contains { $0.contains("Attempted to handle response for already removed request") })
     }
 
@@ -1344,7 +1344,7 @@ struct ClientUndecodableResponseTests {
             try await context.value
         }
         await client.disconnect()
-        #expect(log.messages.contains { $0.contains("Batch response contained invalid item(s)") })
+        #expect(log.messages.contains { $0.contains("Malformed or unexpected elements in batch received by client") })
         #expect(!log.messages.contains { $0.contains("Attempted to handle response for already removed request") })
     }
 

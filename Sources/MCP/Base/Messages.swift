@@ -1,3 +1,4 @@
+import struct Foundation.Data
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 
@@ -175,10 +176,96 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(method, forKey: .method)
         if let meta, !meta.fields.isEmpty {
-            try container.encode(try mergingMeta(meta, into: params), forKey: .params)
+            if let fast = params as? any MetaMergingParameters {
+                try container.encode(MetaMergedBox(params: fast, meta: meta), forKey: .params)
+            } else {
+                try container.encode(try mergingMeta(meta, into: params), forKey: .params)
+            }
         } else {
             try container.encode(params, forKey: .params)
         }
+    }
+}
+
+/// Parameters that can encode themselves with an outer `_meta` envelope merged in
+/// without round-tripping through `Value(encoding:)`.
+protocol MetaMergingParameters: Encodable {
+    func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws
+}
+
+private struct MetaMergedBox: Encodable {
+    let params: any MetaMergingParameters
+    let meta: Metadata
+
+    func encode(to encoder: any Encoder) throws {
+        try params.encode(to: encoder, mergingMeta: meta)
+    }
+}
+
+extension Empty: MetaMergingParameters {
+    func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws {
+        try MetaProbe(meta: meta).encode(to: encoder)
+    }
+}
+
+/// A method result that can encode itself directly with 2026-07-28 stateless annotations
+/// (`resultType`, `_meta.serverInfo`, and cache hints when applicable) without an
+/// intermediate `Value` round-trip.
+protocol StatelessDirectEncodable: Encodable {
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        cacheHint: CacheHint?
+    ) throws
+}
+
+/// Annotation parameters applied when encoding a 2026-07-28 stateless response directly.
+struct StatelessResponseAnnotation: Sendable {
+    let serverInfo: Implementation
+    let serverInfoValue: Value?
+    let method: String
+    let cacheHint: CacheHint
+    let isCacheable: Bool
+}
+
+/// Outcome of invoking a `RequestHandlerBox` via its direct-encoding fast path.
+enum EncodedHandlerResponse: Sendable {
+    /// Complete JSON-RPC 2.0 response bytes ready to send over the transport.
+    case encoded(Data)
+    /// Fallback `AnyResponse` (errors or results requiring `Value`-level post-processing).
+    case any(AnyResponse)
+}
+
+private struct StatelessAnnotatedResultBox: Encodable {
+    let result: any StatelessDirectEncodable
+    let serverInfoValue: Value?
+    let cacheHint: CacheHint?
+
+    func encode(to encoder: any Encoder) throws {
+        try result.encodeWithStatelessAnnotation(
+            to: encoder, serverInfoValue: serverInfoValue, cacheHint: cacheHint)
+    }
+}
+
+private struct DirectAnnotatedResponse: Encodable {
+    let jsonrpc = "2.0"
+    let id: ID
+    let result: any StatelessDirectEncodable
+    let serverInfoValue: Value?
+    let cacheHint: CacheHint?
+
+    private enum CodingKeys: String, CodingKey {
+        case jsonrpc, id, result
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(jsonrpc, forKey: .jsonrpc)
+        try container.encode(id, forKey: .id)
+        try container.encode(
+            StatelessAnnotatedResultBox(
+                result: result, serverInfoValue: serverInfoValue, cacheHint: cacheHint),
+            forKey: .result)
     }
 }
 
@@ -266,7 +353,7 @@ typealias AnyRequest = Request<AnyMethod>
 
 extension AnyRequest {
     init<T: Method>(_ request: Request<T>) throws {
-        let encoder = JSONEncoder()
+        let encoder = MCPJSON.makeEncoder()
         let decoder = JSONDecoder()
 
         let data = try encoder.encode(request)
@@ -278,6 +365,8 @@ extension AnyRequest {
 /// with its context, and encodes the response back to ``AnyResponse``.
 struct RequestHandlerBox<Context: Sendable>: Sendable {
     private let _call: @Sendable (AnyRequest, Context) async throws -> AnyResponse
+    private let _callEncoded:
+        @Sendable (Data?, AnyRequest?, Context, StatelessResponseAnnotation?) async throws -> EncodedHandlerResponse
 
     /// Where decoding failed, without Swift type names or debug text: the
     /// peer sees the path of the member and the kind of problem only.
@@ -306,7 +395,7 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
         _ handler: @escaping @Sendable (Request<M>, Context) async throws -> Response<M>
     ) {
         self._call = { request, context in
-            let encoder = JSONEncoder()
+            let encoder = MCPJSON.makeEncoder()
             let decoder = JSONDecoder()
 
             // Create a concrete request from the type-erased one.
@@ -329,10 +418,65 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
                 return Response(id: response.id, error: error)
             }
         }
+
+        self._callEncoded = { rawData, request, context, annotation in
+            let decoder = JSONDecoder()
+            let requestData: Data
+            if let rawData {
+                requestData = rawData
+            } else if let request {
+                requestData = try MCPJSON.makeEncoder().encode(request)
+            } else {
+                throw MCPError.internalError("Missing request data")
+            }
+
+            let typedRequest: Request<M>
+            do {
+                typedRequest = try decoder.decode(Request<M>.self, from: requestData)
+            } catch {
+                throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
+            }
+
+            let response = try await handler(typedRequest, context)
+
+            switch response.result {
+            case .failure(let error):
+                return .any(Response(id: response.id, error: error))
+            case .success(let result):
+                let sortedEncoder = MCPJSON.makeSortedEncoder()
+                guard let annotation else {
+                    return .encoded(try sortedEncoder.encode(response))
+                }
+                if let id = response.id, let direct = result as? any StatelessDirectEncodable {
+                    let envelope = DirectAnnotatedResponse(
+                        id: id,
+                        result: direct,
+                        serverInfoValue: annotation.serverInfoValue,
+                        cacheHint: annotation.isCacheable ? annotation.cacheHint : nil)
+                    return .encoded(try sortedEncoder.encode(envelope))
+                }
+                let annotated = StatelessRequests.annotate(
+                    try Value(encoding: result),
+                    method: annotation.method,
+                    serverInfo: annotation.serverInfo,
+                    serverInfoValue: annotation.serverInfoValue,
+                    cacheHint: annotation.cacheHint)
+                return .any(Response(id: response.id, result: .success(annotated)))
+            }
+        }
     }
 
     func callAsFunction(_ request: AnyRequest, context: Context) async throws -> AnyResponse {
         try await _call(request, context)
+    }
+
+    func callEncoding(
+        rawData: Data?,
+        request: AnyRequest?,
+        context: Context,
+        annotation: StatelessResponseAnnotation?
+    ) async throws -> EncodedHandlerResponse {
+        try await _callEncoded(rawData, request, context, annotation)
     }
 }
 
@@ -673,7 +817,7 @@ struct NotificationHandlerBox: Sendable {
     ) {
         self._call = { notification in
             // Create a concrete notification from the type-erased one
-            let data = try JSONEncoder().encode(notification)
+            let data = try MCPJSON.makeEncoder().encode(notification)
             let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
 
             try await handler(typedNotification)

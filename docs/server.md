@@ -69,7 +69,7 @@ The two eras behave as follows:
 | Client identity and capabilities | From `initialize`, for the whole connection | From the `_meta` of each request |
 | `initialize`, `ping`, `logging/setLevel`, `resources/subscribe`, `resources/unsubscribe` | Served | -32601 |
 | `server/discover`, `subscriptions/listen` | -32601 | Served by the SDK |
-| Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server" |
+| Methods of undeclared capabilities | The handler runs if one is registered | -32601 "capability not declared by the server". If a handler is registered, the server logs a warning once for each method. |
 | Server-to-client requests | Allowed | -32600. Return input requests instead. |
 | Results | As the handler returns them | The SDK adds `resultType`, `_meta.serverInfo` and cache hints |
 | `Configuration.isStrict` | Applies | Does not apply |
@@ -154,15 +154,7 @@ func registerToolList(on server: Server) async {
 
 There is one handler per method. A server with several tools switches on `params.name`. `params.arguments` is a `[String: Value]?`; read it with `stringValue`, `intValue`, `doubleValue`, `numberValue` (an integer or a double, as `Double`), `boolValue`, `arrayValue` and `objectValue`.
 
-A string argument is a `.string`, also a `data:` URL such as `data:image/png;base64,iVBORw0K...`. To read its bytes, parse it with `DataURL(_:)`, which returns `nil` for anything that isn't a `data:` URL. The MIME type and the bytes are what the client sent, and the SDK does not check that they match: check the content and the size before you store, serve or decode them. A `Codable` arguments type can declare a `DataURL` property, which decodes and validates the string.
-
-`DataURL(_:)` follows RFC 2397, narrowly:
-
-- It starts with `data:` in lowercase.
-- Before the first `,`, it has an optional media type `type/subtype`, then an optional `;charset=`, then an optional `;base64` (`charset` and `base64` in any ASCII case). The type, the subtype and the charset have no spaces, so prose such as `data: 3 rows, 2 columns` is not a `data:` URL.
-- The payload after that `,` decodes: base64 (whitespace and missing `=` padding are accepted), or text where every `%` starts a `%XX` escape.
-
-The MIME type is `text/plain` for an empty media type, and keeps `;charset=` only for a `text/` or empty media type. Its type, subtype and parameter names are lowercase (ASCII only). `DataURL(data:mimeType:)` and the `mimeType` setter also remove ASCII whitespace at either end of the media type, around each `;` and around the first `=` of each parameter, so `text/html; charset=utf-8` becomes `text/html;charset=utf-8`; `DataURL(_:)` rejects whitespace in the URL header and normalizes case and the default `text/plain`. `DataURL(data:mimeType:).description` makes a `data:` URL in base64 form, so it is not always the spelling the client sent: `data:,hi` becomes `data:text/plain;base64,aGk=`.
+A string argument is always a `.string`, including a `data:` URL such as `data:image/png;base64,iVBORw0K...` — the SDK never parses or rewrites `data:` URLs automatically. If a tool accepts a `data:` URL string, parse and validate its media type, content, and size in your handler before storing, serving, or decoding it; when returning binary payloads in tool results, prefer typed content blocks such as `.image(_:mimeType:)` and `.audio(_:mimeType:)`.
 
 ```swift
 func registerToolCall(on server: Server) async {

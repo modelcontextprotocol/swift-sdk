@@ -248,6 +248,9 @@ that include it).
 
 ### Authorization (Client)
 
+The default store keeps tokens in memory. Signed apps on Apple platforms can persist them
+with `KeychainOAuthTokenStorage`.
+
 - ``OAuthAuthorizer``
 - ``OAuthConfiguration``
 - ``OAuthTokenStorage``
@@ -328,7 +331,6 @@ that include it).
 - ``Role``
 - ``Annotations``
 - ``Icon``
-- ``DataURL``
 
 ### Handlers
 

@@ -100,9 +100,128 @@ struct ServerSentEventParserTests {
         #expect(try events("id: 2\n").isEmpty)
     }
 
-    @Test("Invalid UTF-8 is replaced, not fatal")
+    func chunkedEvents(_ bytes: [UInt8], chunkSize: Int) throws -> [ServerSentEvent] {
+        var parser = ServerSentEventParser()
+        var events: [ServerSentEvent] = []
+        let data = Data(bytes)
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + chunkSize, data.count)
+            try parser.consume(data[offset..<end]) { events.append($0) }
+            offset = end
+        }
+        #expect(parser.finish() == nil)
+        return events
+    }
+
+    @Test("Invalid UTF-8 is replaced with U+FFFD in both data and dataBytes")
     func invalidUTF8() throws {
-        #expect(try events(Array("data: ".utf8) + [0xFF] + Array("\n\n".utf8)) == [ServerSentEvent(data: "\u{FFFD}")])
+        let invalidInputs: [([UInt8], String)] = [
+            // Single invalid lead byte
+            (Array("data: ".utf8) + [0xFF] + Array("\n\n".utf8), "\u{FFFD}"),
+            // Truncated 2-byte and 3-byte sequences
+            (Array("data: a".utf8) + [0xC3] + Array("b\n\n".utf8), "a\u{FFFD}b"),
+            (Array("data: ".utf8) + [0xE2, 0x82] + Array("\n\n".utf8), "\u{FFFD}"),
+            // Overlong 2-byte encoding of '/' and UTF-16 surrogate ED A0 80
+            (Array("data: ".utf8) + [0xC0, 0xAF] + Array("\n\n".utf8), "\u{FFFD}\u{FFFD}"),
+            (Array("data: ".utf8) + [0xED, 0xA0, 0x80] + Array("\n\n".utf8), "\u{FFFD}\u{FFFD}\u{FFFD}"),
+            // Invalid byte after >= 16 ASCII bytes (exercises 8-byte SWAR fast-path loop)
+            (
+                Array("data: 0123456789abcdef".utf8) + [0xFF] + Array("tail\n\n".utf8),
+                "0123456789abcdef\u{FFFD}tail"
+            ),
+            // Valid multi-byte UTF-8 stays intact
+            (Array("data: café 🚀\n\n".utf8), "café 🚀"),
+        ]
+        for (bytes, expected) in invalidInputs {
+            let expectedData = Data(expected.utf8)
+            for parsed in [
+                try events(bytes),
+                try chunkedEvents(bytes, chunkSize: bytes.count),
+                try chunkedEvents(bytes, chunkSize: 3),
+            ] {
+                #expect(parsed == [ServerSentEvent(data: expected)])
+                #expect(parsed.first?.dataBytes == expectedData)
+            }
+        }
+    }
+
+    @Test("Chunked consume(_:onEvent:) matches byte-wise parsing across chunk boundaries")
+    func chunkedParsingParity() throws {
+        let bom: [UInt8] = [0xEF, 0xBB, 0xBF]
+        let sample =
+            bom
+            + Array(
+                """
+                event: message\r
+                id: 1\r
+                data: line1\r
+                data: line2\r
+                \r
+                : comment\r\r
+                retry: 250\r\r
+                id: 2\n\ndata: final\n\ndata: unterminated
+                """.utf8)
+        let expected = try events(sample)
+        for chunkSize in [1, 2, 3, 7, 16, 64, sample.count] {
+            let chunked = try chunkedEvents(sample, chunkSize: chunkSize)
+            #expect(chunked == expected, "Mismatch for chunkSize=\(chunkSize)")
+        }
+    }
+
+    @Test("Chunked consume(_:onEvent:) enforces line and event length limits")
+    func chunkedLimits() throws {
+        var lineParser = ServerSentEventParser()
+        let oversizedLine = Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxLineLength + 1) + Data("\n".utf8)
+        #expect(throws: ServerSentEventParser.LineTooLong.self) {
+            try lineParser.consume(oversizedLine) { _ in }
+        }
+
+        var eventParser = ServerSentEventParser()
+        let half = Data("data:".utf8) + Data(repeating: UInt8(ascii: "b"), count: ServerSentEventParser.maxEventLength / 2) + Data("\n".utf8)
+        try eventParser.consume(half) { _ in }
+        #expect(throws: ServerSentEventParser.EventTooLong.self) {
+            try eventParser.consume(half) { _ in }
+        }
+
+        // Ill-formed UTF-8 expands 1 byte -> 3 bytes (U+FFFD); post-repair length must still obey maxEventLength.
+        // Line length = 5 + (maxEventLength - 10) + 4 = maxLineLength - 1 (passes line and raw checks),
+        // repaired length = (maxEventLength - 10) + 12 = maxEventLength + 2 (must throw EventTooLong).
+        var expandedOverflowParser = ServerSentEventParser()
+        var overExpandedLine = Data("data:".utf8)
+        overExpandedLine.append(Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxEventLength - 10))
+        overExpandedLine.append(Data(repeating: 0xFF, count: 4))
+        overExpandedLine.append(0x0A)
+        #expect(throws: ServerSentEventParser.EventTooLong.self) {
+            try expandedOverflowParser.consume(overExpandedLine) { _ in }
+        }
+
+        // Exact post-repair boundary: (maxEventLength - 12) ASCII + 4 invalid bytes -> maxEventLength UTF-8 bytes.
+        var exactExpandedParser = ServerSentEventParser()
+        var exactExpandedEvent = Data("data:".utf8)
+        exactExpandedEvent.append(Data(repeating: UInt8(ascii: "a"), count: ServerSentEventParser.maxEventLength - 12))
+        exactExpandedEvent.append(Data(repeating: 0xFF, count: 4))
+        exactExpandedEvent.append(contentsOf: [0x0A, 0x0A])
+        var emitted: [ServerSentEvent] = []
+        try exactExpandedParser.consume(exactExpandedEvent) { emitted.append($0) }
+        #expect(emitted.count == 1)
+        #expect(emitted.first?.dataBytes.count == ServerSentEventParser.maxEventLength)
+    }
+
+    @Test("Chunked consume(_:onEvent:) parses many bare-CR lines in linear time")
+    func chunkedBareCRLinear() throws {
+        let count = 20_000
+        var payload = Data()
+        payload.reserveCapacity(count * 8)
+        for _ in 0..<count {
+            payload.append(contentsOf: "data:x\r\r".utf8)
+        }
+        var parser = ServerSentEventParser()
+        var parsedCount = 0
+        try parser.consume(payload) { event in
+            if event.dataBytes == Data("x".utf8) { parsedCount += 1 }
+        }
+        #expect(parsedCount == count)
     }
 
     @Test("A line longer than the limit fails the stream")

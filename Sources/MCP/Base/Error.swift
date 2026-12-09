@@ -469,7 +469,7 @@ extension MCPError: Codable {
             // Without a readable `requiredCapabilities`, the error keeps its
             // data: an empty set would read as nothing to declare.
             if let required = fields?["requiredCapabilities"].flatMap({
-                try? JSONDecoder().decode(Client.Capabilities.self, from: JSONEncoder().encode($0))
+                try? JSONDecoder().decode(Client.Capabilities.self, from: MCPJSON.makeEncoder().encode($0))
             }) {
                 self = .missingRequiredClientCapabilities(
                     required, message: customMessage("Missing required client capabilities"))

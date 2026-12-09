@@ -5,11 +5,11 @@ import Synchronization
     import FoundationNetworking
 #endif
 
-/// The body of an HTTP response, read as it arrives.
+/// The body of an HTTP response, read as it arrives in `Data` chunks.
 ///
-/// On Apple platforms it is `URLSession.AsyncBytes`. swift-corelibs-foundation
-/// has no `URLSession.bytes(for:)`, so there a ``StreamingSessionDelegate``
-/// feeds the chunks of a data task.
+/// On Apple platforms a per-task ``DarwinStreamingTaskDelegate`` delivers `URLSessionDataTask`
+/// chunks directly with bounded backpressure; on swift-corelibs-foundation a session-level
+/// ``StreamingSessionDelegate`` feeds chunks the same way.
 struct ResponseBody: AsyncSequence, Sendable {
     typealias Element = UInt8
 
@@ -17,125 +17,322 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// credentials.
     var redirectChain = HTTPRedirectChain()
 
-    #if canImport(FoundationNetworking)
-        let chunks: AsyncThrowingStream<Data, Swift.Error>
-        let task: URLSessionDataTask
-        let cancellation: Cancellation
+    let chunks: AsyncThrowingStream<Data, Swift.Error>
+    let cancellation: Cancellation
+    let backpressure: Backpressure?
+    let owner: Owner
 
-        /// Whether `chunks` ended because its reader's task was cancelled:
-        /// the stream's iterator then returns `nil`, as at the end of the
-        /// body, or throws the error of the data task it cancelled. A body
-        /// that ended before its reader was cancelled is whole.
-        final class Cancellation: Sendable {
-            private let cancelled = Mutex(false)
+    init(
+        chunks: AsyncThrowingStream<Data, Swift.Error>,
+        task: URLSessionDataTask,
+        cancellation: Cancellation,
+        backpressure: Backpressure?,
+        completion: Completion = Completion()
+    ) {
+        self.chunks = chunks
+        self.cancellation = cancellation
+        self.backpressure = backpressure
+        self.owner = Owner(task: task, backpressure: backpressure, completion: completion)
+    }
 
-            var isCancelled: Bool { cancelled.withLock { $0 } }
+    /// Tracks whether the underlying `URLSessionDataTask` has already finished
+    /// or been cancelled, so redundant `task.cancel()` calls (which can trigger
+    /// a duplicate `didCompleteWithError` callback on swift-corelibs-foundation)
+    /// are suppressed.
+    final class Completion: Sendable {
+        private let finished = Mutex(false)
 
-            func record() { cancelled.withLock { $0 = true } }
-        }
-
-        struct AsyncIterator: AsyncIteratorProtocol {
-            var chunks: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
-            let cancellation: Cancellation
-            var chunk = Data()
-            var index = 0
-
-            mutating func next() async throws -> UInt8? {
-                // `fill()` only once the chunk is used up, so reading a byte
-                // costs one comparison.
-                if index >= chunk.endIndex {
-                    guard try await fill() else { return nil }
-                }
-                defer { index += 1 }
-                return chunk[index]
-            }
-
-            /// The bytes of the current chunk not read yet, or of the next one.
-            mutating func nextChunk() async throws -> Data? {
-                guard try await fill() else { return nil }
-                // Drop the chunk here instead of holding it through the next
-                // `fill()`'s wait: the returned slice keeps the bytes the caller needs.
-                defer {
-                    chunk = Data()
-                    index = 0
-                }
-                return chunk[index...]
-            }
-
-            /// Makes `chunk` hold a byte not read yet. Returns `false` at the
-            /// end of the body.
-            private mutating func fill() async throws -> Bool {
-                while index >= chunk.endIndex {
-                    let next: Data?
-                    do {
-                        next = try await chunks.next()
-                    } catch _ where cancellation.isCancelled {
-                        // A cancelled stream runs `onTermination` before it
-                        // finishes, and the data task that handler cancels
-                        // can finish the stream first with its own error.
-                        throw CancellationError()
-                    }
-                    guard let next else {
-                        // A cut body must not pass for a whole one; this
-                        // throws where `URLSession.AsyncBytes` would.
-                        if cancellation.isCancelled { throw CancellationError() }
-                        return false
-                    }
-                    chunk = next
-                    index = chunk.startIndex
-                }
+        /// Claims cancellation rights once. Returns `true` only on the first
+        /// call before ``markCompleted()``, ensuring `task.cancel()` runs at most once.
+        func claim() -> Bool {
+            finished.withLock { finished in
+                guard !finished else { return false }
+                finished = true
                 return true
             }
         }
 
-        func makeAsyncIterator() -> AsyncIterator {
-            AsyncIterator(chunks: chunks.makeAsyncIterator(), cancellation: cancellation)
+        /// Records that the task already completed naturally and needs no `cancel()`.
+        func markCompleted() {
+            finished.withLock { $0 = true }
+        }
+    }
+
+    /// Cancels the underlying `URLSessionDataTask` when the last copy of
+    /// `ResponseBody` and its `AsyncIterator` are released, matching
+    /// `URLSession.AsyncBytes` lifetime so unconsumed or truncated responses
+    /// cannot strand a suspended task or HTTP connection slot.
+    final class Owner: Sendable {
+        let task: URLSessionDataTask
+        let backpressure: Backpressure?
+        let completion: Completion
+
+        init(
+            task: URLSessionDataTask,
+            backpressure: Backpressure?,
+            completion: Completion = Completion()
+        ) {
+            self.task = task
+            self.backpressure = backpressure
+            self.completion = completion
         }
 
-        /// Stops reading: cancels the data task.
-        func cancel() { task.cancel() }
-    #else
-        let bytes: URLSession.AsyncBytes
-
-        func makeAsyncIterator() -> URLSession.AsyncBytes.AsyncIterator {
-            bytes.makeAsyncIterator()
+        func cancel() {
+            if let backpressure {
+                backpressure.cancel()
+            } else if completion.claim() {
+                task.cancel()
+            }
         }
 
-        /// Stops reading: cancels the data task.
-        func cancel() { bytes.task.cancel() }
-    #endif
+        deinit {
+            cancel()
+        }
+    }
+
+    /// Whether `chunks` ended because its reader's task was cancelled:
+    /// the stream's iterator then returns `nil`, as at the end of the
+    /// body, or throws the error of the data task it cancelled. A body
+    /// that ended before its reader was cancelled is whole.
+    final class Cancellation: Sendable {
+        private let cancelled = Mutex(false)
+
+        var isCancelled: Bool { cancelled.withLock { $0 } }
+
+        func record() { cancelled.withLock { $0 = true } }
+    }
+
+    /// Bounds in-flight buffered bytes between `URLSessionDataDelegate` callbacks and
+    /// `ResponseBody.AsyncIterator` by suspending the task above `highWaterMark` and
+    /// resuming it once drained below `lowWaterMark`.
+    ///
+    /// On Apple platforms, `URLSessionDataTask.suspend()`/`resume()` applies TCP flow
+    /// control mid-body without restarting a POST request. At most one `suspend()` is
+    /// outstanding at a time under `state`, resumed once drained below `lowWaterMark`
+    /// (or cleared without resuming on `markCompleted()`/`cancel()`). While suspended,
+    /// `URLSession`'s own inactivity timeout is paused; caller-side Swift task
+    /// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
+    /// `onTermination` -> `cancel()` -> `task.cancel()`.
+    ///
+    /// Concurrency invariant: `state` is never held across any `URLSessionDataTask`
+    /// call (`suspend`, `resume`, `cancel`), preventing same-thread reentrancy deadlocks
+    /// (for example `task.cancel()` -> `URLProtocol.stopLoading()` -> `didCompleteWithError`
+    /// -> `markCompleted()`) and A-B/B-A lock-order inversions with `URLSession`.
+    /// `suspend()` and `resume()` are strictly serialized outside the lock via the
+    /// `applyingTransition` flag and `reconcile()` loop so an out-of-order `suspend()`
+    /// cannot execute after a subsequent `resume()` and leave the task permanently stalled.
+    final class Backpressure: Sendable {
+        static let highWaterMark = 256 << 10
+        static let lowWaterMark = 128 << 10
+
+        private struct State {
+            var bufferedBytes = 0
+            /// Desired suspended state based on the hysteresis watermarks.
+            var wantSuspended = false
+            /// Last suspended state actually applied via `onSuspend`/`onResume`.
+            var appliedSuspended = false
+            /// True while one thread is actively reconciling `appliedSuspended` toward
+            /// `wantSuspended` outside the lock.
+            var applyingTransition = false
+            var completed = false
+            var cancelled = false
+            var suspendCount = 0
+            var resumeCount = 0
+        }
+
+        private let state = Mutex(State())
+        private let onSuspend: @Sendable () -> Void
+        private let onResume: @Sendable () -> Void
+        private let onCancel: @Sendable () -> Void
+
+        var stats: (suspends: Int, resumes: Int) {
+            state.withLock { ($0.suspendCount, $0.resumeCount) }
+        }
+
+        convenience init(task: URLSessionDataTask) {
+            self.init(
+                onSuspend: { task.suspend() },
+                onResume: { task.resume() },
+                onCancel: { task.cancel() })
+        }
+
+        init(
+            onSuspend: @escaping @Sendable () -> Void,
+            onResume: @escaping @Sendable () -> Void,
+            onCancel: @escaping @Sendable () -> Void
+        ) {
+            self.onSuspend = onSuspend
+            self.onResume = onResume
+            self.onCancel = onCancel
+        }
+
+        func didBuffer(_ byteCount: Int) {
+            guard byteCount > 0 else { return }
+            let shouldReconcile = state.withLock { state -> Bool in
+                guard !state.completed else { return false }
+                state.bufferedBytes += byteCount
+                guard !state.wantSuspended, state.bufferedBytes >= Self.highWaterMark else {
+                    return false
+                }
+                state.wantSuspended = true
+                guard !state.applyingTransition else { return false }
+                state.applyingTransition = true
+                return true
+            }
+            if shouldReconcile {
+                reconcile()
+            }
+        }
+
+        func didConsume(_ byteCount: Int) {
+            guard byteCount > 0 else { return }
+            let shouldReconcile = state.withLock { state -> Bool in
+                state.bufferedBytes = Swift.max(0, state.bufferedBytes - byteCount)
+                guard !state.completed, state.wantSuspended, state.bufferedBytes < Self.lowWaterMark else {
+                    return false
+                }
+                state.wantSuspended = false
+                guard !state.applyingTransition else { return false }
+                state.applyingTransition = true
+                return true
+            }
+            if shouldReconcile {
+                reconcile()
+            }
+        }
+
+        private func reconcile() {
+            while true {
+                let nextSuspended: Bool? = state.withLock { state in
+                    guard !state.completed else {
+                        state.applyingTransition = false
+                        return nil
+                    }
+                    if state.wantSuspended == state.appliedSuspended {
+                        state.applyingTransition = false
+                        return nil
+                    }
+                    state.appliedSuspended = state.wantSuspended
+                    if state.appliedSuspended {
+                        state.suspendCount += 1
+                    } else {
+                        state.resumeCount += 1
+                    }
+                    return state.appliedSuspended
+                }
+                guard let shouldSuspend = nextSuspended else { return }
+                if shouldSuspend {
+                    onSuspend()
+                } else {
+                    onResume()
+                }
+            }
+        }
+
+        func markCompleted() {
+            state.withLock { state in
+                state.completed = true
+                state.wantSuspended = false
+            }
+        }
+
+        func cancel() {
+            let shouldCancel = state.withLock { state -> Bool in
+                let alreadyDone = state.completed || state.cancelled
+                state.completed = true
+                state.wantSuspended = false
+                state.cancelled = true
+                return !alreadyDone
+            }
+            if shouldCancel {
+                onCancel()
+            }
+        }
+    }
+
+    struct AsyncIterator: AsyncIteratorProtocol {
+        var chunks: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
+        let cancellation: Cancellation
+        let backpressure: Backpressure?
+        let owner: Owner
+        var chunk = Data()
+        var index = 0
+
+        mutating func next() async throws -> UInt8? {
+            // `fill()` only once the chunk is used up, so reading a byte
+            // costs one comparison.
+            if index >= chunk.endIndex {
+                guard try await fill() else { return nil }
+            }
+            defer { index += 1 }
+            return chunk[index]
+        }
+
+        /// The bytes of the current chunk not read yet, or of the next one.
+        mutating func nextChunk() async throws -> Data? {
+            guard try await fill() else { return nil }
+            // Drop the chunk here instead of holding it through the next
+            // `fill()`'s wait: the returned slice keeps the bytes the caller needs.
+            defer {
+                chunk = Data()
+                index = 0
+            }
+            return index == chunk.startIndex ? chunk : chunk[index...]
+        }
+
+        /// Makes `chunk` hold a byte not read yet. Returns `false` at the
+        /// end of the body.
+        private mutating func fill() async throws -> Bool {
+            while index >= chunk.endIndex {
+                let next: Data?
+                do {
+                    next = try await chunks.next()
+                } catch _ where cancellation.isCancelled {
+                    // A cancelled stream runs `onTermination` before it
+                    // finishes, and the data task that handler cancels
+                    // can finish the stream first with its own error.
+                    throw CancellationError()
+                }
+                guard let next else {
+                    // A cut body must not pass for a whole one; this
+                    // throws where `URLSession.AsyncBytes` would.
+                    if cancellation.isCancelled { throw CancellationError() }
+                    return false
+                }
+                backpressure?.didConsume(next.count)
+                chunk = next
+                index = chunk.startIndex
+            }
+            return true
+        }
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(
+            chunks: chunks.makeAsyncIterator(),
+            cancellation: cancellation,
+            backpressure: backpressure,
+            owner: owner)
+    }
+
+    /// Stops reading: cancels the data task.
+    func cancel() {
+        owner.cancel()
+    }
 
     /// The whole body, up to `limit` bytes.
     func collect(limit: Int = .max) async throws -> Data {
-        // Appending a byte at a time to `Data` costs about 9 ns a byte, so a
-        // 16 MiB body took about 150 ms.
-        #if canImport(FoundationNetworking)
-            // A chunk at a time.
-            var body = Data()
-            var iterator = makeAsyncIterator()
-            while body.count < limit, let chunk = try await iterator.nextChunk() {
+        var body = Data()
+        var iterator = makeAsyncIterator()
+        while body.count < limit, let chunk = try await iterator.nextChunk() {
+            if body.isEmpty && chunk.count <= limit {
+                // Single-chunk fast path: adopt the first chunk without copying.
+                body = chunk
+            } else {
                 body.append(chunk.prefix(limit - body.count))
             }
-            return body
-        #else
-            // `URLSession.AsyncBytes` has no chunks to hand out, so stage the
-            // bytes in a `[UInt8]` and flush it to `Data` every 16 KiB: as fast
-            // as one big `[UInt8]`, without holding the body twice.
-            var body = Data()
-            var staged: [UInt8] = []
-            var iterator = makeAsyncIterator()
-            var remaining = limit
-            while remaining > 0, let byte = try await iterator.next() {
-                staged.append(byte)
-                remaining -= 1
-                if staged.count == 16 << 10 {
-                    body.append(contentsOf: staged)
-                    staged.removeAll(keepingCapacity: true)
-                }
-            }
-            body.append(contentsOf: staged)
-            return body
-        #endif
+        }
+        return body
     }
 }
 
@@ -151,18 +348,29 @@ struct ResponseBody: AsyncSequence, Sendable {
         private struct Pending: Sendable {
             var response: CheckedContinuation<URLResponse, Swift.Error>?
             let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            let completion: ResponseBody.Completion?
             var responded = false
         }
 
         private struct State {
             var pending: [Int: Pending] = [:]
-            /// Tasks that completed before ``start(_:body:)`` registered them, as
-            /// one cancelled first does: their error, `nil` for success.
+            /// Tasks that completed while ``start(_:body:completion:resumed:)`` was
+            /// registering them (before `pending` was installed), as one cancelled first
+            /// does: their error, `nil` for success.
             var completedEarly: [Int: Swift.Error?] = [:]
+            /// Task identifiers inside ``start(_:body:completion:resumed:)`` awaiting
+            /// installation into `pending`. Any `didCompleteWithError` for a task neither
+            /// in `pending` nor in this set is a late/duplicate callback and is ignored.
+            var awaitingRegistration: Set<Int> = []
         }
 
         private let state = Mutex(State())
         private let redirects: (any HTTPRedirectDeciding)?
+
+        /// Number of tasks recorded in `completedEarly`. Exposed internally for tests.
+        var completedEarlyCount: Int {
+            state.withLock { $0.completedEarly.count }
+        }
 
         /// A delegate that leaves the redirects to
         /// ``URLSession/responseBody(for:streaming:)`` when there is a
@@ -176,18 +384,29 @@ struct ResponseBody: AsyncSequence, Sendable {
         /// task is resumed, or has failed.
         func start(
             _ task: URLSessionDataTask, body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
+            completion: ResponseBody.Completion? = nil,
             resumed: () -> Void = {}
         ) async throws -> URLResponse {
             let taskID = task.taskIdentifier
+            state.withLock { _ = $0.awaitingRegistration.insert(taskID) }
+            defer {
+                state.withLock { state in
+                    state.awaitingRegistration.remove(taskID)
+                    _ = state.completedEarly.removeValue(forKey: taskID)
+                }
+            }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     let early = state.withLock { state -> Swift.Error?? in
+                        state.awaitingRegistration.remove(taskID)
                         if let error = state.completedEarly.removeValue(forKey: taskID) { return error }
-                        state.pending[taskID] = Pending(response: continuation, body: body)
+                        state.pending[taskID] = Pending(
+                            response: continuation, body: body, completion: completion)
                         return nil
                     }
                     defer { resumed() }
                     if let error = early {
+                        completion?.markCompleted()
                         continuation.resume(throwing: error ?? URLError(.badServerResponse))
                         body.finish(throwing: error ?? URLError(.badServerResponse))
                         return
@@ -195,7 +414,9 @@ struct ResponseBody: AsyncSequence, Sendable {
                     task.resume()
                 }
             } onCancel: {
-                task.cancel()
+                if completion?.claim() ?? true {
+                    task.cancel()
+                }
             }
         }
 
@@ -216,6 +437,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             let waiter = entry?.response
             // A second response would append its body to the first one's.
             if let entry, entry.responded {
+                entry.completion?.markCompleted()
                 completionHandler(.cancel)
                 entry.body.finish(throwing: URLError(.badServerResponse))
                 return
@@ -245,9 +467,12 @@ struct ResponseBody: AsyncSequence, Sendable {
             let taskID = task.taskIdentifier
             let finished = state.withLock { state -> Pending? in
                 guard let finished = state.pending.removeValue(forKey: taskID) else {
-                    state.completedEarly[taskID] = .some(error)
+                    if state.awaitingRegistration.contains(taskID) {
+                        state.completedEarly[taskID] = .some(error)
+                    }
                     return nil
                 }
+                finished.completion?.markCompleted()
                 return finished
             }
             guard let finished else { return }
@@ -291,6 +516,199 @@ struct ResponseBody: AsyncSequence, Sendable {
             let configuration = copy() as! URLSessionConfiguration
             configuration.urlCache = nil
             return configuration
+        }
+    }
+#else
+    /// Per-task delegate on Apple platforms that streams `URLSessionDataTask` chunks directly
+    /// with bounded backpressure and per-request redirect policy handling.
+    final class DarwinStreamingTaskDelegate: NSObject, URLSessionDataDelegate, Sendable {
+        private struct State {
+            var response: CheckedContinuation<URLResponse, Swift.Error>?
+            var responded = false
+            var completed = false
+            var earlyError: Swift.Error?
+            var chain = HTTPRedirectChain()
+            var redirectDecision: Task<(URLRequest?, HTTPRedirectChain), Never>?
+            var redirectEnded = false
+        }
+
+        private let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
+        private let backpressure: ResponseBody.Backpressure
+        private let policy: (any HTTPRedirectDeciding)?
+        private let state = Mutex(State())
+
+        init(
+            body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
+            backpressure: ResponseBody.Backpressure,
+            policy: (any HTTPRedirectDeciding)?
+        ) {
+            self.body = body
+            self.backpressure = backpressure
+            self.policy = policy
+            super.init()
+        }
+
+        var chain: HTTPRedirectChain {
+            state.withLock { $0.chain }
+        }
+
+        func start(_ task: URLSessionDataTask, resumed: () -> Void) async throws -> URLResponse {
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let early: (completed: Bool, error: Swift.Error?) = state.withLock { state in
+                        if state.completed {
+                            return (true, state.earlyError)
+                        }
+                        if Task.isCancelled {
+                            state.completed = true
+                            state.redirectEnded = true
+                            return (true, CancellationError())
+                        }
+                        state.response = continuation
+                        return (false, nil)
+                    }
+                    defer { resumed() }
+                    if early.completed {
+                        let err = early.error ?? URLError(.badServerResponse)
+                        task.cancel()
+                        continuation.resume(throwing: err)
+                        body.finish(throwing: err)
+                        return
+                    }
+                    task.resume()
+                }
+            } onCancel: {
+                self.cancelRedirect()
+                self.backpressure.markCompleted()
+                task.cancel()
+            }
+        }
+
+        func cancelRedirect() {
+            let decision = state.withLock { state -> Task<(URLRequest?, HTTPRedirectChain), Never>? in
+                state.redirectEnded = true
+                return state.redirectDecision
+            }
+            decision?.cancel()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping @Sendable (URLRequest?) -> Void
+        ) {
+            guard let policy else {
+                completionHandler(request)
+                return
+            }
+            let original = task.originalRequest
+            let decision = state.withLock { state -> Task<(URLRequest?, HTTPRedirectChain), Never>? in
+                guard !state.redirectEnded else { return nil }
+                let chain = state.chain
+                let decision = Task {
+                    var chain = chain
+                    let next = await policy.request(
+                        redirectedTo: request, by: response, original: original, chain: &chain)
+                    return (next, chain)
+                }
+                state.redirectDecision = decision
+                return decision
+            }
+            guard let decision else {
+                completionHandler(nil)
+                return
+            }
+            Task {
+                let (next, chain) = await decision.value
+                let outcome: (allow: URLRequest?, declinedWaiter: CheckedContinuation<URLResponse, Swift.Error>?) =
+                    self.state.withLock { state in
+                        state.chain = chain
+                        state.redirectDecision = nil
+                        if state.redirectEnded || decision.isCancelled {
+                            return (nil, nil)
+                        }
+                        if let next {
+                            return (next, nil)
+                        }
+                        // Redirect declined: resolve immediately with the 3xx response and
+                        // cancel the task so CFNetwork does not buffer an oversized or
+                        // trickling 3xx body before `didReceive response`.
+                        state.redirectEnded = true
+                        if !state.responded && !state.completed {
+                            state.responded = true
+                            state.completed = true
+                            let waiter = state.response
+                            state.response = nil
+                            return (nil, waiter)
+                        }
+                        return (nil, nil)
+                    }
+                if let next = outcome.allow {
+                    completionHandler(next)
+                    return
+                }
+                if let waiter = outcome.declinedWaiter {
+                    self.backpressure.markCompleted()
+                    self.body.finish()
+                    task.cancel()
+                    completionHandler(nil)
+                    waiter.resume(returning: response)
+                    return
+                }
+                completionHandler(nil)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            let (waiter, alreadyResponded) = state.withLock { state -> (CheckedContinuation<URLResponse, Swift.Error>?, Bool) in
+                let waiter = state.response
+                let already = state.responded
+                state.response = nil
+                state.responded = true
+                return (waiter, already)
+            }
+            if alreadyResponded {
+                completionHandler(.cancel)
+                backpressure.markCompleted()
+                body.finish(throwing: URLError(.badServerResponse))
+                return
+            }
+            completionHandler(.allow)
+            waiter?.resume(returning: response)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !data.isEmpty else { return }
+            backpressure.didBuffer(data.count)
+            body.yield(data)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Swift.Error?) {
+            backpressure.markCompleted()
+            let (waiter, decision) = state.withLock { state -> (CheckedContinuation<URLResponse, Swift.Error>?, Task<(URLRequest?, HTTPRedirectChain), Never>?) in
+                state.completed = true
+                state.earlyError = error
+                state.redirectEnded = true
+                let waiter = state.response
+                state.response = nil
+                let decision = state.redirectDecision
+                state.redirectDecision = nil
+                return (waiter, decision)
+            }
+            decision?.cancel()
+            waiter?.resume(throwing: error ?? URLError(.badServerResponse))
+            if let error {
+                body.finish(throwing: error)
+            } else {
+                body.finish()
+            }
         }
     }
 #endif
@@ -341,28 +759,38 @@ extension URLSession {
         #else
             // The lifetime ends at the transport's disconnect().
             guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
-            // `bytes(for:)` creates its task after a suspension, so the
-            // session stays valid until it returns.
-            defer { streaming.lifetime.end() }
-            let delegate = streaming.redirects.map(HTTPRedirectTaskDelegate.init(policy:))
-            let (bytes, response): (URLSession.AsyncBytes, URLResponse)
-            do {
-                (bytes, response) = try await withTaskCancellationHandler {
-                    try await self.bytes(for: request, delegate: delegate)
-                } onCancel: {
-                    delegate?.cancel()
+            let task = self.dataTask(with: request)
+            let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let cancellation = ResponseBody.Cancellation()
+            let backpressure = ResponseBody.Backpressure(task: task)
+            let delegate = DarwinStreamingTaskDelegate(
+                body: continuation, backpressure: backpressure, policy: streaming.redirects)
+            task.delegate = delegate
+            continuation.onTermination = { termination in
+                switch termination {
+                case .cancelled:
+                    cancellation.record()
+                    backpressure.cancel()
+                case .finished:
+                    backpressure.markCompleted()
+                @unknown default:
+                    backpressure.cancel()
                 }
+            }
+            let response: URLResponse
+            do {
+                response = try await delegate.start(task, resumed: streaming.lifetime.end)
             } catch {
-                // A redirect decision still runs when the task failed.
-                delegate?.cancel()
+                delegate.cancelRedirect()
                 throw error
             }
-            var body = ResponseBody(bytes: bytes)
+            var body = ResponseBody(
+                chunks: chunks, task: task, cancellation: cancellation, backpressure: backpressure)
             if Task.isCancelled {
                 body.cancel()
                 throw CancellationError()
             }
-            if let delegate { body.redirectChain = delegate.chain }
+            body.redirectChain = delegate.chain
             return (body, response)
         #endif
     }
@@ -377,15 +805,34 @@ extension URLSession {
             let task = streaming.session.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancellation = ResponseBody.Cancellation()
+            let completion = ResponseBody.Completion()
             // A body nobody reads any more stops its task. The handler runs
-            // before a cancelled reader's `next()` returns `nil`.
+            // before a cancelled reader's `next()` returns `nil`. On `.finished`,
+            // `didCompleteWithError` has already completed the task; cancelling
+            // it again on swift-corelibs-foundation triggers a duplicate
+            // `didCompleteWithError` callback that leaks into `completedEarly`.
             continuation.onTermination = { termination in
-                if case .cancelled = termination { cancellation.record() }
-                task.cancel()
+                switch termination {
+                case .cancelled:
+                    cancellation.record()
+                    if completion.claim() {
+                        task.cancel()
+                    }
+                case .finished:
+                    completion.markCompleted()
+                @unknown default:
+                    if completion.claim() {
+                        task.cancel()
+                    }
+                }
             }
             let response = try await streaming.delegate.start(
-                task, body: continuation, resumed: streaming.lifetime.end)
-            return (ResponseBody(chunks: chunks, task: task, cancellation: cancellation), response)
+                task, body: continuation, completion: completion, resumed: streaming.lifetime.end)
+            return (
+                ResponseBody(
+                    chunks: chunks, task: task, cancellation: cancellation,
+                    backpressure: nil, completion: completion),
+                response)
         }
     #endif
 }
@@ -398,7 +845,7 @@ struct StreamingSession: Sendable {
         let delegate: StreamingSessionDelegate
     #endif
     /// The policy that decides the redirects, if any: on Apple platforms
-    /// through an ``HTTPRedirectTaskDelegate`` for each request.
+    /// through ``DarwinStreamingTaskDelegate`` for each request.
     let redirects: (any HTTPRedirectDeciding)?
     let lifetime = Lifetime()
 

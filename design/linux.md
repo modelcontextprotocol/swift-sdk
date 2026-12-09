@@ -59,8 +59,9 @@ Checked on ubi9 and noble:
 
 - `URLRequest.timeoutInterval` is an idle timeout, as on Apple platforms: a stream that keeps
   sending is not cut, and one silent for longer fails with `NSURLErrorTimedOut`. The request's
-  value wins over `timeoutIntervalForRequest`, as on Apple platforms. The listen POST's
-  `listenIdleTimeout` (one hour) therefore works on both.
+  value wins over `timeoutIntervalForRequest`, as on Apple platforms. The `listenIdleTimeout`
+  floor (one hour) applied to `subscriptions/listen` POSTs and SSE GET streams therefore works on
+  both.
 - `URLSessionConfiguration.httpAdditionalHeaders` are added while the request is sent, after a
   `URLProtocol` sees it. The SDK copies them into each request it sends on Linux
   (`URLRequest.addingAdditionalHeaders(of:)`, for the transport's requests and the OAuth
@@ -76,12 +77,13 @@ Checked on ubi9 and noble:
   at most a second.
 - With a `URLCache`, corelibs looks each request up in it before the request starts, and a task
   cancelled during that lookup can be failed after it has left the session's registry, with the
-  same trap. The sessions the SDK makes on Linux (`StreamingSession`, and the OAuth sessions of
-  `URLSession.oauthData(for:redirects:validator:)` and `AuthorizationCodeFlow.perform`)
-  copy the caller's configuration without its `urlCache`.
-- Cancelling a task that has just finished completes it a second time: `data(for:)` then resumes
-  its continuation twice and traps. A session whose request has returned is invalidated with
-  `finishTasksAndInvalidate()`, not `invalidateAndCancel()`.
+  same trap. `HTTPClientTransport` holds a `StreamingSession` directly, while `ServerCard.fetch`
+  and the OAuth fetches (`URLSession.oauthData` / `oauthResponse` and
+  `AuthorizationCodeFlow.perform`) use `StreamingSession` via `URLSession.withStreamedResponse`;
+  all copy the caller's configuration without its `urlCache`.
+- Cancelling a task that has just finished can complete it a second time in corelibs;
+  `ResponseBody.Completion` ensures `task.cancel()` is claimed at most once before completion, and
+  `StreamingSessionDelegate.awaitingRegistration` / `completedEarly` track early failures cleanly.
 
 ## Differences by design
 

@@ -632,6 +632,50 @@ public enum CallTool: Method {
             try container.encodeIfPresent(task, forKey: .task)
         }
     }
+}
+
+extension CallTool.Parameters: MetaMergingParameters {
+    func encode(to encoder: any Encoder, mergingMeta outerMeta: Metadata) throws {
+        var copy = self
+        if let own = copy.meta {
+            var merged = outerMeta.fields
+            merged.merge(own.fields) { _, own in own }
+            copy.meta = Metadata(fields: merged)
+        } else {
+            copy.meta = outerMeta
+        }
+        try copy.encode(to: encoder)
+    }
+}
+
+extension CallTool.Result: StatelessDirectEncodable {
+    private enum StatelessAnnotationKeys: String, CodingKey {
+        case resultType
+    }
+
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        cacheHint: CacheHint?
+    ) throws {
+        var copy = self
+        if let serverInfoValue {
+            var fields = copy.meta?.fields ?? [:]
+            if fields[MetaKey.serverInfo] == nil {
+                fields[MetaKey.serverInfo] = serverInfoValue
+                copy.meta = Metadata(fields: fields)
+            }
+        }
+        try copy.encode(to: encoder)
+        let alreadyWroteResultType = (copy.task?.generation == .v2) || (copy.task == nil && copy.resultType == .inputRequired)
+        if !alreadyWroteResultType {
+            var extra = encoder.container(keyedBy: StatelessAnnotationKeys.self)
+            try extra.encode(ResultType.complete, forKey: .resultType)
+        }
+    }
+}
+
+extension CallTool {
 
     /// The result of a tool call: its content; at 2026-07-28, a request for
     /// more input (see ``inputRequired(_:meta:)``); or the task

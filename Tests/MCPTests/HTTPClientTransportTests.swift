@@ -4475,19 +4475,19 @@ import Testing
             await transport.disconnect()
         }
 
-        #if canImport(FoundationNetworking)
-            @Test("A second response for one request fails it instead of joining the bodies")
-            func secondResponse() async throws {
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.protocolClasses = [TwoResponsesURLProtocol.self]
-                let transport = HTTPClientTransport(
-                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
-                try await transport.connect()
-                let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
-                #expect(result.error != nil, "\(result)")
-                await transport.disconnect()
-            }
+        @Test("A second response for one request fails it instead of joining the bodies")
+        func secondResponse() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [TwoResponsesURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+            try await transport.connect()
+            let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
+            #expect(result.error != nil, "\(result)")
+            await transport.disconnect()
+        }
 
+        #if canImport(FoundationNetworking)
             @Test("A transport dropped without disconnect() releases its streaming session")
             func droppedTransportReleasesSession() async throws {
                 weak var delegate: StreamingSessionDelegate?
@@ -4647,32 +4647,15 @@ import Testing
         }
     }
 
-    /// Holds a transport weakly, to see when it is released.
-    private final class WeakTransport: @unchecked Sendable {
-        weak var transport: HTTPClientTransport?
-        init(_ transport: HTTPClientTransport?) { self.transport = transport }
+    /// Holds an object weakly, to see when it is released.
+    private struct WeakReference<Object: AnyObject & Sendable>: Sendable {
+        private weak var object: Object?
+        init(_ object: Object?) { self.object = object }
 
-        /// Whether the transport is released within `limit`.
+        /// Whether the object is released within `limit`.
         func isReleased(within limit: Duration = .seconds(30)) async -> Bool {
-            let clock = ContinuousClock()
-            let deadline = clock.now + limit
-            while clock.now < deadline {
-                if transport == nil { return true }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            return transport == nil
+            await eventually(within: limit) { self.object == nil }
         }
-    }
-
-    /// Whether `condition` holds within `limit`.
-    private func eventually(within limit: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + limit
-        while clock.now < deadline {
-            if condition() { return true }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
     }
 
     @Suite("HTTP client transport release")
@@ -4683,7 +4666,7 @@ import Testing
             var transport: HTTPClientTransport? = server.makeTransport(opensStandaloneStream: false)
             try await transport?.connect()
             let messages = try #require(await transport?.receive())
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             transport = nil
 
             #expect(await reference.isReleased())
@@ -4700,7 +4683,7 @@ import Testing
             var transport: HTTPClientTransport? = server.makeTransport(
                 opensStandaloneStream: true, sessionIDWaitTimeout: .milliseconds(300))
             try await transport?.connect()
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             transport = nil
 
             #expect(await reference.isReleased())
@@ -4732,7 +4715,7 @@ import Testing
             }
             #expect(message.map { String(decoding: $0, as: UTF8.self) } == notification)
 
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             // No further event: the release itself closes the stream.
             transport = nil
 
@@ -4755,7 +4738,7 @@ import Testing
             try await transport?.connect()
             #expect(await eventually { server.getCount >= 2 })
 
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             transport = nil
 
             #expect(await reference.isReleased())
@@ -4773,7 +4756,7 @@ import Testing
             try await transport?.connect()
             #expect(await eventually { server.openStreamCount == 1 })
 
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             transport = nil
 
             // Well within the request timeout (60 s), which would otherwise
@@ -4802,15 +4785,14 @@ import Testing
             }
 
             // The client is kept: it no longer holds the transport.
-            let reference = WeakTransport(transport)
+            let reference = WeakReference(transport)
             transport = nil
             #expect(await reference.isReleased())
             #expect(await eventually { server.openStreamCount == 0 })
 
-            weak var released: Client?
-            released = client
+            let released = WeakReference(client)
             client = nil
-            #expect(await eventually { released == nil })
+            #expect(await released.isReleased())
         }
     }
 #endif  // swift(>=6.1)

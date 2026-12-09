@@ -103,7 +103,10 @@ round. Cancelling the call cancels the round in progress.
 
 **HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`
 response body longer than 16 MiB fails its request. A server's `retry:` is clamped to 10 ms ... 60 s
-and reconnects back off to 60 s. A handshake POST stream is resumed at most 10 times. A non-2xx
+and reconnects back off to 60 s. A handshake POST stream is resumed at most 10 consecutive times
+without progress (tracked over a 2,048-event-ID digest window) and 1,000 times total. Standalone SSE
+GETs, resumption GETs, and `subscriptions/listen` POSTs use an idle timeout of at least 3,600 s
+(preserving larger finite `timeoutIntervalForRequest` values). A non-2xx
 reply is delivered as a JSON-RPC error only when its id matches the request; a
 `result` in a non-2xx reply is never delivered. `discoveryTimeout` (10 s) bounds `server/discover`.
 Other requests have no default timeout; cancel the awaiting task.
@@ -112,6 +115,8 @@ Other requests have no default timeout; cancel the awaiting task.
 
 See [auth.md](auth.md). In short:
 
+- Apple Keychain token storage is this-device-only: not synced, not migrated by backups.
+  The store never logs tokens.
 - The MCP endpoint, discovery URLs and authorization server endpoints must be HTTPS or loopback
   HTTP. `HTTPClientTransport` checks the MCP endpoint itself, before it calls its authorizer, and
   the final URL of each request after its `requestModifier`, so neither a custom

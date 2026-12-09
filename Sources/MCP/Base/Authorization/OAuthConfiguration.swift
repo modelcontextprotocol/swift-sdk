@@ -79,10 +79,12 @@ public struct OAuthConfiguration: Sendable {
         public let clientID: String
 
         let method: Method
+        let signingQueue: SecureEnclaveSigningQueue?
 
-        init(clientID: String, method: Method) {
+        init(clientID: String, method: Method, signingQueue: SecureEnclaveSigningQueue? = nil) {
             self.clientID = clientID
             self.method = method
+            self.signingQueue = signingQueue
         }
 
         /// Creates `client_secret_basic` authentication using the `Authorization` header (RFC 6749 §2.3.1).
@@ -159,6 +161,10 @@ public struct OAuthConfiguration: Sendable {
         ) -> Self {
             precondition(lifetime > .zero, "private_key_jwt assertion lifetime must be greater than zero")
             let lifetimeSeconds = max(Int64(1), lifetime.components.seconds)
+            let signingQueue = SecureEnclaveSigningQueue(
+                for: privateKey,
+                label: "com.modelcontextprotocol.mcp.secure-enclave.jwt"
+            )
             return Self(
                 clientID: clientID,
                 method: .privateKeyJWT { context in
@@ -189,9 +195,13 @@ public struct OAuthConfiguration: Sendable {
                         JWTClaimName.jwtID: UUID().uuidString,
                     ])
                     let signingInput = "\(header.base64URLEncodedString()).\(payload.base64URLEncodedString())"
-                    let signature = try await privateKey.signature(for: Data(signingInput.utf8)).rawRepresentation
+                    let signature = try await privateKey.signOffCooperativePoolIfNeeded(
+                        Data(signingInput.utf8),
+                        queue: signingQueue
+                    ).rawRepresentation
                     return "\(signingInput).\(signature.base64URLEncodedString())"
-                })
+                },
+                signingQueue: signingQueue)
         }
 
         /// Replaced by ``publicClient(clientID:)`` and ``dynamicRegistration``.
@@ -229,7 +239,7 @@ public struct OAuthConfiguration: Sendable {
             case .publicClient, .dynamicRegistration, .clientIDMetadataDocument:
                 return .publicClient(clientID: clientID)
             case .privateKeyJWT:
-                return Self(clientID: clientID, method: method)
+                return Self(clientID: clientID, method: method, signingQueue: signingQueue)
             }
         }
 

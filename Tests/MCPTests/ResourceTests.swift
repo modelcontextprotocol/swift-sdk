@@ -206,6 +206,8 @@ struct Base64PayloadTests {
         arguments: [
             ("aGk=", "hi"), ("aGk", "hi"), ("aG\nk=", "hi"), (" aGk= ", "hi"), ("aGVs\r\nbG8=", "hello"),
             ("YR==", "a"), ("", ""), ("YQ==\n", "a"), ("YWJj\r\nZGVm", "abcdef"), ("\tYQ\u{0C}==", "a"),
+            ("YQ", "a"), ("YWI", "ab"), ("YWJj", "abc"), ("YWJjZA", "abcd"), ("YWJjZGU", "abcde"),
+            ("YQ= =", "a"), ("YQ== \t\r\n", "a"), ("aGk\n=", "hi"), ("   \t\r\n ", ""),
         ])
     func lenientDecode(encoded: String, decoded: String) throws {
         #expect(Data(lenientBase64Encoded: encoded) == Data(decoded.utf8))
@@ -216,9 +218,19 @@ struct Base64PayloadTests {
     // the grammar check refuses both on every platform.
     @Test(
         "Lenient base64 refuses what is not base64",
-        arguments: ["a", "YQ=", "====", "aG=k", "aGk=!", "-_-_", "YQ==YQ==", "aGk=\u{00A0}", "YQ===", "=", "aGk=="])
+        arguments: [
+            "a", "YQ=", "====", "aG=k", "aGk=!", "-_-_", "YQ==YQ==", "aGk=\u{00A0}", "YQ===", "=", "aGk==",
+            "A===", "YQ==\nA", "aGk=\n=", "YQ=A", "YWJjZA===", "YWJjZ", "YWJj!",
+        ])
     func lenientRefuse(encoded: String) {
         #expect(Data(lenientBase64Encoded: encoded) == nil)
+    }
+
+    @Test("Lenient base64 decodes large wrapped payloads accurately across fast-path quanta")
+    func largeWrappedBase64() throws {
+        let original = Data((0..<100_003).map { UInt8(truncatingIfNeeded: $0 &* 17 &+ 3) })
+        let wrapped = original.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn])
+        #expect(Data(lenientBase64Encoded: wrapped) == original)
     }
 
     @Test("Lenient base64 accepts a Substring")

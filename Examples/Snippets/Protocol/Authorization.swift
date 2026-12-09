@@ -98,8 +98,8 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
 }
 
 // snippet: auth-token-storage
-/// Keeps access tokens across launches, one per server. Replace the dictionary
-/// with the Keychain, under the resource's `absoluteString`.
+/// Illustrates resource-keyed storage in memory. To keep tokens across launches,
+/// replace the dictionary with your platform's secure credential store.
 actor PersistentTokenStorage: OAuthTokenStorage {
     private var stored: [URL: Data] = [:]
 
@@ -117,7 +117,25 @@ actor PersistentTokenStorage: OAuthTokenStorage {
 }
 // endsnippet
 
-/// An authorizer that uses the persistent storage above.
+#if canImport(Security)
+/// Builds an authorizer that can find its stored token on the first request.
+// snippet: auth-keychain
+func keychainAuthorizer(configuration: OAuthConfiguration) -> OAuthAuthorizer {
+    var configuration = configuration
+    let endpoints = configuration.endpointOverrides
+    configuration.endpointOverrides = .init(
+        protectedResourceMetadataURL: endpoints.protectedResourceMetadataURL,
+        authorizationServer: endpoints.authorizationServer,
+        tokenEndpoint: endpoints.tokenEndpoint,
+        resource: URL(string: "https://mcp.example.com/mcp")!)
+    return OAuthAuthorizer(
+        configuration: configuration,
+        tokenStorage: KeychainOAuthTokenStorage(service: "com.example.mcp"))
+}
+// endsnippet
+#endif
+
+/// An authorizer that uses the custom storage above.
 func authorizerWithStorage(configuration: OAuthConfiguration) -> OAuthAuthorizer {
     // snippet: auth-authorizer-storage
     let authorizer = OAuthAuthorizer(
