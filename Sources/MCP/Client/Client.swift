@@ -1497,10 +1497,6 @@ public actor Client {
             )
         }
 
-        for spared in closed.sparedTasks {
-            spared.cancel()
-        }
-
         // Cancel the task
         closed.task?.cancel()
         log?.debug("Message loop task cancellation requested.")
@@ -1517,6 +1513,12 @@ public actor Client {
         // Await the task completion *after* transport disconnect
         _ = await closed.task?.value
         log?.debug("Client message loop task finished.")
+
+        // Cancel spared caller tasks only after transport teardown completes so
+        // `conn.disconnect()` never runs under `Task.isCancelled == true`.
+        for spared in closed.sparedTasks {
+            spared.cancel()
+        }
 
         closed.resumeDisconnectWaiters(with: .success(()))
         log?.debug("Client disconnect complete.")

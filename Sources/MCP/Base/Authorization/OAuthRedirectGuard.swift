@@ -204,7 +204,7 @@ extension URLSession {
                 )
             }
             group.addTask {
-                try await Task.sleep(for: timeout)
+                try await Task.sleep(for: AsyncSleeper.clamp(timeout))
                 return nil
             }
             defer { group.cancelAll() }
@@ -253,6 +253,9 @@ extension URLSession {
         #else
             return try await withStreamedResponse(for: request, redirects: guardDelegate) { body, response in
                 guard let maximumResponseBytes else {
+                    return (Data(), response)
+                }
+                if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
                     return (Data(), response)
                 }
 

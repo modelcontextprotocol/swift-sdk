@@ -347,6 +347,14 @@ enum SkillFrontmatter {
             ) {
                 let shouldSpawn = enqueueJob(job, workBox: workBox, continuation: continuation)
                 if shouldSpawn {
+                    condition.lock()
+                    if isShutDown || queuedJobCount == 0 {
+                        spawnedWorkers -= 1
+                        condition.unlock()
+                        return
+                    }
+                    condition.unlock()
+
                     let core = self
                     let status = spawnThread(stackSize) { [core] in
                         core.workerLoop()
@@ -624,6 +632,8 @@ enum SkillFrontmatter {
                         &thread,
                         &attr,
                         { raw in
+                            // `Glibc` / `Musl` Swift overlays do not import `pthread_setname_np`
+                            // (`_GNU_SOURCE`); `Thread.current.name` delegates to it once per worker.
                             Thread.current.name = "mcp.frontmatter"
                             guard let raw else { return nil }
                             let box = Unmanaged<ThreadBodyBox>.fromOpaque(raw).takeRetainedValue()

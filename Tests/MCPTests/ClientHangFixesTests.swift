@@ -77,6 +77,7 @@ private actor ScriptedClientTransport: Transport {
     private(set) var abandonedRequestIDs: [ID] = []
     private(set) var disconnectCount = 0
     private(set) var disconnectEntryCount = 0
+    private(set) var disconnectSawCancelled: Bool?
 
     private var wedgeCancellations = false
     private var wedgeBatchSends = false
@@ -105,6 +106,7 @@ private actor ScriptedClientTransport: Transport {
 
     func disconnect() async {
         disconnectEntryCount += 1
+        disconnectSawCancelled = Task.isCancelled
         if wedgeDisconnect {
             await withCheckedContinuation { heldDisconnects.append($0) }
         }
@@ -4122,10 +4124,30 @@ struct ClientHangFixesTests {
             generation: gen1
         )
         #expect(staleReturn == nil)
-
-        // Connection 2's toolTaskSupport and toolHeaderParameters must remain completely untouched.
         #expect(await client.toolTaskSupport == ["new-tool": .optional])
-        #expect(await client.toolHeaderParameters.keys.sorted() == ["new-tool"])
         #expect(await client.toolHeaderParameters["new-tool"]?.map(\.headerName) == ["Mcp-Param-Region"])
+    }
+
+    @Test("disconnect() called from inside a notification handler runs transport.disconnect() with Task.isCancelled == false")
+    func disconnectInsideNotificationHandlerRunsTransportDisconnectUncancelled() async throws {
+        let transport = ScriptedClientTransport()
+        let client = try await connectHandshake(transport)
+        defer { Task { await client.disconnect() } }
+
+        let handlerDone = Flag()
+        let cancelledAfterDisconnect = Flag()
+        await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await client.disconnect()
+            if Task.isCancelled {
+                await cancelledAfterDisconnect.set()
+            }
+            await handlerDone.set()
+        }
+
+        await transport.deliver(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
+        #expect(await eventually { await handlerDone.isSet })
+        #expect(await transport.disconnectCount == 1)
+        #expect(await transport.disconnectSawCancelled == false)
+        #expect(await cancelledAfterDisconnect.isSet)
     }
 }

@@ -614,10 +614,14 @@ import Logging
                 connectionUsed = true
 
             case .setup:
+                guard !isStopping else { throw MCPError.connectionClosed }
+                guard !Task.isCancelled else { throw CancellationError() }
                 connection.start(queue: queue)
                 connectionUsed = true
 
             @unknown default:
+                guard !isStopping else { throw MCPError.connectionClosed }
+                guard !Task.isCancelled else { throw CancellationError() }
                 connection.start(queue: queue)
                 connectionUsed = true
             }

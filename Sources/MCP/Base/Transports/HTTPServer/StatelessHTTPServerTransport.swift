@@ -736,8 +736,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                             let (sse, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>
                                 .makeStream(bufferingPolicy: .bufferingNewest(Self.maximumBufferedMessages))
                             let heartbeat = keepAliveInterval.map { interval in
-                                Task {
-                                    while (try? await Task.sleep(for: interval)) != nil {
+                                let clampedInterval = AsyncSleeper.clamp(interval)
+                                return Task {
+                                    while (try? await Task.sleep(for: clampedInterval)) != nil {
                                         sseContinuation.yield(Self.keepAliveComment)
                                     }
                                 }

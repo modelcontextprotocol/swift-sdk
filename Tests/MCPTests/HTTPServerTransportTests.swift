@@ -4867,4 +4867,119 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         await transport.disconnect()
     }
+
+    @Test("Cancelling consumer task on ReplayStreamPump during live wait unregisters stream even while stream reference is retained")
+    func testReplayStreamPumpCancellationWhileRetainedUnregistersLiveStream() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [])
+        let sessionID = try await initializeSession(transport: transport)
+
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected initial SSE stream")
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+        for seq in 0..<3 {
+            try await transport.send(makeNotification(seq: seq, label: "retained-replay"))
+        }
+
+        let resumedResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        #expect(resumedResponse.statusCode == 200)
+        guard case .stream(let retainedStream) = resumedResponse.body else {
+            Issue.record("Expected resumed SSE stream")
+            return
+        }
+
+        // Drain the 3 replayed events + 1 live priming event, then park on liveIterator.next().
+        let receivedCount = Locked(0)
+        let consumer = Task<Void, any Error> {
+            for try await _ in retainedStream {
+                receivedCount.withLock { $0 += 1 }
+            }
+        }
+        defer { consumer.cancel() }
+
+        #expect(await eventually { receivedCount.withLock { $0 == 4 } })
+        consumer.cancel()
+        _ = try? await consumer.value
+
+        // Even while `retainedStream` is still held in scope, cancelling the consumer parked on
+        // the live iterator triggers `withTaskCancellationHandler`'s `onCancel` -> `streamDisconnected`.
+        let freshGET = await eventually {
+            let response = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            return response.statusCode == 200
+        }
+        #expect(freshGET)
+        withExtendedLifetime(retainedStream) {}
+
+        await transport.disconnect()
+    }
+
+    @Test("StatelessHTTPServerTransport clamps extreme keepAliveInterval without trapping")
+    func testStatelessKeepAliveClampsExtremeDurationWithoutTrapping() async throws {
+        let transport = StatelessHTTPServerTransport(keepAliveInterval: .seconds(Int64.max))
+        let server = Server(
+            info: .init(name: "extreme-ka", version: "1.0"),
+            capabilities: .init(tools: .init(listChanged: true))
+        )
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let listenBody = Data(
+            #"{"jsonrpc":"2.0","id":1,"method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+                .utf8
+        )
+        let response = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.host: "localhost",
+                    HTTPHeaderName.contentType: ContentType.json,
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.protocolVersion: Version.v2026_07_28,
+                    HTTPHeaderName.mcpMethod: "subscriptions/listen",
+                ],
+                body: listenBody
+            )
+        )
+        #expect(response.statusCode == 200)
+        guard case .stream(let sse) = response.body else {
+            Issue.record("Expected SSE stream")
+            return
+        }
+        var iterator = sse.makeAsyncIterator()
+        let ack = try #require(try await iterator.next())
+        #expect(String(decoding: ack, as: UTF8.self).contains("acknowledged"))
+        await server.stop()
+    }
 }

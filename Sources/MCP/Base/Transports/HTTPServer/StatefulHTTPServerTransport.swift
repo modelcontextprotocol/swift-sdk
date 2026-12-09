@@ -1154,14 +1154,23 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     private actor ReplayStreamPump {
+        /// Wraps `AsyncThrowingStream.AsyncIterator` for transfer into
+        /// `iterator.next()`. Access is strictly serialized: `ReplayStreamPump`
+        /// moves the box out of `liveIterator` before `await` and restores it
+        /// afterward, and `AsyncThrowingStream(unfolding:)` never invokes
+        /// `next()` concurrently.
+        private struct LiveIteratorBox: @unchecked Sendable {
+            var iterator: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
+        }
+
         private var remaining: [(eventID: String, message: Data)]
         private var liveStream: AsyncThrowingStream<Data, Swift.Error>?
+        private var liveIterator: LiveIteratorBox?
         private let guardToken: ReplayCancellationGuard?
 
         /// - Parameters:
-        ///   - reversedEvents: Stored events to replay in newest-first order so
-        ///     `popLast()` delivers them in oldest-to-newest wire order without
-        ///     allocating a second array.
+        ///   - reversedEvents: Stored events ordered **newest-first** so `popLast()`
+        ///     delivers them in chronological (oldest-first) wire order in O(1) per step.
         ///   - liveStream: Optional live stream to drain after `reversedEvents`.
         ///   - guardToken: Cancellation guard for unregistering `liveStream`.
         init(
@@ -1178,6 +1187,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             if Task.isCancelled {
                 guardToken?.cancel()
                 remaining.removeAll(keepingCapacity: false)
+                liveIterator = nil
                 liveStream = nil
                 return nil
             }
@@ -1191,17 +1201,22 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 guardToken?.disarm()
                 return nil
             }
+            let box = liveIterator ?? LiveIteratorBox(iterator: stream.makeAsyncIterator())
+            liveIterator = nil
             let guardToken = self.guardToken
             do {
-                let next = try await withTaskCancellationHandler {
-                    var iterator = stream.makeAsyncIterator()
-                    return try await iterator.next()
+                let (next, updatedBox) = try await withTaskCancellationHandler {
+                    var localBox = box
+                    let element = try await localBox.iterator.next()
+                    return (element, localBox)
                 } onCancel: {
                     guardToken?.cancel()
                 }
                 if next == nil {
                     liveStream = nil
                     guardToken?.disarm()
+                } else {
+                    liveIterator = updatedBox
                 }
                 return next
             } catch {
@@ -1224,6 +1239,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             liveStream: liveStream,
             guardToken: onCancel.map(ReplayCancellationGuard.init)
         )
+        // Unlike `AsyncStream`, `AsyncThrowingStream.init(unfolding:)` does not accept
+        // an `onCancel:` callback; `ReplayCancellationGuard` handles in-flight live
+        // cancellation via `withTaskCancellationHandler` and stream drop via `deinit`.
         return AsyncThrowingStream {
             try await pump.next()
         }

@@ -504,7 +504,9 @@ public actor Server {
     /// keyed by connection generation and request lifetime identity.
     private var activeContextSends: [ContextSendKey: Int] = [:]
     /// Waiters draining `activeContextSends` before writing the request's response.
-    private var contextSendWaiters: [ContextSendKey: [CheckedContinuation<Void, Never>]] = [:]
+    private var contextSendWaiters: [ContextSendKey: [UInt64: ResponseSlot<Void>]] = [:]
+    /// Monotonic token generator for `contextSendWaiters` entries.
+    private var nextContextSendWaiterID: UInt64 = 0
     /// Bounded per-connection FIFO queue for out-of-band error replies sent off the receive loop.
     ///
     /// Keeping the queue and its single serial drain task per connection preserves reply order,
@@ -2973,8 +2975,8 @@ public actor Server {
         if remaining <= 0 {
             activeContextSends.removeValue(forKey: key)
             if let waiters = contextSendWaiters.removeValue(forKey: key) {
-                for waiter in waiters {
-                    waiter.resume()
+                for waiter in waiters.values {
+                    waiter.resolve(.success(()))
                 }
             }
         } else {
@@ -2998,8 +3000,22 @@ public actor Server {
             !Task.isCancelled,
             !isCancelled()
         {
-            await withCheckedContinuation { continuation in
-                contextSendWaiters[key, default: []].append(continuation)
+            let waiterID = nextContextSendWaiterID
+            nextContextSendWaiterID &+= 1
+            let slot = ResponseSlot<Void>()
+            contextSendWaiters[key, default: [:]][waiterID] = slot
+            defer {
+                if let removed = contextSendWaiters[key]?.removeValue(forKey: waiterID) {
+                    if contextSendWaiters[key]?.isEmpty == true {
+                        contextSendWaiters.removeValue(forKey: key)
+                    }
+                    removed.resolve(.success(()))
+                }
+            }
+            _ = try? await withTaskCancellationHandler {
+                try await slot.value()
+            } onCancel: {
+                slot.resolve(.success(()))
             }
         }
     }
@@ -3008,8 +3024,8 @@ public actor Server {
         let key = ContextSendKey(generation: generation, lifetime: ObjectIdentifier(lifetime))
         activeContextSends.removeValue(forKey: key)
         if let waiters = contextSendWaiters.removeValue(forKey: key) {
-            for waiter in waiters {
-                waiter.resume()
+            for waiter in waiters.values {
+                waiter.resolve(.success(()))
             }
         }
     }
@@ -3026,8 +3042,8 @@ public actor Server {
         }
         for key in staleWaiterKeys {
             if let waiters = contextSendWaiters.removeValue(forKey: key) {
-                for waiter in waiters {
-                    waiter.resume()
+                for waiter in waiters.values {
+                    waiter.resolve(.success(()))
                 }
             }
         }

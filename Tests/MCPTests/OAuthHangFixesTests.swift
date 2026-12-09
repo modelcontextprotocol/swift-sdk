@@ -1587,6 +1587,63 @@ struct OAuthHangFixesTests {
         #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer secret-header")
     }
 
+    @Test("oauthData returns empty Data and 3xx response on declined finite redirects across all platforms", .timeLimit(.minutes(2)))
+    func oauthDataFiniteDeclined3xxReturnsEmptyDataOnAllPlatforms() async throws {
+        let server = try SlowlorisHTTPServer()
+        defer { server.stop() }
+        let redirectTarget = "http://169.254.169.254/blocked"
+        // Body intentionally exceeds maximumResponseBytes (16 bytes) so both Darwin and Linux
+        // prove declined 3xx responses short-circuit to (Data(), response) without body checks.
+        server.setRoute(
+            "/declined-302",
+            behavior: .redirect(location: redirectTarget, body: Data(repeating: 0x58, count: 256))
+        )
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let (dataNone, respNone) = try await session.oauthData(
+            for: URLRequest(url: URL(string: "\(server.baseURL)/declined-302")!),
+            redirects: .none,
+            validator: OAuthURLPolicy(),
+            timeout: .seconds(30),
+            maximumResponseBytes: 16
+        )
+        #expect(dataNone.isEmpty)
+        #expect((respNone as? HTTPURLResponse)?.statusCode == 302)
+        #expect((respNone as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location") == redirectTarget)
+
+        let (dataValidated, respValidated) = try await session.oauthData(
+            for: URLRequest(url: URL(string: "\(server.baseURL)/declined-302")!),
+            redirects: .validated,
+            validator: OAuthURLPolicy(),
+            timeout: .seconds(30),
+            maximumResponseBytes: 16
+        )
+        #expect(dataValidated.isEmpty)
+        #expect((respValidated as? HTTPURLResponse)?.statusCode == 302)
+        #expect((respValidated as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location") == redirectTarget)
+    }
+
+    @Test("oauthData clamps extreme timeout durations without trapping on overflow", .timeLimit(.minutes(2)))
+    func oauthDataClampsExtremeTimeoutWithoutTrapping() async throws {
+        let server = try SlowlorisHTTPServer()
+        defer { server.stop() }
+        server.setRoute("/ok", behavior: .fixed(contentLength: 2, body: Data("ok".utf8)))
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let (data, response) = try await session.oauthData(
+            for: URLRequest(url: URL(string: "\(server.baseURL)/ok")!),
+            redirects: .none,
+            validator: OAuthURLPolicy(),
+            timeout: .seconds(Int64.max)
+        )
+        #expect(data == Data("ok".utf8))
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+    }
+
     #if !canImport(FoundationNetworking)
         @Test("oauthData on Apple platforms resolves declined 3xx slowloris and oversized bodies immediately without buffering", .timeLimit(.minutes(2)))
         func oauthDataDeclined3xxSlowlorisAndOversizedResolveImmediately() async throws {

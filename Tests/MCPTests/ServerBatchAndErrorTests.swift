@@ -1937,6 +1937,33 @@ struct ServerBatchAndErrorTests {
         #expect(await server.activeContextSendCount == 1)
     }
 
+    @Test("Cancelling a task suspended inside drainContextSends wakes and cleans up its waiter immediately")
+    func drainContextSendsWakesImmediatelyWhenParkedTaskIsCancelled() async throws {
+        let transport = SelectiveStallingTransport { _, _ in false }
+        let server = Server(info: .init(name: "drain-direct-cancel", version: "1.0"))
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        let lifetime = RequestLifetime()
+        await server.beginContextSendForTesting(lifetime: lifetime)
+
+        let drainTask = Task {
+            await server.drainContextSendsForTesting(
+                lifetime: lifetime,
+                isCancelled: { false })
+        }
+        #expect(await eventually { await server.contextSendWaiterCount == 1 })
+        #expect(await server.activeContextSendDrainCount == 1)
+
+        // Cancel the parked drain task directly without calling endContextSend or clearContextSends.
+        drainTask.cancel()
+        await drainTask.value
+
+        #expect(await server.activeContextSendDrainCount == 0)
+        #expect(await server.contextSendWaiterCount == 0)
+        #expect(await server.activeContextSendCount == 1)
+    }
+
     @Test("Server-to-client request and deferred withdrawal context sends are isolated across intra-generation ID reuse")
     func serverRequestAndWithdrawalContextSendsAreIsolatedAcrossIntraGenerationIDReuse() async throws {
         let transport = SelectiveStallingTransport(

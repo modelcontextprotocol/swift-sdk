@@ -2260,6 +2260,23 @@ import Testing
             #expect(result.mcpError == .connectionClosed)
         }
 
+        @Test("Pre-cancelled connect() on a .setup connection throws CancellationError without calling start(queue:)", .timeLimit(.minutes(2)))
+        func testPreCancelledConnectOnSetupConnectionDoesNotCallStart() async throws {
+            let mock = MockNetworkConnection(startState: .preparing)
+            #expect(mock.state == .setup)
+            let transport = NetworkTransport(
+                mock, connectionTimeout: .seconds(30), reconnection: .disabled)
+
+            let cancelledConnect = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await transport.connect()
+            }
+            await #expect(throws: CancellationError.self) {
+                try await cancelledConnect.value
+            }
+            #expect(mock.state == .setup)
+        }
+
         /// The sizes of the messages a test received.
         private actor Messages {
             private(set) var values: [Int] = []
