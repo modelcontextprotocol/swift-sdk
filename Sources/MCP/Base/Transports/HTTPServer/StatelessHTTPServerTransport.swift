@@ -108,7 +108,8 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     private var exchanges: [ID: Exchange] = [:]
 
     /// The interval of `: keep-alive` comments on open SSE streams; `nil`
-    /// sends none.
+    /// sends none. Non-positive intervals passed to
+    /// ``init(validators:keepAliveInterval:logger:)`` are normalized to `nil`.
     public let keepAliveInterval: Duration?
 
     /// An SSE comment line: ignored by clients, keeps the connection busy.
@@ -172,14 +173,18 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     ///     `notifications/cancelled` whose validators finish before those of
     ///     the request it cancels is ignored.
     ///   - keepAliveInterval: The interval of `: keep-alive` comments on
-    ///     open SSE streams; `nil` sends none.
+    ///     open SSE streams; `nil` or a non-positive duration sends none.
     ///   - logger: Optional logger. If `nil`, a no-op logger is used.
     public init(
         validators: [any HTTPRequestValidator] = defaultValidators,
         keepAliveInterval: Duration? = .seconds(15),
         logger: Logger? = nil
     ) {
-        self.keepAliveInterval = keepAliveInterval
+        if let interval = keepAliveInterval, interval > .zero {
+            self.keepAliveInterval = interval
+        } else {
+            self.keepAliveInterval = nil
+        }
         self.validation = StandardValidationPipeline(validators: validators)
         self.logger = logger ?? Logger(
             label: "mcp.transport.http.server.stateless",
@@ -189,6 +194,13 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         let (stream, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
         self.incomingStream = stream
         self.incomingContinuation = continuation
+    }
+
+    deinit {
+        for exchange in exchanges.values {
+            exchange.outgoing.finish()
+        }
+        incomingContinuation.finish()
     }
 
     /// Replaced by ``init(validators:keepAliveInterval:logger:)``.
@@ -669,20 +681,27 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         // The adapter cancels this task when the client goes away before the
         // response is decided: cancel the request, as for a closed SSE stream.
         return await withTaskCancellationHandler {
-            await respond(
-                to: outgoing, internalID: internalID, clientID: clientID,
+            await Self.respond(
+                to: outgoing, clientID: clientID,
                 isStateless: isStateless, acceptsSSE: acceptsSSE, keepAliveInterval: keepAliveInterval,
-                logger: logger)
+                logger: logger,
+                onAbandon: { [weak self] in
+                    Task { await self?.abandon(internalID) }
+                })
         } onCancel: {
-            Task { await self.abandon(internalID) }
+            Task { [weak self] in await self?.abandon(internalID) }
         }
     }
 
     /// Waits for the server's messages for one request and turns them into
     /// the HTTP response: JSON, or an SSE stream once a notification arrives.
-    private func respond(
-        to outgoing: AsyncStream<Outgoing>, internalID: ID, clientID: ID,
-        isStateless: Bool, acceptsSSE: Bool, keepAliveInterval: Duration?, logger: Logger
+    ///
+    /// Runs off the transport's actor so SSE forwarding and keep-alive ticks
+    /// do not contend with incoming request handling or retain the transport.
+    private nonisolated static func respond(
+        to outgoing: AsyncStream<Outgoing>, clientID: ID,
+        isStateless: Bool, acceptsSSE: Bool, keepAliveInterval: Duration?, logger: Logger,
+        onAbandon: @escaping @Sendable () -> Void
     ) async -> HTTPResponse {
         await withCheckedContinuation { (decision: CheckedContinuation<HTTPResponse, Never>) in
             Task {
@@ -728,7 +747,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                             sseContinuation.onTermination = { termination in
                                 heartbeat?.cancel()
                                 if case .cancelled = termination {
-                                    Task { await self.abandon(internalID) }
+                                    onAbandon()
                                 }
                             }
                             stream = sseContinuation

@@ -2018,10 +2018,261 @@ import Testing
             #expect(received == [small, large])
         }
 
+        // MARK: - Pre-existing Connection State & Disconnect Races
+
+        /// A `NetworkConnectionProtocol` double that matches real `NWConnection` lifecycle
+        /// semantics: `start(queue:)` never re-emits state for an already-started or terminal
+        /// connection, and counts invocations so tests can assert `start(queue:)` was not called.
+        private final class InspectableNetworkConnection: NetworkConnectionProtocol, Sendable {
+            private struct Storage {
+                var state: NWConnection.State
+                var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)?
+                var startCallCount = 0
+            }
+
+            private let storage: Mutex<Storage>
+
+            init(initialState: NWConnection.State) {
+                self.storage = Mutex(Storage(state: initialState))
+            }
+
+            var state: NWConnection.State {
+                storage.withLock { $0.state }
+            }
+
+            var currentPath: NWPath? { nil }
+
+            var stateUpdateHandler: (@Sendable (NWConnection.State) -> Void)? {
+                get { storage.withLock { $0.stateUpdateHandler } }
+                set { storage.withLock { $0.stateUpdateHandler = newValue } }
+            }
+
+            var startCallCount: Int {
+                storage.withLock { $0.startCallCount }
+            }
+
+            func start(queue: DispatchQueue) {
+                storage.withLock { $0.startCallCount += 1 }
+            }
+
+            func cancel() {
+                let handler = storage.withLock { s -> (@Sendable (NWConnection.State) -> Void)? in
+                    s.state = .cancelled
+                    return s.stateUpdateHandler
+                }
+                handler?(.cancelled)
+            }
+
+            func transition(to newState: NWConnection.State) {
+                let handler = storage.withLock { s -> (@Sendable (NWConnection.State) -> Void)? in
+                    s.state = newState
+                    return s.stateUpdateHandler
+                }
+                handler?(newState)
+            }
+
+            func send(
+                content: Data?, contentContext: NWConnection.ContentContext, isComplete: Bool,
+                completion: NWConnection.SendCompletion
+            ) {
+                if case .contentProcessed(let handler) = completion {
+                    handler(nil)
+                }
+            }
+
+            func receive(
+                minimumIncompleteLength: Int, maximumLength: Int,
+                completion: @escaping @Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void
+            ) {
+                if case .cancelled = state {
+                    completion(nil, nil, true, NWError.posix(.ECANCELED))
+                } else {
+                    completion(Data(), nil, false, nil)
+                }
+            }
+        }
+
+        @Test("NetworkTransport.connect() fails immediately on an already-cancelled connection", .timeLimit(.minutes(2)))
+        func testNetworkConnectAlreadyCancelledThrowsImmediately() async throws {
+            let mock = MockNetworkConnection()
+            mock.cancel()
+            #expect(mock.state == .cancelled)
+
+            // Use a long timeout to prove we fail from state inspection rather than waiting for ETIMEDOUT.
+            let transport = NetworkTransport(mock, connectionTimeout: .seconds(60))
+            let result = await outcome(within: .seconds(30)) { try await transport.connect() }
+            #expect(!result.didTimeOut)
+            #expect(result.mcpError == .connectionClosed)
+            await transport.disconnect()
+        }
+
+        @Test("NetworkTransport.connect() succeeds immediately on an already-ready connection", .timeLimit(.minutes(2)))
+        func testNetworkConnectAlreadyReadySucceedsImmediately() async throws {
+            let mock = MockNetworkConnection(startState: .preparing)
+            mock.simulateReady()
+            #expect(mock.state == .ready)
+
+            let transport = NetworkTransport(mock, connectionTimeout: .seconds(60))
+            let result = await outcome(within: .seconds(30)) { try await transport.connect() }
+            #expect(!result.didTimeOut)
+            #expect(result.error == nil)
+            await transport.disconnect()
+        }
+
+        @Test("NetworkTransport.connect() retries an already-failed connection without restarting it", .timeLimit(.minutes(2)))
+        func testNetworkConnectAlreadyFailedRetriesWithReconnection() async throws {
+            let first = InspectableNetworkConnection(initialState: .failed(.posix(.ECONNREFUSED)))
+            #expect(first.state == .failed(.posix(.ECONNREFUSED)))
+
+            let second = MockNetworkConnection(startState: .ready)
+            let transport = NetworkTransport(
+                first: first,
+                makeConnection: { second },
+                connectionTimeout: .seconds(30),
+                reconnection: .init(isEnabled: true, maximumAttempts: 2, backoffMultiplier: 1.0)
+            )
+            let result = await outcome(within: .seconds(30)) { try await transport.connect() }
+            #expect(!result.didTimeOut)
+            #expect(result.error == nil)
+            #expect(first.startCallCount == 0)
+            #expect(second.state == .ready)
+            await transport.disconnect()
+        }
+
+        @Test("NetworkTransport.connect() does not restart an already-preparing or waiting connection", .timeLimit(.minutes(2)))
+        func testNetworkConnectAlreadyPreparingOrWaitingDoesNotRestart() async throws {
+            // 1. Already `.preparing`: wait for `.ready` without calling `start(queue:)`.
+            let preparing = InspectableNetworkConnection(initialState: .preparing)
+            let preparingTransport = NetworkTransport(preparing, connectionTimeout: .seconds(60))
+            let preparingTask = Task { try await preparingTransport.connect() }
+            #expect(await eventually { await preparingTransport.wakeOnStop != nil })
+            #expect(preparing.startCallCount == 0)
+            preparing.transition(to: .ready)
+            let preparingResult = await outcome(within: .seconds(30)) { try await preparingTask.value }
+            #expect(!preparingResult.didTimeOut)
+            #expect(preparingResult.error == nil)
+            #expect(preparing.startCallCount == 0)
+            await preparingTransport.disconnect()
+
+            // 2. Already `.waiting`: wait for `.ready` without calling `start(queue:)`.
+            let waiting = InspectableNetworkConnection(initialState: .waiting(.posix(.ENETDOWN)))
+            let waitingTransport = NetworkTransport(waiting, connectionTimeout: .seconds(60))
+            let waitingTask = Task { try await waitingTransport.connect() }
+            #expect(await eventually { await waitingTransport.wakeOnStop != nil })
+            #expect(waiting.startCallCount == 0)
+            waiting.transition(to: .ready)
+            let waitingResult = await outcome(within: .seconds(30)) { try await waitingTask.value }
+            #expect(!waitingResult.didTimeOut)
+            #expect(waitingResult.error == nil)
+            #expect(waiting.startCallCount == 0)
+            await waitingTransport.disconnect()
+
+            // 3. Already `.waiting` that times out preserves the initial waiting error without restarting.
+            let waitingTimeout = InspectableNetworkConnection(initialState: .waiting(.posix(.ENETDOWN)))
+            let timeoutTransport = NetworkTransport(waitingTimeout, connectionTimeout: .milliseconds(50))
+            let timeoutResult = await outcome(within: .seconds(30)) { try await timeoutTransport.connect() }
+            #expect(!timeoutResult.didTimeOut)
+            #expect(timeoutResult.error as? NWError == .posix(.ENETDOWN))
+            #expect(waitingTimeout.startCallCount == 0)
+            await timeoutTransport.disconnect()
+        }
+
+        @Test("Real already-cancelled NWConnection fails immediately without waiting for timeout", .timeLimit(.minutes(2)))
+        func testRealCancelledNWConnectionFailsImmediately() async throws {
+            let connection = NWConnection(
+                host: NWEndpoint.Host("127.0.0.1"),
+                port: NWEndpoint.Port(rawValue: 1)!,
+                using: .tcp
+            )
+            let cancelled = AsyncStream<Void>.makeStream()
+            connection.stateUpdateHandler = { state in
+                if case .cancelled = state {
+                    cancelled.continuation.yield()
+                    cancelled.continuation.finish()
+                }
+            }
+            connection.start(queue: DispatchQueue(label: "mcp.test.nw.precancel"))
+            connection.cancel()
+            for await _ in cancelled.stream {}
+            #expect(connection.state == .cancelled)
+
+            let transport = NetworkTransport(connection: connection, connectionTimeout: .seconds(60))
+            let result = await outcome(within: .seconds(30)) { try await transport.connect() }
+            #expect(!result.didTimeOut)
+            #expect(result.mcpError == .connectionClosed)
+            await transport.disconnect()
+        }
+
+        @Test("disconnect() racing with .failed in attempt(until:) throws connectionClosed instead of NWError", .timeLimit(.minutes(2)))
+        func testNetworkDisconnectRacingFailedInAttemptThrowsConnectionClosed() async throws {
+            let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
+            let transport = NetworkTransport(
+                mock, connectionTimeout: .seconds(60), reconnection: .disabled)
+
+            let connectTask = Task { try await transport.connect() }
+            #expect(await eventually { await transport.wakeOnStop != nil && mock.state == .preparing })
+
+            // Deliver `.failed` and mark `isStopping = true` in one actor turn so `attempt(until:)`
+            // wakes on `case .failed` with `isStopping == true` (rather than `case .stopped`).
+            await transport.deliverEventAndDisconnect(.state(.failed(.posix(.ECONNREFUSED))))
+
+            let result = await outcome(within: .seconds(30)) { try await connectTask.value }
+            #expect(!result.didTimeOut)
+            #expect(result.mcpError == .connectionClosed)
+        }
+
+        @Test("disconnect() racing with .deadline in attempt(until:) throws connectionClosed instead of ETIMEDOUT", .timeLimit(.minutes(2)))
+        func testNetworkDisconnectRacingDeadlineInAttemptThrowsConnectionClosed() async throws {
+            let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
+            let transport = NetworkTransport(
+                mock, connectionTimeout: .seconds(60), reconnection: .disabled)
+
+            let connectTask = Task { try await transport.connect() }
+            #expect(await eventually { await transport.wakeOnStop != nil && mock.state == .preparing })
+
+            // Deliver `.deadline` and mark `isStopping = true` in one actor turn so `attempt(until:)`
+            // wakes on `case .deadline` with `isStopping == true` (rather than returning `.timedOut`).
+            await transport.deliverEventAndDisconnect(.deadline)
+
+            let result = await outcome(within: .seconds(30)) { try await connectTask.value }
+            #expect(!result.didTimeOut)
+            #expect(result.mcpError == .connectionClosed)
+        }
+
+        @Test("disconnect() racing with .deadline in backOff(_:until:) throws connectionClosed", .timeLimit(.minutes(2)))
+        func testNetworkDisconnectRacingDeadlineInBackOffThrowsConnectionClosed() async throws {
+            let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
+            let transport = NetworkTransport(
+                mock, connectionTimeout: .seconds(60), reconnection: .enabled)
+
+            let backOffTask = Task {
+                try await transport.backOff(.seconds(60), until: .now + .seconds(60))
+            }
+            #expect(await eventually { await transport.wakeOnStop != nil })
+
+            // Deliver `.deadline` and mark `isStopping = true` in one actor turn so `backOff(_:until:)`
+            // wakes on `case .deadline` with `isStopping == true` and throws `connectionClosed`
+            // instead of returning normally (which would fall through to `giveUp`/ETIMEDOUT).
+            await transport.deliverEventAndDisconnect(.deadline)
+
+            let result = await outcome(within: .seconds(30)) { try await backOffTask.value }
+            #expect(!result.didTimeOut)
+            #expect(result.mcpError == .connectionClosed)
+        }
+
         /// The sizes of the messages a test received.
         private actor Messages {
             private(set) var values: [Int] = []
             func append(_ value: Int) { values.append(value) }
+        }
+    }
+
+    private extension NetworkTransport {
+        /// Yields `event` to the in-flight connect/backoff stream and runs `disconnect()` in the
+        /// same actor turn, deterministically exercising `isStopping == true` on the woken branch.
+        func deliverEventAndDisconnect(_ event: ConnectEvent) async {
+            wakeOnStop?.yield(event)
+            await disconnect()
         }
     }
 #endif

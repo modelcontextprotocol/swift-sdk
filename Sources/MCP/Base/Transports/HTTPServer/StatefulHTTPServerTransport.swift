@@ -303,6 +303,14 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         self.incomingContinuation = continuation
     }
 
+    deinit {
+        for continuation in requestSSEContinuations.values {
+            continuation.finish()
+        }
+        standaloneSSEContinuation?.finish()
+        incomingContinuation.finish()
+    }
+
     /// Replaced by ``init(sessionIDGenerator:validators:retryInterval:eventStoreCapacity:eventStoreByteCapacity:sessionPrincipal:logger:)``.
     @available(*, unavailable, message: "Pass retryInterval as a Duration, for example .milliseconds(3000)")
     public init(

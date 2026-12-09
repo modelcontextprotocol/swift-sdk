@@ -1231,4 +1231,181 @@ struct StdioTransportTests {
         #expect(await transport.readCount == 1)
         await transport.disconnect()
     }
+
+    // MARK: - Cancellation and Unwatched EAGAIN Handling
+
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+        @Test(
+            "Pre-cancelled large send throws CancellationError without partial write or hang",
+            .timeLimit(.minutes(2)),
+            arguments: DescriptorMode.allCases)
+        func testPreCancelledLargeSendThrowsWithoutPartialWrite(mode: DescriptorMode) async throws {
+            let (input, writer) = try FileDescriptor.pipe()
+            let (reader, output) = try FileDescriptor.pipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            mode.apply(to: output)
+
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            do {
+                // Larger than both PIPE_BUF and typical pipe capacity; nothing reads from `reader`.
+                let largePayload = Data(repeating: UInt8(ascii: "x"), count: 1 << 20)
+                let cancelledSend = Task {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    try await transport.send(largePayload)
+                }
+
+                let result = await outcome(within: .seconds(30)) { try await cancelledSend.value }
+                #expect(!result.didTimeOut, "Pre-cancelled large send hung (\(mode.testDescription))")
+                #expect(result.error is CancellationError)
+
+                // Verify zero partial bytes were written by sending a clean small message next.
+                let followUp = Data(#"{"ok":true}"#.utf8)
+                try await transport.send(followUp)
+                let received = try await Self.read(reader, upTo: followUp.count + 1)
+                #expect(received == followUp + Data("\n".utf8))
+            } catch {
+                await transport.disconnect()
+                throw error
+            }
+
+            await transport.disconnect()
+        }
+
+        @Test(
+            "Pre-cancelled small send on a non-ready output throws CancellationError",
+            .timeLimit(.minutes(2)),
+            arguments: DescriptorMode.allCases)
+        func testPreCancelledSmallSendOnNonReadyOutputThrows(mode: DescriptorMode) async throws {
+            let (input, writer) = try FileDescriptor.pipe()
+            let (reader, output) = try FileDescriptor.pipe()
+            var outputClosed = false
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                if !outputClosed { try? output.close() }
+            }
+
+            // Fill the output pipe completely in non-blocking mode so `isReadyNow()` is false.
+            DescriptorMode.nonBlocking.apply(to: output)
+            var filledBytes = 0
+            for chunkSize in [4096, 64, 1] {
+                let chunk = [UInt8](repeating: UInt8(ascii: "f"), count: chunkSize)
+                while true {
+                    do {
+                        let written = try chunk.withUnsafeBytes { try output.write($0) }
+                        if written == 0 { break }
+                        filledBytes += written
+                    } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                        break
+                    }
+                }
+            }
+            mode.apply(to: output)
+
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+
+            // Small payload (well under PIPE_BUF), but the pipe has no room.
+            let smallPayload = Data(#"{"ok":true}"#.utf8)
+            #expect(smallPayload.count + 1 <= StdioTransport.blockingWriteLength)
+            let cancelledSend = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await transport.send(smallPayload)
+            }
+
+            let result = await outcome(within: .seconds(30)) { try await cancelledSend.value }
+            #expect(!result.didTimeOut, "Pre-cancelled small send hung (\(mode.testDescription))")
+            #expect(result.error is CancellationError)
+            #expect(await transport.sendWaitCount == 0)
+
+            // Drain the pipe and verify only the filler bytes were present (nothing from the cancelled send).
+            await transport.disconnect()
+            outputClosed = true
+            try output.close()
+            let drained = try await Self.read(reader)
+            #expect(drained.count == filledBytes)
+        }
+
+        @Test("DescriptorReadiness unwatched wait(afterWouldBlock: true) honors cancellation and close", .timeLimit(.minutes(2)))
+        func testUnwatchedReadinessAfterWouldBlock() async throws {
+            let devNull = try FileDescriptor.open("/dev/null", .writeOnly)
+            defer { try? devNull.close() }
+            let queue = DispatchQueue(label: "mcp.test.unwatched")
+            let readiness = try DescriptorReadiness(devNull, for: .write, queue: queue)
+            #expect(!readiness.waitsForReadiness)
+
+            // Pre-cancelled cancellable wait after EAGAIN observes cancellation immediately.
+            let cancelledTask = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await readiness.wait(cancellable: true, afterWouldBlock: true)
+            }
+            await #expect(throws: CancellationError.self) {
+                try await cancelledTask.value
+            }
+
+            // Cancellation during an in-flight cancellable wait loop interrupts promptly with CancellationError.
+            let enteredInFlight = Flag()
+            let inFlightTask = Task {
+                await enteredInFlight.set()
+                while true {
+                    try await readiness.wait(cancellable: true, afterWouldBlock: true)
+                }
+            }
+            #expect(await eventually { await enteredInFlight.isSet })
+            inFlightTask.cancel()
+            let inFlightOutcome = await outcome(within: .seconds(30)) { try await inFlightTask.value }
+            #expect(!inFlightOutcome.didTimeOut)
+            #expect(inFlightOutcome.error is CancellationError)
+
+            // Non-cancellable wait after EAGAIN completes after brief pacing even when task is cancelled.
+            let uncancellableTask = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await readiness.wait(cancellable: false, afterWouldBlock: true)
+            }
+            let waitOutcome = await outcome(within: .seconds(30)) { try await uncancellableTask.value }
+            #expect(!waitOutcome.didTimeOut)
+            #expect(waitOutcome.error == nil)
+
+            // close() interrupts an active unwatched retry loop without starving the actor running it.
+            actor UnwatchedRetryActor {
+                let readiness: DescriptorReadiness
+                private(set) var iterations = 0
+
+                init(readiness: DescriptorReadiness) {
+                    self.readiness = readiness
+                }
+
+                func runRetryLoop() async throws {
+                    while true {
+                        iterations += 1
+                        try await readiness.wait(cancellable: false, afterWouldBlock: true)
+                    }
+                }
+
+                func ping() -> Bool { true }
+            }
+
+            let retryActor = UnwatchedRetryActor(readiness: readiness)
+            let retryLoopTask = Task { try await retryActor.runRetryLoop() }
+            // Observing iterations >= 1 and ping() proves the retry loop yields the actor.
+            #expect(await eventually { await retryActor.iterations >= 1 })
+            #expect(await retryActor.ping())
+
+            await readiness.close()
+            let retryLoopOutcome = await outcome(within: .seconds(30)) { try await retryLoopTask.value }
+            #expect(!retryLoopOutcome.didTimeOut)
+            #expect(retryLoopOutcome.mcpError == .connectionClosed)
+
+            await #expect(throws: MCPError.connectionClosed) {
+                try await readiness.wait(cancellable: true, afterWouldBlock: true)
+            }
+        }
+    #endif
 }

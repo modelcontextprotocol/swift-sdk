@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import Synchronization
 import Testing
@@ -426,6 +427,591 @@ struct ResponseBodyTests {
             #expect(postCount.withLock { $0 } == 1)
             #expect(receivedRequestBody.withLock { $0 } == requestBody)
             #expect(received == expectedBody)
+        }
+    #endif
+
+    // MARK: - Backpressure Lock Safety, Owner Completion Guard & StreamingSessionDelegate
+
+    /// A `URLProtocol` that holds a request open until cancelled, and invokes a
+    /// registered callback synchronously inside `stopLoading()` (to exercise
+    /// reentrant `Backpressure` calls and track cancel counts).
+    private final class CancelProbeURLProtocol: URLProtocol {
+        struct Probe: Sendable {
+            var completeImmediately = false
+            var onStart: (@Sendable () -> Void)? = nil
+            var onStop: (@Sendable () -> Void)? = nil
+        }
+
+        private static let probes = Mutex<[String: Probe]>([:])
+        private let activeKey = Mutex<String?>(nil)
+
+        static func url(_ probe: Probe) -> (url: URL, key: String) {
+            let key = UUID().uuidString
+            probes.withLock { $0[key] = probe }
+            return (URL(string: "http://localhost/\(key)")!, key)
+        }
+
+        static func removeProbe(forKey key: String) {
+            _ = probes.withLock { $0.removeValue(forKey: key) }
+        }
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else { return }
+            let key = url.lastPathComponent
+            activeKey.withLock { $0 = key }
+            let probe = Self.probes.withLock { $0[key] }
+            let response = HTTPURLResponse(
+                url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Type": "text/event-stream"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            probe?.onStart?()
+            if probe?.completeImmediately == true {
+                client?.urlProtocol(self, didLoad: Data("ok".utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        override func stopLoading() {
+            guard let key = activeKey.withLock({ $0 }) else { return }
+            let onStop = Self.probes.withLock { $0[key]?.onStop }
+            onStop?()
+        }
+    }
+
+    @Test("Backpressure callbacks synchronously re-entering all operations never deadlock and cancel once", .timeLimit(.minutes(2)))
+    func testBackpressureSynchronousReentrancyDoesNotDeadlock() {
+        let chunk = ResponseBody.Backpressure.highWaterMark
+
+        final class ReentrancyHarness: Sendable {
+            private struct State {
+                var bp: ResponseBody.Backpressure?
+                var suspendCount = 0
+                var resumeCount = 0
+                var cancelCount = 0
+            }
+            private let state = Mutex(State())
+
+            func setBackpressure(_ bp: ResponseBody.Backpressure) {
+                state.withLock { $0.bp = bp }
+            }
+
+            func recordSuspend() -> (bp: ResponseBody.Backpressure?, count: Int) {
+                state.withLock { s in
+                    s.suspendCount += 1
+                    return (s.bp, s.suspendCount)
+                }
+            }
+
+            func recordResume() -> (bp: ResponseBody.Backpressure?, count: Int) {
+                state.withLock { s in
+                    s.resumeCount += 1
+                    return (s.bp, s.resumeCount)
+                }
+            }
+
+            func recordCancel() -> (bp: ResponseBody.Backpressure?, count: Int) {
+                state.withLock { s in
+                    s.cancelCount += 1
+                    return (s.bp, s.cancelCount)
+                }
+            }
+
+            var counts: (suspend: Int, resume: Int, cancel: Int) {
+                state.withLock { ($0.suspendCount, $0.resumeCount, $0.cancelCount) }
+            }
+        }
+
+        let harness = ReentrancyHarness()
+        let bp = ResponseBody.Backpressure(
+            onSuspend: {
+                let (bp, count) = harness.recordSuspend()
+                guard let bp, count == 1 else { return }
+                // Synchronously drain below lowWaterMark while inside onSuspend;
+                // reconcile() must pick up wantSuspended == false after onSuspend returns.
+                bp.didConsume(chunk)
+            },
+            onResume: {
+                let (bp, count) = harness.recordResume()
+                guard let bp, count == 1 else { return }
+                // Synchronously re-enter didBuffer and cancel from inside onResume.
+                bp.didBuffer(chunk)
+                bp.cancel()
+            },
+            onCancel: {
+                let (bp, _) = harness.recordCancel()
+                guard let bp else { return }
+                // Synchronously re-enter every Backpressure entry point on the calling thread.
+                bp.didBuffer(chunk)
+                bp.didConsume(chunk)
+                bp.markCompleted()
+                bp.cancel()
+            }
+        )
+        harness.setBackpressure(bp)
+
+        bp.didBuffer(chunk)
+        bp.cancel()
+
+        let counts = harness.counts
+        #expect(counts.suspend == 1)
+        #expect(counts.resume == 1)
+        #expect(counts.cancel == 1)
+    }
+
+    @Test("Backpressure hands off didConsume during in-flight onSuspend with zero overlap and strict alternation", .timeLimit(.minutes(2)))
+    func testBackpressureReconcileHandoffZeroOverlapAndAlternation() async throws {
+        enum Transition: Equatable, Sendable {
+            case suspendStart
+            case suspendEnd
+            case resumeStart
+            case resumeEnd
+        }
+
+        final class HandoffTrace: Sendable {
+            private struct State {
+                var events: [Transition] = []
+                var inCallback = false
+                var sawOverlap = false
+                var allWaitsSucceeded = true
+                var consumeRanWhileSuspendedOnly = true
+            }
+
+            private let state = Mutex(State())
+            let enteredSuspend = DispatchSemaphore(value: 0)
+            let releaseSuspend = DispatchSemaphore(value: 0)
+            let finishedResume = DispatchSemaphore(value: 0)
+
+            func begin(_ event: Transition) {
+                state.withLock { s in
+                    if s.inCallback { s.sawOverlap = true }
+                    s.inCallback = true
+                    s.events.append(event)
+                }
+            }
+
+            func end(_ event: Transition) {
+                state.withLock { s in
+                    s.inCallback = false
+                    s.events.append(event)
+                }
+            }
+
+            @discardableResult
+            func recordWait(_ result: DispatchTimeoutResult) -> Bool {
+                guard result == .success else {
+                    state.withLock { $0.allWaitsSucceeded = false }
+                    return false
+                }
+                return true
+            }
+
+            func checkConsumedBeforeResume(expectedCount: Int) {
+                state.withLock { s in
+                    if s.events.count != expectedCount || s.events.last != .suspendStart {
+                        s.consumeRanWhileSuspendedOnly = false
+                    }
+                }
+            }
+
+            func snapshot() -> (
+                events: [Transition], sawOverlap: Bool, allWaitsSucceeded: Bool,
+                consumeRanWhileSuspendedOnly: Bool
+            ) {
+                state.withLock {
+                    ($0.events, $0.sawOverlap, $0.allWaitsSucceeded, $0.consumeRanWhileSuspendedOnly)
+                }
+            }
+        }
+
+        let rounds = 3
+        let chunk = ResponseBody.Backpressure.highWaterMark
+        let trace = HandoffTrace()
+        let bp = ResponseBody.Backpressure(
+            onSuspend: {
+                trace.begin(.suspendStart)
+                trace.enteredSuspend.signal()
+                trace.recordWait(trace.releaseSuspend.wait(timeout: .now() + .seconds(30)))
+                trace.end(.suspendEnd)
+            },
+            onResume: {
+                trace.begin(.resumeStart)
+                trace.end(.resumeEnd)
+                trace.finishedResume.signal()
+            },
+            onCancel: {}
+        )
+
+        // Run blocking semaphore synchronization on dedicated OS threads so neither Swift's
+        // cooperative pool nor libdispatch worker queues ever block (compatible with Linux
+        // and LIBDISPATCH_COOPERATIVE_POOL_STRICT=1).
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await offThreadPool {
+                    for _ in 0..<rounds {
+                        bp.didBuffer(chunk)
+                    }
+                }
+            }
+
+            group.addTask {
+                try await offThreadPool {
+                    defer {
+                        for _ in 0..<rounds {
+                            trace.releaseSuspend.signal()
+                        }
+                    }
+                    for round in 0..<rounds {
+                        guard trace.recordWait(trace.enteredSuspend.wait(timeout: .now() + .seconds(30))) else {
+                            break
+                        }
+                        bp.didConsume(chunk)
+                        // didConsume must hand off resume to reconcile() rather than calling onResume concurrently.
+                        trace.checkConsumedBeforeResume(expectedCount: round * 4 + 1)
+                        trace.releaseSuspend.signal()
+                        guard trace.recordWait(trace.finishedResume.wait(timeout: .now() + .seconds(30))) else {
+                            break
+                        }
+                    }
+                }
+            }
+
+            try await group.waitForAll()
+        }
+
+        let result = trace.snapshot()
+        let expected: [Transition] = (0..<rounds).flatMap { _ in
+            [Transition.suspendStart, .suspendEnd, .resumeStart, .resumeEnd]
+        }
+        #expect(result.allWaitsSucceeded)
+        #expect(!result.sawOverlap)
+        #expect(result.consumeRanWhileSuspendedOnly)
+        #expect(result.events == expected)
+    }
+
+    @Test("Backpressure suppresses stray onResume when markCompleted runs during in-flight onSuspend", .timeLimit(.minutes(2)))
+    func testBackpressureMarkCompletedDuringInFlightSuspendSuppressesResume() async throws {
+        enum Transition: Equatable, Sendable {
+            case suspendStart
+            case suspendEnd
+            case resumeStart
+            case resumeEnd
+        }
+
+        final class CompletionTrace: Sendable {
+            private struct State {
+                var events: [Transition] = []
+                var inCallback = false
+                var sawOverlap = false
+                var allWaitsSucceeded = true
+            }
+
+            private let state = Mutex(State())
+            let enteredSuspend = DispatchSemaphore(value: 0)
+            let releaseSuspend = DispatchSemaphore(value: 0)
+            let producerDone = DispatchSemaphore(value: 0)
+
+            func begin(_ event: Transition) {
+                state.withLock { s in
+                    if s.inCallback { s.sawOverlap = true }
+                    s.inCallback = true
+                    s.events.append(event)
+                }
+            }
+
+            func end(_ event: Transition) {
+                state.withLock { s in
+                    s.inCallback = false
+                    s.events.append(event)
+                }
+            }
+
+            @discardableResult
+            func recordWait(_ result: DispatchTimeoutResult) -> Bool {
+                guard result == .success else {
+                    state.withLock { $0.allWaitsSucceeded = false }
+                    return false
+                }
+                return true
+            }
+
+            func snapshot() -> (events: [Transition], sawOverlap: Bool, allWaitsSucceeded: Bool) {
+                state.withLock { ($0.events, $0.sawOverlap, $0.allWaitsSucceeded) }
+            }
+        }
+
+        let chunk = ResponseBody.Backpressure.highWaterMark
+        let trace = CompletionTrace()
+        let bp = ResponseBody.Backpressure(
+            onSuspend: {
+                trace.begin(.suspendStart)
+                trace.enteredSuspend.signal()
+                trace.recordWait(trace.releaseSuspend.wait(timeout: .now() + .seconds(30)))
+                trace.end(.suspendEnd)
+            },
+            onResume: {
+                trace.begin(.resumeStart)
+                trace.end(.resumeEnd)
+            },
+            onCancel: {}
+        )
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await offThreadPool {
+                    defer { trace.producerDone.signal() }
+                    bp.didBuffer(chunk)
+                }
+            }
+
+            group.addTask {
+                try await offThreadPool {
+                    defer { trace.releaseSuspend.signal() }
+                    guard trace.recordWait(trace.enteredSuspend.wait(timeout: .now() + .seconds(30))) else {
+                        return
+                    }
+                    // Flip wantSuspended to false and mark completed before onSuspend returns.
+                    bp.didConsume(chunk)
+                    bp.markCompleted()
+                    trace.releaseSuspend.signal()
+                    guard trace.recordWait(trace.producerDone.wait(timeout: .now() + .seconds(30))) else {
+                        return
+                    }
+                    // Subsequent buffer/consume calls after completion must remain no-ops.
+                    bp.didBuffer(chunk)
+                    bp.didConsume(chunk)
+                }
+            }
+
+            try await group.waitForAll()
+        }
+
+        let result = trace.snapshot()
+        #expect(result.allWaitsSucceeded)
+        #expect(!result.sawOverlap)
+        #expect(result.events == [.suspendStart, .suspendEnd])
+    }
+
+    #if !canImport(FoundationNetworking)
+        @Test("Backpressure.cancel() does not deadlock with URLProtocol stopLoading() reentrancy", .timeLimit(.minutes(2)))
+        func testBackpressureCancelDoesNotDeadlockOnReentrancy() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+
+            let backpressureBox = Locked<ResponseBody.Backpressure?>(nil)
+            let started = Flag()
+            let stopEntered = Flag()
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    onStart: { Task { await started.set() } },
+                    onStop: {
+                        if let bp = backpressureBox.withLock({ $0 }) {
+                            bp.markCompleted()
+                            bp.cancel()
+                        }
+                        Task { await stopEntered.set() }
+                    }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let task = session.dataTask(with: URLRequest(url: url))
+            let backpressure = ResponseBody.Backpressure(task: task)
+            backpressureBox.withLock { $0 = backpressure }
+            task.resume()
+            #expect(await eventually { await started.isSet })
+
+            // Drive backpressure above highWaterMark then cancel while stopLoading re-enters.
+            backpressure.didBuffer(ResponseBody.Backpressure.highWaterMark)
+            let cancelOutcome = await outcome(within: .seconds(30)) {
+                backpressure.cancel()
+            }
+            #expect(!cancelOutcome.didTimeOut)
+            #expect(cancelOutcome.error == nil)
+            #expect(await eventually { await stopEntered.isSet })
+        }
+
+        @Test("Concurrent Backpressure didBuffer/didConsume never strands URLSessionDataTask suspended", .timeLimit(.minutes(2)))
+        func testBackpressureConcurrentSuspendResumeNeverStrands() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+
+            let (url, key) = CancelProbeURLProtocol.url(.init(completeImmediately: false))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+            let task = session.dataTask(with: URLRequest(url: url))
+            let backpressure = ResponseBody.Backpressure(task: task)
+            task.resume()
+            defer { backpressure.cancel() }
+
+            let chunk = ResponseBody.Backpressure.highWaterMark
+            for _ in 0..<200 {
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { backpressure.didBuffer(chunk) }
+                    group.addTask { backpressure.didConsume(chunk) }
+                }
+            }
+            // Drain any remaining buffered bytes; task must end up running, never stuck suspended.
+            backpressure.didConsume(chunk * 4)
+            #expect(task.state != .suspended)
+        }
+    #endif
+
+    @Test("ResponseBody.Owner suppresses task.cancel() after natural completion and cancels at most once", .timeLimit(.minutes(2)))
+    func testOwnerSuppressesCancelAfterCompletion() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.protocolClasses = [CancelProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        // 1. After markCompleted(), Owner.cancel() and Owner.deinit must not invoke task.cancel().
+        let completedStarted = Flag()
+        let completedStops = Locked(0)
+        let (completedURL, completedKey) = CancelProbeURLProtocol.url(
+            .init(
+                completeImmediately: false,
+                onStart: { Task { await completedStarted.set() } },
+                onStop: { completedStops.withLock { $0 += 1 } }
+            ))
+        defer { CancelProbeURLProtocol.removeProbe(forKey: completedKey) }
+        let completedTask = session.dataTask(with: URLRequest(url: completedURL))
+        defer { completedTask.cancel() }
+        completedTask.resume()
+        #expect(await eventually { await completedStarted.isSet })
+
+        do {
+            let completion = ResponseBody.Completion()
+            completion.markCompleted()
+            let owner = ResponseBody.Owner(
+                task: completedTask, backpressure: nil, completion: completion)
+            owner.cancel()
+            _ = owner
+        }
+        #expect(completedTask.state == .running)
+        #expect(completedStops.withLock { $0 } == 0)
+        completedTask.cancel()
+
+        // 2. Verify exact single-claim semantics directly on ResponseBody.Completion.
+        let completion = ResponseBody.Completion()
+        #expect(completion.claim() == true)
+        #expect(completion.claim() == false)
+
+        let alreadyDone = ResponseBody.Completion()
+        alreadyDone.markCompleted()
+        #expect(alreadyDone.claim() == false)
+
+        // 3. Verify Owner cancels an active in-flight task exactly once across explicit cancel + deinit.
+        let started = Flag()
+        let cancelCount = Locked(0)
+        let cancelFlag = Flag()
+        let (cancelURL, cancelKey) = CancelProbeURLProtocol.url(
+            .init(
+                completeImmediately: false,
+                onStart: { Task { await started.set() } },
+                onStop: {
+                    cancelCount.withLock { $0 += 1 }
+                    Task { await cancelFlag.set() }
+                }
+            ))
+        defer { CancelProbeURLProtocol.removeProbe(forKey: cancelKey) }
+        do {
+            let task = session.dataTask(with: URLRequest(url: cancelURL))
+            task.resume()
+            #expect(await eventually { await started.isSet })
+            let owner = ResponseBody.Owner(
+                task: task, backpressure: nil, completion: ResponseBody.Completion())
+            owner.cancel()
+            owner.cancel()
+        }
+        #expect(await eventually { await cancelFlag.isSet })
+        #expect(cancelCount.withLock { $0 } == 1)
+    }
+
+    #if canImport(FoundationNetworking)
+        @Test("StreamingSessionDelegate completedEarly stays empty after natural completion and Owner deinit", .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateCompletedEarlyStaysEmptyAfterCompletion() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            let streaming = StreamingSession(configuration: config)
+            defer { streaming.invalidate(along: session) }
+
+            for _ in 0..<2 {
+                let (url, key) = CancelProbeURLProtocol.url(.init(completeImmediately: true))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let collected: Data
+                do {
+                    let (body, _) = try await session.responseBody(
+                        for: URLRequest(url: url), streaming: streaming)
+                    collected = try await body.collect()
+                    body.cancel()
+                }
+                #expect(collected == Data("ok".utf8))
+            }
+            #expect(streaming.delegate.completedEarlyCount == 0)
+        }
+
+        @Test("StreamingSessionDelegate ignores late or duplicate didCompleteWithError without leaking completedEarly", .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateIgnoresDuplicateCompletionWithoutLeak() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let delegate = StreamingSessionDelegate()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+
+            // 1. A late/untracked didCompleteWithError for a task not awaiting registration
+            //    must be ignored rather than written into completedEarly.
+            let untrackedTask = session.dataTask(with: URLRequest(url: URL(string: "http://localhost/untracked")!))
+            delegate.urlSession(session, task: untrackedTask, didCompleteWithError: URLError(.cancelled))
+            #expect(delegate.completedEarlyCount == 0)
+
+            // 2. After a task starts and completes normally (removing its pending entry),
+            //    a duplicate didCompleteWithError (simulating a raced task.cancel()) must not
+            //    populate completedEarly.
+            let (url, key) = CancelProbeURLProtocol.url(.init(completeImmediately: true))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let (bodyStream, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let completion = ResponseBody.Completion()
+            let task = session.dataTask(with: URLRequest(url: url))
+            _ = try await delegate.start(task, body: bodyContinuation, completion: completion)
+            var collected = Data()
+            for try await chunk in bodyStream {
+                collected.append(chunk)
+            }
+            #expect(collected == Data("ok".utf8))
+            #expect(delegate.completedEarlyCount == 0)
+
+            delegate.urlSession(session, task: task, didCompleteWithError: URLError(.cancelled))
+            #expect(delegate.completedEarlyCount == 0)
+
+            // 3. A pre-cancelled start() still observes early completion via awaitingRegistration
+            //    and leaves completedEarly empty after unwinding.
+            let (holdURL, holdKey) = CancelProbeURLProtocol.url(.init(completeImmediately: false))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: holdKey) }
+            let (_, cancelBodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let cancelCompletion = ResponseBody.Completion()
+            let cancelledTask = session.dataTask(with: URLRequest(url: holdURL))
+            let cancelledStart = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                _ = try await delegate.start(
+                    cancelledTask, body: cancelBodyContinuation, completion: cancelCompletion)
+            }
+            let cancelledResult = await outcome(within: .seconds(30)) { try await cancelledStart.value }
+            #expect(!cancelledResult.didTimeOut)
+            #expect(cancelledResult.error != nil)
+            #expect(delegate.completedEarlyCount == 0)
         }
     #endif
 }

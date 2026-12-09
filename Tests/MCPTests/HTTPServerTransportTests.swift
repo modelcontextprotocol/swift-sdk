@@ -11,6 +11,10 @@ private struct FixedSessionIDGenerator: SessionIDGenerator {
     func makeSessionID() -> String { sessionID }
 }
 
+private struct WeakBox<T: AnyObject> {
+    weak var value: T?
+}
+
 private func makeInitializeBody(id: String = "1", protocolVersion: String = "2025-11-25") -> Data {
     let json: [String: Any] = [
         "jsonrpc": "2.0",
@@ -85,12 +89,15 @@ private func makeDELETERequest(sessionID: String) -> HTTPRequest {
     )
 }
 
-private func makeStatelessPOSTRequest(body: Data) -> HTTPRequest {
+private func makeStatelessPOSTRequest(
+    body: Data,
+    accept: String = "application/json"
+) -> HTTPRequest {
     HTTPRequest(
         method: "POST",
         headers: [
             "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Accept": accept,
         ],
         body: body
     )
@@ -2329,6 +2336,61 @@ struct StatefulHTTPServerTransportTests {
         #expect(replaceAttempt.statusCode == 400)
         await transport.disconnect()
     }
+
+    @Test(
+        "StatefulHTTPServerTransport deinit finishes receive(), request SSE, and standalone GET streams",
+        .timeLimit(.minutes(2)))
+    func testStatefulDeinitFinishesStreams() async throws {
+        let weakTransport = Locked(WeakBox<StatefulHTTPServerTransport>())
+        let incoming: AsyncThrowingStream<Data, Swift.Error>
+        let requestSSE: AsyncThrowingStream<Data, Swift.Error>
+        let standaloneSSE: AsyncThrowingStream<Data, Swift.Error>
+
+        do {
+            let transport = makeStatefulTransport()
+            weakTransport.withLock { $0.value = transport }
+            try await transport.connect()
+            incoming = await transport.receive()
+
+            let initResponse = await transport.handleRequest(
+                makeStatefulPOSTRequest(body: makeInitializeBody())
+            )
+            guard case .stream(let reqStream) = initResponse.body else {
+                Issue.record("Expected SSE stream for initialize")
+                return
+            }
+            requestSSE = reqStream
+            let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+
+            let getResponse = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+            guard case .stream(let getStream) = getResponse.body else {
+                Issue.record("Expected standalone GET SSE stream, got \(getResponse.statusCode)")
+                return
+            }
+            standaloneSSE = getStream
+        }
+
+        // Transport dropped without disconnect(): all streams must finish cleanly.
+        #expect(await eventually { weakTransport.withLock { $0.value == nil } })
+
+        let incomingResult = await outcome(within: .seconds(30)) {
+            for try await _ in incoming {}
+        }
+        #expect(!incomingResult.didTimeOut)
+        #expect(incomingResult.error == nil)
+
+        let reqResult = await outcome(within: .seconds(30)) {
+            for try await _ in requestSSE {}
+        }
+        #expect(!reqResult.didTimeOut)
+        #expect(reqResult.error == nil)
+
+        let getResult = await outcome(within: .seconds(30)) {
+            for try await _ in standaloneSSE {}
+        }
+        #expect(!getResult.didTimeOut)
+        #expect(getResult.error == nil)
+    }
 }
 
 // MARK: - StatelessHTTPServerTransport Tests
@@ -2744,6 +2806,125 @@ struct StatelessHTTPServerTransportTests {
         #expect(try await incoming.value == ["tools/list", "notifications/cancelled"])
         #expect(await handleTask.value.statusCode == 503)
         await transport.disconnect()
+    }
+
+    @Test("StatelessHTTPServerTransport normalizes non-positive keepAliveInterval to nil", .timeLimit(.minutes(2)))
+    func testStatelessKeepAliveIntervalNormalization() async {
+        #expect(await StatelessHTTPServerTransport(keepAliveInterval: .zero).keepAliveInterval == nil)
+        #expect(await StatelessHTTPServerTransport(keepAliveInterval: .seconds(-1)).keepAliveInterval == nil)
+        #expect(await StatelessHTTPServerTransport(keepAliveInterval: .nanoseconds(-1)).keepAliveInterval == nil)
+        #expect(await StatelessHTTPServerTransport(keepAliveInterval: nil).keepAliveInterval == nil)
+        #expect(
+            await StatelessHTTPServerTransport(keepAliveInterval: .milliseconds(50)).keepAliveInterval
+                == .milliseconds(50))
+    }
+
+    @Test("Zero keepAliveInterval does not spin or evict SSE notifications", .timeLimit(.minutes(2)))
+    func testZeroKeepAliveDoesNotFloodOrEvict() async throws {
+        let transport = StatelessHTTPServerTransport(
+            validators: [],
+            keepAliveInterval: .zero
+        )
+        try await transport.connect()
+        do {
+            let requestBody = makeRequestBody(id: "req-1", method: "tools/call")
+            let responseTask = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: requestBody,
+                        accept: "\(ContentType.json), \(ContentType.sse)")
+                )
+            }
+
+            // Read the rewritten request to obtain its internal ID.
+            let internalID = try await nextServerRequestID(transport)
+
+            // Send a notification to open the SSE stream.
+            let notification = Data(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"p1","progress":1}}"#
+                    .utf8)
+            try await transport.send(notification, options: .init(relatedRequestID: .string(internalID)))
+
+            let httpResponse = await responseTask.value
+            guard case .stream(let sseStream) = httpResponse.body else {
+                await transport.disconnect()
+                Issue.record("Expected SSE stream, got status \(httpResponse.statusCode)")
+                return
+            }
+
+            // Send the final response and verify only our notification and response arrive
+            // (no keep-alive comments flooding or evicting real messages).
+            let finalResponse = Data(
+                #"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"ok":true}}"#.utf8)
+            try await transport.send(finalResponse, options: .init())
+
+            var chunks: [String] = []
+            for try await chunk in sseStream {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.count == 2)
+            #expect(chunks[0].contains("notifications/progress"))
+            #expect(chunks[1].contains("\"ok\":true"))
+            #expect(!chunks.contains { $0.contains("keep-alive") })
+        } catch {
+            await transport.disconnect()
+            throw error
+        }
+
+        await transport.disconnect()
+    }
+
+    @Test(
+        "StatelessHTTPServerTransport deinit finishes receive() and open SSE streams without retaining self",
+        .timeLimit(.minutes(2)))
+    func testStatelessDeinitFinishesStreams() async throws {
+        let weakTransport = Locked(WeakBox<StatelessHTTPServerTransport>())
+        let incoming: AsyncThrowingStream<Data, Swift.Error>
+        let sseStream: AsyncThrowingStream<Data, Swift.Error>
+
+        do {
+            let transport = StatelessHTTPServerTransport(
+                validators: [],
+                keepAliveInterval: .milliseconds(25)
+            )
+            weakTransport.withLock { $0.value = transport }
+            try await transport.connect()
+            incoming = await transport.receive()
+
+            let responseTask = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: makeRequestBody(id: "1", method: "ping"),
+                        accept: "\(ContentType.json), \(ContentType.sse)")
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            let note = makeNotificationBody(method: "notifications/message")
+            try await transport.send(note, options: .init(relatedRequestID: .string(internalID)))
+
+            let response = await responseTask.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+            sseStream = stream
+        }
+
+        // Transport dropped without disconnect(): off-actor respond/heartbeat must not retain it.
+        #expect(await eventually { weakTransport.withLock { $0.value == nil } })
+
+        let incomingResult = await outcome(within: .seconds(30)) {
+            for try await _ in incoming {}
+        }
+        #expect(!incomingResult.didTimeOut)
+        #expect(incomingResult.error == nil)
+
+        let sseResult = await outcome(within: .seconds(30)) {
+            for try await _ in sseStream {}
+        }
+        #expect(!sseResult.didTimeOut)
+        #expect(sseResult.mcpError == .connectionClosed)
     }
 }
 
