@@ -3148,6 +3148,59 @@ struct TaskLifecycleEdgeTests {
         #expect(await store.listPageCalls == 0)
     }
 
+    @Test("TaskManager.failInput wakes sibling input waiters before store persistence finishes", .timeLimit(.minutes(2)))
+    func failInputWakesSiblingWaitersBeforePersistenceFinishes() async throws {
+        let store = HookedTaskStore()
+        let manager = TaskManager(store: store)
+        let context = Server.HandlerContext(requestID: 1, method: CallTool.name)
+        let record = try #require(
+            try await manager.create(
+                context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
+                requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
+
+        let reqTask = Task {
+            try await manager.requestInput(
+                record.id,
+                ["a1": .elicitation(message: "A1?"), "a2": .elicitation(message: "A2?")])
+        }
+        defer { reqTask.cancel() }
+
+        #expect(await eventually {
+            guard let stored = try? await store.record(id: record.id) else { return false }
+            return stored.inputRequests["a1"] != nil && stored.inputRequests["a2"] != nil
+        })
+
+        let siblingWait = Task {
+            try await manager.waitUntilFinishedOrInputWithdrawn(record.id, keys: [ExactString("a2")])
+        }
+        defer { siblingWait.cancel() }
+
+        // Ensure siblingWait is parked inside TaskManager.changeWaiters before triggering failInput.
+        #expect(await eventually { await manager.changeWaiterCount(record.id) == 1 })
+
+        let persistGate = ValidationGate()
+        defer { Task { await persistGate.open() } }
+        await store.onNextCAS { updated, _ in
+            guard updated.id == record.id, updated.inputRequests["a1"] == nil else { return }
+            await persistGate.wait()
+        }
+
+        let failTask = Task {
+            await manager.failInput(record.id, ["a1"], .invalidRequest("client declined"))
+        }
+        #expect(await eventually { await persistGate.arrivals == 1 })
+
+        // Sibling waiter must wake immediately while persistNonTerminal is still blocked in store.
+        try await siblingWait.value
+        #expect(await persistGate.arrivals == 1)
+
+        await persistGate.open()
+        await failTask.value
+        await #expect(throws: MCPError.self) {
+            _ = try await reqTask.value
+        }
+    }
+
     @Test("Shared store: cancel from another manager wins over a racing finish")
     func sharedStoreCancelWinsOverFinish() async throws {
         let store = HookedTaskStore()

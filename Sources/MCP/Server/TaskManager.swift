@@ -1384,6 +1384,7 @@ public actor TaskManager {
         record.lastUpdatedAt = Date()
         active[key] = record
         let mutation = recordMutation(for: key)
+        wakeWaiters(id)
         await persistNonTerminal(
             record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation, prunedInputKeys: dead
         ) {

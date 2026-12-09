@@ -125,7 +125,7 @@ Message dispatch:
 
 | Side | Requests | Notifications | Responses |
 |---|---|---|---|
-| `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | handled in the receive loop, in order | resume the pending continuation |
+| `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | built-in `notifications/cancelled` in the receive loop; user handlers one at a time, in order, outside the receive loop on a bounded serial `notificationQueue` (capacity 1,024) | resume the pending continuation |
 | `Client` | one unstructured `Task` per request, at most `maximumConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, outside the receive loop on two serial queues: `progressInboundQueue` for `notifications/progress` and `inboundQueue` for all other notifications | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a progress notification handler |
 
 Client requests are registered (`ResponseSlot`) before `send(_:)` returns and handed to the
