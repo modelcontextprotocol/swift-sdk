@@ -40,10 +40,15 @@ struct PendingRequest<T> {
 /// response or a cancellation that arrives first is never lost. The first
 /// outcome wins; later ones are ignored.
 final class ResponseSlot<T: Sendable>: Sendable {
+    private enum Delivery: Sendable {
+        case resolved(Result<T, Swift.Error>)
+        case deferred(@Sendable () throws -> T)
+    }
+
     private struct State {
         var resolved = false
-        var outcome: Result<T, Swift.Error>?
-        var waiter: CheckedContinuation<T, Swift.Error>?
+        var outcome: Delivery?
+        var waiter: CheckedContinuation<Delivery, Never>?
     }
 
     private let state = Mutex(State())
@@ -52,18 +57,33 @@ final class ResponseSlot<T: Sendable>: Sendable {
     /// - Returns: Whether this outcome is the one the sender gets.
     @discardableResult
     func resolve(_ result: Result<T, Swift.Error>) -> Bool {
-        let (accepted, waiter) = state.withLock { state -> (Bool, CheckedContinuation<T, Swift.Error>?) in
+        deliver(.resolved(result))
+    }
+
+    /// Resolves the slot with a decoding closure evaluated off the resolving actor
+    /// when the sender awaits ``value()``.
+    ///
+    /// If the slot is already resolved (for example by cancellation), returns `false`
+    /// without storing or invoking `decode`.
+    /// - Returns: Whether this outcome is the one the sender gets.
+    @discardableResult
+    func resolveDeferred(_ decode: @escaping @Sendable () throws -> T) -> Bool {
+        deliver(.deferred(decode))
+    }
+
+    private func deliver(_ delivery: Delivery) -> Bool {
+        let (accepted, waiter) = state.withLock { state -> (Bool, CheckedContinuation<Delivery, Never>?) in
             guard !state.resolved else { return (false, nil) }
             state.resolved = true
             if let waiter = state.waiter {
                 state.waiter = nil
                 return (true, waiter)
             } else {
-                state.outcome = result
+                state.outcome = delivery
                 return (true, nil)
             }
         }
-        waiter?.resume(with: result)
+        waiter?.resume(returning: delivery)
         return accepted
     }
 
@@ -74,9 +94,13 @@ final class ResponseSlot<T: Sendable>: Sendable {
     }
 
     /// Waits for the outcome. Call at most once.
+    ///
+    /// Relies on SE-0338 nonisolated `async` execution on the global concurrent
+    /// executor so `.deferred` decoders run off the resolving/awaiting actor
+    /// (annotate `@concurrent` if `NonisolatedNonsendingByDefault` is enabled).
     func value() async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            let outcome = state.withLock { state -> Result<T, Swift.Error>? in
+        let delivery = await withCheckedContinuation { continuation in
+            let outcome = state.withLock { state -> Delivery? in
                 if let outcome = state.outcome {
                     state.outcome = nil
                     return outcome
@@ -85,67 +109,102 @@ final class ResponseSlot<T: Sendable>: Sendable {
                 return nil
             }
             if let outcome {
-                continuation.resume(with: outcome)
+                continuation.resume(returning: outcome)
             }
+        }
+        switch delivery {
+        case .resolved(let result):
+            return try result.get()
+        case .deferred(let decode):
+            return try decode()
         }
     }
 }
 
 /// A type-erased pending request.
 struct AnyPendingRequest: Sendable {
+    /// Result slices at or above this size decode off the resolving actor inside
+    /// ``ResponseSlot/value()`` so large payloads do not stall the receive loop.
+    /// Smaller slices decode inline using the caller's decoder to avoid allocating
+    /// a fresh `JSONDecoder` on small RPCs.
+    static let offActorDecodeThreshold = 4096
+
     private let _resume: @Sendable (Result<Any, Swift.Error>) -> Bool
     private let _resumeRaw: @Sendable (Data, JSONDecoder) -> Bool
     private let _isWaiting: @Sendable () -> Bool
 
     init<T: Sendable & Decodable>(_ request: PendingRequest<T>) {
         let continuation = request.continuation
-        self.init(
-            T.self,
-            deliver: {
-                continuation.resume(with: $0)
-                return true
-            },
-            isWaiting: { true }
-        )
+        _isWaiting = { true }
+        _resumeRaw = { data, decoder in
+            do {
+                continuation.resume(
+                    returning: try decodeResponseResult(
+                        fromResultData: data, as: T.self, using: decoder))
+            } catch {
+                continuation.resume(throwing: error)
+            }
+            return true
+        }
+        _resume = { result in
+            switch result {
+            case .success(let value):
+                if let value = value as? Value {
+                    if T.self == Value.self, let typedValue = value as? T {
+                        continuation.resume(returning: typedValue)
+                    } else {
+                        do {
+                            continuation.resume(returning: try decodeResponseResult(value, as: T.self))
+                        } catch {
+                            continuation.resume(throwing: error)
+                        }
+                    }
+                } else if let typedValue = value as? T {
+                    continuation.resume(returning: typedValue)
+                } else {
+                    continuation.resume(throwing: TypeMismatchError())
+                }
+            case .failure(let error):
+                continuation.resume(throwing: error)
+            }
+            return true
+        }
     }
 
     init<T: Sendable & Decodable>(_ slot: ResponseSlot<T>) {
-        self.init(
-            T.self,
-            deliver: { slot.resolve($0) },
-            isWaiting: { slot.isWaiting }
-        )
-    }
-
-    private init<T: Sendable & Decodable>(
-        _ type: T.Type,
-        deliver: @escaping @Sendable (Result<T, Swift.Error>) -> Bool,
-        isWaiting: @escaping @Sendable () -> Bool
-    ) {
-        _isWaiting = isWaiting
+        _isWaiting = { slot.isWaiting }
         _resumeRaw = { data, decoder in
+            if data.count >= Self.offActorDecodeThreshold {
+                return slot.resolveDeferred {
+                    try decodeResponseResult(fromResultData: data, as: T.self)
+                }
+            }
             do {
-                return deliver(.success(try decodeResponseResult(fromResultData: data, as: T.self, using: decoder)))
+                return slot.resolve(
+                    .success(
+                        try decodeResponseResult(
+                            fromResultData: data, as: T.self, using: decoder)))
             } catch {
-                return deliver(.failure(error))
+                return slot.resolve(.failure(error))
             }
         }
         _resume = { result in
             switch result {
             case .success(let value):
                 if let value = value as? Value {
-                    do {
-                        return deliver(.success(try decodeResponseResult(value, as: T.self)))
-                    } catch {
-                        return deliver(.failure(error))
+                    if T.self == Value.self, let typedValue = value as? T {
+                        return slot.resolve(.success(typedValue))
+                    }
+                    return slot.resolveDeferred {
+                        try decodeResponseResult(value, as: T.self)
                     }
                 } else if let typedValue = value as? T {
-                    return deliver(.success(typedValue))
+                    return slot.resolve(.success(typedValue))
                 } else {
-                    return deliver(.failure(TypeMismatchError()))
+                    return slot.resolve(.failure(TypeMismatchError()))
                 }
             case .failure(let error):
-                return deliver(.failure(error))
+                return slot.resolve(.failure(error))
             }
         }
     }
@@ -156,6 +215,11 @@ struct AnyPendingRequest: Sendable {
     }
 
     /// Delivers a result decoded directly from the `result` JSON value slice.
+    ///
+    /// For ``ResponseSlot``-backed requests, `decoder` is only used for inline
+    /// decoding below ``offActorDecodeThreshold`` and must have default
+    /// `JSONDecoder` settings; larger slices decode off-actor with a fresh
+    /// default `JSONDecoder`.
     /// - Returns: `false` when the sender already has an outcome, such as a
     ///   cancellation, and this one is dropped.
     @discardableResult
