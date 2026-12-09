@@ -6,15 +6,22 @@ func eventually(
     within limit: Duration = .seconds(30), _ condition: @Sendable () async -> Bool
 ) async -> Bool {
     let deadline = ContinuousClock.now + limit
+    let startedCancelled = Task.isCancelled
     while ContinuousClock.now < deadline {
         if await condition() { return true }
-        if Task.isCancelled {
+        if startedCancelled {
             // `Task.sleep` throws immediately on a cancelled task without
             // sleeping or yielding, which spins a cooperative thread for the
             // full deadline. Sleep in a detached (uncancelled) task instead.
-            await Task.detached { try? await Task.sleep(for: .milliseconds(5)) }.value
+            await Task.detached {
+                do { try await Task.sleep(for: .milliseconds(5)) } catch {}
+            }.value
         } else {
-            try? await Task.sleep(for: .milliseconds(5))
+            do {
+                try await Task.sleep(for: .milliseconds(5))
+            } catch {
+                break
+            }
         }
     }
     return await condition()

@@ -4730,42 +4730,42 @@ struct StatefulHTTPServerTransportBackpressureTests {
             try await transport.send(makeNotification(seq: seq, label: "seed"))
         }
 
-        // 1. Open a first resumed stream with pending replay events and pause it mid-replay.
-        let firstResume = await transport.handleRequest(
-            HTTPRequest(
-                method: "GET",
-                headers: [
-                    HTTPHeaderName.accept: ContentType.sse,
-                    HTTPHeaderName.sessionID: sessionID,
-                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
-                    HTTPHeaderName.lastEventID: primingID,
-                ]
-            )
-        )
-        guard case .stream(let firstStream) = firstResume.body else {
-            Issue.record("Expected .stream response for first resumed GET, got \(firstResume.statusCode)")
-            await transport.disconnect()
-            return
-        }
-
-        let firstReadStarted = Locked(false)
-        let firstGate = AsyncStream<Void>.makeStream()
-        let firstTask = Task<Void, any Error> {
-            var iterator = firstStream.makeAsyncIterator()
-            let firstChunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
-            #expect(firstChunk.contains(#""seed-0""#))
-            firstReadStarted.withLock { $0 = true }
-            var gateIterator = firstGate.stream.makeAsyncIterator()
-            _ = await gateIterator.next()
-            while let _ = try await iterator.next() {}
-        }
-        #expect(await eventually { firstReadStarted.withLock { $0 } })
-
-        // 2. Supersede the first resumed stream with a second Last-Event-ID resumption,
-        // cancel the first stream's consumer Task mid-replay, then supersede and drop
-        // the second stream mid-replay via ReplayCancellationGuard.deinit.
+        // 1. Open a first resumed stream with pending replay events and pause it mid-replay,
+        // then supersede it with a second and third resumption so both superseded streams
+        // fire ReplayCancellationGuard.deinit -> streamDisconnected with older generations.
+        let disconnectsBefore = await transport.streamDisconnectedCallCount
         let thirdResume: HTTPResponse
         do {
+            let firstResume = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                        HTTPHeaderName.lastEventID: primingID,
+                    ]
+                )
+            )
+            guard case .stream(let firstStream) = firstResume.body else {
+                Issue.record("Expected .stream response for first resumed GET, got \(firstResume.statusCode)")
+                await transport.disconnect()
+                return
+            }
+
+            let firstReadStarted = Locked(false)
+            let firstGate = AsyncStream<Void>.makeStream()
+            let firstTask = Task<Void, any Error> {
+                var iterator = firstStream.makeAsyncIterator()
+                let firstChunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(firstChunk.contains(#""seed-0""#))
+                firstReadStarted.withLock { $0 = true }
+                var gateIterator = firstGate.stream.makeAsyncIterator()
+                _ = await gateIterator.next()
+                while let _ = try await iterator.next() {}
+            }
+            #expect(await eventually { firstReadStarted.withLock { $0 } })
+
             let secondResume = await transport.handleRequest(
                 HTTPRequest(
                     method: "GET",
@@ -4785,14 +4785,13 @@ struct StatefulHTTPServerTransportBackpressureTests {
                 return
             }
 
-            // Cancel the first stream's consumer Task mid-replay (invoking onCancel with
-            // the older generation) while the second stream is active.
+            // Cancel the first stream's consumer Task mid-replay while the second stream is active.
             firstTask.cancel()
             firstGate.continuation.finish()
             try await firstTask.value
 
             // Read one replay event on secondStream so it is paused mid-replay, then
-            // supersede it with thirdResume and drop secondStream on scope exit.
+            // supersede it with thirdResume and drop both superseded streams on scope exit.
             var secondIterator = secondStream.makeAsyncIterator()
             let secondFirst = String(decoding: try #require(try await secondIterator.next()), as: UTF8.self)
             #expect(secondFirst.contains(#""seed-0""#))
@@ -4809,18 +4808,16 @@ struct StatefulHTTPServerTransportBackpressureTests {
                 )
             )
         }
-        // Exiting the `do` block drops `secondStream` mid-replay, firing its
-        // ReplayCancellationGuard.deinit with the superseded generation.
+        // Exiting the `do` block drops both `firstStream` and `secondStream` mid-replay,
+        // firing their ReplayCancellationGuard.deinit with the superseded generations.
         guard case .stream(let activeStream) = thirdResume.body else {
             Issue.record("Expected .stream response for third resumed GET, got \(thirdResume.statusCode)")
             await transport.disconnect()
             return
         }
 
-        // Give the superseded streams' detached streamDisconnected tasks ample turns to execute.
-        for _ in 0..<20 {
-            await Task.yield()
-        }
+        // Wait deterministically for both superseded streams' streamDisconnected tasks to run.
+        #expect(await eventually { await transport.streamDisconnectedCallCount >= disconnectsBefore + 2 })
 
         // A fresh non-resumed GET must still get 409 Conflict: neither superseded stream's
         // onCancel may unregister the active replacement stream.

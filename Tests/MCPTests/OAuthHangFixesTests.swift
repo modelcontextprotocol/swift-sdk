@@ -2348,4 +2348,19 @@ struct OAuthHangFixesTests {
         let count = await polls.value
         #expect(count > 0 && count < 30, "Expected bounded polling in cancelled task, got \(count) polls")
     }
+
+    @Test("eventually exits promptly when an initially uncancelled task is cancelled mid-wait", .timeLimit(.minutes(2)))
+    func eventuallyExitsPromptlyOnMidWaitCancellation() async throws {
+        let entered = Flag()
+        let waiter = Task<Bool, Never> {
+            await eventually(within: .seconds(30)) {
+                await entered.set()
+                return false
+            }
+        }
+        #expect(await eventually { await entered.isSet })
+        waiter.cancel()
+        let resolved = await waiter.value
+        #expect(!resolved)
+    }
 }

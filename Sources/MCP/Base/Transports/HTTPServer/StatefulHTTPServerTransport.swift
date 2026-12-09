@@ -891,9 +891,13 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         return generation
     }
 
+    /// Total invocations of `streamDisconnected(_:generation:)` (including superseded generations), for tests.
+    private(set) var streamDisconnectedCallCount = 0
+
     /// Forgets a stream the client disconnected. Messages for it are still
     /// stored, so a client that resumes receives them.
     private func streamDisconnected(_ stream: StreamKey, generation: Int) {
+        streamDisconnectedCallCount += 1
         guard streamGenerations[stream] == generation else { return }
         streamGenerations[stream] = nil
         switch stream {

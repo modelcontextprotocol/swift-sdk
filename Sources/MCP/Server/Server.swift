@@ -3450,8 +3450,11 @@ public actor Server {
     private func serveListen(
         _ params: OpenSubscriptionStream.Parameters, context: HandlerContext
     ) async throws -> OpenSubscriptionStream.Result {
-        guard let connection = activeConnection else {
+        guard let connection else {
             throw MCPError.notConnected
+        }
+        guard let active = activeConnection, active === connection else {
+            throw MCPError.connectionClosed
         }
         let generation = connectionGeneration
         let principalResolver = subscriptionPrincipal

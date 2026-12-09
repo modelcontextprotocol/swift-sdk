@@ -77,10 +77,10 @@ Checked on ubi9 and noble:
   at most a second.
 - With a `URLCache`, corelibs looks each request up in it before the request starts, and a task
   cancelled during that lookup can be failed after it has left the session's registry, with the
-  same trap. `HTTPClientTransport`, `ServerCard.fetch`, and the OAuth fetches
-  (`URLSession.oauthData` / `oauthResponse` and `AuthorizationCodeFlow.perform`) all share
-  `StreamingSession` via `URLSession.withStreamedResponse`, which copies the caller's configuration
-  without its `urlCache`.
+  same trap. `HTTPClientTransport` holds a `StreamingSession` directly, while `ServerCard.fetch`
+  and the OAuth fetches (`URLSession.oauthData` / `oauthResponse` and
+  `AuthorizationCodeFlow.perform`) use `StreamingSession` via `URLSession.withStreamedResponse`;
+  all copy the caller's configuration without its `urlCache`.
 - Cancelling a task that has just finished can complete it a second time in corelibs;
   `ResponseBody.Completion` ensures `task.cancel()` is claimed at most once before completion, and
   `StreamingSessionDelegate.awaitingRegistration` / `completedEarly` track early failures cleanly.
