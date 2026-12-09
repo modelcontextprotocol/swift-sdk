@@ -4732,7 +4732,9 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         // 1. Open a first resumed stream with pending replay events and pause it mid-replay,
         // then supersede it with a second and third resumption so both superseded streams
-        // fire ReplayCancellationGuard.deinit -> streamDisconnected with older generations.
+        // fire `streamDisconnected` with older generations (via consumer Task cancellation in
+        // `ReplayStreamPump.next()` for `firstStream`, and `ReplayCancellationGuard.deinit`
+        // for `secondStream`).
         let disconnectsBefore = await transport.streamDisconnectedCallCount
         let thirdResume: HTTPResponse
         do {
@@ -4791,7 +4793,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
             try await firstTask.value
 
             // Read one replay event on secondStream so it is paused mid-replay, then
-            // supersede it with thirdResume and drop both superseded streams on scope exit.
+            // supersede it with thirdResume and drop it on scope exit.
             var secondIterator = secondStream.makeAsyncIterator()
             let secondFirst = String(decoding: try #require(try await secondIterator.next()), as: UTF8.self)
             #expect(secondFirst.contains(#""seed-0""#))
@@ -4808,8 +4810,9 @@ struct StatefulHTTPServerTransportBackpressureTests {
                 )
             )
         }
-        // Exiting the `do` block drops both `firstStream` and `secondStream` mid-replay,
-        // firing their ReplayCancellationGuard.deinit with the superseded generations.
+        // `firstStream` already triggered `onCancel` via consumer Task cancellation in
+        // `ReplayStreamPump.next()`; exiting the `do` block drops `secondStream` mid-replay,
+        // firing its `ReplayCancellationGuard.deinit` with its superseded generation.
         guard case .stream(let activeStream) = thirdResume.body else {
             Issue.record("Expected .stream response for third resumed GET, got \(thirdResume.statusCode)")
             await transport.disconnect()

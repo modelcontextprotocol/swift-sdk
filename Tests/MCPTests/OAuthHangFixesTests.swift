@@ -2352,9 +2352,11 @@ struct OAuthHangFixesTests {
     @Test("eventually exits promptly when an initially uncancelled task is cancelled mid-wait", .timeLimit(.minutes(2)))
     func eventuallyExitsPromptlyOnMidWaitCancellation() async throws {
         let entered = Flag()
+        let postCancelPolls = Counter()
         let waiter = Task<Bool, Never> {
-            await eventually(within: .seconds(30)) {
+            await eventually(within: .seconds(300)) {
                 await entered.set()
+                if Task.isCancelled { await postCancelPolls.increment() }
                 return false
             }
         }
@@ -2362,5 +2364,6 @@ struct OAuthHangFixesTests {
         waiter.cancel()
         let resolved = await waiter.value
         #expect(!resolved)
+        #expect(await postCancelPolls.value <= 2)
     }
 }
