@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Tests the baseline scripts/ci/api-breakage.sh picks for each target branch,
 # in a scratch repository with release branches and tags, and a fake `swift`
 # that records its arguments. Needs git; no network.
@@ -82,6 +82,7 @@ g tag 1.2.0-rc.1
 g switch --quiet main
 check "main: the newest release on any branch, not a release candidate" 1.1.1 "$(baseline)"
 check "a pull request into main" 1.1.1 "$(baseline GITHUB_BASE_REF=main GITHUB_REF_NAME=7/merge)"
+check "a push to main" 1.1.1 "$(baseline GITHUB_BASE_REF= GITHUB_REF_NAME=main)"
 check "an explicit baseline wins" 1.0.0 "$(baseline --arg 1.0.0)"
 check "an explicit none skips" skipped "$(baseline --arg none)"
 

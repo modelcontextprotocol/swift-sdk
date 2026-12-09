@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Runs the MCP conformance harness against the Swift conformance fixtures.
 #
 # Usage: scripts/run-conformance.sh [options]

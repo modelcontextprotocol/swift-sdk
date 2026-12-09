@@ -20,7 +20,7 @@ the role of the major number; [docs/migration.md](docs/migration.md) lists the c
 
 Each minor version has one branch, `release-MAJOR.MINOR`, and its releases are tags on that
 branch: `release-1.0` carries `1.0.0`, `1.0.1`, `1.0.2`. A patch release needs no branch of its
-own. [Kubernetes](https://github.com/kubernetes/kubernetes) works the same way.
+own.
 
 - `main` develops the next minor or major version.
 - `release-X.Y` is cut from `main` for `X.Y.0`. After that it takes bug fixes only, released as

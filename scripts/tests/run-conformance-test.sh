@@ -1,4 +1,4 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Tests the exit status of scripts/run-conformance.sh and
 # scripts/conformance-score.mjs, and the entries scripts/conformance-baseline.mjs
 # writes, with a fake harness and fixtures.
