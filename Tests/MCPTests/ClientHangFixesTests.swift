@@ -4136,6 +4136,7 @@ struct ClientHangFixesTests {
         // Cache state of Connection 2 must remain untouched, while invalid x-mcp-header tools are still filtered.
         #expect(staleReturn?.tools.map(\.name) == ["old-tool"])
         #expect(await client.toolTaskSupport == ["new-tool": .optional])
+        #expect(await client.toolHeaderParameters.keys.sorted() == ["new-tool"])
         #expect(await client.toolHeaderParameters["new-tool"]?.map(\.headerName) == ["Mcp-Param-Region"])
     }
 
