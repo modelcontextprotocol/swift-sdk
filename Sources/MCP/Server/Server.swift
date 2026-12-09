@@ -5468,7 +5468,8 @@ public actor Server {
             do {
                 try await connection.send(next.data)
             } catch {
-                if !Task.isCancelled, errorReplyQueue.drainID == drainID {
+                guard generation == connectionGeneration, errorReplyQueue.drainID == drainID else { return }
+                if !Task.isCancelled {
                     logErrorReplySendFailure(error, requestID: next.requestID)
                 }
                 if case .connectionClosed = error as? MCPError {

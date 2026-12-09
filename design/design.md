@@ -139,12 +139,13 @@ general notification queue (`inboundQueue`), so a slow unrelated notification ha
 head-of-line block progress delivery or parked responses. A request that carries a progress
 token, while progress handlers are registered, is an exception: its response is delivered after
 the progress notifications of that token already queued, so they are handled before its result.
-The task-local `handlingNotificationQueue` identifies both which queue is running (`.general` or
-`.progress`) and its `connectionGeneration` (`NotificationQueueContext`); requests sent while
-`.progress` is active for the current connection generation are added to `immediateResponses` so
-their responses never wait and a progress handler cannot deadlock on its own requests (their
-progress then arrives after the result), while requests sent from general notification handlers or
-spared handlers from an older connection still respect progress-before-response ordering. Log
+The task-local `handlingNotificationQueue` identifies the owning `Client` (`clientID`), which
+queue is running (`.general` or `.progress`), and its `connectionGeneration`
+(`NotificationQueueContext`); requests sent while `.progress` is active for the same client and
+current connection generation are added to `immediateResponses` so their responses never wait and a
+progress handler cannot deadlock on its own requests (their progress then arrives after the
+result), while requests sent from general notification handlers, another client instance, or spared
+handlers from an older connection still respect progress-before-response ordering. Log
 notifications are not ordered with responses.
 
 The client's own handling of `notifications/cancelled` and

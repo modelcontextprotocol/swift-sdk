@@ -4152,8 +4152,6 @@ struct ClientHangFixesTests {
 
         let bHandlerEntered = Flag()
         let bHandlerCancelled = Flag()
-        let bGate = AsyncStream<Void>.makeStream()
-        defer { bGate.continuation.finish() }
 
         await clientB.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
             await bHandlerEntered.set()

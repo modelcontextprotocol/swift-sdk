@@ -138,7 +138,7 @@ struct OAuthDiscoveryClient: Sendable {
         discoveryTimeout: Duration
     ) async throws -> DiscoveredProtectedResourceMetadata {
         let decoder = JSONDecoder()
-        let deadline = ContinuousClock.now + discoveryTimeout
+        let deadline = AsyncSleeper.advance(ContinuousClock.now, by: discoveryTimeout)
         var unavailable: OAuthMetadataUnavailable?
         for url in candidates {
             try Task.checkCancellation()
@@ -222,7 +222,7 @@ struct OAuthDiscoveryClient: Sendable {
         discoveryTimeout: Duration
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         let decoder = JSONDecoder()
-        let deadline = ContinuousClock.now + discoveryTimeout
+        let deadline = AsyncSleeper.advance(ContinuousClock.now, by: discoveryTimeout)
         var mismatch: (expected: String, actual: String)?
         var unavailable: OAuthMetadataUnavailable?
         var refused: (any Error)?

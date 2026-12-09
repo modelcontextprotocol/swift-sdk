@@ -1258,7 +1258,7 @@ struct OAuthHangFixesTests {
             defer { session.invalidateAndCancel() }
 
             let authURL = URL(string: "\(server.baseURL)/authorize-redirect-slow?response_type=code&state=s4")!
-            // On Apple platforms, OAuthTaskDelegate resolves directly from
+            // On Apple platforms, DarwinStreamingTaskDelegate resolves directly from
             // willPerformHTTPRedirection as soon as headers arrive without waiting for the 30s timeout.
             let code = try await OAuthFetchLimits.$timeout.withValue(.seconds(30)) {
                 try await flow.perform(
@@ -1391,7 +1391,7 @@ struct OAuthHangFixesTests {
             defer { session.invalidateAndCancel() }
 
             let request = URLRequest(url: URL(string: "\(server.baseURL)/hop-1")!)
-            // On Apple platforms, OAuthTaskDelegate follows hop-1 and resolves
+            // On Apple platforms, DarwinStreamingTaskDelegate follows hop-1 and resolves
             // immediately from willPerformHTTPRedirection when hop-2 is declined.
             let response = try await session.oauthResponse(
                 for: request,

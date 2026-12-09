@@ -2172,4 +2172,53 @@ struct ServerBatchAndErrorTests {
         await bgReqHolder.cancelAndWait()
         await server.stop()
     }
+
+    @Test("Stale drainErrorReplies task throwing connectionClosed does not reset restarted connection's errorReplyQueue")
+    func staleDrainErrorRepliesDoesNotResetRestartedConnectionQueue() async throws {
+        let server = Server(info: .init(name: "stale-error-drain", version: "1.0"))
+        let transport1 = SelectiveStallingTransport(
+            honorCancellation: false,
+            releaseOnDisconnect: false
+        ) { _, _ in true }
+
+        try await server.start(transport: transport1)
+        await transport1.deliver("not-json")
+        #expect(await eventually { await transport1.inFlightStalledSends == 1 })
+
+        // Stop the server while transport1's error reply send remains suspended.
+        await server.stop()
+
+        // Restart on transport2, stall only the first error reply, and enqueue a second one behind it.
+        let stalledFirst = Locked(false)
+        let transport2 = SelectiveStallingTransport(
+            honorCancellation: false,
+            releaseOnDisconnect: false
+        ) { _, _ in
+            stalledFirst.withLock { already in
+                if already { return false }
+                already = true
+                return true
+            }
+        }
+        try await server.start(transport: transport2)
+        defer { Task { await server.stop() } }
+
+        await transport2.deliver("bad-1")
+        #expect(await eventually { await transport2.inFlightStalledSends == 1 })
+        await transport2.deliver("bad-2")
+        #expect(await eventually { await server.inFlightErrorReplyCount == 2 })
+
+        // Release transport1's stale drain send with connectionClosed; it must NOT reset
+        // transport2's live errorReplyQueue or drop the queued second error reply.
+        await transport1.releaseAll(throwing: MCPError.connectionClosed)
+        #expect(await eventually { await transport1.inFlightStalledSends == 0 })
+
+        // Verify transport2's live queue still holds both error replies (1 in send + 1 queued).
+        #expect(await server.inFlightErrorReplyCount == 2)
+
+        // Release transport2's stalled first send; the second error reply must drain through too.
+        await transport2.releaseAll()
+        #expect(await eventually { await transport2.sentMessages.count == 2 })
+        #expect(await eventually { await server.inFlightErrorReplyCount == 0 })
+    }
 }

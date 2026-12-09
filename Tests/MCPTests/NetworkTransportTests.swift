@@ -2277,6 +2277,23 @@ import Testing
             #expect(mock.state == .setup)
         }
 
+        @Test("Pre-cancelled connect() on a pre-failed connection throws CancellationError", .timeLimit(.minutes(2)))
+        func testPreCancelledConnectOnPreFailedConnectionThrowsCancellationError() async throws {
+            let mock = MockNetworkConnection(startState: .failed(NWError.posix(.ECONNREFUSED)))
+            mock.start(queue: DispatchQueue(label: "test.prefailed"))
+            let transport = NetworkTransport(
+                mock, connectionTimeout: .seconds(30), reconnection: .disabled)
+
+            let cancelledConnect = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await transport.connect()
+            }
+            await #expect(throws: CancellationError.self) {
+                try await cancelledConnect.value
+            }
+            #expect(mock.isCancelRequested)
+        }
+
         /// The sizes of the messages a test received.
         private actor Messages {
             private(set) var values: [Int] = []

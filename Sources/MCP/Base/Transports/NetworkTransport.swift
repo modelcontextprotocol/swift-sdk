@@ -598,6 +598,10 @@ import Logging
                     connection.cancel()
                     throw MCPError.connectionClosed
                 }
+                guard !Task.isCancelled else {
+                    connection.cancel()
+                    throw CancellationError()
+                }
                 logger.debug("Connection already failed", metadata: ["error": "\(error)"])
                 return .failed(error)
 
