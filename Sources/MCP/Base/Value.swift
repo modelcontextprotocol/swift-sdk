@@ -94,8 +94,8 @@ public enum Value: Hashable, Sendable {
         return value
     }
 
-    /// Removed in 1.0: parse string values explicitly with ``DataURL/init(_:)``.
-    @available(*, unavailable, message: "Parse with DataURL(_:) instead")
+    /// Removed in 1.0: ``Value`` keeps JSON strings verbatim; read ``stringValue`` instead.
+    @available(*, unavailable, message: "Value.data was removed; read stringValue instead")
     public var dataValue: (mimeType: String?, Data)? { fatalError() }
 
     /// The underlying `[Value]` array, or `nil` if this value is not an array.
@@ -119,10 +119,10 @@ extension Value: Codable {
     /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an object
     /// and an array, in this order.
     ///
-    /// A string is always ``Value/string(_:)``, as written. A number is an
-    /// `Int` when it is a whole number in `Int`'s range, else a `Double`, so
-    /// a very large or very precise number can change value, not only
-    /// spelling. To read a `data:` URL string, use ``DataURL``.
+    /// A string is always ``Value/string(_:)``, as written, including `data:`
+    /// URLs. A number is an `Int` when it is a whole number in `Int`'s range,
+    /// else a `Double`, so a very large or very precise number can change value,
+    /// not only spelling.
     ///
     /// - Parameter decoder: The decoder to read data from.
     /// - Throws: `DecodingError.dataCorrupted` if the decoded value does not

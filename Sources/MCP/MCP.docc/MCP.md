@@ -331,7 +331,6 @@ with `KeychainOAuthTokenStorage`.
 - ``Role``
 - ``Annotations``
 - ``Icon``
-- ``DataURL``
 
 ### Handlers
 
