@@ -11,13 +11,13 @@ import Synchronization
 /// operation is not `Sendable`, so an actor-isolated caller can't pass one.
 final class AsyncGate: Sendable {
     private struct Waiter {
-        let id: Int
+        let id: UInt64
         let continuation: CheckedContinuation<Void, any Error>
     }
 
     private struct State {
         var isBusy = false
-        var nextWaiterID = 0
+        var nextWaiterID: UInt64 = 0
         var waiters: [Waiter] = []
     }
 
@@ -25,6 +25,9 @@ final class AsyncGate: Sendable {
 
     /// The number of tasks waiting for the gate.
     var waiterCount: Int { state.withLock { $0.waiters.count } }
+
+    /// The total number of tasks that have queued behind a busy gate.
+    var totalWaiters: UInt64 { state.withLock { $0.nextWaiterID } }
 
     /// Runs `body` once every earlier caller has finished.
     ///
@@ -48,7 +51,7 @@ final class AsyncGate: Sendable {
     }
 
     /// Takes the gate when it is free, or returns an ID to wait under.
-    private func enter() -> Int? {
+    private func enter() -> UInt64? {
         state.withLock { state in
             guard state.isBusy else {
                 state.isBusy = true

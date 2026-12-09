@@ -1325,7 +1325,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard !metadata.authorizationServers.isEmpty else {
                 throw OAuthAuthorizationError.missingAuthorizationServer
             }
-            candidates = metadata.authorizationServers
+            candidates = Array(
+                metadata.authorizationServers.prefix(OAuthFetchLimits.maxAuthorizationServerCandidates)
+            )
         }
         // A server the resource names is on loopback only when the resource
         // is; one the application configures may be.

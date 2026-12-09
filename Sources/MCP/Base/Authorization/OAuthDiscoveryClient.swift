@@ -53,7 +53,11 @@ extension OAuthMetadataFetch {
     /// Redirects are followed only to `https` hosts that are not private
     /// addresses.
     static func fetch(
-        _ url: URL, session: URLSession, validator: OAuthURLPolicy, decode: (Data) throws -> Metadata?
+        _ url: URL,
+        session: URLSession,
+        validator: OAuthURLPolicy,
+        timeout: Duration = OAuthFetchLimits.timeout,
+        decode: (Data) throws -> Metadata?
     ) async throws -> OAuthMetadataFetch {
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
@@ -61,7 +65,8 @@ extension OAuthMetadataFetch {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.oauthData(for: request, redirects: .validated, validator: validator)
+            (data, response) = try await session.oauthData(
+                for: request, redirects: .validated, validator: validator, timeout: timeout)
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         } catch is CancellationError {
@@ -118,11 +123,35 @@ struct OAuthDiscoveryClient: Sendable {
         fallbackIssuer: URL?,
         session: URLSession
     ) async throws -> DiscoveredProtectedResourceMetadata {
+        try await fetchProtectedResourceMetadata(
+            candidates: candidates,
+            fallbackIssuer: fallbackIssuer,
+            session: session,
+            discoveryTimeout: OAuthFetchLimits.discoveryTimeout
+        )
+    }
+
+    func fetchProtectedResourceMetadata(
+        candidates: [URL],
+        fallbackIssuer: URL?,
+        session: URLSession,
+        discoveryTimeout: Duration
+    ) async throws -> DiscoveredProtectedResourceMetadata {
         let decoder = JSONDecoder()
+        let deadline = ContinuousClock.now + discoveryTimeout
         var unavailable: OAuthMetadataUnavailable?
         for url in candidates {
+            try Task.checkCancellation()
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            if remaining <= .zero {
+                let timeoutError = OAuthFetchLimits.timedOutError(after: discoveryTimeout)
+                unavailable = unavailable ?? OAuthMetadataUnavailable(
+                    url: url, reason: timeoutError.localizedDescription)
+                break
+            }
+            let fetchTimeout = min(OAuthFetchLimits.timeout, remaining)
             let fetch = try await OAuthMetadataFetch<DiscoveredProtectedResourceMetadata>.fetch(
-                url, session: session, validator: urlValidator
+                url, session: session, validator: urlValidator, timeout: fetchTimeout
             ) {
                 let metadata = try decoder.decode(DiscoveredProtectedResourceMetadata.self, from: $0)
                 return metadata.authorizationServers.isEmpty ? nil : metadata
@@ -174,13 +203,33 @@ struct OAuthDiscoveryClient: Sendable {
         allowingLoopback: Bool,
         session: URLSession
     ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
+        try await fetchAuthorizationServerMetadata(
+            candidates: candidates,
+            trustedIssuer: trustedIssuer,
+            reportRefused: reportRefused,
+            allowingLoopback: allowingLoopback,
+            session: session,
+            discoveryTimeout: OAuthFetchLimits.discoveryTimeout
+        )
+    }
+
+    func fetchAuthorizationServerMetadata(
+        candidates: [URL],
+        trustedIssuer: URL?,
+        reportRefused: Bool,
+        allowingLoopback: Bool,
+        session: URLSession,
+        discoveryTimeout: Duration
+    ) async throws -> (server: URL, metadata: OAuthAuthorizationServerMetadata) {
         let decoder = JSONDecoder()
+        let deadline = ContinuousClock.now + discoveryTimeout
         var mismatch: (expected: String, actual: String)?
         var unavailable: OAuthMetadataUnavailable?
         var refused: (any Error)?
         var fetched = false
 
-        for candidateServer in candidates {
+        discoveryLoop: for candidateServer in candidates.prefix(OAuthFetchLimits.maxAuthorizationServerCandidates) {
+            try Task.checkCancellation()
             do {
                 try urlValidator.validateAuthorizationServerAndHost(
                     candidateServer, context: "Authorization server issuer", allowingLoopback: allowingLoopback)
@@ -194,8 +243,17 @@ struct OAuthDiscoveryClient: Sendable {
             for metadataURL in metadataDiscovery.authorizationServerMetadataURLs(
                 for: candidateServer)
             {
+                try Task.checkCancellation()
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                if remaining <= .zero {
+                    let timeoutError = OAuthFetchLimits.timedOutError(after: discoveryTimeout)
+                    unavailable = unavailable ?? OAuthMetadataUnavailable(
+                        url: metadataURL, reason: timeoutError.localizedDescription)
+                    break discoveryLoop
+                }
+                let fetchTimeout = min(OAuthFetchLimits.timeout, remaining)
                 let fetch = try await OAuthMetadataFetch<OAuthAuthorizationServerMetadata>.fetch(
-                    metadataURL, session: session, validator: urlValidator
+                    metadataURL, session: session, validator: urlValidator, timeout: fetchTimeout
                 ) { try decoder.decode(OAuthAuthorizationServerMetadata.self, from: $0) }
                 switch fetch {
                 case .absent:
