@@ -423,15 +423,13 @@ public actor Server {
     /// The server logger
     var logger: Logger? { connection?.logger }
 
-    private let encoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return e
-    }()
+    private let encoder = MCPJSON.makeSortedEncoder()
     private let decoder = JSONDecoder()
 
     /// The server's implementation information.
     public nonisolated let info: Implementation
+    /// Pre-encoded `Value` for immutable `info`, reused across stateless response annotations.
+    private nonisolated let encodedServerInfoValue: Value?
     /// Replaced by ``info``.
     @available(*, unavailable, message: "Use info.name")
     public nonisolated var name: String { fatalError() }
@@ -460,6 +458,9 @@ public actor Server {
     /// Request handlers, by method name. A request selects one only by the
     /// same code points: `ExactString` keys.
     private var methodHandlers: [ExactString: RequestHandlerBox<HandlerContext>] = [:]
+    /// Typed fast-path reference to the installed `ListTools` handler when registered with `ListTools.self`,
+    /// avoiding `Value` round-trips when `tools/call` inspects schemas or task support.
+    private var typedListToolsHandler: (@Sendable (ListTools.Parameters, HandlerContext) async throws -> ListTools.Result)?
     /// The methods whose handler is the SDK's default, which `start` may
     /// replace; a handler registered with `setHandler(for:_:)` is never replaced.
     private var defaultHandlerMethods: Set<ExactString> = []
@@ -484,7 +485,7 @@ public actor Server {
     /// once per server, not on every `start`.
     private var registeredCancellationHandler = false
     /// Pending request tasks (for cancellation support)
-    private var pendingRequestTasks: [ID: Task<Response<AnyMethod>, Error>] = [:]
+    private var pendingRequestTasks: [ID: Task<EncodedHandlerResponse, Error>] = [:]
     /// Lifetime state for each pending request, cancelled alongside its handler task.
     private var pendingRequestLifetimes: [ID: RequestLifetime] = [:]
     /// In-flight notification sends started from a request's `HandlerContext`, by request ID.
@@ -730,6 +731,7 @@ public actor Server {
         admissionCheck: AdmissionCheck? = nil
     ) {
         self.info = info
+        self.encodedServerInfoValue = try? Value(encoding: info)
         self.capabilities = capabilities ?? Capabilities()
         self.derivesCapabilities = capabilities == nil
         self.explicitlyDeclaredDirectoryRead = capabilities?.skills?.directoryRead == true
@@ -893,8 +895,12 @@ public actor Server {
                     if Task.isCancelled { break }  // Check cancellation inside loop
 
                     do {
-                        // Attempt to decode as batch first, then as individual response, request, or notification
-                        if let batch = try? decoder.decode(Server.Batch.self, from: data) {
+                        // Dispatch by first non-whitespace byte: skip batch decoding for single JSON objects.
+                        // Include 0xEF so UTF-8 BOM-prefixed batch arrays still reach JSONDecoder.
+                        let firstByte = MCPJSON.firstNonWhitespaceByte(in: data)
+                        if (firstByte == 0x5B || firstByte == 0xEF),
+                            let batch = try? decoder.decode(Server.Batch.self, from: data)
+                        {
                             // Recorded before the task, as for a single request,
                             // so that a cancellation arriving first is kept.
                             let admitted = admittingRequests(of: batch)
@@ -917,70 +923,36 @@ public actor Server {
                                         "Error processing batch", metadata: ["error": "\(error)"])
                                 }
                             }
-                        } else if (try? decoder.decode(JSONRPCMessageKind.self, from: data))?.isResponse == true,
-                            let response = try? decoder.decode(AnyResponse.self, from: data)
+                        } else if firstByte == 0x7B,
+                            let scanned = TopLevelJSONScanner.scan(data, inspectParams: true),
+                            scanned.jsonrpcIs2_0
                         {
-                            await handleResponse(response)
-                        } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
-                            guard admit(request.id) else {
-                                do {
-                                    try await sendResponse(
-                                        AnyMethod.response(
-                                            id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
-                                } catch {
-                                    logger?.error(
-                                        "Failed to send error response",
-                                        metadata: ["id": "\(request.id)", "error": "\(error)"])
-                                }
-                                continue
-                            }
-                            // Handle request in a separate task to avoid blocking the receive loop
-                            let isListen = request.method == OpenSubscriptionStream.name
-                            let handling = Task {
-                                _ = try? await self.handleRequest(
-                                    request, sendResponse: true, generation: generation)
-                            }
-                            // Before the task runs; handleRequest removes it.
-                            if isListen { listenRequests[request.id] = handling }
-                        } else if case .invalid(_, let id, let reason) = try? decoder.decode(
-                            JSONRPCMessageKind.self, from: data)
-                        {
-                            // JSON-RPC 2.0 §5: a request whose `id` or
-                            // `jsonrpc` is invalid gets -32600; it is not a
-                            // notification.
-                            if let id {
-                                try? await sendResponse(AnyMethod.response(id: id, error: .invalidRequest(reason)))
+                            if let method = scanned.method, let id = scanned.id,
+                                !scanned.hasResult, !scanned.hasError,
+                                let fast = Self.decodeFastRequest(
+                                    data, id: id, method: method, paramsMetaRange: scanned.paramsMetaRange,
+                                    decoder: decoder)
+                            {
+                                await dispatchIncomingRequest(
+                                    fast.request, rawData: data,
+                                    paramsMaterialized: fast.paramsMaterialized,
+                                    generation: generation)
+                            } else if !scanned.hasID, scanned.method != nil,
+                                !scanned.hasResult, !scanned.hasError,
+                                let message = try? decoder.decode(AnyMessage.self, from: data)
+                            {
+                                try await handleMessage(message)
+                            } else if !scanned.hasMethod,
+                                scanned.hasResult != scanned.hasError,
+                                scanned.id != nil || (scanned.idIsNull && scanned.hasError),
+                                let response = try? decoder.decode(AnyResponse.self, from: data)
+                            {
+                                await handleResponse(response)
                             } else {
-                                await sendUnattributedError(.invalidRequest(reason))
+                                try await handleSlowPathMessage(data, decoder: decoder, generation: generation)
                             }
-                        } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
-                            try await handleMessage(message)
                         } else {
-                            // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
-                            // for valid JSON that is not a message. Classified as
-                            // a batch item is: with its `id` when it is a string
-                            // or an integer, except for a response, whose `id`
-                            // names a request of this server, not one of the
-                            // peer, so it is answered with `"id": null` and fails
-                            // that request, which would otherwise never complete.
-                            guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
-                                let error = JSONRPCMessageKind.classificationError(for: data)
-                                logger?.warning("Invalid message", metadata: ["error": "\(error)"])
-                                await sendUnattributedError(error)
-                                continue
-                            }
-                            let error = MCPError.invalidRequest("Invalid JSON-RPC message")
-                            logger?.warning("Invalid message", metadata: ["error": "\(error)"])
-                            switch item {
-                            case .invalid(let id?, _):
-                                try? await sendResponse(AnyMethod.response(id: id, error: error))
-                            case .invalidResponse(let id, _):
-                                if let id { failPendingRequest(answeredBy: id) }
-                                await sendUnattributedError(error)
-                            case .invalid(nil, _), .request, .notification, .response:
-                                // A message read here was not read above.
-                                await sendUnattributedError(error)
-                            }
+                            try await handleSlowPathMessage(data, decoder: decoder, generation: generation)
                         }
                     } catch {
                         // Unreadable messages are answered above; errors from
@@ -1299,6 +1271,10 @@ public actor Server {
         for method: M.Type,
         _ handler: @escaping @Sendable (M.Parameters, HandlerContext) async throws -> M.Result
     ) {
+        if M.name == ListTools.name {
+            typedListToolsHandler =
+                handler as? (@Sendable (ListTools.Parameters, HandlerContext) async throws -> ListTools.Result)
+        }
         let roundTrips = MRTR.carriers.contains(M.name)
         methodHandlers[ExactString(M.name)] = RequestHandlerBox {
             [weak self] (request: Request<M>, context: HandlerContext) -> Response<M> in
@@ -1709,7 +1685,8 @@ public actor Server {
         let params = request.params.objectValue
         let name = params?["name"]?.stringValue ?? ""
         let support =
-            try await toolInfo(context: context, request: request, listing: &listing)?[name]?.taskSupport ?? .forbidden
+            try await toolInfo(named: name, context: context, request: request, listing: &listing)?.taskSupport
+            ?? .forbidden
         switch generation {
         case .v2:
             let declared = context.clientCapabilities?.declaresTasksExtension == true
@@ -2397,6 +2374,115 @@ public actor Server {
 
         let responseData = try encoder.encode(response)
         try await connection.send(responseData)
+    }
+
+    private func sendEncodedResponse(_ responseData: Data) async throws {
+        guard let connection = connection else {
+            throw MCPError.notConnected
+        }
+
+        try await connection.send(responseData)
+    }
+
+    /// Admits and spawns a handler task for an incoming request.
+    private func dispatchIncomingRequest(
+        _ request: AnyRequest, rawData: Data, paramsMaterialized: Bool, generation: Int
+    ) async {
+        guard admit(request.id) else {
+            do {
+                try await sendResponse(
+                    AnyMethod.response(
+                        id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
+            } catch {
+                logger?.error(
+                    "Failed to send error response",
+                    metadata: ["id": "\(request.id)", "error": "\(error)"])
+            }
+            return
+        }
+        // Handle request in a separate task to avoid blocking the receive loop
+        let isListen = request.method == OpenSubscriptionStream.name
+        let handling = Task {
+            _ = try? await self.handleRequest(
+                request, rawData: rawData, paramsMaterialized: paramsMaterialized,
+                sendResponse: true, generation: generation)
+        }
+        // Before the task runs; handleRequest removes it.
+        if isListen { listenRequests[request.id] = handling }
+    }
+
+    /// Fallback dispatch path for messages that did not match the clean `TopLevelJSONScanner` fast path.
+    private func handleSlowPathMessage(_ data: Data, decoder: JSONDecoder, generation: Int) async throws {
+        if (try? decoder.decode(JSONRPCMessageKind.self, from: data))?.isResponse == true,
+            let response = try? decoder.decode(AnyResponse.self, from: data)
+        {
+            await handleResponse(response)
+        } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
+            await dispatchIncomingRequest(
+                request, rawData: data, paramsMaterialized: true, generation: generation)
+        } else if case .invalid(_, let id, let reason) = try? decoder.decode(
+            JSONRPCMessageKind.self, from: data)
+        {
+            // JSON-RPC 2.0 §5: a request whose `id` or
+            // `jsonrpc` is invalid gets -32600; it is not a
+            // notification.
+            if let id {
+                try? await sendResponse(AnyMethod.response(id: id, error: .invalidRequest(reason)))
+            } else {
+                await sendUnattributedError(.invalidRequest(reason))
+            }
+        } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
+            try await handleMessage(message)
+        } else {
+            // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
+            // for valid JSON that is not a message. Classified as
+            // a batch item is: with its `id` when it is a string
+            // or an integer, except for a response, whose `id`
+            // names a request of this server, not one of the
+            // peer, so it is answered with `"id": null` and fails
+            // that request, which would otherwise never complete.
+            guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
+                let error = JSONRPCMessageKind.classificationError(for: data)
+                logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                await sendUnattributedError(error)
+                return
+            }
+            let error = MCPError.invalidRequest("Invalid JSON-RPC message")
+            logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+            switch item {
+            case .invalid(let id?, _):
+                try? await sendResponse(AnyMethod.response(id: id, error: error))
+            case .invalidResponse(let id, _):
+                if let id { failPendingRequest(answeredBy: id) }
+                await sendUnattributedError(error)
+            case .invalid(nil, _), .request, .notification, .response:
+                // A message read here was not read above.
+                await sendUnattributedError(error)
+            }
+        }
+    }
+
+    /// Decodes a validated clean request without materializing `params` as a `Value` tree,
+    /// except for `initialize` (which inspects `params` immediately during dispatch).
+    internal static func decodeFastRequest(
+        _ data: Data, id: ID, method: String, paramsMetaRange: Range<Int>?, decoder: JSONDecoder
+    ) -> (request: Request<AnyMethod>, paramsMaterialized: Bool)? {
+        if method == Initialize.name {
+            guard let decoded = try? decoder.decode(AnyRequest.self, from: data) else { return nil }
+            return (decoded, true)
+        }
+        let meta: Metadata?
+        if let range = paramsMetaRange {
+            let sliceStart = data.startIndex + range.lowerBound
+            let sliceEnd = data.startIndex + range.upperBound
+            guard let decoded = try? decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd]) else {
+                return nil
+            }
+            meta = decoded
+        } else {
+            meta = nil
+        }
+        return (Request<AnyMethod>(id: id, method: method, params: .null, meta: meta), false)
     }
 
     /// Sends a notification to connected clients without attaching it to a client request.
@@ -3618,7 +3704,11 @@ public actor Server {
     ///     `nil` is returned.
     /// - Returns: The response when sendResponse is false
     private func handleRequest(
-        _ request: Request<AnyMethod>, sendResponse: Bool = true, generation: Int
+        _ request: Request<AnyMethod>,
+        rawData: Data? = nil,
+        paramsMaterialized: Bool = true,
+        sendResponse: Bool = true,
+        generation: Int
     ) async throws -> Response<AnyMethod>? {
         // While the request is tracked, a request that reuses its id is
         // refused (`admit(_:)`): in `startingRequests` until its handler task
@@ -3819,8 +3909,9 @@ public actor Server {
                 && handlerContext.profile?.usesStandardHeaders == true
             ? httpRequest : nil
         let cacheHint = configuration.cacheHints[request.method] ?? configuration.defaultCacheHint
+        let serverInfoValue = encodedServerInfoValue
         let annotate: @Sendable (Response<AnyMethod>) -> Response<AnyMethod> = {
-            [info] response in
+            [info, serverInfoValue] response in
             guard handlerContext.isStateless, case .success(let value) = response.result else {
                 return response
             }
@@ -3828,8 +3919,19 @@ public actor Server {
                 id: response.id,
                 result: Swift.Result.success(
                     StatelessRequests.annotate(
-                        value, method: request.method, serverInfo: info, cacheHint: cacheHint)))
+                        value, method: request.method, serverInfo: info,
+                        serverInfoValue: serverInfoValue, cacheHint: cacheHint)))
         }
+
+        let statelessAnnotation: StatelessResponseAnnotation? =
+            handlerContext.isStateless
+            ? StatelessResponseAnnotation(
+                serverInfo: info,
+                serverInfoValue: serverInfoValue,
+                method: request.method,
+                cacheHint: cacheHint,
+                isCacheable: StatelessRequests.cacheableMethods.contains(request.method))
+            : nil
 
         // The admission check runs for `initialize`, for every 2026-07-28 request,
         // behind a sessionless transport for every handshake request, and for any
@@ -3841,8 +3943,17 @@ public actor Server {
             servedStatelessRequest = true
         }
 
+        let mayUseBuiltInResources =
+            !resourceSources.isEmpty
+            && (request.method == ReadResource.name || request.method == ListResources.name)
+        let canEncodeDirectly =
+            sendResponse
+            && !mayUseBuiltInResources
+            && request.method != Initialize.name
+            && request.method != ListTools.name
+
         // Create a task to handle the request with cancellation support.
-        let handlerTask = Task<Response<AnyMethod>, Error> {
+        let handlerTask = Task<EncodedHandlerResponse, Error> {
             do {
                 // Check if task was cancelled before starting
                 try Task.checkCancellation()
@@ -3851,12 +3962,14 @@ public actor Server {
                     do {
                         try await check(handlerContext)
                     } catch let error as MCPError {
-                        return AnyMethod.response(id: request.id, error: error)
+                        return .any(AnyMethod.response(id: request.id, error: error))
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
-                        return AnyMethod.response(
-                            id: request.id, error: .invalidRequest("Request refused: \(error.localizedDescription)"))
+                        return .any(
+                            AnyMethod.response(
+                                id: request.id,
+                                error: .invalidRequest("Request refused: \(error.localizedDescription)")))
                     }
                     try Task.checkCancellation()
                     guard generation == self.connectionGeneration else {
@@ -3867,12 +3980,30 @@ public actor Server {
                     }
                 }
 
+                // Lazily decode `AnyRequest` from `rawData` only when a check or built-in handler
+                // needs `request.params` as a `Value` tree. Fail closed if decoding fails so
+                // header and task validation gates can never see a placeholder `.null` params.
+                var materializedRequest: Request<AnyMethod>? = paramsMaterialized ? request : nil
+                func resolveRequest() throws -> Request<AnyMethod> {
+                    if let materializedRequest { return materializedRequest }
+                    guard let rawData else {
+                        throw MCPError.invalidRequest("Invalid JSON-RPC message")
+                    }
+                    do {
+                        let decoded = try self.decoder.decode(AnyRequest.self, from: rawData)
+                        materializedRequest = decoded
+                        return decoded
+                    } catch {
+                        throw MCPError.invalidRequest("Invalid JSON-RPC message")
+                    }
+                }
+
                 var listing: ToolListing?
                 if let http = headerCheck,
                     let mismatch = try await self.parameterHeaderError(
-                        request, http: http, context: handlerContext, listing: &listing)
+                        resolveRequest: resolveRequest, http: http, context: handlerContext, listing: &listing)
                 {
-                    return AnyMethod.response(id: request.id, error: mismatch)
+                    return .any(AnyMethod.response(id: request.id, error: mismatch))
                 }
 
                 if let declared = handlerContext.clientCapabilities {
@@ -3881,25 +4012,37 @@ public actor Server {
 
                 var context = handlerContext
                 if let manager = taskManager {
+                    let resolvedForTask = try resolveRequest()
                     do {
                         context.taskRuntime = try await self.taskRuntime(
-                            for: request, context: handlerContext, manager: manager,
+                            for: resolvedForTask, context: handlerContext, manager: manager,
                             connectionGeneration: generation, listing: &listing)
                     } catch let error as MCPError {
-                        return annotate(AnyMethod.response(id: request.id, error: error))
+                        return .any(annotate(AnyMethod.response(id: request.id, error: error)))
                     }
                 }
 
+                // Fast path: decode `Request<M>` directly from raw JSON and encode `Response<M>`
+                // directly to JSON bytes without intermediate `Value` materialization.
+                if canEncodeDirectly {
+                    return try await handler.callEncoding(
+                        rawData: rawData,
+                        request: rawData == nil ? request : nil,
+                        context: context,
+                        annotation: statelessAnnotation)
+                }
+
                 // Handle request and get response
+                let resolved = try resolveRequest()
                 var response: Response<AnyMethod>
                 if !resourceSources.isEmpty,
                     let served = try await Self.builtInResources(
-                        request, context: context, sources: resourceSources,
+                        resolved, context: context, sources: resourceSources,
                         applicationList: applicationList, cacheHint: cacheHint)
                 {
                     response = served
                 } else {
-                    response = try await handler(request, context: context)
+                    response = try await handler(resolved, context: context)
                 }
                 if request.method == Initialize.name, !handlerContext.isStateless,
                     case .success(let value) = response.result,
@@ -3929,7 +4072,7 @@ public actor Server {
                         response = Self.strippingExecution(response)
                     }
                 }
-                return annotate(response)
+                return .any(annotate(response))
             } catch is CancellationError {
                 // Request was cancelled, don't send a response per MCP spec
                 logger?.debug(
@@ -3940,7 +4083,7 @@ public actor Server {
             } catch {
                 let mcpError =
                     error as? MCPError ?? MCPError.internalError(error.localizedDescription)
-                return AnyMethod.response(id: request.id, error: mcpError)
+                return .any(AnyMethod.response(id: request.id, error: mcpError))
             }
         }
 
@@ -3974,19 +4117,25 @@ public actor Server {
         }
 
         do {
-            let response = try await handlerTask.value
+            let outcome = try await handlerTask.value
             lifetime.finish()
             // Cancelled after it created a task: no one will learn the task's id.
-            if handlerTask.isCancelled, let manager = taskManager,
-                case .success(let value) = response.result,
-                let taskID = value.objectValue?["taskId"]?.stringValue
-                    ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
-            {
-                if generation == connectionGeneration {
-                    notifiedTasks[taskID] = nil
+            if handlerTask.isCancelled, let manager = taskManager {
+                let decodedResponse: Response<AnyMethod>? = switch outcome {
+                case .any(let r): r
+                case .encoded(let data): try? decoder.decode(AnyResponse.self, from: data)
                 }
-                _ = try? await manager.cancel(id: taskID)
-                return nil
+                if let decodedResponse,
+                    case .success(let value) = decodedResponse.result,
+                    let taskID = value.objectValue?["taskId"]?.stringValue
+                        ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
+                {
+                    if generation == connectionGeneration {
+                        notifiedTasks[taskID] = nil
+                    }
+                    _ = try? await manager.cancel(id: taskID)
+                    return nil
+                }
             }
             // `stop()` ended the connection while the handler ran.
             guard generation == connectionGeneration else { return nil }
@@ -4003,19 +4152,31 @@ public actor Server {
                 // The teardown of a stream the server closed names the id: it
                 // stays in flight until then, and a cancellation that arrives
                 // meanwhile still skips the teardown.
-                var tearsDown = false
-                if request.method == OpenSubscriptionStream.name, case .success = response.result {
-                    tearsDown = true
+                let isSuccess: Bool = switch outcome {
+                case .encoded: true
+                case .any(let response):
+                    if case .success = response.result { true } else { false }
                 }
+                let tearsDown = request.method == OpenSubscriptionStream.name && isSuccess
                 if !tearsDown { release() }
-                try await self.sendResponse(response)
+                switch outcome {
+                case .encoded(let data):
+                    try await self.sendEncodedResponse(data)
+                case .any(let response):
+                    try await self.sendResponse(response)
+                }
                 if tearsDown, !handlerTask.isCancelled {
                     await sendListenTeardown(request.id)
                 }
                 return nil
             }
 
-            return response
+            switch outcome {
+            case .any(let response):
+                return response
+            case .encoded(let data):
+                return try decoder.decode(AnyResponse.self, from: data)
+            }
         } catch is CancellationError {
             lifetime.finish()
             // Request was cancelled, don't send a response per MCP spec
@@ -4042,6 +4203,32 @@ public actor Server {
 
     // MARK: - Custom headers (SEP-2243)
 
+    /// Returns `true` when `string` starts with `prefix` under ASCII case-insensitive comparison.
+    private static func hasASCIIPrefix(_ string: String, _ prefix: String) -> Bool {
+        let s = string.utf8
+        let p = prefix.utf8
+        guard s.count >= p.count else { return false }
+        var si = s.startIndex
+        var pi = p.startIndex
+        while pi < p.endIndex {
+            var a = s[si]
+            var b = p[pi]
+            if a != b {
+                if a >= 0x41 && a <= 0x5A { a &+= 32 }
+                if b >= 0x41 && b <= 0x5A { b &+= 32 }
+                if a != b { return false }
+            }
+            s.formIndex(after: &si)
+            p.formIndex(after: &pi)
+        }
+        return true
+    }
+
+    /// Whether `tools/list` is currently served by the SDK's `toolRegistry` (not an application handler).
+    private var usesRegistryForListTools: Bool {
+        !hasApplicationHandler(for: ListTools.self) && methodHandlers[ExactString(ListTools.name)] != nil
+    }
+
     /// Checks the `Mcp-Param-*` headers of a `tools/call` against its
     /// arguments, using the input schemas of the `tools/list` handler.
     ///
@@ -4050,20 +4237,28 @@ public actor Server {
     /// arguments or headers to a tool hidden for an invalid annotation is
     /// refused. A call with neither has nothing to check and is let through.
     private func parameterHeaderError(
-        _ request: Request<AnyMethod>, http: HTTPRequest, context: HandlerContext, listing: inout ToolListing?
+        resolveRequest: () throws -> Request<AnyMethod>,
+        http: HTTPRequest,
+        context: HandlerContext,
+        listing: inout ToolListing?
     ) async throws -> MCPError? {
-        let params = request.params.objectValue
-        let arguments = params?["arguments"]
-        let prefix = MCPRequestHeaders.parameterPrefix.lowercased()
-        let hasHeaders = http.headers.keys.contains { $0.lowercased().hasPrefix(prefix) }
-        // Nothing to compare: skip the schema lookup.
-        if arguments?.objectValue?.isEmpty ?? true, !hasHeaders { return nil }
+        let hasHeaders = http.headers.keys.contains { Self.hasASCIIPrefix($0, MCPRequestHeaders.parameterPrefix) }
         guard methodHandlers[ExactString(ListTools.name)] != nil else {
             return hasHeaders ? .headerMismatch("No input schema to check the Mcp-Param headers against") : nil
         }
+        // O(1) fast path for high-level `addTool` servers without any header annotations —
+        // skips decoding `request.params` as `Value` altogether.
+        if usesRegistryForListTools && !hasHeaders && !toolRegistry.hasAnyHeaderAnnotations {
+            return nil
+        }
+        let request = try resolveRequest()
+        let params = request.params.objectValue
+        let arguments = params?["arguments"]
+        // Nothing to compare: skip the schema lookup.
+        if arguments?.objectValue?.isEmpty ?? true, !hasHeaders { return nil }
         let name = params?["name"]?.stringValue ?? ""
 
-        switch try await toolInfo(context: context, request: request, listing: &listing)?[name]?.headers {
+        switch try await toolInfo(named: name, context: context, request: request, listing: &listing)?.headers {
         case .valid(let parameters)?:
             // Single-valued, and a value may contain commas: only separate
             // field lines count as a repeat.
@@ -4095,38 +4290,84 @@ public actor Server {
         let taskSupport: TaskSupport
     }
 
-    /// What one `tools/call` read from the `tools/list` handler, so that its
-    /// checks share one pass.
+    /// What one `tools/call` read from the `tools/list` handler for the called tool,
+    /// so that its `parameterHeaderError` and `taskRuntime` checks share one pass.
     struct ToolListing {
-        /// `nil` when the pass failed.
-        let tools: [String: ToolInfo]?
+        let info: ToolInfo?
     }
 
-    /// The parameters and task support of every tool the `tools/list`
-    /// handler lists for the caller, from one pass through its pages run
-    /// under the caller's context: the list may differ per caller, so it is
-    /// not kept across calls. `listing` holds the pass for the rest of the
-    /// call. `nil` when the pass fails.
+    /// The parameters and task support of `toolName` from `toolRegistry` (O(1) when
+    /// `tools/list` is not overridden) or from one pass through the custom `tools/list`
+    /// handler's pages under the caller's context. `listing` holds the pass for the
+    /// rest of the call.
     ///
     /// - Throws: `CancellationError` when the call is cancelled.
     private func toolInfo(
-        context: HandlerContext, request: Request<AnyMethod>, listing: inout ToolListing?
-    ) async throws -> [String: ToolInfo]? {
-        if let listing { return listing.tools }
+        named toolName: String,
+        context: HandlerContext,
+        request: Request<AnyMethod>,
+        listing: inout ToolListing?
+    ) async throws -> ToolInfo? {
+        if let listing { return listing.info }
+        if usesRegistryForListTools {
+            let info = toolRegistry.toolInfo(named: toolName)
+            listing = ToolListing(info: info)
+            return info
+        }
         guard let handler = methodHandlers[ExactString(ListTools.name)] else { return nil }
-        let tools = try await Self.listTools(handler, context: context, request: request)
-        listing = ToolListing(tools: tools)
-        if tools == nil {
+        let outcome: ToolInfo??
+        if let typedHandler = typedListToolsHandler {
+            outcome = try await Self.listToolInfoTyped(
+                typedHandler, targetName: toolName, context: context)
+        } else {
+            outcome = try await Self.listToolInfo(
+                handler, targetName: toolName, context: context, request: request)
+        }
+        let info = outcome ?? nil
+        listing = ToolListing(info: info)
+        if outcome == nil {
             logger?.warning(
                 "Cannot read the tools/list input schemas; calls with Mcp-Param headers are refused")
         }
-        return tools
+        return info
     }
 
-    private static func listTools(
-        _ handler: RequestHandlerBox<HandlerContext>, context: HandlerContext, request: Request<AnyMethod>
-    ) async throws -> [String: ToolInfo]? {
-        var tools: [String: ToolInfo] = [:]
+    /// Returns `.some(info)` when pagination succeeded (`info` is `nil` if `targetName` was unlisted),
+    /// or `nil` when `tools/list` failed or hit `maxToolListPages`.
+    private static func listToolInfoTyped(
+        _ handler: @Sendable (ListTools.Parameters, HandlerContext) async throws -> ListTools.Result,
+        targetName: String,
+        context: HandlerContext
+    ) async throws -> ToolInfo?? {
+        var matched: ToolInfo?
+        var cursor: String?
+        for _ in 0..<maxToolListPages {
+            try Task.checkCancellation()
+            let params = cursor.map { ListTools.Parameters(cursor: $0) } ?? ListTools.Parameters()
+            guard let result = try? await handler(params, context) else {
+                try Task.checkCancellation()
+                return nil
+            }
+            try Task.checkCancellation()
+            for tool in result.tools where tool.name == targetName {
+                let parameters = try? MCPRequestHeaders.parameters(in: tool.inputSchema)
+                matched = ToolInfo(
+                    headers: parameters.map(ToolHeaders.valid) ?? .invalid,
+                    taskSupport: tool.execution?.taskSupport?.known ?? .forbidden)
+            }
+            guard let next = result.nextCursor else { return .some(matched) }
+            cursor = next
+        }
+        return nil
+    }
+
+    private static func listToolInfo(
+        _ handler: RequestHandlerBox<HandlerContext>,
+        targetName: String,
+        context: HandlerContext,
+        request: Request<AnyMethod>
+    ) async throws -> ToolInfo?? {
+        var matched: ToolInfo?
         var cursor: String?
         for _ in 0..<maxToolListPages {
             try Task.checkCancellation()
@@ -4138,14 +4379,14 @@ public actor Server {
             try Task.checkCancellation()
             guard case .success(let result)? = response?.result else { return nil }
             for tool in result.objectValue?["tools"]?.arrayValue ?? [] {
-                guard let name = tool.objectValue?["name"]?.stringValue else { continue }
+                guard let name = tool.objectValue?["name"]?.stringValue, name == targetName else { continue }
                 let parameters = try? MCPRequestHeaders.parameters(in: tool.objectValue?["inputSchema"] ?? .null)
                 let support = tool.objectValue?["execution"]?.objectValue?["taskSupport"]?.stringValue
-                tools[name] = ToolInfo(
+                matched = ToolInfo(
                     headers: parameters.map(ToolHeaders.valid) ?? .invalid,
                     taskSupport: support.map { TaskSupport(rawValue: $0).known } ?? .forbidden)
             }
-            guard let next = result.objectValue?["nextCursor"]?.stringValue else { return tools }
+            guard let next = result.objectValue?["nextCursor"]?.stringValue else { return .some(matched) }
             cursor = next
         }
         return nil

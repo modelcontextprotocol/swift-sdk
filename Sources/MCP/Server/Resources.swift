@@ -466,6 +466,59 @@ public enum ReadResource: Method {
             try container.encodeIfPresent(requestState, forKey: .requestState)
         }
     }
+}
+
+extension ReadResource.Parameters: MetaMergingParameters {
+    private enum MergedCodingKeys: String, CodingKey {
+        case uri, inputResponses, requestState
+        case meta = "_meta"
+    }
+
+    func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws {
+        var container = encoder.container(keyedBy: MergedCodingKeys.self)
+        try container.encode(uri, forKey: .uri)
+        try container.encodeIfPresent(inputResponses, forKey: .inputResponses)
+        try container.encodeIfPresent(requestState, forKey: .requestState)
+        try container.encode(meta, forKey: .meta)
+    }
+}
+
+extension ReadResource.Result: StatelessDirectEncodable {
+    private enum StatelessAnnotationKeys: String, CodingKey {
+        case resultType
+    }
+
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        cacheHint: CacheHint?
+    ) throws {
+        var copy = self
+        if let serverInfoValue {
+            var fields = copy.meta?.fields ?? [:]
+            if fields[MetaKey.serverInfo] == nil {
+                fields[MetaKey.serverInfo] = serverInfoValue
+                copy.meta = Metadata(fields: fields)
+            }
+        }
+        let isComplete = copy.resultType != .inputRequired
+        if isComplete, let cacheHint {
+            if copy.timeToLive == nil {
+                copy.timeToLive = cacheHint.timeToLive
+            }
+            if copy.cacheScope == nil {
+                copy.cacheScope = cacheHint.scope
+            }
+        }
+        try copy.encode(to: encoder)
+        if isComplete {
+            var extra = encoder.container(keyedBy: StatelessAnnotationKeys.self)
+            try extra.encode(ResultType.complete, forKey: .resultType)
+        }
+    }
+}
+
+extension ReadResource {
 
     /// The resource contents, or, at 2026-07-28, a request for more input
     /// (see ``inputRequired(_:meta:)``).

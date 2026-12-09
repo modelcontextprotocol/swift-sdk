@@ -282,4 +282,24 @@ struct DataURLTests {
             return
         }
     }
+
+    @Test("Large base64 and percent-encoded payloads parse cleanly without backtracking")
+    func largePayloadsParseAccurately() throws {
+        let rawBinary = Data((0..<(2 << 20)).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })
+        let base64URL = "data:application/octet-stream;base64,\(rawBinary.base64EncodedString())"
+        let parsedBase64 = try #require(DataURL(base64URL))
+        #expect(parsedBase64.mimeType == "application/octet-stream")
+        #expect(parsedBase64.data == rawBinary)
+
+        // Mix unescaped bytes and %XX escapes across 512 KiB.
+        let chunk = "hello%20world%00%FF+plain,"
+        let repeats = 20_000
+        let percentURL = "data:text/plain;charset=utf-8," + String(repeating: chunk, count: repeats)
+        let parsedPercent = try #require(DataURL(percentURL))
+        #expect(parsedPercent.mimeType == "text/plain;charset=utf-8")
+        let expectedChunk = Data("hello world".utf8) + Data([0x00, 0xFF]) + Data("+plain,".utf8)
+        #expect(parsedPercent.data.count == expectedChunk.count * repeats)
+        #expect(parsedPercent.data.prefix(expectedChunk.count) == expectedChunk)
+        #expect(parsedPercent.data.suffix(expectedChunk.count) == expectedChunk)
+    }
 }

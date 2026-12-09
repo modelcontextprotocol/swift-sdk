@@ -33,7 +33,7 @@ public enum Value: Hashable, Sendable {
         if let valueAsValue = value as? Value {
             self = valueAsValue
         } else {
-            let data = try JSONEncoder().encode(value)
+            let data = try MCPJSON.makeEncoder().encode(value)
             self = try JSONDecoder().decode(Value.self, from: data)
         }
     }
@@ -116,8 +116,8 @@ public enum Value: Hashable, Sendable {
 extension Value: Codable {
     /// Creates a value from a decoder.
     ///
-    /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an array
-    /// and an object, in this order.
+    /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an object
+    /// and an array, in this order.
     ///
     /// A string is always ``Value/string(_:)``, as written. A number is an
     /// `Int` when it is a whole number in `Int`'s range, else a `Double`, so
@@ -140,10 +140,10 @@ extension Value: Codable {
             self = .double(value)
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
-        } else if let value = try? container.decode([Value].self) {
-            self = .array(value)
         } else if let value = try? container.decode([String: Value].self) {
             self = .object(value)
+        } else if let value = try? container.decode([Value].self) {
+            self = .array(value)
         } else {
             throw DecodingError.dataCorruptedError(
                 in: container, debugDescription: "Value type not found")

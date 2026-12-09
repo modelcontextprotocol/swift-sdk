@@ -4475,19 +4475,19 @@ import Testing
             await transport.disconnect()
         }
 
-        #if canImport(FoundationNetworking)
-            @Test("A second response for one request fails it instead of joining the bodies")
-            func secondResponse() async throws {
-                let configuration = URLSessionConfiguration.ephemeral
-                configuration.protocolClasses = [TwoResponsesURLProtocol.self]
-                let transport = HTTPClientTransport(
-                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
-                try await transport.connect()
-                let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
-                #expect(result.error != nil, "\(result)")
-                await transport.disconnect()
-            }
+        @Test("A second response for one request fails it instead of joining the bodies")
+        func secondResponse() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [TwoResponsesURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+            try await transport.connect()
+            let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
+            #expect(result.error != nil, "\(result)")
+            await transport.disconnect()
+        }
 
+        #if canImport(FoundationNetworking)
             @Test("A transport dropped without disconnect() releases its streaming session")
             func droppedTransportReleasesSession() async throws {
                 weak var delegate: StreamingSessionDelegate?

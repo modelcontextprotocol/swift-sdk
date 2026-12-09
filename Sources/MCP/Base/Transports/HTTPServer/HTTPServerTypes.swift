@@ -77,6 +77,11 @@ public struct HTTPRequest: Sendable {
     /// built from a dictionary.
     private let fieldLines: [(name: String, value: String)]?
 
+    /// `true` when every stored header name is pure ASCII (RFC 9110 §5.1),
+    /// allowing `value(forHeader:)` / `values(forHeader:)` to reject length
+    /// mismatches in O(1) without scanning non-matching keys for non-ASCII bytes.
+    private let hasOnlyASCIIHeaderNames: Bool
+
     /// Creates an HTTP request from a dictionary of headers.
     ///
     /// The transports cannot tell how many field lines a value came from;
@@ -93,6 +98,7 @@ public struct HTTPRequest: Sendable {
         self.body = body
         self.path = path
         self.fieldLines = nil
+        self.hasOnlyASCIIHeaderNames = headers.keys.allSatisfy(Self.isASCII)
     }
 
     /// Creates an HTTP request from its header field lines, in the order
@@ -112,9 +118,14 @@ public struct HTTPRequest: Sendable {
     ) {
         var headers: [String: String] = [:]
         var keys: [String: String] = [:]
+        var onlyASCII = true
         for (name, value) in headerFields {
-            let key = keys[name.lowercased(), default: name]
-            keys[name.lowercased()] = key
+            if onlyASCII && !Self.isASCII(name) {
+                onlyASCII = false
+            }
+            let lower = name.lowercased()
+            let key = keys[lower] ?? name
+            keys[lower] = key
             headers[key] = headers[key].map { "\($0), \(value)" } ?? value
         }
         self.method = method
@@ -122,6 +133,7 @@ public struct HTTPRequest: Sendable {
         self.body = body
         self.path = path
         self.fieldLines = headerFields
+        self.hasOnlyASCIIHeaderNames = onlyASCII
     }
 
     /// Looks up a header value case-insensitively.
@@ -133,10 +145,27 @@ public struct HTTPRequest: Sendable {
     /// - Parameter name: The header field name to look up.
     /// - Returns: The header value, or `nil` if no header with that name is present.
     public func value(forHeader name: String) -> String? {
-        let lowercased = name.lowercased()
-        let matches = headers.filter { $0.key.lowercased() == lowercased }
-        guard matches.count > 1 else { return matches.first?.value }
-        return matches.sorted { $0.key < $1.key }.map(\.value).joined(separator: ", ")
+        let fastASCII = hasOnlyASCIIHeaderNames && Self.isASCII(name)
+        let lowercasedName = fastASCII ? "" : name.lowercased()
+        var firstMatch: (key: String, value: String)?
+        var allMatches: [(key: String, value: String)]?
+        for (key, value) in headers {
+            let matched =
+                fastASCII
+                ? Self.asciiCaseInsensitiveEquals(key, name)
+                : key.lowercased() == lowercasedName
+            guard matched else { continue }
+            if let existing = firstMatch {
+                if allMatches == nil {
+                    allMatches = [existing]
+                }
+                allMatches?.append((key, value))
+            } else {
+                firstMatch = (key, value)
+            }
+        }
+        guard let allMatches else { return firstMatch?.value }
+        return allMatches.sorted { $0.key < $1.key }.map(\.value).joined(separator: ", ")
     }
 
     /// Renamed to ``value(forHeader:)``.
@@ -153,11 +182,58 @@ public struct HTTPRequest: Sendable {
     /// - Parameter name: The header field name to look up.
     /// - Returns: The matching header values in the order received, or an empty array when there are none.
     public func values(forHeader name: String) -> [String] {
-        let lowercased = name.lowercased()
+        let fastASCII = hasOnlyASCIIHeaderNames && Self.isASCII(name)
+        let lowercasedName = fastASCII ? "" : name.lowercased()
         if let fieldLines {
-            return fieldLines.filter { $0.name.lowercased() == lowercased }.map(\.value)
+            return fieldLines.compactMap {
+                let matched =
+                    fastASCII
+                    ? Self.asciiCaseInsensitiveEquals($0.name, name)
+                    : $0.name.lowercased() == lowercasedName
+                return matched ? $0.value : nil
+            }
         }
-        return headers.filter { $0.key.lowercased() == lowercased }.sorted { $0.key < $1.key }.map(\.value)
+        return headers
+            .filter {
+                fastASCII
+                    ? Self.asciiCaseInsensitiveEquals($0.key, name)
+                    : $0.key.lowercased() == lowercasedName
+            }
+            .sorted { $0.key < $1.key }
+            .map(\.value)
+    }
+
+    @inline(__always)
+    private static func isASCII(_ s: String) -> Bool {
+        if let fast = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in
+            for b in buf where b >= 0x80 { return false }
+            return true
+        }) {
+            return fast
+        }
+        return s.utf8.allSatisfy { $0 < 0x80 }
+    }
+
+    /// Compares two ASCII strings case-insensitively without allocating.
+    @inline(__always)
+    private static func asciiCaseInsensitiveEquals(_ lhs: String, _ rhs: String) -> Bool {
+        let l = lhs.utf8
+        let r = rhs.utf8
+        guard l.count == r.count else { return false }
+        var li = l.startIndex
+        var ri = r.startIndex
+        while li < l.endIndex {
+            var a = l[li]
+            var b = r[ri]
+            if a != b {
+                if a >= 0x41 && a <= 0x5A { a &+= 32 }
+                if b >= 0x41 && b <= 0x5A { b &+= 32 }
+                if a != b { return false }
+            }
+            l.formIndex(after: &li)
+            r.formIndex(after: &ri)
+        }
+        return true
     }
 
     /// Whether the single-valued header `name` was sent more than once:
@@ -334,7 +410,7 @@ public struct HTTPResponse: Sendable {
         var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
         if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
         headers.merge(extraHeaders) { _, new in new }
-        let body: Body = (try? JSONEncoder().encode(ErrorBody(id: id, error: error))).map(Body.data) ?? .empty
+        let body: Body = (try? MCPJSON.makeEncoder().encode(ErrorBody(id: id, error: error))).map(Body.data) ?? .empty
         var response = HTTPResponse(statusCode: statusCode, headers: headers, body: body)
         response.errorContext = (error, id)
         return response
@@ -353,7 +429,7 @@ public struct HTTPResponse: Sendable {
             return self
         }
         var copy = self
-        copy.body = (try? JSONEncoder().encode(ErrorBody(id: id, error: ctx.error))).map(Body.data) ?? .empty
+        copy.body = (try? MCPJSON.makeEncoder().encode(ErrorBody(id: id, error: ctx.error))).map(Body.data) ?? .empty
         copy.errorContext = (ctx.error, id)
         return copy
     }
@@ -446,29 +522,77 @@ enum ContentType {
 struct SSEEvent: Sendable {
     var id: String?
     var event: String?
-    var data: String
+    var data: Data
     var retry: Int?
 
-    /// Formats the event as SSE wire data.
+    /// Formats the event as SSE wire data directly into a byte buffer.
     func formatted() -> Data {
-        var result = ""
+        let retryString = retry.map(String.init)
+        let capacity =
+            (id.map { 5 + $0.utf8.count } ?? 0)
+            + (event.map { 8 + $0.utf8.count } ?? 0)
+            + (retryString.map { 8 + $0.utf8.count } ?? 0)
+            + 6 + data.count + 2
+        var result = Data()
+        result.reserveCapacity(capacity)
         if let id {
-            result += "id: \(id)\n"
+            result.append(contentsOf: "id: ".utf8)
+            result.append(contentsOf: id.utf8)
+            result.append(0x0A)
         }
         if let event {
-            result += "event: \(event)\n"
+            result.append(contentsOf: "event: ".utf8)
+            result.append(contentsOf: event.utf8)
+            result.append(0x0A)
         }
-        if let retry {
-            result += "retry: \(retry)\n"
+        if let retryString {
+            result.append(contentsOf: "retry: ".utf8)
+            result.append(contentsOf: retryString.utf8)
+            result.append(0x0A)
         }
-        result += "data: \(data)\n\n"
-        return Data(result.utf8)
+        if data.firstByteIndex(of: 0x0A) == nil && data.firstByteIndex(of: 0x0D) == nil {
+            result.append(contentsOf: "data: ".utf8)
+            result.append(data)
+            result.append(contentsOf: "\n\n".utf8)
+        } else {
+            // WHATWG SSE §9.2.6: split data on CRLF, LF, or CR into separate `data:` lines.
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let count = raw.count
+                var lineStart = 0
+                var i = 0
+                while i < count {
+                    let b = base[i]
+                    if b == 0x0A || b == 0x0D {
+                        result.append(contentsOf: "data: ".utf8)
+                        if i > lineStart {
+                            result.append(base.advanced(by: lineStart), count: i - lineStart)
+                        }
+                        result.append(0x0A)
+                        if b == 0x0D && i + 1 < count && base[i + 1] == 0x0A {
+                            i += 2
+                        } else {
+                            i += 1
+                        }
+                        lineStart = i
+                    } else {
+                        i += 1
+                    }
+                }
+                result.append(contentsOf: "data: ".utf8)
+                if count > lineStart {
+                    result.append(base.advanced(by: lineStart), count: count - lineStart)
+                }
+                result.append(contentsOf: "\n\n".utf8)
+            }
+        }
+        return result
     }
 
     /// Creates a priming event with an empty data field.
     /// Per spec, this is sent immediately to prime the client for reconnection.
     static func priming(id: String, retry: Int? = nil) -> SSEEvent {
-        SSEEvent(id: id, event: nil, data: "", retry: retry)
+        SSEEvent(id: id, event: nil, data: Data(), retry: retry)
     }
 
     /// Creates a message event wrapping JSON-RPC data.
@@ -476,7 +600,7 @@ struct SSEEvent: Sendable {
         SSEEvent(
             id: id,
             event: "message",
-            data: String(decoding: data, as: UTF8.self)
+            data: data
         )
     }
 }
@@ -520,6 +644,42 @@ package enum JSONRPCMessageKind: Decodable {
             return nil
         }
         self = decoded
+    }
+
+    /// Classifies raw JSON-RPC data and, for non-initialize requests, also extracts
+    /// `params._meta["io.modelcontextprotocol/protocolVersion"]` in the same decode pass.
+    static func classifyWithMetaProtocolVersion(
+        _ data: Data
+    ) -> (kind: JSONRPCMessageKind, metaProtocolVersion: String?)? {
+        struct Combined: Decodable {
+            let kind: JSONRPCMessageKind
+            let metaProtocolVersion: String?
+
+            private enum Keys: String, CodingKey {
+                case params, _meta
+                case protocolVersion = "io.modelcontextprotocol/protocolVersion"
+            }
+
+            init(from decoder: Decoder) throws {
+                let kind = try JSONRPCMessageKind(from: decoder)
+                self.kind = kind
+                if case .request = kind, !kind.isInitializeRequest,
+                    let container = try? decoder.container(keyedBy: Keys.self),
+                    let params = try? container.nestedContainer(keyedBy: Keys.self, forKey: .params),
+                    let meta = try? params.nestedContainer(keyedBy: Keys.self, forKey: ._meta),
+                    let version = try? meta.decodeIfPresent(String.self, forKey: .protocolVersion),
+                    !version.isEmpty
+                {
+                    self.metaProtocolVersion = version
+                } else {
+                    self.metaProtocolVersion = nil
+                }
+            }
+        }
+        guard let decoded = try? JSONDecoder().decode(Combined.self, from: data) else {
+            return nil
+        }
+        return (decoded.kind, decoded.metaProtocolVersion)
     }
 
     /// The error for data that could not be classified as a JSON-RPC message.

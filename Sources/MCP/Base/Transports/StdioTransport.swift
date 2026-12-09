@@ -206,7 +206,7 @@ import Synchronization
         /// readable. A message longer than `maxMessageLength` ends the stream
         /// with `internalError`, and a failed read with `transportError`.
         private func readLoop(_ readable: DescriptorReadiness) async {
-            let bufferSize = 4096
+            let bufferSize = 65536
             var buffer = [UInt8](repeating: 0, count: bufferSize)
             var pendingData = Data()
             // The bytes at the start of `pendingData` already searched for a newline, so each
@@ -254,24 +254,43 @@ import Synchronization
                     var tooLong = false
                     while true {
                         let unsearched = pendingData[(pendingData.startIndex + searched)...]
-                        guard let newlineIndex = unsearched.firstIndex(of: UInt8(ascii: "\n")) else {
+                        guard let newlineIndex = unsearched.firstByteIndex(of: UInt8(ascii: "\n")) else {
                             searchedByteCount &+= unsearched.count
                             searched = pendingData.count
                             break
                         }
                         searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
-                        let messageData = pendingData[..<newlineIndex]
-                        pendingData = pendingData[(newlineIndex + 1)...]
-                        searched = 0
+                        let messageLength = newlineIndex - pendingData.startIndex
 
-                        guard messageData.count <= Self.maxMessageLength else {
+                        guard messageLength <= Self.maxMessageLength else {
+                            pendingData = pendingData[(newlineIndex + 1)...]
+                            searched = 0
                             tooLong = true
                             break
                         }
-                        if !messageData.isEmpty {
+
+                        let message: Data
+                        if newlineIndex + 1 == pendingData.endIndex {
+                            if pendingData.startIndex == 0 {
+                                // Common case: trim trailing '\n' in place and hand off without copying.
+                                pendingData.removeLast()
+                                message = pendingData
+                            } else {
+                                message = Data(pendingData[..<newlineIndex])
+                            }
+                            // Reset to a fresh empty `Data` so `startIndex` returns to 0 and releases
+                            // any backing storage retained by a trailing slice.
+                            pendingData = Data()
+                        } else {
+                            message = Data(pendingData[..<newlineIndex])
+                            pendingData = pendingData[(newlineIndex + 1)...]
+                        }
+                        searched = 0
+
+                        if !message.isEmpty {
                             logger.trace(
-                                "Message received", metadata: ["size": "\(messageData.count)"])
-                            messageContinuation.yield(Data(messageData))
+                                "Message received", metadata: ["size": "\(message.count)"])
+                            messageContinuation.yield(message)
                         }
                     }
                     // A message over the limit, or the start of one, ends the stream instead of
@@ -398,21 +417,20 @@ import Synchronization
             try await acquireOutput()
             defer { releaseOutput() }
 
-            // Add newline as delimiter
-            var messageWithNewline = message
-            messageWithNewline.append(UInt8(ascii: "\n"))
-
             // A write to a blocking pipe, socket or terminal waits for room first, and writes
             // what that room holds. A non-blocking descriptor is written at once and fails with
             // `EAGAIN` when full; a regular file or a device such as /dev/null is always ready.
             // Waiting hops off the actor, so it waits only when the output has no room now.
+            // Write `message` and the trailing `\n` without copying `message`.
             var wouldBlock = false
             var bytesSinceYield = 0
             // Read once before the loop and refresh after a readiness wait, EAGAIN, or yield
             // so a blocking pipe does not invoke fcntl(F_GETFL) on every PIPE_BUF chunk.
             var isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
-            var remaining = messageWithNewline[...]
-            while !remaining.isEmpty {
+            var messageOffset = 0
+            var newlineWritten = false
+            let messageCount = message.count
+            while !newlineWritten {
                 // Writing without waiting keeps the actor until the output fills; give the
                 // read loop and disconnect() a turn now and then.
                 if bytesSinceYield >= Self.bytesBetweenYields {
@@ -426,7 +444,7 @@ import Synchronization
                 // Nothing is written yet, so a cancelled send passes the output on. Once part
                 // of the line is out, finish it even if cancelled, or the next send's message
                 // would continue that line.
-                let nothingWritten = remaining.count == messageWithNewline.count
+                let nothingWritten = messageOffset == 0
                 if wouldBlock || (isBlocking && !writable.isReadyNow()) {
                     // After EAGAIN, checks cancellation and awaits the source; otherwise
                     // returns at once when the output has room.
@@ -439,11 +457,33 @@ import Synchronization
                     isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
                 }
                 do {
-                    let chunk = isBlocking ? remaining.prefix(Self.blockingWriteLength) : remaining
-                    let written = try chunk.withUnsafeBytes { buffer in
-                        try output.write(UnsafeRawBufferPointer(buffer))
+                    let remainingMessage = messageCount - messageOffset
+                    let written: Int
+                    if remainingMessage == 0 {
+                        var newline: UInt8 = UInt8(ascii: "\n")
+                        written = try withUnsafeBytes(of: &newline) { buffer in
+                            try output.write(buffer)
+                        }
+                        if written > 0 {
+                            newlineWritten = true
+                        }
+                    } else if !isBlocking || remainingMessage + 1 <= Self.blockingWriteLength {
+                        written = try Self.writeWithNewline(
+                            to: output, message: message, offset: messageOffset)
+                        if written > remainingMessage {
+                            messageOffset = messageCount
+                            newlineWritten = true
+                        } else {
+                            messageOffset += written
+                        }
+                    } else {
+                        let start = message.startIndex + messageOffset
+                        let end = start + Self.blockingWriteLength
+                        written = try message[start..<end].withUnsafeBytes { buffer in
+                            try output.write(buffer)
+                        }
+                        messageOffset += written
                     }
-                    remaining = remaining.dropFirst(written)
                     bytesSinceYield += written
                     wouldBlock = false
                 } catch let error where Self.wouldBlock(error) {
@@ -451,6 +491,42 @@ import Synchronization
                     isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
                 } catch {
                     throw MCPError.transportError(error)
+                }
+            }
+        }
+
+        /// Writes `message[offset...]` followed by `\n` in a single scatter-gather `writev`
+        /// call, avoiding copying `message`. Retries on `EINTR` like `FileDescriptor.write`.
+        private static func writeWithNewline(
+            to descriptor: FileDescriptor,
+            message: Data,
+            offset: Int
+        ) throws -> Int {
+            var newline: UInt8 = UInt8(ascii: "\n")
+            return try message.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return 0 }
+                let count = rawBuffer.count - offset
+                let sliceBase = base.advanced(by: offset)
+                return try withUnsafeMutablePointer(to: &newline) { newlinePtr in
+                    var iovecs = (
+                        iovec(iov_base: UnsafeMutableRawPointer(mutating: sliceBase), iov_len: count),
+                        iovec(iov_base: UnsafeMutableRawPointer(newlinePtr), iov_len: 1)
+                    )
+                    return try withUnsafeMutablePointer(to: &iovecs) { iovPtr in
+                        try iovPtr.withMemoryRebound(to: iovec.self, capacity: 2) { ptr in
+                            while true {
+                                let written = writev(descriptor.rawValue, ptr, 2)
+                                if written >= 0 {
+                                    return written
+                                }
+                                let err = Errno(rawValue: errno)
+                                if err == .interrupted {
+                                    continue
+                                }
+                                throw err
+                            }
+                        }
+                    }
                 }
             }
         }

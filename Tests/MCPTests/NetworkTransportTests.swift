@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -1945,6 +1946,76 @@ import Testing
             #expect(result.mcpError == .internalError("Message longer than 100 bytes"))
             #expect(mockConnection.state == .cancelled)
             await transport.disconnect()
+        }
+
+        @Test("NWConnection.batch sends messages >= 1024 bytes intact with newline framing", .timeLimit(.minutes(2)))
+        func testRealNWConnectionBatchSendLargeMessage() async throws {
+            let queue = DispatchQueue(label: "test.nw.batch")
+            let params = NWParameters.tcp
+            params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
+            let listener = try NWListener(using: params)
+
+            let (acceptedStream, acceptedContinuation) = AsyncStream<NWConnection>.makeStream()
+            listener.newConnectionHandler = { conn in
+                acceptedContinuation.yield(conn)
+                acceptedContinuation.finish()
+            }
+
+            let port: NWEndpoint.Port = try await withCheckedThrowingContinuation { cont in
+                let resumed = Mutex(false)
+                listener.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        if let p = listener.port, resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(returning: p)
+                        }
+                    case .failed(let err):
+                        if resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(throwing: err)
+                        }
+                    case .cancelled:
+                        if resumed.withLock({ let was = $0; $0 = true; return !was }) {
+                            cont.resume(throwing: CancellationError())
+                        }
+                    default:
+                        break
+                    }
+                }
+                listener.start(queue: queue)
+            }
+            defer {
+                acceptedContinuation.finish()
+                listener.cancel()
+            }
+
+            let clientConn = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+            let clientTransport = NetworkTransport(connection: clientConn)
+            try await clientTransport.connect()
+            defer { Task { await clientTransport.disconnect() } }
+
+            let serverConn = try #require(await acceptedStream.first { _ in true })
+            let serverTransport = NetworkTransport(connection: serverConn)
+            try await serverTransport.connect()
+            defer { Task { await serverTransport.disconnect() } }
+
+            // Exercise both the < 1024-byte copy path and the >= 1024-byte NWConnection.batch path.
+            let small = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+            let large = Data(#"{"jsonrpc":"2.0","id":2,"result":{"blob":""#.utf8)
+                + Data(repeating: UInt8(ascii: "x"), count: 4096)
+                + Data(#""}}"#.utf8)
+            #expect(small.count < 1024)
+            #expect(large.count >= 1024)
+
+            let stream = await serverTransport.receive()
+            try await clientTransport.send(small)
+            try await clientTransport.send(large)
+
+            var received: [Data] = []
+            for try await msg in stream {
+                received.append(msg)
+                if received.count == 2 { break }
+            }
+            #expect(received == [small, large])
         }
 
         /// The sizes of the messages a test received.

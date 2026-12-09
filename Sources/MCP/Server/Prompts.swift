@@ -525,6 +525,32 @@ extension GetPrompt.Result: InputRequiringResult {
     var hasContent: Bool { !messages.isEmpty || description != nil }
 }
 
+extension GetPrompt.Result: StatelessDirectEncodable {
+    private enum StatelessAnnotationKeys: String, CodingKey {
+        case resultType
+    }
+
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        cacheHint: CacheHint?
+    ) throws {
+        var copy = self
+        if let serverInfoValue {
+            var fields = copy.meta?.fields ?? [:]
+            if fields[MetaKey.serverInfo] == nil {
+                fields[MetaKey.serverInfo] = serverInfoValue
+                copy.meta = Metadata(fields: fields)
+            }
+        }
+        try copy.encode(to: encoder)
+        if copy.resultType != .inputRequired {
+            var extra = encoder.container(keyedBy: StatelessAnnotationKeys.self)
+            try extra.encode(ResultType.complete, forKey: .resultType)
+        }
+    }
+}
+
 /// When the list of available prompts changes, servers that declared the listChanged capability SHOULD send a notification.
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/server/prompts#list-changed-notification
 public enum PromptListChangedNotification: Notification {

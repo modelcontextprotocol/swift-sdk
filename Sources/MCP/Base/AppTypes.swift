@@ -557,7 +557,7 @@ private enum UIMetaField {
     static let key = "ui"
 
     static func read<T: Decodable>(_ meta: Metadata?) -> T? {
-        guard let value = meta?[key], case .object = value, let data = try? JSONEncoder().encode(value) else {
+        guard let value = meta?[key], case .object = value, let data = try? MCPJSON.makeEncoder().encode(value) else {
             return nil
         }
         return try? JSONDecoder().decode(T.self, from: data)

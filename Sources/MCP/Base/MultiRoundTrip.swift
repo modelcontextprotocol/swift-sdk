@@ -399,6 +399,6 @@ enum MRTR {
 extension Decodable {
     /// Decodes a value from its JSON `Value`.
     init(decoding value: Value) throws {
-        self = try JSONDecoder().decode(Self.self, from: JSONEncoder().encode(value))
+        self = try JSONDecoder().decode(Self.self, from: MCPJSON.makeEncoder().encode(value))
     }
 }
