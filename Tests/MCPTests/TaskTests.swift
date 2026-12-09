@@ -3191,6 +3191,7 @@ struct TaskLifecycleEdgeTests {
         #expect(await eventually { await persistGate.arrivals == 1 })
 
         // Sibling waiter must wake immediately while persistNonTerminal is still blocked in store.
+        #expect(await manager.changeWaiterCount(record.id) == 0)
         try await siblingWait.value
         #expect(await persistGate.arrivals == 1)
 
