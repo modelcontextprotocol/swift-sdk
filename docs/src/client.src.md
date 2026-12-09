@@ -141,7 +141,7 @@ A tool with an `outputSchema` returns `structuredContent` as well:
 
 %include Examples/Snippets/Client/Tools.swift call-structured
 
-Strings in `structuredContent`, in other `Value` fields of a result and in the `data` of an `MCPError` from the server arrive as sent, `data:` URLs included. Parse a `data:` URL with `DataURL(_:)`; the rules are in [tool arguments](server.md#calling-tools).
+Strings in `structuredContent`, in other `Value` fields of a result and in the `data` of an `MCPError` from the server arrive as sent, `data:` URLs included.
 
 ### Header parameters
 

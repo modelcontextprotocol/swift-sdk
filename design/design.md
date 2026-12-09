@@ -341,10 +341,9 @@ has literal conformances, so `["type": "object"]` is a `Value`.
 Decoding tries `Bool`, then `Int`, then `Double`, then `String`. A string is always `.string`,
 as written, so every hop through `Value` (the message decoders, type-erased requests and
 responses, handler results, `_meta` accessors, error data) forwards it unchanged. MCP carries
-binary content in typed fields (image and audio `data`, a resource's `blob`); `DataURL` parses a
-`data:` URL string on request, and a `Codable` type can declare a `DataURL` property to decode
-and validate one. A number is an `Int` when it is whole and in range, else a `Double`, so a very
-large or very precise number can change value through `Value`.
+binary content in typed fields (image and audio `data`, a resource's `blob`), and keeps `data:`
+URLs (such as `Icon.src`) as plain strings. A number is an `Int` when it is whole and in range,
+else a `Double`, so a very large or very precise number can change value through `Value`.
 
 ### `_meta`
 

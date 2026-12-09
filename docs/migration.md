@@ -48,7 +48,7 @@ each change that breaks source code.
 | `Version.latest` | Unavailable tombstone with fix-it to `Version.latestHandshake` | Rename to `Version.latestHandshake` (or `Version.stateless[0]` for newest overall) |
 | `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
 | `Resource.Content` | `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`) replaces `text` and `blob` | Switch on `body` |
-| `Value.data` and `DataURL` | `Value.data` is removed; `DataURL` replaces `Value.dataValue` and `Data` data-URL helpers | Remove `case .data` branches; parse strings explicitly with `DataURL(_:)` |
+| `Value.data` and `Data` URL helpers | `Value.data` and `Data` RFC 2397 helpers are removed | Remove `case .data` branches; read `stringValue` and parse/format `data:` URLs in application code |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Use `KeychainOAuthTokenStorage` on Apple platforms or update custom stores; set `endpointOverrides.resource` for persistence |
@@ -1176,31 +1176,44 @@ Per the MCP specification, a resource contents item with both `text` and
 (including URL-safe `-` and `_`) throws `DecodingError.dataCorrupted` and
 fails decoding of the containing result, including embedded resources.
 
-### `Value.data` and `DataURL`
+### `Value.data`
 
 `Value.data(mimeType:_:)` is removed so `Value` represents only the JSON data
 model. Every JSON string, including `data:` URLs, now decodes as
-`Value.string` and arrives as sent rather than being rewritten as base64.
-Parse and format `data:` URLs explicitly with the new `DataURL` type
-(`Codable`, `Hashable`, `Sendable`).
+`Value.string` and arrives as sent rather than being rewritten as base64. The
+0.12.1 RFC 2397 helpers (`Data.isDataURL(string:)`, `Data.parseDataURL(_:)`
+and `Data.dataURLEncoded(mimeType:)`) are also removed: MCP carries binary
+content in typed `Data` fields (`ContentBlock.image(_:mimeType:)`,
+`ContentBlock.audio(_:mimeType:)`, `Resource.Content.Body.blob(_:)`) and keeps
+`data:` URLs (such as `Icon.src`) as opaque strings.
 
 `Value.dataValue`, `Data.isDataURL(string:)`, `Data.parseDataURL(_:)` and
 `Data.dataURLEncoded(mimeType:)` are marked `@available(*, unavailable)` with
-compiler diagnostics pointing to `DataURL`. Remove `case .data` branches from
-`switch` statements over `Value`, and switch callers to `DataURL`:
+compiler diagnostics. Remove `case .data` branches from `switch` statements
+over `Value`, read `stringValue` directly, and parse or format `data:` URLs in
+application code if needed:
 
 ```swift
-/// Reads the bytes of a `data:` URL argument, which is now a `.string`.
-func imageBytes(_ arguments: [String: Value]?) -> (mimeType: String, data: Data)? {
-    guard let string = arguments?["image"]?.stringValue, let url = DataURL(string) else { return nil }
-    return (url.mimeType, url.data)
+/// Reads a `data:` URL argument verbatim as a `String` (parse RFC 2397 in application code if needed).
+func imageURLString(_ arguments: [String: Value]?) -> String? {
+    arguments?["image"]?.stringValue
 }
 
-/// Builds a `data:` URL from bytes.
+/// Builds a base64 `data:` URL string from bytes and a trusted, validated
+/// `type/subtype` media type (never interpolate an untrusted `mimeType` verbatim:
+/// a `,` terminates the RFC 2397 header early and enables payload injection).
 func dataURLString(_ data: Data, mimeType: String) -> String {
-    DataURL(data: data, mimeType: mimeType).description
+    "data:\(mimeType);base64,\(data.base64EncodedString())"
 }
 ```
+
+> On Apple platforms, if you decode a `data:` URL with Foundation's
+> `Data(contentsOf:)` (it returns only the raw bytes, not the media type, and
+> is not supported for `data:` URLs on Linux), check
+> `url.scheme?.lowercased() == "data"` and bound the input length first so
+> untrusted input cannot trigger local file or network reads. When formatting a
+> `data:` URL, validate `mimeType` against trusted `type/subtype` tokens rather
+> than interpolating untrusted input (a `,` ends the RFC 2397 header early).
 
 ### HTTP client errors
 
@@ -1751,15 +1764,11 @@ or a shorter `discoveryTimeout`.
 
 ### `data:` URL strings
 
-Because `Value.data` is removed (see [`Value.data` and `DataURL`](#valuedata-and-dataurl)),
+Because `Value.data` is removed (see [`Value.data`](#valuedata)),
 the SDK no longer parses or rewrites `data:` URL strings automatically anywhere
 — not in messages, tool arguments, `structuredContent`, `_meta`, or
 `MCPError.data`. A `data:` URL string such as `data:,hi` arrives verbatim as
 `Value.string` instead of being rewritten as `data:text/plain;base64,aGk=`.
-
-`DataURL` accepts a string as a `data:` URL only when its media type is empty
-or `type/subtype` made of RFC 2045 tokens (RFC 2397 §3), so prose such as
-`data: 3 rows, 2 columns` is rejected.
 
 ### Handlers
 
@@ -2230,12 +2239,9 @@ released `MCP` version now resolves.
 
 These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
 
-- `DataURL` takes `;base64` from the header only:
-  `data:text/plain,hello;base64,world` is a text URL, where the previous
-  release returned `nil` (#309). A payload without `;base64` decodes every
-  percent-escaped byte, so `%FF` no longer makes it fail (#310). Because
-  `Value.data` is removed, `Value` keeps these strings as `.string` until
-  parsed with `DataURL(_:)`.
+- The `data:` URL parsing fixes from #309 and #310 are superseded by removing
+  `Value.data` and the `Data` RFC 2397 helpers in 1.0.0; `Value` keeps every
+  string verbatim as `.string`.
 - `client_secret_basic` percent-encodes the client ID and secret
   (`application/x-www-form-urlencoded`, RFC 6749 §2.3.1) before the Base64
   step; the previous release sent them verbatim, so a credential with `:`,
@@ -2332,4 +2338,3 @@ agent guidance, CI and CODEOWNERS changed (#155, #294, #306, #308, #318, #320,
 | Replay store size | `StatefulHTTPServerTransport(eventStoreCapacity:)` | [protocol.md](protocol.md#transports) |
 | Server metadata | `Server.init(info: Implementation(name:version:title:description:websiteURL:icons:), ...)`: sent in the `initialize` result and, at 2026-07-28, in `_meta["io.modelcontextprotocol/serverInfo"]` of every result, with `data:` icon URLs as written | [server.md](server.md#creating-a-server) |
 | `Value` | `Value.numberValue` (`.int` or `.double` as `Double`); `Value.init(encoding:)` takes any `Encodable`, not only `Codable` | [server.md](server.md#calling-tools) |
-| `data:` URLs | `DataURL` (`init(_:)`, `init(data:mimeType:)`, `Codable`) | [server.md](server.md#calling-tools) |

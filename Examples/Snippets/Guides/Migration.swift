@@ -122,15 +122,16 @@ let greeting: [ContentBlock] = [
 // endsnippet
 
 // snippet: migration-data-url
-/// Reads the bytes of a `data:` URL argument, which is now a `.string`.
-func imageBytes(_ arguments: [String: Value]?) -> (mimeType: String, data: Data)? {
-    guard let string = arguments?["image"]?.stringValue, let url = DataURL(string) else { return nil }
-    return (url.mimeType, url.data)
+/// Reads a `data:` URL argument verbatim as a `String` (parse RFC 2397 in application code if needed).
+func imageURLString(_ arguments: [String: Value]?) -> String? {
+    arguments?["image"]?.stringValue
 }
 
-/// Builds a `data:` URL from bytes.
+/// Builds a base64 `data:` URL string from bytes and a trusted, validated
+/// `type/subtype` media type (never interpolate an untrusted `mimeType` verbatim:
+/// a `,` terminates the RFC 2397 header early and enables payload injection).
 func dataURLString(_ data: Data, mimeType: String) -> String {
-    DataURL(data: data, mimeType: mimeType).description
+    "data:\(mimeType);base64,\(data.base64EncodedString())"
 }
 // endsnippet
 

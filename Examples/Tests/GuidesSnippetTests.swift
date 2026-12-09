@@ -260,12 +260,10 @@ struct GuidesSnippetTests {
 
     @Test("Migrated data: URL handling")
     func migratedDataURLs() throws {
-        let image = try #require(imageBytes(["image": "data:image/png;base64,iVBORw=="]))
-        #expect(image.mimeType == "image/png")
-        #expect(image.data == Data([0x89, 0x50, 0x4E, 0x47]))
-        #expect(imageBytes(["image": "data: 3 rows"]) == nil)
-        #expect(imageBytes(nil) == nil)
-        #expect(dataURLString(Data("hi".utf8), mimeType: "TEXT/plain") == "data:text/plain;base64,aGk=")
+        #expect(imageURLString(["image": "data:image/png;base64,iVBORw=="]) == "data:image/png;base64,iVBORw==")
+        #expect(imageURLString(["image": "data: 3 rows"]) == "data: 3 rows")
+        #expect(imageURLString(nil) == nil)
+        #expect(dataURLString(Data("hi".utf8), mimeType: "text/plain") == "data:text/plain;base64,aGk=")
     }
 
     @Test("Migrated servers and clients")
