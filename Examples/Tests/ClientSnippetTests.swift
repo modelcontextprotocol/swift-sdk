@@ -184,15 +184,6 @@ private func connected(
     return (server, client)
 }
 
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return await condition()
-}
-
 private actor Flag {
     private(set) var isSet = false
     func set() { isSet = true }

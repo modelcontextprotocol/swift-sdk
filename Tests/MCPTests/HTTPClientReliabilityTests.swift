@@ -177,12 +177,7 @@ struct HTTPClientConnectionLimitTests {
 
         /// Whether a GET arrives within `limit`.
         func receivesGET(within limit: Duration) async -> Bool {
-            let deadline = ContinuousClock.now + limit
-            while ContinuousClock.now < deadline {
-                if !gets.isEmpty { return true }
-                try? await Task.sleep(for: .milliseconds(10))
-            }
-            return false
+            await eventually(within: limit) { await !self.gets.isEmpty }
         }
 
         private func count(of method: String) -> Int {

@@ -238,87 +238,34 @@ extension URLSession {
         validator: OAuthURLPolicy,
         maximumResponseBytes: Int?
     ) async throws -> (Data, URLResponse) {
-        var request = request
-        let (strippedConfiguration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)
-        HTTPRedirect.addingCredentials(credentials, to: &request)
         let guardDelegate = OAuthRedirectGuard(policy: policy, validator: validator)
-        #if canImport(FoundationNetworking)
-            return try await oauthLoad(
-                request,
-                using: self,
-                configuration: strippedConfiguration,
-                redirects: guardDelegate,
-                maximumResponseBytes: maximumResponseBytes
-            )
-        #else
-            guard !credentials.isEmpty else {
-                return try await oauthLoad(
-                    request,
-                    using: self,
-                    configuration: strippedConfiguration,
+
+        #if !canImport(FoundationNetworking)
+            return try await withSeparatedCredentials(for: request) { request, session in
+                let task = session.dataTask(with: request)
+                let taskDelegate = OAuthTaskDelegate(
                     redirects: guardDelegate,
                     maximumResponseBytes: maximumResponseBytes
                 )
+                task.delegate = taskDelegate
+                return try await taskDelegate.start(task)
             }
-            let sessionDelegate = ForwardingSessionDelegate(forwardingTo: delegate)
-            let fetchSession = URLSession(
-                configuration: strippedConfiguration,
-                delegate: sessionDelegate,
-                delegateQueue: delegateQueue
-            )
-            let result: Result<(Data, URLResponse), any Error>
-            do {
-                result = .success(
-                    try await oauthLoad(
-                        request,
-                        using: fetchSession,
-                        configuration: strippedConfiguration,
-                        redirects: guardDelegate,
-                        maximumResponseBytes: maximumResponseBytes
-                    )
-                )
-            } catch {
-                result = .failure(error)
-            }
-            await sessionDelegate.invalidate(fetchSession)
-            return try result.get()
-        #endif
-    }
-
-    private func oauthLoad(
-        _ request: URLRequest,
-        using session: URLSession,
-        configuration: URLSessionConfiguration,
-        redirects: OAuthRedirectGuard,
-        maximumResponseBytes: Int?
-    ) async throws -> (Data, URLResponse) {
-        #if !canImport(FoundationNetworking)
-            let task = session.dataTask(with: request)
-            let taskDelegate = OAuthTaskDelegate(
-                redirects: redirects,
-                maximumResponseBytes: maximumResponseBytes
-            )
-            task.delegate = taskDelegate
-            return try await taskDelegate.start(task)
         #else
-            let streaming = StreamingSession(configuration: configuration, redirects: redirects)
-            defer { streaming.invalidate() }
-            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
-            defer { body.cancel() }
+            return try await withStreamedResponse(for: request, redirects: guardDelegate) { body, response in
+                guard let maximumResponseBytes else {
+                    return (Data(), response)
+                }
 
-            guard let maximumResponseBytes else {
-                return (Data(), response)
+                let maxBytes = max(0, maximumResponseBytes)
+                try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
+
+                let readLimit = maxBytes == .max ? .max : maxBytes + 1
+                let data = try await body.collect(limit: readLimit)
+                guard data.count <= maxBytes else {
+                    throw OAuthFetchLimits.responseTooLargeError(limit: maxBytes)
+                }
+                return (data, response)
             }
-
-            let maxBytes = max(0, maximumResponseBytes)
-            try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
-
-            let readLimit = maxBytes == .max ? .max : maxBytes + 1
-            let data = try await body.collect(limit: readLimit)
-            guard data.count <= maxBytes else {
-                throw OAuthFetchLimits.responseTooLargeError(limit: maxBytes)
-            }
-            return (data, response)
         #endif
     }
 }

@@ -637,10 +637,7 @@ struct ServerCardResponderTests {
 
             /// The bytes delivered, once the loading stopped or all chunks went out.
             func deliveredWhenStopped() async -> Int {
-                let deadline = ContinuousClock.now + .seconds(30)
-                while !lock.withLock({ stopped }) && ContinuousClock.now < deadline {
-                    try? await Task.sleep(for: .milliseconds(5))
-                }
+                _ = await eventually(within: .seconds(30)) { self.lock.withLock { self.stopped } }
                 return lock.withLock { bytes }
             }
         }

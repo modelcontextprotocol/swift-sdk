@@ -247,6 +247,83 @@ enum HTTPRedirect {
     }
 #endif
 
+extension URLSession {
+    /// Runs `operation` with credential headers separated from `configuration`
+    /// onto `request`, so a redirect to another origin drops them.
+    ///
+    /// On Apple platforms, when `configuration.httpAdditionalHeaders` carries
+    /// credential headers, creates a temporary `URLSession` with the stripped
+    /// configuration and a ``ForwardingSessionDelegate`` and invalidates it
+    /// before returning (even when `operation` throws or the task is
+    /// cancelled). On `swift-corelibs-foundation`, the caller's
+    /// ``StreamingSession`` uses the stripped `configuration` directly.
+    private func withSeparatedCredentials<T>(
+        for request: URLRequest,
+        _ operation: (URLRequest, URLSession, URLSessionConfiguration) async throws -> T
+    ) async throws -> T {
+        var request = request
+        let (strippedConfiguration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)
+        HTTPRedirect.addingCredentials(credentials, to: &request)
+        #if canImport(FoundationNetworking)
+            return try await operation(request, self, strippedConfiguration)
+        #else
+            guard !credentials.isEmpty else {
+                return try await operation(request, self, strippedConfiguration)
+            }
+            let sessionDelegate = ForwardingSessionDelegate(forwardingTo: delegate)
+            let fetchSession = URLSession(
+                configuration: strippedConfiguration,
+                delegate: sessionDelegate,
+                delegateQueue: delegateQueue
+            )
+            let result: Result<T, any Error>
+            do {
+                result = .success(try await operation(request, fetchSession, strippedConfiguration))
+            } catch {
+                result = .failure(error)
+            }
+            await sessionDelegate.invalidate(fetchSession)
+            return try result.get()
+        #endif
+    }
+
+    #if !canImport(FoundationNetworking)
+        /// Runs `operation` with credential headers separated from `configuration`
+        /// onto `request`, passing a `URLSession` whose `httpAdditionalHeaders`
+        /// carry no credential headers so a redirect to another origin drops them.
+        ///
+        /// When `configuration.httpAdditionalHeaders` carries credential headers,
+        /// creates a temporary `URLSession` with the stripped configuration and a
+        /// ``ForwardingSessionDelegate`` and invalidates it before returning (even
+        /// when `operation` throws or the task is cancelled).
+        func withSeparatedCredentials<T>(
+            for request: URLRequest,
+            _ operation: (URLRequest, URLSession) async throws -> T
+        ) async throws -> T {
+            try await withSeparatedCredentials(for: request) { request, session, _ in
+                try await operation(request, session)
+            }
+        }
+    #endif
+
+    /// Streams `request` with credential separation, `redirects` validation,
+    /// and deterministic ``StreamingSession`` and ``ResponseBody`` teardown,
+    /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
+    func withStreamedResponse<T>(
+        for request: URLRequest,
+        redirects: any HTTPRedirectDeciding,
+        _ bodyHandler: (ResponseBody, URLResponse) async throws -> T
+    ) async throws -> T {
+        try await withSeparatedCredentials(for: request) { request, session, configuration in
+            let streaming = StreamingSession(configuration: configuration, redirects: redirects)
+            defer { streaming.invalidate() }
+            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            defer { body.cancel() }
+            return try await bodyHandler(body, response)
+        }
+    }
+}
+
 /// The redirects of ``HTTPClientTransport``'s requests: every redirect to an
 /// `http` or `https` URL is followed, except one to a loopback host from a
 /// remote host, one from `https` to `http`, or one from a loopback host to
