@@ -660,6 +660,10 @@ import Logging
                             connection.cancel()
                             throw MCPError.connectionClosed
                         }
+                        guard !Task.isCancelled else {
+                            connection.cancel()
+                            throw CancellationError()
+                        }
                         logger.debug("Connection failed", metadata: ["error": "\(error)"])
                         return .failed(error)
 
@@ -681,6 +685,10 @@ import Logging
                     guard !isStopping else {
                         connection.cancel()
                         throw MCPError.connectionClosed
+                    }
+                    guard !Task.isCancelled else {
+                        connection.cancel()
+                        throw CancellationError()
                     }
                     return .timedOut(lastError: lastError)
 
@@ -716,6 +724,7 @@ import Logging
                 switch event {
                 case .deadline:
                     guard !isStopping else { throw MCPError.connectionClosed }
+                    guard !Task.isCancelled else { throw CancellationError() }
                     return
                 case .stopped: throw MCPError.connectionClosed
                 case .state: continue

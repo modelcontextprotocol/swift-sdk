@@ -224,17 +224,26 @@ struct ResponseBodyTests {
         bp.didBuffer(high)
         #expect(counts.withLock { ($0.suspends, $0.resumes) } == (2, 1))
 
-        // markCompleted suppresses later resumes and suspends
+        // markCompleted suppresses later resumes, suspends, and cancels
         bp.markCompleted()
         bp.didConsume(high)
         bp.didBuffer(high)
+        bp.cancel()
         #expect(counts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (2, 1, 0))
 
-        // cancel() invokes onCancel and suppresses later transitions
-        bp.cancel()
-        bp.didBuffer(high)
-        bp.didConsume(high)
-        #expect(counts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (2, 1, 1))
+        // On an active Backpressure, cancel() invokes onCancel once and suppresses later transitions
+        let cancelCounts = Mutex<(suspends: Int, resumes: Int, cancels: Int)>((0, 0, 0))
+        let activeBP = ResponseBody.Backpressure(
+            onSuspend: { cancelCounts.withLock { $0.suspends += 1 } },
+            onResume: { cancelCounts.withLock { $0.resumes += 1 } },
+            onCancel: { cancelCounts.withLock { $0.cancels += 1 } }
+        )
+        activeBP.didBuffer(high)
+        activeBP.cancel()
+        activeBP.cancel()
+        activeBP.didBuffer(high)
+        activeBP.didConsume(high)
+        #expect(cancelCounts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (1, 0, 1))
     }
 
     @Test("ChunkedServerSentEvents delivers valid events before throwing a later error in the same chunk")

@@ -1645,6 +1645,32 @@ struct OAuthHangFixesTests {
     }
 
     #if !canImport(FoundationNetworking)
+        @Test("ServerCard.fetch short-circuits declined 3xx redirects with trickling bodies without hanging on Apple platforms", .timeLimit(.minutes(2)))
+        func serverCardFetchShortCircuitsDeclined3xxWithTricklingBody() async throws {
+            let server = try SlowlorisHTTPServer()
+            defer { server.stop() }
+            // Declined redirect to a private IP whose body trickles indefinitely; DarwinStreamingTaskDelegate
+            // must cancel and resolve immediately on willPerformHTTPRedirection instead of waiting on the body.
+            server.setRoute(
+                "/.well-known/mcp.json",
+                behavior: .redirectTrickleBody(
+                    location: "http://169.254.169.254/metadata",
+                    interval: .milliseconds(50)
+                )
+            )
+
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.invalidateAndCancel() }
+
+            let url = URL(string: "\(server.baseURL)/.well-known/mcp.json")!
+            let error = await #expect(throws: ServerCardError.self) {
+                _ = try await ServerCard.fetch(from: url, ifNoneMatch: nil, session: session)
+            }
+            #expect(error?.reason == .insecureURL)
+        }
+    #endif
+
+    #if !canImport(FoundationNetworking)
         @Test("oauthData on Apple platforms resolves declined 3xx slowloris and oversized bodies immediately without buffering", .timeLimit(.minutes(2)))
         func oauthDataDeclined3xxSlowlorisAndOversizedResolveImmediately() async throws {
             let server = try SlowlorisHTTPServer()

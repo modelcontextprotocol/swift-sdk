@@ -1103,6 +1103,49 @@ struct ServerHangFixesTests {
         #expect(await server.listenRequestCount == 0)
     }
 
+    @Test("S4: tearDownConnection clears listeners after listenDrainTimeout so restart reclaims subscription slots")
+    func stopClearsListenersWhenStalledListenerNeverUnwindsBeforeRestart() async throws {
+        let server = Server(
+            info: .init(name: "s4-clear-listeners", version: "1.0"),
+            capabilities: .init(tools: .init(listChanged: true)),
+            configuration: .init(maximumSubscriptionStreams: 1)
+        )
+        await server.setListenDrainTimeout(.milliseconds(100))
+        let transport1 = StalledListenSendTransport()
+        try await server.start(transport: transport1)
+
+        await transport1.deliver(String(decoding: Self.listenRequest, as: UTF8.self))
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+        #expect(
+            await eventually {
+                await transport1.sentMessages.contains { $0.contains(SubscriptionsAcknowledgedNotification.name) }
+            }
+        )
+
+        // Stall the listener inside serveListen while sending a list_changed notification
+        // (releaseOnDisconnect: false) so its defer { listeners[token] = nil } cannot run during stop().
+        await transport1.armStallNextSend(releaseOnDisconnect: false)
+        try await server.notify(ToolListChangedNotification.message())
+        #expect(await eventually { await transport1.stalledSendCount == 1 })
+
+        await server.stop()
+        #expect(await server.openSubscriptionCount == 0)
+
+        // Restarting with maximumSubscriptionStreams == 1 must immediately admit a fresh listener.
+        let transport2 = StalledListenSendTransport()
+        try await server.start(transport: transport2)
+        await transport2.deliver(String(decoding: Self.listenRequest, as: UTF8.self))
+        #expect(await eventually { await server.openSubscriptionCount == 1 })
+        #expect(
+            await eventually {
+                await transport2.sentMessages.contains { $0.contains(SubscriptionsAcknowledgedNotification.name) }
+            }
+        )
+
+        await transport1.releaseStalledSends(throwing: MCPError.connectionClosed)
+        await server.stop()
+    }
+
     @Test("S4: Server.stop() still waits for an in-flight listen response started by closeSubscriptions()")
     func stopWaitsForListenResponseAfterCloseSubscriptions() async throws {
         let server = Server(

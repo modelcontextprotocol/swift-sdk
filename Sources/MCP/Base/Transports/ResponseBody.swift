@@ -238,11 +238,11 @@ struct ResponseBody: AsyncSequence, Sendable {
 
         func cancel() {
             let shouldCancel = state.withLock { state -> Bool in
+                let alreadyDone = state.completed || state.cancelled
                 state.completed = true
                 state.wantSuspended = false
-                guard !state.cancelled else { return false }
                 state.cancelled = true
-                return true
+                return !alreadyDone
             }
             if shouldCancel {
                 onCancel()
@@ -559,12 +559,18 @@ struct ResponseBody: AsyncSequence, Sendable {
                         if state.completed {
                             return (true, state.earlyError)
                         }
+                        if Task.isCancelled {
+                            state.completed = true
+                            state.redirectEnded = true
+                            return (true, CancellationError())
+                        }
                         state.response = continuation
                         return (false, nil)
                     }
                     defer { resumed() }
                     if early.completed {
                         let err = early.error ?? URLError(.badServerResponse)
+                        task.cancel()
                         continuation.resume(throwing: err)
                         body.finish(throwing: err)
                         return
@@ -616,12 +622,42 @@ struct ResponseBody: AsyncSequence, Sendable {
             }
             Task {
                 let (next, chain) = await decision.value
-                let ended = self.state.withLock { state in
-                    state.chain = chain
-                    state.redirectDecision = nil
-                    return state.redirectEnded
+                let outcome: (allow: URLRequest?, declinedWaiter: CheckedContinuation<URLResponse, Swift.Error>?) =
+                    self.state.withLock { state in
+                        state.chain = chain
+                        state.redirectDecision = nil
+                        if state.redirectEnded || decision.isCancelled {
+                            return (nil, nil)
+                        }
+                        if let next {
+                            return (next, nil)
+                        }
+                        // Redirect declined: resolve immediately with the 3xx response and
+                        // cancel the task so CFNetwork does not buffer an oversized or
+                        // trickling 3xx body before `didReceive response`.
+                        state.redirectEnded = true
+                        if !state.responded && !state.completed {
+                            state.responded = true
+                            state.completed = true
+                            let waiter = state.response
+                            state.response = nil
+                            return (nil, waiter)
+                        }
+                        return (nil, nil)
+                    }
+                if let next = outcome.allow {
+                    completionHandler(next)
+                    return
                 }
-                completionHandler((ended || decision.isCancelled) ? nil : next)
+                if let waiter = outcome.declinedWaiter {
+                    self.backpressure.markCompleted()
+                    self.body.finish()
+                    task.cancel()
+                    completionHandler(nil)
+                    waiter.resume(returning: response)
+                    return
+                }
+                completionHandler(nil)
             }
         }
 

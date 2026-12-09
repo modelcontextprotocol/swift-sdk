@@ -1638,6 +1638,7 @@ public actor TaskManager {
                     return .updated(fresh)
                 }
             }
+            if cancellable { try Task.checkCancellation() }
             if let latest = try await store.record(id: updated.id), latest.id.isExactly(updated.id) {
                 return latest.status.isTerminal ? .terminal(latest) : .conflict(latest)
             }

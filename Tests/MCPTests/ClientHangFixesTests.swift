@@ -4108,7 +4108,8 @@ struct ClientHangFixesTests {
         #expect(await client.toolTaskSupport == ["new-tool": .optional])
         #expect(await client.toolHeaderParameters["new-tool"]?.map(\.headerName) == ["Mcp-Param-Region"])
 
-        // Deliver a stale first-page ListTools.Result from Connection 1's generation.
+        // Deliver a stale first-page ListTools.Result from Connection 1's generation containing both
+        // a valid tool and a tool with an invalid x-mcp-header annotation.
         let staleTool = Tool(
             name: "old-tool",
             description: nil,
@@ -4118,14 +4119,71 @@ struct ClientHangFixesTests {
             ],
             execution: .init(taskSupport: .required)
         )
-        let staleReturn = await client.recordTools(
-            ListTools.Result(tools: [staleTool]),
-            firstPage: true,
-            generation: gen1
+        let invalidHeaderTool = Tool(
+            name: "bad-header-tool",
+            description: nil,
+            inputSchema: [
+                "type": "object",
+                "properties": ["bad": ["type": "string", "x-mcp-header": "Invalid Header Name!"]],
+            ]
         )
-        #expect(staleReturn == nil)
+        let staleReturn = await client.recordTools(
+            ListTools.Result(tools: [staleTool, invalidHeaderTool]),
+            firstPage: true,
+            generation: gen1,
+            usesStandardHeaders: true
+        )
+        // Cache state of Connection 2 must remain untouched, while invalid x-mcp-header tools are still filtered.
+        #expect(staleReturn?.tools.map(\.name) == ["old-tool"])
         #expect(await client.toolTaskSupport == ["new-tool": .optional])
         #expect(await client.toolHeaderParameters["new-tool"]?.map(\.headerName) == ["Mcp-Param-Region"])
+    }
+
+    @Test("NotificationQueueContext scopes sparing to the owning Client instance across two generation-1 clients")
+    func notificationQueueContextIncludesClientIdentityAcrossTwoClients() async throws {
+        let transportA = ScriptedClientTransport()
+        let clientA = try await connectHandshake(transportA)
+        defer { Task { await clientA.disconnect() } }
+
+        let transportB = ScriptedClientTransport()
+        let clientB = try await connectHandshake(transportB)
+        defer { Task { await clientB.disconnect() } }
+
+        let bHandlerEntered = Flag()
+        let bHandlerCancelled = Flag()
+        let bGate = AsyncStream<Void>.makeStream()
+        defer { bGate.continuation.finish() }
+
+        await clientB.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await bHandlerEntered.set()
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch is CancellationError {
+                await bHandlerCancelled.set()
+            } catch {}
+        }
+
+        // Park clientB's generation-1 general notification queue inside its handler.
+        await transportB.deliver(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
+        #expect(await eventually { await bHandlerEntered.isSet })
+
+        // Disconnect clientB from inside clientA's generation-1 general notification handler.
+        // Because NotificationQueueContext includes clientID, clientB must NOT falsely spare its
+        // own inboundTask (instead it cancels clientB's handler immediately).
+        let aHandlerDone = Flag()
+        let aCancelledDuringBDisconnect = Flag()
+        await clientA.addNotificationHandler(for: ToolListChangedNotification.self) { _ in
+            await clientB.disconnect()
+            if Task.isCancelled {
+                await aCancelledDuringBDisconnect.set()
+            }
+            await aHandlerDone.set()
+        }
+
+        await transportA.deliver(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#)
+        #expect(await eventually { await aHandlerDone.isSet })
+        #expect(await eventually { await bHandlerCancelled.isSet })
+        #expect(!(await aCancelledDuringBDisconnect.isSet))
     }
 
     @Test("disconnect() called from inside a notification handler runs transport.disconnect() with Task.isCancelled == false")

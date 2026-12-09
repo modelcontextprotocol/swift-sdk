@@ -1415,6 +1415,9 @@ public actor Server {
             let timedOut = await Self.waitForTaskDrain(
                 ending, timeout: listenDrainTimeout, stopOnTaskCancellation: false)
             if timedOut {
+                logger?.warning(
+                    "Timed out waiting for subscription listeners to drain during teardown",
+                    metadata: ["count": "\(endingIDs.count)"])
                 for id in endingIDs {
                     if let lifetime = pendingRequestLifetimes[id] {
                         lifetime.cancel()
@@ -1456,6 +1459,7 @@ public actor Server {
         connectionGeneration += 1
         clearContextSends(for: endedGeneration)
         inFlightListenCount = 0
+        listeners = [:]
         listenerCountsByPrincipal = [:]
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
@@ -5466,6 +5470,14 @@ public actor Server {
             } catch {
                 if !Task.isCancelled, errorReplyQueue.drainID == drainID {
                     logErrorReplySendFailure(error, requestID: next.requestID)
+                }
+                if case .connectionClosed = error as? MCPError {
+                    errorReplyQueue.reset()
+                    return
+                }
+                if case .notConnected = error as? MCPError {
+                    errorReplyQueue.reset()
+                    return
                 }
             }
             guard errorReplyQueue.drainID == drainID else { return }

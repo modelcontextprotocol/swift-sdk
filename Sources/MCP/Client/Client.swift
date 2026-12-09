@@ -987,11 +987,12 @@ public actor Client {
     }
 
     private struct NotificationQueueContext: Equatable, Sendable {
+        let clientID: ObjectIdentifier
         let kind: NotificationQueueKind
         let generation: Int
     }
 
-    /// Identifies which notification queue and connection generation are currently running a handler.
+    /// Identifies which client, notification queue, and connection generation are currently running a handler.
     @TaskLocal private static var handlingNotificationQueue: NotificationQueueContext?
     /// The slot of the server-to-client request whose handler runs.
     @TaskLocal private static var incomingHandlerToken: UUID?
@@ -1232,6 +1233,7 @@ public actor Client {
         // Progress notifications run on their own serial queue so slow
         // unrelated notification handlers cannot block progress delivery or
         // responses parked behind queued progress.
+        let clientID = ObjectIdentifier(self)
         let (inbound, queue) = AsyncStream<Message<AnyNotification>>.makeStream()
         inboundQueue = queue
         inboundTask = Task {
@@ -1242,7 +1244,7 @@ public actor Client {
                         // notifications queued behind it belong to the old connection.
                         if connectionGeneration != generation { break }
                         await Client.$handlingNotificationQueue.withValue(
-                            NotificationQueueContext(kind: .general, generation: generation)
+                            NotificationQueueContext(clientID: clientID, kind: .general, generation: generation)
                         ) {
                             await self.handleMessage(message)
                         }
@@ -1258,7 +1260,7 @@ public actor Client {
                     for await message in progressInbound {
                         if connectionGeneration != generation { break }
                         await Client.$handlingNotificationQueue.withValue(
-                            NotificationQueueContext(kind: .progress, generation: generation)
+                            NotificationQueueContext(clientID: clientID, kind: .progress, generation: generation)
                         ) {
                             await self.handleMessage(message)
                         }
@@ -1754,9 +1756,10 @@ public actor Client {
         }
         inboundQueue?.finish()
         inboundQueue = nil
+        let clientID = ObjectIdentifier(self)
         if sparingCaller
             && Client.handlingNotificationQueue
-                == NotificationQueueContext(kind: .general, generation: detachedGeneration)
+                == NotificationQueueContext(clientID: clientID, kind: .general, generation: detachedGeneration)
         {
             if let inboundTask { sparedTasks.append(inboundTask) }
         } else {
@@ -1767,7 +1770,7 @@ public actor Client {
         progressInboundQueue = nil
         if sparingCaller
             && Client.handlingNotificationQueue
-                == NotificationQueueContext(kind: .progress, generation: detachedGeneration)
+                == NotificationQueueContext(clientID: clientID, kind: .progress, generation: detachedGeneration)
         {
             if let progressInboundTask { sparedTasks.append(progressInboundTask) }
         } else {
@@ -2694,11 +2697,11 @@ public actor Client {
             guard roundTrips[request.id]?.token == token else { throw CancellationError() }
             params = current.retrying(inputResponses: responses, requestState: asking.requestState) as! M.Parameters
             let retry = Request<M>(method: M.name, params: params, meta: request.meta)
+            let (retryTask, _, _) = try dispatch(retry, trackProgressStream: false, trackProgressOwner: false)
             roundTrips[request.id]?.currentID = retry.id
             let retryDispatchedAt = sleeper.now()
             roundTripRequestDispatches[request.id, default: [(id: request.id, dispatchedAt: retryDispatchedAt)]]
                 .append((id: retry.id, dispatchedAt: retryDispatchedAt))
-            let (retryTask, _, _) = try dispatch(retry, trackProgressStream: false, trackProgressOwner: false)
             result = try await Self.result(of: retryTask)
         }
         return result
@@ -2918,7 +2921,7 @@ public actor Client {
     ) throws -> (OutgoingRequest, Task<M.Result, Error>, RequestHandle<M.Result>.Progress) {
         guard pendingRequests[request.id] == nil,
             unsentRequests[request.id] == nil,
-            roundTrips[request.id] == nil
+            roundTripOwner(of: request.id) == nil
         else {
             throw MCPError.invalidRequest("A request with id \(request.id) is already in progress")
         }
@@ -2928,7 +2931,8 @@ public actor Client {
             request.meta = requestMeta(version: version, merging: request.meta)
         }
         let effectiveVersion = request.meta?.protocolVersion ?? negotiatedProtocolVersion
-        if let effectiveVersion, Version.profile(for: effectiveVersion).usesStandardHeaders {
+        let usesStandardHeaders = effectiveVersion.map { Version.profile(for: $0).usesStandardHeaders } ?? false
+        if usesStandardHeaders {
             headers[HTTPHeaderName.mcpMethod] = request.method
             if let name = Self.headerNameValue(for: request) {
                 headers[HTTPHeaderName.mcpName] = MCPRequestHeaders.encode(name)
@@ -2951,7 +2955,8 @@ public actor Client {
         unsentRequests[request.id] = registrationToken
         if M.name == CallTool.name { pendingToolCalls.insert(request.id) }
         if Client.handlingNotificationQueue
-            == NotificationQueueContext(kind: .progress, generation: connectionGeneration)
+            == NotificationQueueContext(
+                clientID: ObjectIdentifier(self), kind: .progress, generation: connectionGeneration)
         {
             immediateResponses.insert(request.id)
         }
@@ -3031,7 +3036,12 @@ public actor Client {
                 )
             }
             if let listed = value as? ListTools.Result,
-                let filtered = self.recordTools(listed, firstPage: firstToolPage, generation: generation)
+                let filtered = self.recordTools(
+                    listed,
+                    firstPage: firstToolPage,
+                    generation: generation,
+                    usesStandardHeaders: usesStandardHeaders
+                )
             {
                 return filtered as! M.Result
             }
@@ -4316,31 +4326,51 @@ public actor Client {
     /// tools with invalid annotations, at revisions that define
     /// `Mcp-Param-*` headers (SEP-2243). Returns `nil` at other revisions.
     /// A first page (no cursor) replaces what earlier listings recorded.
-    func recordTools(_ result: ListTools.Result, firstPage: Bool, generation: Int) -> ListTools.Result? {
-        guard connectionGeneration == generation else { return nil }
-        // Names are not refused: the specification says SHOULD (SEP-986).
-        for (name, problem) in toolNameWarnings.warnings(for: result.tools.map(\.name), checkDuplicates: false) {
-            logger?.warning(
-                "The server listed a tool whose name does not follow the specification (SEP-986): \(problem)",
-                metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
+    /// When `generation` no longer matches `connectionGeneration`, cache
+    /// updates are skipped while invalid `x-mcp-header` tools are still
+    /// filtered out if `usesStandardHeaders` is enabled.
+    func recordTools(
+        _ result: ListTools.Result,
+        firstPage: Bool,
+        generation: Int,
+        usesStandardHeaders: Bool? = nil
+    ) -> ListTools.Result? {
+        let matchesGeneration = connectionGeneration == generation
+        let shouldFilterHeaders =
+            usesStandardHeaders
+            ?? negotiatedProtocolVersion.map { Version.profile(for: $0).usesStandardHeaders }
+            ?? false
+        if matchesGeneration {
+            // Names are not refused: the specification says SHOULD (SEP-986).
+            for (name, problem) in toolNameWarnings.warnings(for: result.tools.map(\.name), checkDuplicates: false) {
+                logger?.warning(
+                    "The server listed a tool whose name does not follow the specification (SEP-986): \(problem)",
+                    metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
+            }
+            if firstPage { toolTaskSupport = [:] }
+            for tool in result.tools { toolTaskSupport[tool.name] = tool.taskSupport }
         }
-        if firstPage { toolTaskSupport = [:] }
-        for tool in result.tools { toolTaskSupport[tool.name] = tool.taskSupport }
-        guard let version = negotiatedProtocolVersion, Version.profile(for: version).usesStandardHeaders
-        else { return nil }
-        var recorded = firstPage ? [:] : toolHeaderParameters
+        guard shouldFilterHeaders else { return nil }
+        var recorded = matchesGeneration ? (firstPage ? [:] : toolHeaderParameters) : [:]
         var valid: [Tool] = []
         var rejected: [(tool: String, error: String)] = []
         for tool in result.tools {
             do {
-                recorded[tool.name] = try tool.headerParameters()
+                let parameters = try tool.headerParameters()
+                if matchesGeneration {
+                    recorded[tool.name] = parameters
+                }
                 valid.append(tool)
             } catch {
-                recorded[tool.name] = nil
+                if matchesGeneration {
+                    recorded[tool.name] = nil
+                }
                 rejected.append((MCPRequestHeaders.sanitized(tool.name), "\(error)"))
             }
         }
-        toolHeaderParameters = recorded
+        if matchesGeneration {
+            toolHeaderParameters = recorded
+        }
         for (tool, error) in rejected {
             logger?.warning(
                 "Ignoring tool with an invalid x-mcp-header annotation",
@@ -5223,8 +5253,16 @@ public actor Client {
                 ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
         {
             abandonedToolTaskCancelCount += 1
-            Task { try? await self.cancelTask(id: taskID) }
+            let generation = connectionGeneration
+            Task { [weak self] in
+                await self?.cancelAbandonedTask(id: taskID, generation: generation)
+            }
         }
+    }
+
+    private func cancelAbandonedTask(id taskID: String, generation: Int) async {
+        guard connectionGeneration == generation else { return }
+        _ = try? await cancelTask(id: taskID)
     }
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
@@ -5283,7 +5321,10 @@ public actor Client {
                 ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
         {
             abandonedToolTaskCancelCount += 1
-            Task { try? await self.cancelTask(id: taskID) }
+            let generation = connectionGeneration
+            Task { [weak self] in
+                await self?.cancelAbandonedTask(id: taskID, generation: generation)
+            }
         }
     }
 

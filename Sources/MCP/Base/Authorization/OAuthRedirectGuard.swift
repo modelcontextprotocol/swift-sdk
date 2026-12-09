@@ -1,5 +1,4 @@
 import Foundation
-import Synchronization
 
 #if canImport(FoundationNetworking)
     import FoundationNetworking
@@ -239,245 +238,23 @@ extension URLSession {
         maximumResponseBytes: Int?
     ) async throws -> (Data, URLResponse) {
         let guardDelegate = OAuthRedirectGuard(policy: policy, validator: validator)
-
-        #if !canImport(FoundationNetworking)
-            return try await withSeparatedCredentials(for: request) { request, session in
-                let task = session.dataTask(with: request)
-                let taskDelegate = OAuthTaskDelegate(
-                    redirects: guardDelegate,
-                    maximumResponseBytes: maximumResponseBytes
-                )
-                task.delegate = taskDelegate
-                return try await taskDelegate.start(task)
+        return try await withStreamedResponse(for: request, redirects: guardDelegate) { body, response in
+            guard let maximumResponseBytes else {
+                return (Data(), response)
             }
-        #else
-            return try await withStreamedResponse(for: request, redirects: guardDelegate) { body, response in
-                guard let maximumResponseBytes else {
-                    return (Data(), response)
-                }
-                if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
-                    return (Data(), response)
-                }
-
-                let maxBytes = max(0, maximumResponseBytes)
-                try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
-
-                let readLimit = maxBytes == .max ? .max : maxBytes + 1
-                let data = try await body.collect(limit: readLimit)
-                guard data.count <= maxBytes else {
-                    throw OAuthFetchLimits.responseTooLargeError(limit: maxBytes)
-                }
-                return (data, response)
+            if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
+                return (Data(), response)
             }
-        #endif
+
+            let maxBytes = max(0, maximumResponseBytes)
+            try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
+
+            let readLimit = maxBytes == .max ? .max : maxBytes + 1
+            let data = try await body.collect(limit: readLimit)
+            guard data.count <= maxBytes else {
+                throw OAuthFetchLimits.responseTooLargeError(limit: maxBytes)
+            }
+            return (data, response)
+        }
     }
 }
-
-#if !canImport(FoundationNetworking)
-    /// Per-task delegate for ``URLSession/oauthData(for:redirects:validator:timeout:maximumResponseBytes:)``
-    /// and ``URLSession/oauthResponse(for:redirects:validator:timeout:)`` on Apple platforms.
-    ///
-    /// When ``OAuthRedirectGuard`` declines a `3xx` redirect, CFNetwork buffers
-    /// the entire `3xx` response body before invoking `didReceive response`.
-    /// Resolving with `(Data(), response)` and cancelling the task directly from
-    /// `willPerformHTTPRedirection` avoids buffering unbounded or slowloris `3xx`
-    /// bodies while still enforcing `maximumResponseBytes` incrementally on
-    /// non-redirect responses.
-    private final class OAuthTaskDelegate: NSObject, URLSessionDataDelegate, Sendable {
-        private struct State {
-            var continuation: CheckedContinuation<(Data, URLResponse), any Error>?
-            var resolved = false
-            var earlyResult: Result<(Data, URLResponse), any Error>?
-            var response: URLResponse?
-            var body = Data()
-            var chain = HTTPRedirectChain()
-        }
-
-        private let redirects: OAuthRedirectGuard
-        /// `nil` for header-only `oauthResponse`; clamped non-negative byte cap for `oauthData`.
-        private let maximumResponseBytes: Int?
-        private let state = Mutex(State())
-
-        init(redirects: OAuthRedirectGuard, maximumResponseBytes: Int?) {
-            self.redirects = redirects
-            self.maximumResponseBytes = maximumResponseBytes.map { max(0, $0) }
-            super.init()
-        }
-
-        func start(_ task: URLSessionDataTask) async throws -> (Data, URLResponse) {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { continuation in
-                    let early: Result<(Data, URLResponse), any Error>? = state.withLock { state in
-                        if let result = state.earlyResult {
-                            state.earlyResult = nil
-                            return result
-                        }
-                        if Task.isCancelled {
-                            state.resolved = true
-                            return .failure(CancellationError())
-                        }
-                        state.continuation = continuation
-                        return nil
-                    }
-                    if let early {
-                        task.delegate = nil
-                        task.cancel()
-                        continuation.resume(with: early)
-                        return
-                    }
-                    task.resume()
-                }
-            } onCancel: {
-                let waiter = self.resolve(with: .failure(CancellationError()))
-                task.cancel()
-                waiter?.resume(throwing: CancellationError())
-            }
-        }
-
-        private static func completeLocked(
-            _ state: inout State,
-            with result: Result<(Data, URLResponse), any Error>
-        ) -> CheckedContinuation<(Data, URLResponse), any Error>? {
-            state.resolved = true
-            state.response = nil
-            state.body = Data()
-            if let waiter = state.continuation {
-                state.continuation = nil
-                return waiter
-            }
-            state.earlyResult = result
-            return nil
-        }
-
-        private func resolve(
-            with result: Result<(Data, URLResponse), any Error>
-        ) -> CheckedContinuation<(Data, URLResponse), any Error>? {
-            state.withLock { state in
-                guard !state.resolved else { return nil }
-                return Self.completeLocked(&state, with: result)
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping @Sendable (URLRequest?) -> Void
-        ) {
-            let source = response.url ?? task.currentRequest?.url
-            let decision: (next: URLRequest?, waiter: CheckedContinuation<(Data, URLResponse), any Error>?) =
-                state.withLock { state in
-                    guard !state.resolved else { return (nil, nil) }
-                    if let next = redirects.request(
-                        redirectedTo: request,
-                        original: task.originalRequest,
-                        from: source,
-                        chain: &state.chain
-                    ) {
-                        return (next, nil)
-                    }
-                    return (nil, Self.completeLocked(&state, with: .success((Data(), response))))
-                }
-            if let next = decision.next {
-                completionHandler(next)
-                return
-            }
-            task.cancel()
-            completionHandler(nil)
-            decision.waiter?.resume(returning: (Data(), response))
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            dataTask: URLSessionDataTask,
-            didReceive response: URLResponse,
-            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
-        ) {
-            guard let maxBytes = maximumResponseBytes else {
-                let waiter = resolve(with: .success((Data(), response)))
-                completionHandler(.cancel)
-                waiter?.resume(returning: (Data(), response))
-                return
-            }
-
-            do {
-                try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
-            } catch {
-                let waiter = resolve(with: .failure(error))
-                completionHandler(.cancel)
-                waiter?.resume(throwing: error)
-                return
-            }
-
-            let outcome: (
-                disposition: URLSession.ResponseDisposition,
-                waiter: CheckedContinuation<(Data, URLResponse), any Error>?,
-                error: (any Error)?
-            ) = state.withLock { state in
-                guard !state.resolved else { return (.cancel, nil, nil) }
-                if state.response != nil {
-                    // A second response would append its body to the first one's.
-                    let error = URLError(.badServerResponse)
-                    return (.cancel, Self.completeLocked(&state, with: .failure(error)), error)
-                }
-                state.response = response
-                return (.allow, nil, nil)
-            }
-
-            completionHandler(outcome.disposition)
-            if let waiter = outcome.waiter, let error = outcome.error {
-                waiter.resume(throwing: error)
-            }
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-            guard let maxBytes = maximumResponseBytes, !data.isEmpty else { return }
-
-            let overflow: (waiter: CheckedContinuation<(Data, URLResponse), any Error>?, error: URLError)? =
-                state.withLock { state in
-                    guard !state.resolved else { return nil }
-                    if data.count > maxBytes - state.body.count {
-                        let error = OAuthFetchLimits.responseTooLargeError(limit: maxBytes)
-                        return (Self.completeLocked(&state, with: .failure(error)), error)
-                    }
-                    if state.body.isEmpty {
-                        state.body = data
-                    } else {
-                        state.body.append(data)
-                    }
-                    return nil
-                }
-
-            if let overflow {
-                dataTask.cancel()
-                overflow.waiter?.resume(throwing: overflow.error)
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            didCompleteWithError error: (any Error)?
-        ) {
-            let resolution: (
-                waiter: CheckedContinuation<(Data, URLResponse), any Error>?,
-                result: Result<(Data, URLResponse), any Error>
-            )? = state.withLock { state in
-                guard !state.resolved else { return nil }
-                let result: Result<(Data, URLResponse), any Error>
-                if let error {
-                    result = .failure(error)
-                } else if maximumResponseBytes != nil, let response = state.response {
-                    result = .success((state.body, response))
-                } else {
-                    result = .failure(URLError(.badServerResponse))
-                }
-                return (Self.completeLocked(&state, with: result), result)
-            }
-            if let resolution {
-                resolution.waiter?.resume(with: resolution.result)
-            }
-        }
-    }
-#endif

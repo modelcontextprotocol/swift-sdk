@@ -287,25 +287,6 @@ extension URLSession {
         #endif
     }
 
-    #if !canImport(FoundationNetworking)
-        /// Runs `operation` with credential headers separated from `configuration`
-        /// onto `request`, passing a `URLSession` whose `httpAdditionalHeaders`
-        /// carry no credential headers so a redirect to another origin drops them.
-        ///
-        /// When `configuration.httpAdditionalHeaders` carries credential headers,
-        /// creates a temporary `URLSession` with the stripped configuration and a
-        /// ``ForwardingSessionDelegate`` and invalidates it before returning (even
-        /// when `operation` throws or the task is cancelled).
-        func withSeparatedCredentials<T>(
-            for request: URLRequest,
-            _ operation: (URLRequest, URLSession) async throws -> T
-        ) async throws -> T {
-            try await withSeparatedCredentials(for: request) { request, session, _ in
-                try await operation(request, session)
-            }
-        }
-    #endif
-
     /// Streams `request` with credential separation, `redirects` validation,
     /// and deterministic ``StreamingSession`` and ``ResponseBody`` teardown,
     /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
