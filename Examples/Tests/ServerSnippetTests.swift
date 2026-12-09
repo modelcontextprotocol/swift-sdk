@@ -47,15 +47,6 @@ private actor Inbox<T: Sendable> {
     func add(_ item: T) { items.append(item) }
 }
 
-private func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while ContinuousClock.now < deadline {
-        if await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    return await condition()
-}
-
 @Suite("Server snippets")
 struct ServerSnippetTests {
     @Test("Tools: list, call, isError, protocol errors and structured content", arguments: eras)

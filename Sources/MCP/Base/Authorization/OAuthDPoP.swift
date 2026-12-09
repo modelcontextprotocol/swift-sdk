@@ -38,10 +38,146 @@ public protocol OAuthSigningKey: Sendable {
 
 extension P256.Signing.PrivateKey: OAuthSigningKey {}
 
+/// Per-signer execution queue for offloading `SecureEnclave.P256.Signing.PrivateKey`
+/// operations off Swift's cooperative thread pool so one stalled key cannot
+/// head-of-line block unrelated connections or keys.
+struct SecureEnclaveSigningQueue: Sendable {
+    #if canImport(CryptoKit)
+        let dispatchQueue: DispatchQueue?
+    #endif
+
+    init(for key: any OAuthSigningKey, label: String) {
+        #if canImport(CryptoKit)
+            self.dispatchQueue =
+                key is any OffCooperativePoolSigningKey
+                ? SecureEnclaveSigning.makeQueue(label: label)
+                : nil
+        #endif
+    }
+}
+
+extension OAuthSigningKey {
+    /// Signs `data`, offloading `SecureEnclave.P256.Signing.PrivateKey` onto
+    /// `SecureEnclaveSigning` so `secd`/LocalAuthentication IPC cannot block
+    /// Swift's cooperative thread pool.
+    func signOffCooperativePoolIfNeeded(
+        _ data: Data,
+        queue: SecureEnclaveSigningQueue? = nil
+    ) async throws -> P256.Signing.ECDSASignature {
+        #if canImport(CryptoKit)
+            if let offPoolKey = self as? any OffCooperativePoolSigningKey {
+                return try await SecureEnclaveSigning.sign(
+                    data,
+                    on: queue?.dispatchQueue ?? SecureEnclaveSigning.queue
+                ) { input in
+                    try offPoolKey.signatureOffCooperativePool(for: input)
+                }
+            }
+        #endif
+        return try await signature(for: data)
+    }
+}
+
 #if canImport(CryptoKit)
     import CryptoKit
+    import Dispatch
+
+    /// Internal protocol for signing keys whose synchronous `signature(for:)`
+    /// call can block the calling thread (such as `SecureEnclave.P256.Signing.PrivateKey`)
+    /// and must run off Swift's cooperative thread pool.
+    protocol OffCooperativePoolSigningKey: OAuthSigningKey {
+        func signatureOffCooperativePool(for data: Data) throws -> P256.Signing.ECDSASignature
+    }
+
+    /// Runs synchronous Secure Enclave signing on a dedicated non-cooperative
+    /// queue so `secd`/LocalAuthentication IPC cannot block Swift's cooperative
+    /// thread pool.
+    enum SecureEnclaveSigning {
+        static func makeQueue(label: String = "com.modelcontextprotocol.mcp.secure-enclave") -> DispatchQueue {
+            DispatchQueue(label: label, qos: .userInitiated)
+        }
+
+        /// Fallback serial queue when callers do not supply a per-signer queue.
+        static let queue = makeQueue()
+
+        private enum State {
+            case idle
+            case waiting(CheckedContinuation<P256.Signing.ECDSASignature, any Error>)
+            case running(CheckedContinuation<P256.Signing.ECDSASignature, any Error>)
+            case cancelled
+            case completed
+        }
+
+        static func sign(
+            _ data: Data,
+            on queue: DispatchQueue = SecureEnclaveSigning.queue,
+            onEnqueued: (@Sendable () -> Void)? = nil,
+            using operation: @escaping @Sendable (Data) throws -> P256.Signing.ECDSASignature
+        ) async throws -> P256.Signing.ECDSASignature {
+            try Task.checkCancellation()
+            let state = Mutex<State>(.idle)
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    let shouldDispatch = state.withLock { current -> Bool in
+                        switch current {
+                        case .idle:
+                            current = .waiting(continuation)
+                            return true
+                        case .cancelled:
+                            current = .completed
+                            return false
+                        case .waiting, .running, .completed:
+                            return false
+                        }
+                    }
+                    guard shouldDispatch else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+                    queue.async {
+                        let shouldRun = state.withLock { current -> Bool in
+                            guard case .waiting(let cont) = current else { return false }
+                            current = .running(cont)
+                            return true
+                        }
+                        guard shouldRun else { return }
+                        let result = Result { try operation(data) }
+                        let continuationToResume = state.withLock {
+                            current -> CheckedContinuation<P256.Signing.ECDSASignature, any Error>? in
+                            guard case .running(let cont) = current else { return nil }
+                            current = .completed
+                            return cont
+                        }
+                        continuationToResume?.resume(with: result)
+                    }
+                    onEnqueued?()
+                }
+            } onCancel: {
+                let continuationToCancel = state.withLock {
+                    current -> CheckedContinuation<P256.Signing.ECDSASignature, any Error>? in
+                    switch current {
+                    case .idle:
+                        current = .cancelled
+                        return nil
+                    case .waiting(let cont), .running(let cont):
+                        current = .completed
+                        return cont
+                    case .cancelled, .completed:
+                        return nil
+                    }
+                }
+                continuationToCancel?.resume(throwing: CancellationError())
+            }
+        }
+    }
 
     extension SecureEnclave.P256.Signing.PrivateKey: OAuthSigningKey {}
+
+    extension SecureEnclave.P256.Signing.PrivateKey: OffCooperativePoolSigningKey {
+        func signatureOffCooperativePool(for data: Data) throws -> P256.Signing.ECDSASignature {
+            try signature(for: data)
+        }
+    }
 #endif
 
 extension OAuthConfiguration {
@@ -107,6 +243,7 @@ final class DPoPProofSigner: Sendable {
     static let proofType = "dpop+jwt"
 
     private let key: any OAuthSigningKey
+    let signingQueue: SecureEnclaveSigningQueue
     private let jwk: [String: String]
     let thumbprint: String
 
@@ -115,6 +252,10 @@ final class DPoPProofSigner: Sendable {
 
     init(configuration: OAuthConfiguration.DPoP) {
         key = configuration.key
+        signingQueue = SecureEnclaveSigningQueue(
+            for: configuration.key,
+            label: "com.modelcontextprotocol.mcp.secure-enclave.dpop"
+        )
         jwk = Self.jwk(of: configuration.key.publicKey)
         thumbprint = Self.thumbprint(of: configuration.key.publicKey)
     }
@@ -160,7 +301,10 @@ final class DPoPProofSigner: Sendable {
         let claimsData = try JSONSerialization.data(withJSONObject: claims, options: [.sortedKeys])
         let signingInput =
             "\(headerData.base64URLEncodedString()).\(claimsData.base64URLEncodedString())"
-        let signature = try await key.signature(for: Data(signingInput.utf8)).rawRepresentation
+        let signature = try await key.signOffCooperativePoolIfNeeded(
+            Data(signingInput.utf8),
+            queue: signingQueue
+        ).rawRepresentation
         return "\(signingInput).\(signature.base64URLEncodedString())"
     }
 

@@ -485,4 +485,146 @@ struct SkillClientTests {
         #expect(capabilities.skills == nil)
         #expect(capabilities.extensions == [ExtensionID.tasks: [:]])
     }
+
+    @Test("Cancelling frontmatter verification or loadSkill propagates CancellationError")
+    func cancellationPropagatesCancellationError() async throws {
+        let package = try pdfPackage()
+        let skill = package.skill
+        let document = String(decoding: pdfManifest, as: UTF8.self)
+
+        // 1. Pre-cancelled Client.verifyFrontmatter must rethrow CancellationError
+        // instead of falling back or wrapping in SkillVerificationError.
+        let verifyTask = Task<Void, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            for acceptsYAML11 in [false, true] {
+                do {
+                    try await Client.verifyFrontmatter(
+                        of: document,
+                        against: skill,
+                        options: .init(acceptsYAML11Frontmatter: acceptsYAML11)
+                    )
+                    Issue.record("expected CancellationError (acceptsYAML11=\(acceptsYAML11))")
+                } catch is CancellationError {
+                    // Expected
+                } catch {
+                    Issue.record("expected CancellationError, got \(error) (acceptsYAML11=\(acceptsYAML11))")
+                }
+            }
+        }
+        await verifyTask.value
+
+        // 2. Primary .core finishes with a mismatch, then task is cancelled before
+        // .yaml11 parsing runs inside matchesYAML11(); CancellationError must propagate.
+        let yaml11Doc = "---\nname: legacy\nflag: yes\n---\n"
+        let yaml11Skill = Skill(
+            uri: "skill://legacy/SKILL.md",
+            frontmatter: ["name": "legacy", "flag": true],
+            resources: .dynamic
+        )
+        let mismatchSchemas = Locked<[SkillFrontmatter.Schema]>([])
+        let yaml11AfterMismatchTask = Task<Void, Never> {
+            do {
+                try await Client.verifyFrontmatter(
+                    of: yaml11Doc,
+                    against: yaml11Skill,
+                    options: .init(acceptsYAML11Frontmatter: true)
+                ) { doc, schema in
+                    mismatchSchemas.withLock { $0.append(schema) }
+                    let parsed = try await SkillFrontmatter.parse(document: doc, schema: schema)
+                    if schema == .core {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                    return parsed
+                }
+                Issue.record("expected CancellationError from YAML 1.1 fallback after .core mismatch")
+            } catch is CancellationError {
+                // Expected
+            } catch {
+                Issue.record("expected CancellationError after .core mismatch, got \(error)")
+            }
+        }
+        await yaml11AfterMismatchTask.value
+        #expect(mismatchSchemas.withLock { $0 } == [.core, .yaml11])
+
+        // 3. Primary .core fails with SkillFrontmatter.Failure, then task is cancelled
+        // before .yaml11 parsing runs inside matchesYAML11(); CancellationError must propagate.
+        let coreFailureDoc = "---\nname: legacy\ncount: !!float 1\n---\n"
+        let coreFailureSkill = Skill(
+            uri: "skill://legacy/SKILL.md",
+            frontmatter: ["name": "legacy", "count": 1.0],
+            resources: .dynamic
+        )
+        let failureSchemas = Locked<[SkillFrontmatter.Schema]>([])
+        let yaml11AfterFailureTask = Task<Void, Never> {
+            do {
+                try await Client.verifyFrontmatter(
+                    of: coreFailureDoc,
+                    against: coreFailureSkill,
+                    options: .init(acceptsYAML11Frontmatter: true)
+                ) { doc, schema in
+                    failureSchemas.withLock { $0.append(schema) }
+                    do {
+                        return try await SkillFrontmatter.parse(document: doc, schema: schema)
+                    } catch let failure as SkillFrontmatter.Failure where schema == .core {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        throw failure
+                    }
+                }
+                Issue.record("expected CancellationError from YAML 1.1 fallback after .core failure")
+            } catch is CancellationError {
+                // Expected
+            } catch {
+                Issue.record("expected CancellationError after .core failure, got \(error)")
+            }
+        }
+        await yaml11AfterFailureTask.value
+        #expect(failureSchemas.withLock { $0 } == [.core, .yaml11])
+
+        // 4. End-to-end loadSkill: let readResource serve SKILL.md completely, hold
+        // verifyFrontmatter queued on a dedicated worker pool, then cancel the task
+        // to prove CancellationError propagates out of Client.verifyFrontmatter.
+        let catalog = AlteredCatalog(base: InMemorySkillCatalog([package]), alter: { $0 })
+        let (client, server) = try await connect(catalog)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let listedSkill = try #require(try await client.listSkills().skills.first)
+
+        let frontmatterPool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        defer { frontmatterPool.shutdown() }
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let blockerTask = Task {
+            try await frontmatterPool.run {
+                gate.markStartedAndWait()
+                return true
+            }
+        }
+        #expect(await eventually { gate.didStart })
+
+        let loadTask = Task<LoadedSkill, any Error> {
+            try await client.loadSkill(
+                listedSkill,
+                options: .init(acceptsYAML11Frontmatter: true),
+                frontmatterPool: frontmatterPool
+            )
+        }
+
+        // Wait until readResource has served SKILL.md and loadSkill has entered
+        // Client.verifyFrontmatter and queued its parse job on frontmatterPool.
+        #expect(await eventually { frontmatterPool.queuedCount == 1 })
+        #expect(await catalog.recorder.reads == ["skill://pdf/SKILL.md"])
+
+        loadTask.cancel()
+        do {
+            _ = try await loadTask.value
+            Issue.record("expected CancellationError from loadSkill")
+        } catch is CancellationError {
+            // Expected
+        } catch {
+            Issue.record("expected CancellationError from loadSkill, got \(error)")
+        }
+
+        gate.release()
+        #expect(try await blockerTask.value == true)
+    }
 }

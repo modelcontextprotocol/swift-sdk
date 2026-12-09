@@ -358,7 +358,7 @@ struct StatelessGatingTests {
         await transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#.utf8))
         let barrier2 = try await exchange(transport, call(id: 4, client: "allowed"))
         expectWire(barrier2, matches: try wireJSON(#"{"id":4,"result":{}}"#))
-        #expect(await notifications.count == 1)
+        #expect(await eventually { await notifications.count == 1 })
     }
 
     @Test("Without an admission check stateless requests are served")

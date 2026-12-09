@@ -125,21 +125,28 @@ Message dispatch:
 
 | Side | Requests | Notifications | Responses |
 |---|---|---|---|
-| `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | handled in the receive loop, in order | resume the pending continuation |
-| `Client` | one unstructured `Task` per request, at most `maximumConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, on an inbound queue outside the receive loop | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a notification handler |
+| `Server` | one unstructured `Task` per request; stored in `pendingRequestTasks` for cancellation; a duplicate in-flight id gets -32600; a cancelled request gets no response | built-in `notifications/cancelled` in the receive loop; user handlers one at a time, in order, outside the receive loop on a bounded serial `notificationQueue` (capacity 1,024) | resume the pending continuation |
+| `Client` | one unstructured `Task` per request, at most `maximumConcurrentServerRequests` at once (64 more wait, then -32603); a duplicate id gets -32600; at 2026-07-28 -32601; cancelled by `notifications/cancelled` | one at a time, in order, outside the receive loop on two serial queues: `progressInboundQueue` for `notifications/progress` and `inboundQueue` for all other notifications | at once, except after the queued progress notifications of the same request; never waiting for requests sent from a progress notification handler |
 
 Client requests are registered (`ResponseSlot`) before `send(_:)` returns and handed to the
 transport by a separate task, so a `cancelRequest` always finds them. A request cancelled before
 that task runs is never sent, and no `notifications/cancelled` is sent for it. Cancelling the
 task that awaits `RequestHandle.value` cancels the request the same way.
 
-Responses do not wait for notification handlers, so a handler may await any request. A request
-that carries a progress token, while progress handlers are registered, is an exception: its
-response is delivered after the progress notifications of that token already queued, so they
-are handled before its result. The task-local `isHandlingNotification` marks requests sent from
-a notification handler; their responses never wait, so such a handler cannot deadlock on its
-own requests (their progress then arrives after the result). Log notifications are not ordered
-with responses.
+Responses do not wait for notification handlers, so a handler may await any request. Progress
+notifications run on a dedicated serial queue (`progressInboundQueue`), separate from the
+general notification queue (`inboundQueue`), so a slow unrelated notification handler cannot
+head-of-line block progress delivery or parked responses. A request that carries a progress
+token, while progress handlers are registered, is an exception: its response is delivered after
+the progress notifications of that token already queued, so they are handled before its result.
+The task-local `handlingNotificationQueue` identifies the owning `Client` (`clientID`), which
+queue is running (`.general` or `.progress`), and its `connectionGeneration`
+(`NotificationQueueContext`); requests sent while `.progress` is active for the same client and
+current connection generation are added to `immediateResponses` so their responses never wait and a
+progress handler cannot deadlock on its own requests (their progress then arrives after the
+result), while requests sent from general notification handlers, another client instance, or spared
+handlers from an older connection still respect progress-before-response ordering. Log
+notifications are not ordered with responses.
 
 The client's own handling of `notifications/cancelled` and
 `notifications/subscriptions/acknowledged` runs in the receive loop: it only updates client
@@ -599,8 +606,10 @@ Implied by the design, not recorded as separate decisions:
 
 ## Open questions
 
-- A slow notification handler delays later notifications and the responses queued behind
-  them. Running notification handlers concurrently, as the Python SDK does, would lose the
-  ordering of progress before results.
+- General notification handlers run serially on `inboundQueue`, so a slow general handler
+  delays later non-progress notifications; `notifications/progress` handlers run serially on
+  `progressInboundQueue`, so a slow progress handler delays later progress notifications and
+  responses waiting for their progress. Running progress handlers concurrently, as the Python
+  SDK does, would lose the ordering of progress before results.
 - The type-erasure round trip through JSON on every request could be replaced by direct
   decoding from the received bytes.

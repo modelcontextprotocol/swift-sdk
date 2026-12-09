@@ -29,24 +29,6 @@ protocol OAuthAuthorizationCodeFlowing: Sendable {
     ) async throws -> String
 }
 
-// MARK: - No-Redirect Session Delegate
-
-/// `@unchecked Sendable`: `NSObject` is not `Sendable` on Linux; this delegate
-/// has no stored mutable state.
-final class OAuthNoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate,
-    @unchecked Sendable
-{
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
-    }
-}
-
 // MARK: - Authorization Code Flow
 
 /// Handles the browser-facing steps of the OAuth 2.1 authorization_code flow.
@@ -165,24 +147,11 @@ struct AuthorizationCodeFlow: Sendable {
         request.setValue(
             "text/html, \(ContentType.json)", forHTTPHeaderField: HTTPHeaderName.accept)
 
-        #if canImport(FoundationNetworking)
-            let configuration = session.configuration.withoutURLCache()
-        #else
-            let configuration = session.configuration
-        #endif
-        let noRedirectDelegate = OAuthNoRedirectSessionDelegate()
-        let noRedirectSession = URLSession(
-            configuration: configuration,
-            delegate: noRedirectDelegate,
-            delegateQueue: nil
+        let response = try await session.oauthResponse(
+            for: request,
+            redirects: .none,
+            validator: OAuthURLPolicy()
         )
-        // Not `invalidateAndCancel()`: the request has ended when this runs,
-        // and on swift-corelibs-foundation cancelling a task that has just
-        // finished completes it again, so `data(for:)` resumes its
-        // continuation twice and traps.
-        defer { noRedirectSession.finishTasksAndInvalidate() }
-
-        let (_, response) = try await noRedirectSession.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw OAuthAuthorizationError.authorizationResponseMissingRedirectLocation
         }

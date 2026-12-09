@@ -156,10 +156,11 @@ other MCP errors; `.stateless(version: v)` never retries. Tests that exercise th
 `isStateless`. Request lifecycle: `register` puts a `ResponseSlot` in `pendingRequests` before
 `send` returns and `transmit` sends from a task (`unsentRequests`); `withBatch(isolation:body:)`
 uses the same path, and its `Batch` registers only while the body runs (`openBatches`).
-Handlers run off the receive loop: notification handlers run one at a time on the
-inbound queue; responses are delivered at once, except that a response waits for queued
+Handlers run off the receive loop: notification handlers run one at a time on two serial
+queues — `progressInboundQueue` for `notifications/progress` and `inboundQueue` for all other
+notifications; responses are delivered at once, except that a response waits for queued
 progress notifications of its own request (`progressTokens`, `parkedResponses`; requests sent
-from a notification handler never wait, via the `isHandlingNotification` task-local). The
+from a progress handler never wait, via the `handlingNotificationQueue` task-local). The
 client handles `notifications/cancelled` and the listen acknowledgement itself in the receive
 loop (`handleBuiltIn`). Server-to-client requests run in `incomingRequests` tasks, at most
 `maximumConcurrentServerRequests` at once (64 more queued), refused at 2026-07-28 and for a

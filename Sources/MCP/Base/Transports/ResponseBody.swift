@@ -26,12 +26,36 @@ struct ResponseBody: AsyncSequence, Sendable {
         chunks: AsyncThrowingStream<Data, Swift.Error>,
         task: URLSessionDataTask,
         cancellation: Cancellation,
-        backpressure: Backpressure?
+        backpressure: Backpressure?,
+        completion: Completion = Completion()
     ) {
         self.chunks = chunks
         self.cancellation = cancellation
         self.backpressure = backpressure
-        self.owner = Owner(task: task, backpressure: backpressure)
+        self.owner = Owner(task: task, backpressure: backpressure, completion: completion)
+    }
+
+    /// Tracks whether the underlying `URLSessionDataTask` has already finished
+    /// or been cancelled, so redundant `task.cancel()` calls (which can trigger
+    /// a duplicate `didCompleteWithError` callback on swift-corelibs-foundation)
+    /// are suppressed.
+    final class Completion: Sendable {
+        private let finished = Mutex(false)
+
+        /// Claims cancellation rights once. Returns `true` only on the first
+        /// call before ``markCompleted()``, ensuring `task.cancel()` runs at most once.
+        func claim() -> Bool {
+            finished.withLock { finished in
+                guard !finished else { return false }
+                finished = true
+                return true
+            }
+        }
+
+        /// Records that the task already completed naturally and needs no `cancel()`.
+        func markCompleted() {
+            finished.withLock { $0 = true }
+        }
     }
 
     /// Cancels the underlying `URLSessionDataTask` when the last copy of
@@ -41,16 +65,22 @@ struct ResponseBody: AsyncSequence, Sendable {
     final class Owner: Sendable {
         let task: URLSessionDataTask
         let backpressure: Backpressure?
+        let completion: Completion
 
-        init(task: URLSessionDataTask, backpressure: Backpressure?) {
+        init(
+            task: URLSessionDataTask,
+            backpressure: Backpressure?,
+            completion: Completion = Completion()
+        ) {
             self.task = task
             self.backpressure = backpressure
+            self.completion = completion
         }
 
         func cancel() {
             if let backpressure {
                 backpressure.cancel()
-            } else {
+            } else if completion.claim() {
                 task.cancel()
             }
         }
@@ -83,14 +113,29 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// `URLSession`'s own inactivity timeout is paused; caller-side Swift task
     /// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
     /// `onTermination` -> `cancel()` -> `task.cancel()`.
+    ///
+    /// Concurrency invariant: `state` is never held across any `URLSessionDataTask`
+    /// call (`suspend`, `resume`, `cancel`), preventing same-thread reentrancy deadlocks
+    /// (for example `task.cancel()` -> `URLProtocol.stopLoading()` -> `didCompleteWithError`
+    /// -> `markCompleted()`) and A-B/B-A lock-order inversions with `URLSession`.
+    /// `suspend()` and `resume()` are strictly serialized outside the lock via the
+    /// `applyingTransition` flag and `reconcile()` loop so an out-of-order `suspend()`
+    /// cannot execute after a subsequent `resume()` and leave the task permanently stalled.
     final class Backpressure: Sendable {
         static let highWaterMark = 256 << 10
         static let lowWaterMark = 128 << 10
 
         private struct State {
             var bufferedBytes = 0
-            var isSuspended = false
+            /// Desired suspended state based on the hysteresis watermarks.
+            var wantSuspended = false
+            /// Last suspended state actually applied via `onSuspend`/`onResume`.
+            var appliedSuspended = false
+            /// True while one thread is actively reconciling `appliedSuspended` toward
+            /// `wantSuspended` outside the lock.
+            var applyingTransition = false
             var completed = false
+            var cancelled = false
             var suspendCount = 0
             var resumeCount = 0
         }
@@ -123,41 +168,83 @@ struct ResponseBody: AsyncSequence, Sendable {
 
         func didBuffer(_ byteCount: Int) {
             guard byteCount > 0 else { return }
-            state.withLock { state in
-                guard !state.completed else { return }
+            let shouldReconcile = state.withLock { state -> Bool in
+                guard !state.completed else { return false }
                 state.bufferedBytes += byteCount
-                if !state.isSuspended && state.bufferedBytes >= Self.highWaterMark {
-                    state.isSuspended = true
-                    state.suspendCount += 1
-                    onSuspend()
+                guard !state.wantSuspended, state.bufferedBytes >= Self.highWaterMark else {
+                    return false
                 }
+                state.wantSuspended = true
+                guard !state.applyingTransition else { return false }
+                state.applyingTransition = true
+                return true
+            }
+            if shouldReconcile {
+                reconcile()
             }
         }
 
         func didConsume(_ byteCount: Int) {
             guard byteCount > 0 else { return }
-            state.withLock { state in
+            let shouldReconcile = state.withLock { state -> Bool in
                 state.bufferedBytes = Swift.max(0, state.bufferedBytes - byteCount)
-                guard !state.completed, state.isSuspended, state.bufferedBytes < Self.lowWaterMark else {
-                    return
+                guard !state.completed, state.wantSuspended, state.bufferedBytes < Self.lowWaterMark else {
+                    return false
                 }
-                state.isSuspended = false
-                state.resumeCount += 1
-                onResume()
+                state.wantSuspended = false
+                guard !state.applyingTransition else { return false }
+                state.applyingTransition = true
+                return true
+            }
+            if shouldReconcile {
+                reconcile()
+            }
+        }
+
+        private func reconcile() {
+            while true {
+                let nextSuspended: Bool? = state.withLock { state in
+                    guard !state.completed else {
+                        state.applyingTransition = false
+                        return nil
+                    }
+                    if state.wantSuspended == state.appliedSuspended {
+                        state.applyingTransition = false
+                        return nil
+                    }
+                    state.appliedSuspended = state.wantSuspended
+                    if state.appliedSuspended {
+                        state.suspendCount += 1
+                    } else {
+                        state.resumeCount += 1
+                    }
+                    return state.appliedSuspended
+                }
+                guard let shouldSuspend = nextSuspended else { return }
+                if shouldSuspend {
+                    onSuspend()
+                } else {
+                    onResume()
+                }
             }
         }
 
         func markCompleted() {
             state.withLock { state in
                 state.completed = true
-                state.isSuspended = false
+                state.wantSuspended = false
             }
         }
 
         func cancel() {
-            state.withLock { state in
+            let shouldCancel = state.withLock { state -> Bool in
+                let alreadyDone = state.completed || state.cancelled
                 state.completed = true
-                state.isSuspended = false
+                state.wantSuspended = false
+                state.cancelled = true
+                return !alreadyDone
+            }
+            if shouldCancel {
                 onCancel()
             }
         }
@@ -261,18 +348,29 @@ struct ResponseBody: AsyncSequence, Sendable {
         private struct Pending: Sendable {
             var response: CheckedContinuation<URLResponse, Swift.Error>?
             let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            let completion: ResponseBody.Completion?
             var responded = false
         }
 
         private struct State {
             var pending: [Int: Pending] = [:]
-            /// Tasks that completed before ``start(_:body:)`` registered them, as
-            /// one cancelled first does: their error, `nil` for success.
+            /// Tasks that completed while ``start(_:body:completion:resumed:)`` was
+            /// registering them (before `pending` was installed), as one cancelled first
+            /// does: their error, `nil` for success.
             var completedEarly: [Int: Swift.Error?] = [:]
+            /// Task identifiers inside ``start(_:body:completion:resumed:)`` awaiting
+            /// installation into `pending`. Any `didCompleteWithError` for a task neither
+            /// in `pending` nor in this set is a late/duplicate callback and is ignored.
+            var awaitingRegistration: Set<Int> = []
         }
 
         private let state = Mutex(State())
         private let redirects: (any HTTPRedirectDeciding)?
+
+        /// Number of tasks recorded in `completedEarly`. Exposed internally for tests.
+        var completedEarlyCount: Int {
+            state.withLock { $0.completedEarly.count }
+        }
 
         /// A delegate that leaves the redirects to
         /// ``URLSession/responseBody(for:streaming:)`` when there is a
@@ -286,18 +384,29 @@ struct ResponseBody: AsyncSequence, Sendable {
         /// task is resumed, or has failed.
         func start(
             _ task: URLSessionDataTask, body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
+            completion: ResponseBody.Completion? = nil,
             resumed: () -> Void = {}
         ) async throws -> URLResponse {
             let taskID = task.taskIdentifier
+            state.withLock { _ = $0.awaitingRegistration.insert(taskID) }
+            defer {
+                state.withLock { state in
+                    state.awaitingRegistration.remove(taskID)
+                    _ = state.completedEarly.removeValue(forKey: taskID)
+                }
+            }
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     let early = state.withLock { state -> Swift.Error?? in
+                        state.awaitingRegistration.remove(taskID)
                         if let error = state.completedEarly.removeValue(forKey: taskID) { return error }
-                        state.pending[taskID] = Pending(response: continuation, body: body)
+                        state.pending[taskID] = Pending(
+                            response: continuation, body: body, completion: completion)
                         return nil
                     }
                     defer { resumed() }
                     if let error = early {
+                        completion?.markCompleted()
                         continuation.resume(throwing: error ?? URLError(.badServerResponse))
                         body.finish(throwing: error ?? URLError(.badServerResponse))
                         return
@@ -305,7 +414,9 @@ struct ResponseBody: AsyncSequence, Sendable {
                     task.resume()
                 }
             } onCancel: {
-                task.cancel()
+                if completion?.claim() ?? true {
+                    task.cancel()
+                }
             }
         }
 
@@ -326,6 +437,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             let waiter = entry?.response
             // A second response would append its body to the first one's.
             if let entry, entry.responded {
+                entry.completion?.markCompleted()
                 completionHandler(.cancel)
                 entry.body.finish(throwing: URLError(.badServerResponse))
                 return
@@ -355,9 +467,12 @@ struct ResponseBody: AsyncSequence, Sendable {
             let taskID = task.taskIdentifier
             let finished = state.withLock { state -> Pending? in
                 guard let finished = state.pending.removeValue(forKey: taskID) else {
-                    state.completedEarly[taskID] = .some(error)
+                    if state.awaitingRegistration.contains(taskID) {
+                        state.completedEarly[taskID] = .some(error)
+                    }
                     return nil
                 }
+                finished.completion?.markCompleted()
                 return finished
             }
             guard let finished else { return }
@@ -444,12 +559,18 @@ struct ResponseBody: AsyncSequence, Sendable {
                         if state.completed {
                             return (true, state.earlyError)
                         }
+                        if Task.isCancelled {
+                            state.completed = true
+                            state.redirectEnded = true
+                            return (true, CancellationError())
+                        }
                         state.response = continuation
                         return (false, nil)
                     }
                     defer { resumed() }
                     if early.completed {
                         let err = early.error ?? URLError(.badServerResponse)
+                        task.cancel()
                         continuation.resume(throwing: err)
                         body.finish(throwing: err)
                         return
@@ -501,12 +622,42 @@ struct ResponseBody: AsyncSequence, Sendable {
             }
             Task {
                 let (next, chain) = await decision.value
-                let ended = self.state.withLock { state in
-                    state.chain = chain
-                    state.redirectDecision = nil
-                    return state.redirectEnded
+                let outcome: (allow: URLRequest?, declinedWaiter: CheckedContinuation<URLResponse, Swift.Error>?) =
+                    self.state.withLock { state in
+                        state.chain = chain
+                        state.redirectDecision = nil
+                        if state.redirectEnded || decision.isCancelled {
+                            return (nil, nil)
+                        }
+                        if let next {
+                            return (next, nil)
+                        }
+                        // Redirect declined: resolve immediately with the 3xx response and
+                        // cancel the task so CFNetwork does not buffer an oversized or
+                        // trickling 3xx body before `didReceive response`.
+                        state.redirectEnded = true
+                        if !state.responded && !state.completed {
+                            state.responded = true
+                            state.completed = true
+                            let waiter = state.response
+                            state.response = nil
+                            return (nil, waiter)
+                        }
+                        return (nil, nil)
+                    }
+                if let next = outcome.allow {
+                    completionHandler(next)
+                    return
                 }
-                completionHandler((ended || decision.isCancelled) ? nil : next)
+                if let waiter = outcome.declinedWaiter {
+                    self.backpressure.markCompleted()
+                    self.body.finish()
+                    task.cancel()
+                    completionHandler(nil)
+                    waiter.resume(returning: response)
+                    return
+                }
+                completionHandler(nil)
             }
         }
 
@@ -616,8 +767,15 @@ extension URLSession {
                 body: continuation, backpressure: backpressure, policy: streaming.redirects)
             task.delegate = delegate
             continuation.onTermination = { termination in
-                if case .cancelled = termination { cancellation.record() }
-                backpressure.cancel()
+                switch termination {
+                case .cancelled:
+                    cancellation.record()
+                    backpressure.cancel()
+                case .finished:
+                    backpressure.markCompleted()
+                @unknown default:
+                    backpressure.cancel()
+                }
             }
             let response: URLResponse
             do {
@@ -647,16 +805,33 @@ extension URLSession {
             let task = streaming.session.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancellation = ResponseBody.Cancellation()
+            let completion = ResponseBody.Completion()
             // A body nobody reads any more stops its task. The handler runs
-            // before a cancelled reader's `next()` returns `nil`.
+            // before a cancelled reader's `next()` returns `nil`. On `.finished`,
+            // `didCompleteWithError` has already completed the task; cancelling
+            // it again on swift-corelibs-foundation triggers a duplicate
+            // `didCompleteWithError` callback that leaks into `completedEarly`.
             continuation.onTermination = { termination in
-                if case .cancelled = termination { cancellation.record() }
-                task.cancel()
+                switch termination {
+                case .cancelled:
+                    cancellation.record()
+                    if completion.claim() {
+                        task.cancel()
+                    }
+                case .finished:
+                    completion.markCompleted()
+                @unknown default:
+                    if completion.claim() {
+                        task.cancel()
+                    }
+                }
             }
             let response = try await streaming.delegate.start(
-                task, body: continuation, resumed: streaming.lifetime.end)
+                task, body: continuation, completion: completion, resumed: streaming.lifetime.end)
             return (
-                ResponseBody(chunks: chunks, task: task, cancellation: cancellation, backpressure: nil),
+                ResponseBody(
+                    chunks: chunks, task: task, cancellation: cancellation,
+                    backpressure: nil, completion: completion),
                 response)
         }
     #endif

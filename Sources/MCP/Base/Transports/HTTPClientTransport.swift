@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 import Logging
 import Synchronization
@@ -91,6 +92,10 @@ public actor HTTPClientTransport: Transport {
     /// The server endpoint URL to connect to
     public let endpoint: URL
     private let session: URLSession
+    /// Idle timeout applied to long-lived streams (`subscriptions/listen` POSTs
+    /// and SSE GETs): at least ``listenIdleTimeout``, while preserving any
+    /// larger finite `timeoutIntervalForRequest` from the session configuration.
+    private let effectiveListenIdleTimeout: TimeInterval
     /// The `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id`
     /// and `DPoP` headers of the configuration's `httpAdditionalHeaders`, which
     /// the transport sets on each request instead of the session, so that a
@@ -257,6 +262,11 @@ public actor HTTPClientTransport: Transport {
     ///     requests that doesn't set that header itself, so a redirect treats them
     ///     as the request's own; `configuration` is not changed. The requests of
     ///     the authorizer, such as token requests, don't get them.
+    ///     Long-lived streams (`subscriptions/listen` POSTs and SSE GET streams) use an
+    ///     idle timeout of at least 3600 seconds—preserving larger finite
+    ///     `timeoutIntervalForRequest` values, and falling back to 3600 seconds for
+    ///     non-finite values—and can be overridden per request via `requestModifier` using
+    ///     ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:)``.
     ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
     ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
@@ -312,6 +322,10 @@ public actor HTTPClientTransport: Transport {
     ///     requests that doesn't set that header itself, so a redirect treats them
     ///     as the request's own; `configuration` is not changed. The requests of
     ///     the authorizer, such as token requests, don't get them.
+    ///     Long-lived streams (`subscriptions/listen` POSTs and SSE GET streams) use an
+    ///     idle timeout of at least 3600 seconds—preserving larger finite
+    ///     `timeoutIntervalForRequest` values, and falling back to 3600 seconds for
+    ///     non-finite values—and can be overridden per request via `requestModifier`.
     ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
     ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
@@ -328,7 +342,9 @@ public actor HTTPClientTransport: Transport {
     ///     ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
     ///     and `RequestHandle.value(timeout:)`.
     ///   - requestModifier: Changes each request before it is sent, for example to add a
-    ///     header. It runs after the transport's headers and before the authorizer's,
+    ///     header or override `URLRequest.timeoutInterval` (including the 3600-second
+    ///     minimum idle timeout applied to long-lived `subscriptions/listen` POSTs and
+    ///     SSE GET streams). It runs after the transport's headers and before the authorizer's,
     ///     which it can't replace; the transport sets `Mcp-Session-Id` after it. An error
     ///     fails the request with ``MCPError/transportError(_:)``. Like the authorizer's
     ///     time, its time doesn't count against ``Client/Configuration/discoveryTimeout``,
@@ -411,6 +427,11 @@ public actor HTTPClientTransport: Transport {
             )
         self.endpoint = endpoint
         self.session = session
+        let configuredRequestTimeout = session.configuration.timeoutIntervalForRequest
+        self.effectiveListenIdleTimeout =
+            configuredRequestTimeout.isFinite
+            ? max(Self.listenIdleTimeout, configuredRequestTimeout)
+            : Self.listenIdleTimeout
         self.configurationCredentials = configurationCredentials
         self.streamingSession = StreamingSession(
             configuration: session.configuration,
@@ -701,8 +722,9 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    /// The idle timeout of `subscriptions/listen` POSTs. A server may send
-    /// nothing for a long time on such a stream.
+    /// The idle timeout of long-lived server streams (`subscriptions/listen`
+    /// POSTs and SSE GET streams). A server may send nothing for a long time
+    /// on such a stream.
     static let listenIdleTimeout: TimeInterval = 3600
 
     /// Aborts the POST that carries request `id`, closing its response stream.
@@ -949,7 +971,7 @@ public actor HTTPClientTransport: Transport {
             request.addValue(ContentType.json, forHTTPHeaderField: HTTPHeaderName.contentType)
             request.httpBody = message.data
             if message.method == OpenSubscriptionStream.name {
-                request.timeoutInterval = Self.listenIdleTimeout
+                request.timeoutInterval = effectiveListenIdleTimeout
             }
 
             if let version {
@@ -1651,6 +1673,7 @@ public actor HTTPClientTransport: Transport {
     private func eventStreamBaseRequest(lastEventID: String?, protocolVersion: String?) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
+        request.timeoutInterval = effectiveListenIdleTimeout
         request.addValue(ContentType.sse, forHTTPHeaderField: HTTPHeaderName.accept)
         request.addValue("no-cache", forHTTPHeaderField: HTTPHeaderName.cacheControl)
         if let protocolVersion {
@@ -1806,12 +1829,96 @@ public actor HTTPClientTransport: Transport {
     /// message before its request fails.
     static let maxStreamResumptions = 10
 
+    /// The most GET resumptions of one POST stream in total across a single
+    /// request's lifetime, even when each resumption delivers new messages.
+    static let maxTotalStreamResumptions = 1000
+
+    /// The most distinct SSE event IDs retained for replay detection while
+    /// resuming a POST response stream.
+    static let maxSeenEventIDs = 2048
+
+    /// Test override for ``maxTotalStreamResumptions``.
+    private var maxTotalStreamResumptionsOverride: Int?
+
+    /// Test override for ``maxSeenEventIDs``.
+    private var maxSeenEventIDsOverride: Int?
+
+    /// Overrides the total resumption cap and seen-event-ID bound in tests.
+    func setResumptionLimits(maxTotal: Int? = nil, maxSeenEventIDs: Int? = nil) {
+        self.maxTotalStreamResumptionsOverride = maxTotal
+        self.maxSeenEventIDsOverride = maxSeenEventIDs
+    }
+
+    /// A bounded FIFO set of seen SSE event IDs.
+    ///
+    /// Event IDs are stored as fixed-size 32-byte SHA-256 digests so retained
+    /// memory stays bounded regardless of event ID length. Lookup and insertion
+    /// are O(1) amortized. When inserting a new element at capacity, the oldest
+    /// retained element is evicted.
+    struct BoundedEventIDSet: Sendable {
+        let capacity: Int
+        private var elements: Set<SHA256Digest> = []
+        private var ring: [SHA256Digest] = []
+        private var head = 0
+
+        init(capacity: Int) {
+            self.capacity = max(0, capacity)
+        }
+
+        var count: Int { elements.count }
+
+        func contains(_ id: String) -> Bool {
+            contains(digest: Self.digest(for: id))
+        }
+
+        func contains(digest: SHA256Digest) -> Bool {
+            elements.contains(digest)
+        }
+
+        /// Inserts `id`, returning `true` if it was not already retained.
+        @discardableResult
+        mutating func insert(_ id: String) -> Bool {
+            guard capacity > 0 else { return true }
+            return insert(digest: Self.digest(for: id))
+        }
+
+        /// Inserts a precomputed `digest`, returning `true` if it was not already retained.
+        @discardableResult
+        mutating func insert(digest: SHA256Digest) -> Bool {
+            guard capacity > 0 else { return true }
+            guard elements.insert(digest).inserted else { return false }
+            if ring.count < capacity {
+                ring.append(digest)
+            } else {
+                let evicted = ring[head]
+                elements.remove(evicted)
+                ring[head] = digest
+                head = (head + 1) % capacity
+            }
+            return true
+        }
+
+        static func digest(for id: String) -> SHA256Digest {
+            if let digest = id.utf8.withContiguousStorageIfAvailable({ buffer in
+                var hasher = SHA256()
+                if !buffer.isEmpty {
+                    hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+                }
+                return hasher.finalize()
+            }) {
+                return digest
+            }
+            return SHA256.hash(data: Array(id.utf8))
+        }
+    }
+
     /// Resumes a POST stream that ended before its response (2025-11-25
     /// resumability, SEP-1699): a GET with the stream's own last event ID,
     /// repeated while the server closes the stream again. Without an event
-    /// ID, or when the server refuses the GET, the request fails with an
-    /// error instead of waiting forever. Revisions without sessions
-    /// (2026-07-28) have no resumability: the request fails at once.
+    /// ID, when the server refuses the GET, or once the consecutive or total
+    /// resumption cap is reached, the request fails with an error instead of
+    /// waiting forever. Revisions without sessions (2026-07-28) have no
+    /// resumability: the request fails at once.
     private func resumeResponseStream(
         after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage
     ) async throws {
@@ -1822,19 +1929,36 @@ public actor HTTPClientTransport: Transport {
             return
         }
         var lastEventID = eventID
+        var lastEventIDDigest: SHA256Digest?
         var retry = retry
         var attempts = 0
+        var totalAttempts = 0
+        var refused = false
+        let maxTotalResumptions = max(0, maxTotalStreamResumptionsOverride ?? Self.maxTotalStreamResumptions)
+        let seenEventIDLimit = max(1, maxSeenEventIDsOverride ?? Self.maxSeenEventIDs)
         // The event IDs the client has seen: the points it resumed from and
-        // those of the messages the resumed streams delivered.
-        var seenEventIDs: Set<String> = []
-        while let resumeFrom = lastEventID, attempts < Self.maxStreamResumptions {
+        // those of the messages the resumed streams delivered. Bounded in
+        // size so a misbehaving server cannot grow memory unboundedly.
+        var seenEventIDs = BoundedEventIDSet(capacity: seenEventIDLimit)
+        while let resumeFrom = lastEventID,
+            attempts < Self.maxStreamResumptions,
+            totalAttempts < maxTotalResumptions
+        {
             guard isConnected, !Task.isCancelled else { return }
             attempts += 1
-            seenEventIDs.insert(resumeFrom)
+            totalAttempts += 1
+            let resumeDigest = lastEventIDDigest ?? BoundedEventIDSet.digest(for: resumeFrom)
+            lastEventIDDigest = resumeDigest
+            seenEventIDs.insert(digest: resumeDigest)
             try await Task.sleep(for: .milliseconds(retry ?? retryInterval))
             guard isConnected, !Task.isCancelled else { return }
             logger.debug(
-                "Resuming a response stream", metadata: ["lastEventID": "\(resumeFrom)", "attempt": "\(attempts)"])
+                "Resuming a response stream",
+                metadata: [
+                    "lastEventID": "\(resumeFrom)",
+                    "attempt": "\(attempts)",
+                    "totalAttempt": "\(totalAttempts)",
+                ])
 
             let reply: EventStreamReply
             do {
@@ -1857,6 +1981,7 @@ public actor HTTPClientTransport: Transport {
             }
             guard reply.statusCode == 200 else {
                 reply.stream.cancel()
+                refused = true
                 logger.warning(
                     "The server refused to resume a response stream",
                     metadata: ["status": "\(reply.statusCode)"])
@@ -1867,10 +1992,25 @@ public actor HTTPClientTransport: Transport {
             do {
                 try await processSSE(
                     reply.stream, until: id,
-                    onEventID: { lastEventID = $0.isEmpty ? nil : $0 },
+                    onEventID: {
+                        let next = $0.isEmpty ? nil : $0
+                        let sameAsPrevious: Bool =
+                            switch (lastEventID, next) {
+                            case (nil, nil): true
+                            case (let a?, let b?): a.utf8.elementsEqual(b.utf8)
+                            default: false
+                            }
+                        if !sameAsPrevious {
+                            lastEventID = next
+                            lastEventIDDigest = nil
+                        }
+                    },
                     onRetry: { retry = Self.clampedRetryInterval($0) },
                     onMessage: {
-                        if let current = lastEventID, seenEventIDs.insert(current).inserted { progressed = true }
+                        guard let current = lastEventID else { return }
+                        let digest = lastEventIDDigest ?? BoundedEventIDSet.digest(for: current)
+                        lastEventIDDigest = digest
+                        if seenEventIDs.insert(digest: digest) { progressed = true }
                     },
                     onResponse: { if $0 == id { responded = true } })
             } catch {
@@ -1881,7 +2021,9 @@ public actor HTTPClientTransport: Transport {
             }
             if responded { return }
             // A server that polls (SEP-1699) closes streams that delivered
-            // messages: only resumptions in a row without a new one count.
+            // messages: only resumptions in a row without a new one count
+            // against `maxStreamResumptions`, while `maxTotalStreamResumptions`
+            // bounds the request's lifetime even under continuous progress.
             // A new event ID alone is no progress, as each resumption is
             // primed, and neither is a message under an event ID seen
             // before, which a server that ignores Last-Event-ID replays.
@@ -1890,6 +2032,15 @@ public actor HTTPClientTransport: Transport {
         // A cancelled read can end the last attempt's stream without an
         // error: a cancelled request or a closed transport is no loss.
         guard isConnected, !Task.isCancelled else { return }
+        if !refused, lastEventID != nil, totalAttempts >= maxTotalResumptions {
+            logger.warning(
+                "Response stream total resumption limit reached",
+                metadata: [
+                    "requestID": "\(id)",
+                    "totalAttempts": "\(totalAttempts)",
+                    "maxTotalResumptions": "\(maxTotalResumptions)",
+                ])
+        }
         deliverStreamLoss(
             for: requestData,
             reason: eventID != nil

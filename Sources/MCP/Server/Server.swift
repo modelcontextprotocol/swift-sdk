@@ -481,17 +481,157 @@ public actor Server {
     private var notificationHandlers: [ExactString: [(id: Int, box: NotificationHandlerBox)]] = [:]
     /// Next unique registration token for notification handlers.
     private var nextNotificationHandlerID = 0
-    /// Whether the built-in `notifications/cancelled` handler is registered:
-    /// once per server, not on every `start`.
-    private var registeredCancellationHandler = false
+    /// Maximum number of inbound notifications buffered for user-registered handlers
+    /// before newer notifications are dropped with a warning.
+    private static let notificationQueueCapacity = 1024
+    /// Inbound notifications queued for user-registered handlers, in arrival order.
+    private var notificationQueue: AsyncStream<Message<AnyNotification>>.Continuation?
+    /// Serial task draining `notificationQueue` off the receive loop so user
+    /// notification handlers can await server-to-client requests without deadlock.
+    private var notificationTask: Task<Void, Never>?
     /// Pending request tasks (for cancellation support)
     private var pendingRequestTasks: [ID: Task<EncodedHandlerResponse, Error>] = [:]
     /// Lifetime state for each pending request, cancelled alongside its handler task.
     private var pendingRequestLifetimes: [ID: RequestLifetime] = [:]
-    /// In-flight notification sends started from a request's `HandlerContext`, by request ID.
-    private var activeContextSends: [ID: Int] = [:]
+    /// Composite key for in-flight context sends so a stalled send from a prior
+    /// connection generation or a cancelled request reusing the same ID cannot
+    /// block a replacement request.
+    private struct ContextSendKey: Hashable, Sendable {
+        let generation: Int
+        let lifetime: ObjectIdentifier
+    }
+    /// In-flight notification or server-to-client sends started from a request's `HandlerContext`,
+    /// keyed by connection generation and request lifetime identity.
+    private var activeContextSends: [ContextSendKey: Int] = [:]
     /// Waiters draining `activeContextSends` before writing the request's response.
-    private var contextSendWaiters: [ID: [CheckedContinuation<Void, Never>]] = [:]
+    private var contextSendWaiters: [ContextSendKey: [UInt64: ResponseSlot<Void>]] = [:]
+    /// Monotonic token generator for `contextSendWaiters` entries.
+    private var nextContextSendWaiterID: UInt64 = 0
+    /// Bounded per-connection FIFO queue for out-of-band error replies sent off the receive loop.
+    ///
+    /// Keeping the queue and its single serial drain task per connection preserves reply order,
+    /// avoids dropping pipelined bursts on healthy transports, drains cleanly on graceful EOF,
+    /// and isolates restarts from a wedged drain task on a stopped connection.
+    private struct ErrorReplyQueue {
+        struct Item: Sendable {
+            let data: Data
+            let requestID: ID?
+        }
+
+        private var buffer: [Item?] = []
+        private var head = 0
+        private(set) var queuedBytes = 0
+        private(set) var inFlightBytes = 0
+        var isSending = false
+        var isClosed = false
+        var didLogDrop = false
+        var didLogOversizedDrop = false
+        var drainTask: Task<Void, Never>?
+        var drainID: UInt64 = 0
+
+        var queuedCount: Int { buffer.count - head }
+        var pendingCount: Int { queuedCount + (isSending ? 1 : 0) }
+        var totalBytes: Int { queuedBytes + inFlightBytes }
+        var retainedBytes: Int { buffer.reduce(0) { $0 + ($1?.data.count ?? 0) } }
+        var bufferCapacity: Int { buffer.capacity }
+
+        func hasItemCapacity(itemCapacity: Int) -> Bool {
+            !isClosed && pendingCount < itemCapacity
+        }
+
+        mutating func enqueue(_ item: Item, capacity: Int, byteCapacity: Int) -> Bool {
+            let itemBytes = item.data.count
+            guard !isClosed, pendingCount < capacity else { return false }
+            guard totalBytes <= byteCapacity, itemBytes <= byteCapacity - totalBytes else {
+                return false
+            }
+            buffer.append(item)
+            queuedBytes += itemBytes
+            return true
+        }
+
+        mutating func dequeue() -> Item? {
+            guard head < buffer.count else { return nil }
+            let item = buffer[head]
+            buffer[head] = nil
+            head += 1
+            if head == buffer.count {
+                buffer.removeAll(keepingCapacity: buffer.capacity <= 128)
+                head = 0
+            } else if head >= 64 && head * 2 >= buffer.count {
+                buffer.removeFirst(head)
+                head = 0
+            }
+            guard let item else { return nil }
+            queuedBytes -= item.data.count
+            isSending = true
+            inFlightBytes = item.data.count
+            return item
+        }
+
+        mutating func completeSend() {
+            isSending = false
+            inFlightBytes = 0
+        }
+
+        mutating func close() {
+            isClosed = true
+        }
+
+        mutating func reset() {
+            drainID &+= 1
+            drainTask?.cancel()
+            drainTask = nil
+            buffer.removeAll(keepingCapacity: false)
+            head = 0
+            queuedBytes = 0
+            inFlightBytes = 0
+            isSending = false
+            isClosed = false
+            didLogDrop = false
+            didLogOversizedDrop = false
+        }
+    }
+    /// Maximum number of out-of-band error replies buffered or actively sending per connection.
+    static let errorReplyQueueCapacity = 1024
+    /// Default maximum total bytes of out-of-band error replies buffered or actively sending per connection.
+    static let defaultErrorReplyQueueByteCapacity = 4 << 20
+    /// Maximum total bytes of out-of-band error replies buffered or actively sending per connection.
+    var errorReplyQueueByteCapacity: Int = defaultErrorReplyQueueByteCapacity
+    /// Maximum number of JSON-RPC batch requests executed concurrently within a single batch frame.
+    static let maxBatchConcurrency = 64
+    /// Maximum time graceful EOF waits for queued error replies to flush before cancelling them.
+    var errorReplyDrainTimeout: Duration = .seconds(5)
+    /// Per-connection bounded FIFO queue of out-of-band error replies.
+    private var errorReplyQueue = ErrorReplyQueue()
+    /// Active plus queued out-of-band error replies (for tests).
+    var inFlightErrorReplyCount: Int { errorReplyQueue.pendingCount }
+    /// Active plus queued out-of-band error reply bytes (for tests).
+    var inFlightErrorReplyBytes: Int { errorReplyQueue.totalBytes }
+    /// Total payload bytes currently retained in `ErrorReplyQueue.buffer` slots (for tests).
+    var retainedErrorReplyBufferBytes: Int { errorReplyQueue.retainedBytes }
+    /// Backing storage capacity of `ErrorReplyQueue.buffer` (for tests).
+    var errorReplyBufferCapacity: Int { errorReplyQueue.bufferCapacity }
+    /// Number of out-of-band error replies JSON-encoded on the server actor (for tests).
+    private(set) var errorReplyEncodeCount = 0
+    /// Waiters currently parked in `drainContextSends` (for tests).
+    var contextSendWaiterCount: Int {
+        contextSendWaiters.values.reduce(0) { $0 + $1.count }
+    }
+    /// Active `HandlerContext` sends currently tracked (for tests).
+    var activeContextSendCount: Int {
+        activeContextSends.values.reduce(0, +)
+    }
+    /// Number of `drainContextSends` calls currently executing (for tests).
+    private(set) var activeContextSendDrainCount = 0
+    /// Number of received requests whose handler tasks have not registered yet (for tests).
+    var startingRequestCount: Int { startingRequests.count }
+    /// Number of active handler tasks currently tracked (for tests).
+    var pendingRequestTaskCount: Int { pendingRequestTasks.count }
+    /// Active JSON-RPC batch execution tasks for the current connection.
+    private var activeBatchTasks: [UInt64: Task<Void, Never>] = [:]
+    /// Monotonic token generator for `activeBatchTasks`.
+    private var nextBatchToken: UInt64 = 0
     /// Requests received whose handler task is not registered yet, and
     /// whether `notifications/cancelled` arrived for them meanwhile.
     private var startingRequests: [ID: Bool] = [:]
@@ -527,6 +667,8 @@ public actor Server {
     private(set) var taskObserverWaiters = 0
     /// Suspends observer registration in lifecycle tests.
     private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
+    /// Suspends observer removal during loop-end teardown in lifecycle tests.
+    private var beforeRemovingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
     /// `notifications/tasks/status`, with when each task expires.
     private var notifiedTasks: [String: (status: TaskStatus, expiresAt: Date?)] = [:]
@@ -546,12 +688,13 @@ public actor Server {
         case sending
         /// Withdrawn while `connection.send` was in flight; its withdrawal
         /// notification and caller resume wait until that send completes.
-        case withdrawnWhileSending(pending: AnyPendingRequest, relatedRequestID: ID?, reason: String?)
+        case withdrawnWhileSending(
+            pending: AnyPendingRequest, relatedRequestID: ID?, lifetime: RequestLifetime?, reason: String?)
     }
     private var outgoingRequestPhases: [ID: OutgoingRequestPhase] = [:]
     /// Server-to-client send tasks currently running their send or post-send cleanup (for tests).
     private(set) var inFlightSendCount = 0
-    /// Completed `withdraw(_:relatedTo:reason:)` calls (for tests).
+    /// Completed `withdraw(_:relatedTo:lifetime:reason:)` calls (for tests).
     private(set) var completedWithdrawalCount = 0
     /// Optional hook run before `send(_:)` registers a request (for tests).
     private var beforeRegisteringOutgoingRequest: (@Sendable () async -> Void)?
@@ -586,6 +729,12 @@ public actor Server {
     /// The tasks handling `subscriptions/listen` requests, by request id, so
     /// that ``stop()`` can wait for the results of the streams it ends.
     private var listenRequests: [ID: Task<Void, Never>] = [:]
+    /// Request IDs of `subscriptions/listen` streams that opened (entered
+    /// `listeners`) and have not finished their teardown response yet.
+    private var openedListenRequestIDs: Set<ID> = []
+    /// Maximum time ``stop()`` waits for open `subscriptions/listen` streams to
+    /// flush their final results before cancelling them and disconnecting.
+    var listenDrainTimeout: Duration = .seconds(5)
     /// Whether a ``stop()`` is in progress: a listen stream that would open
     /// meanwhile is refused, another ``stop()`` or a `start` waits for this one, and
     /// a `start` that is connecting counts as stopped.
@@ -605,6 +754,12 @@ public actor Server {
     private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
     /// Counts the runs started, so the end of a replaced run doesn't settle the current one.
     private var loopRun = 0
+    /// The run currently executing ``cleanUpAfterLoopEnd(run:error:)`` and the
+    /// failure it ended with, or `nil` when no loop teardown is in progress.
+    private var endingLoop: (run: Int, failure: MCPError)?
+    /// Counts executions of ``cleanUpAfterLoopEnd(run:error:)`` whose `defer` has finished.
+    /// Tests wait on it to synchronize past teardown cleanup.
+    private(set) var completedLoopEndCleanups = 0
     /// The callers of ``waitUntilFinished()`` waiting for the current run to end.
     private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
     /// Runs before requests not covered by an initialized session; set at `Server.init`.
@@ -836,6 +991,12 @@ public actor Server {
         pendingHandshakeListChanged.removeAll()
         handshakeListChangedDrainTask?.cancel()
         handshakeListChangedDrainTask = nil
+        errorReplyQueue.reset()
+        let staleBatchTasks = activeBatchTasks
+        activeBatchTasks = [:]
+        for batchTask in staleBatchTasks.values {
+            batchTask.cancel()
+        }
         clientInfo = nil
         clientCapabilities = nil
         protocolVersion = nil
@@ -851,10 +1012,6 @@ public actor Server {
             }
         }
         registerDefaultHandlers()
-        if !registeredCancellationHandler {
-            registeredCancellationHandler = true
-            registerCancellationHandler()
-        }
         // Hand off the queue before the first suspension so any waiter behind us
         // (such as a queued stop() or second start()) observes this run.
         if needsStopWaiterHandoff {
@@ -886,6 +1043,19 @@ public actor Server {
             "Server started", metadata: ["name": "\(info.name)", "version": "\(info.version)"]
         )
 
+        // User notification handlers run in arrival order, outside the receive loop,
+        // so a handler may await server-to-client requests without deadlocking.
+        let (inboundNotifications, notificationContinuation) = AsyncStream<Message<AnyNotification>>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.notificationQueueCapacity)
+        )
+        notificationQueue = notificationContinuation
+        notificationTask = Task { [weak self] in
+            for await message in inboundNotifications {
+                guard !Task.isCancelled, let self else { break }
+                guard await self.handleQueuedNotification(message, generation: generation) else { break }
+            }
+        }
+
         // Start message handling loop
         task = Task {
             var streamError: (any Swift.Error)?
@@ -913,16 +1083,10 @@ public actor Server {
                             for case .invalidResponse(let id?, _) in batch.items {
                                 failPendingRequest(answeredBy: id)
                             }
-                            // Off the receive loop: a batched request may wait
-                            // for the client's answer to a bridged input request.
-                            Task {
-                                do {
-                                    try await self.handleBatch(admitted, generation: generation)
-                                } catch {
-                                    self.logger?.error(
-                                        "Error processing batch", metadata: ["error": "\(error)"])
-                                }
-                            }
+                            // Dispatch empty and error-only batches synchronously into the bounded
+                            // error-reply queue; run batches with requests in a tracked task off
+                            // the receive loop so handlers can await bridged input requests.
+                            dispatchIncomingBatch(admitted, generation: generation)
                         } else if firstByte == 0x7B,
                             let scanned = TopLevelJSONScanner.scan(data, inspectParams: true),
                             scanned.jsonrpcIs2_0
@@ -933,7 +1097,7 @@ public actor Server {
                                     data, id: id, method: method, paramsMetaRange: scanned.paramsMetaRange,
                                     decoder: decoder)
                             {
-                                await dispatchIncomingRequest(
+                                dispatchIncomingRequest(
                                     fast.request, rawData: data,
                                     paramsMaterialized: fast.paramsMaterialized,
                                     generation: generation)
@@ -941,7 +1105,7 @@ public actor Server {
                                 !scanned.hasResult, !scanned.hasError,
                                 let message = try? decoder.decode(AnyMessage.self, from: data)
                             {
-                                try await handleMessage(message)
+                                dispatchIncomingNotification(message, generation: generation)
                             } else if !scanned.hasMethod,
                                 scanned.hasResult != scanned.hasError,
                                 scanned.id != nil || (scanned.idIsNull && scanned.hasError),
@@ -982,7 +1146,7 @@ public actor Server {
             // Cancelled by stop() (or stop() is already in progress), which settles the
             // waiters once it has disconnected.
             if !Task.isCancelled && !isStopping {
-                loopDidEnd(run: run, error: streamError)
+                await cleanUpAfterLoopEnd(run: run, error: streamError)
             }
         }
     }
@@ -997,6 +1161,130 @@ public actor Server {
         initializeHook: @escaping @Sendable (Implementation, Client.Capabilities) async throws -> Void
     ) async throws {
         fatalError()
+    }
+
+    private static func loopFailureError(for error: (any Swift.Error)?) -> MCPError {
+        if let mcpError = error as? MCPError {
+            return mcpError
+        } else if let error {
+            return .transportError(error)
+        } else {
+            return .connectionClosed
+        }
+    }
+
+    private func drainPendingOutgoingRequests(throwing failure: MCPError) {
+        let pendingRequestsToFail = self.pendingRequests
+        self.pendingRequests = [:]
+        let phasesToFail = self.outgoingRequestPhases
+        self.outgoingRequestPhases = [:]
+        for (_, entry) in pendingRequestsToFail {
+            entry.pending.resume(throwing: failure)
+        }
+        for (_, phase) in phasesToFail {
+            if case .withdrawnWhileSending(let pending, _, _, _) = phase {
+                pending.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    /// Tears down in-flight connection state when the receive loop ends on its own
+    /// (EOF or fatal transport error) without ``stop()``, failing pending outgoing
+    /// requests, closing open subscriptions, cancelling non-listen handlers, and
+    /// detaching the task observer before settling ``waitUntilFinished()``.
+    ///
+    /// Leaves `connection` and `connectionGeneration` intact so a subsequent
+    /// ``stop()`` or ``start(transport:)`` still disconnects the transport cleanly
+    /// and preserves post-EOF task observer semantics.
+    private func cleanUpAfterLoopEnd(run: Int, error: (any Swift.Error)?) async {
+        guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+
+        let failure = Self.loopFailureError(for: error)
+        endingLoop = (run: run, failure: failure)
+        defer {
+            if endingLoop?.run == run, !isStopping {
+                endingLoop = nil
+            }
+            completedLoopEndCleanups += 1
+        }
+
+        closeSubscriptions()
+
+        let openListenIDs = openedListenRequestIDs
+        let openListenLifetimes = Set(
+            openListenIDs.compactMap { pendingRequestLifetimes[$0].map(ObjectIdentifier.init) })
+        let handlerIDsToCancel = pendingRequestTasks.keys.filter { !openListenIDs.contains($0) }
+        for id in handlerIDsToCancel {
+            pendingRequestLifetimes.removeValue(forKey: id)?.cancel()
+            pendingRequestTasks.removeValue(forKey: id)?.cancel()
+        }
+        let batchTasksToCancel = activeBatchTasks
+        activeBatchTasks = [:]
+        for batchTask in batchTasksToCancel.values {
+            batchTask.cancel()
+        }
+        clearContextSends(for: connectionGeneration, excluding: openListenLifetimes)
+        for id in startingRequests.keys where !openListenIDs.contains(id) {
+            startingRequests[id] = true
+        }
+
+        drainPendingOutgoingRequests(throwing: failure)
+
+        notificationQueue?.finish()
+        notificationQueue = nil
+        notificationTask?.cancel()
+        notificationTask = nil
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
+        notifiedTasks = [:]
+
+        // On graceful EOF, flush any queued out-of-band error replies (e.g. -32700, -32600,
+        // empty batch) with a bounded timeout so half-closed peers still receive them.
+        if error == nil {
+            errorReplyQueue.close()
+            if let drainTask = errorReplyQueue.drainTask {
+                let timedOut = await Self.waitForTaskDrain(
+                    [drainTask], timeout: errorReplyDrainTimeout, stopOnTaskCancellation: true)
+                guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+                if timedOut, errorReplyQueue.pendingCount > 0 {
+                    logger?.warning(
+                        "Timed out draining queued error replies on EOF",
+                        metadata: ["pending": "\(errorReplyQueue.pendingCount)"])
+                }
+            }
+        }
+        errorReplyQueue.reset()
+
+        // Detach any registered or in-flight task observer in a loop until the state
+        // settles at `.idle` without further suspension, so an observer registered while
+        // `removeObserver` is suspended cannot survive past `loopDidEnd`.
+        while true {
+            let previousObserver = taskObserverState
+            taskObserverState = .idle
+            switch previousObserver {
+            case .idle:
+                break
+            case .registering:
+                continue
+            case .registered(_, let manager, let token):
+                if let beforeRemovingTaskObserver { await beforeRemovingTaskObserver() }
+                await manager.removeObserver(token)
+                guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+                continue
+            }
+            break
+        }
+
+        // Re-drain non-suspending connection state after observer detachment settles
+        // at `.idle` so nothing can survive past `loopDidEnd`.
+        drainPendingOutgoingRequests(throwing: failure)
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
+        notifiedTasks = [:]
+
+        loopDidEnd(run: run, error: error)
     }
 
     /// Settles ``waitUntilFinished()`` for run `run`: every waiter returns, or throws
@@ -1033,9 +1321,9 @@ public actor Server {
     /// Stops the server.
     ///
     /// Open `subscriptions/listen` streams end with their result, as with
-    /// ``closeSubscriptions()``, and `stop()` waits until those results are
-    /// sent before it closes the transport. A stream that is still being
-    /// authorized is refused.
+    /// ``closeSubscriptions()``, and `stop()` waits for a bounded time until
+    /// those results are sent before cancelling stalled sends and closing the
+    /// transport. A stream that is still being authorized is refused.
     ///
     /// The server can be started again with
     /// ``start(transport:)``; the next
@@ -1075,6 +1363,43 @@ public actor Server {
         loopDidEnd(run: stoppedRun, error: nil)
     }
 
+    /// Waits for `tasks` to finish up to `timeout`; returns `true` if `timeout` elapsed first
+    /// (or if `stopOnTaskCancellation` is `true` and the calling task was cancelled). Uses
+    /// `ResponseSlot` so an unstructured task stuck in a stalled `send` cannot block indefinitely.
+    private static func waitForTaskDrain(
+        _ tasks: [Task<Void, Never>],
+        timeout: Duration,
+        stopOnTaskCancellation: Bool
+    ) async -> Bool {
+        let slot = ResponseSlot<Bool>()
+        let drainTask = Task {
+            for task in tasks {
+                await task.value
+            }
+            slot.resolve(.success(false))
+        }
+        let timerTask = Task {
+            do {
+                try await Task.sleep(for: timeout)
+                slot.resolve(.success(true))
+            } catch {
+                // Cancelled once the tasks finished draining.
+            }
+        }
+        defer {
+            timerTask.cancel()
+            drainTask.cancel()
+        }
+        if stopOnTaskCancellation {
+            return (try? await withTaskCancellationHandler {
+                try await slot.value()
+            } onCancel: {
+                slot.resolve(.success(true))
+            }) ?? true
+        }
+        return (try? await slot.value()) ?? true
+    }
+
     /// Tears down the current connection's subscriptions, task observer, in-flight requests,
     /// handshake state, and transport. Called under `isStopping = true` from ``stop()`` and
     /// from ``start(transport:)`` when restarting after a
@@ -1082,9 +1407,27 @@ public actor Server {
     private func tearDownConnection() async {
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
-        // transport first lost their results.
-        let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
-        for handling in ending { await handling.value }
+        // transport first loses their results. Bound the wait so a stalled
+        // peer whose transport blocks `send` cannot deadlock `stop()`.
+        let endingIDs = openedListenRequestIDs.union(listeners.values.map(\.context.requestID))
+        let ending = endingIDs.compactMap { listenRequests[$0] }
+        if !ending.isEmpty {
+            let timedOut = await Self.waitForTaskDrain(
+                ending, timeout: listenDrainTimeout, stopOnTaskCancellation: false)
+            if timedOut {
+                logger?.warning(
+                    "Timed out waiting for subscription listeners to drain during teardown",
+                    metadata: ["count": "\(endingIDs.count)"])
+                for id in endingIDs {
+                    if let lifetime = pendingRequestLifetimes[id] {
+                        lifetime.cancel()
+                        clearContextSends(for: lifetime, generation: connectionGeneration)
+                    }
+                    pendingRequestTasks[id]?.cancel()
+                    listenRequests[id]?.cancel()
+                }
+            }
+        }
 
         let previousObserver = taskObserverState
         taskObserverState = .idle
@@ -1094,6 +1437,16 @@ public actor Server {
         notifiedTasks = [:]
         task?.cancel()
         task = nil
+        notificationQueue?.finish()
+        notificationQueue = nil
+        notificationTask?.cancel()
+        notificationTask = nil
+        errorReplyQueue.reset()
+        let batchTasksToCancel = activeBatchTasks
+        activeBatchTasks = [:]
+        for batchTask in batchTasksToCancel.values {
+            batchTask.cancel()
+        }
         unassociatedRequestMethods = []
         undeclaredCapabilityMethods = []
         clientLogLevel = nil
@@ -1102,8 +1455,11 @@ public actor Server {
         // Their responses can no longer be sent. The requests of this
         // connection are not answered from here on, and those whose handler
         // task is not registered yet do not start one.
+        let endedGeneration = connectionGeneration
         connectionGeneration += 1
+        clearContextSends(for: endedGeneration)
         inFlightListenCount = 0
+        listeners = [:]
         listenerCountsByPrincipal = [:]
         let handlerTasks = pendingRequestTasks
         pendingRequestTasks = [:]
@@ -1113,21 +1469,11 @@ public actor Server {
         for handler in handlerTasks.values { handler.cancel() }
         startingRequests = [:]
         listenRequests = [:]
+        openedListenRequestIDs = []
 
         // Clear pending requests with errors. A request not registered yet
         // fails when it would register.
-        let pendingRequestsToCancel = self.pendingRequests
-        self.pendingRequests = [:]
-        let phasesToCancel = self.outgoingRequestPhases
-        self.outgoingRequestPhases = [:]
-        for (_, entry) in pendingRequestsToCancel {
-            entry.pending.resume(throwing: MCPError.connectionClosed)
-        }
-        for (_, phase) in phasesToCancel {
-            if case .withdrawnWhileSending(let pending, _, _) = phase {
-                pending.resume(throwing: CancellationError())
-            }
-        }
+        drainPendingOutgoingRequests(throwing: MCPError.connectionClosed)
 
         // The handshake belongs to the connection: after a restart the next
         // client sends its own `initialize`.
@@ -1140,6 +1486,7 @@ public actor Server {
         clientCapabilities = nil
         protocolVersion = nil
         servedStatelessRequest = false
+        endingLoop = nil
 
         // Cleared first: nothing is sent on a transport that is disconnecting.
         let stoppedConnection = connection
@@ -1222,6 +1569,16 @@ public actor Server {
 
     /// Whether the server currently has an active run started by `start`.
     var isRunning: Bool { loopOutcome == nil }
+
+    /// Whether the current run is actively tearing down in ``cleanUpAfterLoopEnd(run:error:)``.
+    var isEndingLoop: Bool { endingLoop?.run == loopRun }
+
+    /// The transport while the receive loop is active; `nil` once the loop begins
+    /// ending (EOF or fatal error), ``stop()`` begins tearing down, or the run has
+    /// settled, even before ``stop()`` disconnects it.
+    private var activeConnection: (any Transport)? {
+        (!isStopping && !isEndingLoop && loopOutcome == nil) ? connection : nil
+    }
 
     // MARK: - Registration
 
@@ -1344,7 +1701,7 @@ public actor Server {
     /// preserving FIFO order across distinct methods; a mutation arriving while
     /// a send is already in flight still queues a follow-up notification.
     func emitListChanged<N: Notification>(_ notification: Message<N>) {
-        guard isRunning, !isStopping, connection != nil else { return }
+        guard isRunning, !isEndingLoop, !isStopping, connection != nil else { return }
         guard let event = SubscriptionEvent(notification) else { return }
 
         if !listeners.isEmpty, isListChangedDeclared(for: event, in: capabilities) {
@@ -1407,6 +1764,7 @@ public actor Server {
         }
         while !Task.isCancelled,
             isRunning,
+            !isEndingLoop,
             !isStopping,
             isInitialized,
             generation == connectionGeneration,
@@ -1424,7 +1782,7 @@ public actor Server {
         }
         if handshakeListChangedDrainID == drainID,
             generation == connectionGeneration,
-            !isRunning || isStopping || !isInitialized
+            !isRunning || isEndingLoop || isStopping || !isInitialized
         {
             pendingHandshakeListChanged.removeAll()
         }
@@ -1599,39 +1957,27 @@ public actor Server {
             if input.isEmpty {
                 try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
             } else {
-                let responses: [String: InputResponse]?
-                do {
-                    // Delivery ends when the task does, withdrawing the requests.
-                    let id = record.id
-                    responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
-                        group.addTask { try await self.fulfill(input, relatedTask: id, context: context) }
+                // Fulfill and monitor each claimed key independently so withdrawing one
+                // input request cancels only that request without losing or re-sending siblings.
+                let id = record.id
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for (key, request) in input {
                         group.addTask {
-                            try await manager.waitUntilFinished(id)
-                            return nil
+                            try await self.deliverTaskInput(
+                                key: key,
+                                request: request,
+                                taskID: id,
+                                manager: manager,
+                                context: context
+                            )
                         }
-                        defer { group.cancelAll() }
-                        return try await group.next() ?? nil
                     }
-                } catch let error as MCPError
-                    where !Task.isCancelled && connection != nil && !Self.isConnectionFailure(error)
-                {
-                    await manager.failInput(record.id, Set(input.keys), error)
-                    responses = nil
-                } catch {
-                    await manager.releaseInput(record.id, input.keys)
-                    throw error
-                }
-                if let responses {
                     do {
-                        try await manager.submit(record.id, responses)
-                    } catch let error as MCPError where error.code == .invalidParams {
-                        await manager.failInput(record.id, Set(input.keys), error)
+                        try await group.waitForAll()
                     } catch {
-                        await manager.releaseInput(record.id, input.keys)
+                        group.cancelAll()
                         throw error
                     }
-                } else {
-                    await manager.releaseInput(record.id, input.keys)
                 }
             }
             guard let next = try await manager.lookup(record.id, context: context, generation: .v1) else {
@@ -1652,6 +1998,55 @@ public actor Server {
             throw record.error ?? MCPError.internalError("The task failed")
         default:
             throw MCPError.internalError("The task was cancelled")
+        }
+    }
+
+    /// Delivers a single claimed task input request on the `tasks/result` stream,
+    /// racing it against task completion or withdrawal of `key` and submitting
+    /// its response immediately on arrival.
+    private func deliverTaskInput(
+        key: String,
+        request: InputRequest,
+        taskID: String,
+        manager: TaskManager,
+        context: HandlerContext
+    ) async throws {
+        let exactKey = ExactString(key)
+        let response: InputResponse?
+        do {
+            response = try await withThrowingTaskGroup(of: InputResponse?.self) { group in
+                group.addTask {
+                    try await self.fulfill(request, relatedTask: taskID, context: context)
+                }
+                group.addTask {
+                    try await manager.waitUntilFinishedOrInputWithdrawn(taskID, keys: [exactKey])
+                    return nil
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
+            }
+        } catch let error as MCPError
+            where !Task.isCancelled && activeConnection != nil && !Self.isConnectionFailure(error)
+        {
+            await manager.failInput(taskID, [key], error)
+            return
+        } catch {
+            await manager.releaseInput(taskID, [key])
+            throw error
+        }
+
+        guard let response else {
+            await manager.releaseInput(taskID, [key])
+            return
+        }
+
+        do {
+            try await manager.submit(taskID, [key: response])
+        } catch let error as MCPError where error.code == .invalidParams {
+            await manager.failInput(taskID, [key], error)
+        } catch {
+            await manager.releaseInput(taskID, [key])
+            throw error
         }
     }
 
@@ -1722,7 +2117,7 @@ public actor Server {
 
     /// Starts observing the task manager's changes, once.
     func observeTasks(_ manager: TaskManager) async {
-        guard !isStopping, connection != nil, taskManager === manager else { return }
+        guard !isStopping, !isEndingLoop, connection != nil, taskManager === manager else { return }
         let generation = connectionGeneration
         while true {
             switch taskObserverState {
@@ -1738,7 +2133,9 @@ public actor Server {
             case .registered(_, let previousManager, let previousToken):
                 taskObserverState = .idle
                 await previousManager.removeObserver(previousToken)
-                guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
+                guard !isStopping, !isEndingLoop, connection != nil, generation == connectionGeneration,
+                    taskManager === manager
+                else {
                     return
                 }
             case .idle, .registering:
@@ -1758,7 +2155,8 @@ public actor Server {
 
     private func registerTaskObserver(_ manager: TaskManager, generation: Int, attempt: Int) async {
         func isCurrentAttempt() -> Bool {
-            guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager,
+            guard !isStopping, !isEndingLoop, connection != nil, generation == connectionGeneration,
+                taskManager === manager,
                 case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt
             else { return false }
             return true
@@ -1787,7 +2185,7 @@ public actor Server {
 
     /// Records a 2025-11-25 task this server created, for status notifications.
     private func trackTask(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
-        guard !Task.isCancelled, !isStopping, connection != nil,
+        guard !Task.isCancelled, !isStopping, activeConnection != nil,
             generation == connectionGeneration, taskManager === manager
         else { return }
         // A task that expired before it finished sends no last change:
@@ -1810,14 +2208,14 @@ public actor Server {
     /// for a 2025-11-25 task this server created, `notifications/tasks` on
     /// the listen streams that name a 2026-07-28 task.
     private func taskChanged(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
-        guard !isStopping, generation == connectionGeneration, taskManager === manager else { return }
+        guard !isStopping, !isEndingLoop, generation == connectionGeneration, taskManager === manager else { return }
         switch record.generation {
         case .v1:
             guard let last = notifiedTasks[record.id]?.status else { return }
             let snapshot = record.snapshot(detailed: false)
             guard snapshot.status != last else { return }
             notifiedTasks[record.id] = snapshot.status.isTerminal ? nil : (snapshot.status, record.expiresAt)
-            guard isInitialized, let connection,
+            guard isInitialized, let connection = activeConnection,
                 let data = try? encoder.encode(TaskStatusNotification.message(snapshot))
             else { return }
             try? await connection.send(data)
@@ -2188,10 +2586,11 @@ public actor Server {
         try Task.checkCancellation()
         try context?.lifetime.check()
         let relatedRequestID = context?.requestID
+        let lifetime = context?.lifetime
         let task = try send(request, context: context)
         do {
             return try await result(
-                of: task, withdrawing: request.id, relatedTo: relatedRequestID,
+                of: task, withdrawing: request.id, relatedTo: relatedRequestID, lifetime: lifetime,
                 reason: "The request that needed this input was cancelled")
         } catch let error as MCPError where !Self.isConnectionFailure(error) {
             throw MCPError.internalError("The client failed \(request.method): \(error.localizedDescription)")
@@ -2208,9 +2607,10 @@ public actor Server {
         try Task.checkCancellation()
         try context?.lifetime.check()
         let relatedRequestID = context?.requestID
+        let lifetime = context?.lifetime
         return try await result(
             of: send(request, context: context), withdrawing: request.id, relatedTo: relatedRequestID,
-            reason: cancellationReason)
+            lifetime: lifetime, reason: cancellationReason)
     }
 
     /// Waits for the result of the request `id` names; cancelling the caller
@@ -2218,13 +2618,20 @@ public actor Server {
     /// request was sent for, as `send(_:)` routes it: the withdrawal takes the
     /// same route, whichever task cancels the caller.
     func result<R: Sendable>(
-        of task: Task<R, Error>, withdrawing id: ID, relatedTo relatedRequestID: ID?, reason: String
+        of task: Task<R, Error>,
+        withdrawing id: ID,
+        relatedTo relatedRequestID: ID?,
+        lifetime: RequestLifetime? = nil,
+        reason: String
     ) async throws -> R {
         do {
             return try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
-                Task { await self.withdraw(id, relatedTo: relatedRequestID, reason: reason) }
+                Task {
+                    await self.withdraw(
+                        id, relatedTo: relatedRequestID, lifetime: lifetime, reason: reason)
+                }
             }
         } catch {
             if Task.isCancelled {
@@ -2258,6 +2665,11 @@ public actor Server {
         beforeAddingTaskObserver = hook
     }
 
+    /// Installs a test hook before the task observer is removed during loop-end teardown.
+    func setBeforeRemovingTaskObserver(_ hook: (@Sendable () async -> Void)?) {
+        beforeRemovingTaskObserver = hook
+    }
+
     /// Whether `error` is local or the transport's, not the client's answer.
     private static func isConnectionFailure(_ error: MCPError) -> Bool {
         switch error {
@@ -2277,7 +2689,12 @@ public actor Server {
     /// returns, so a handler catching `CancellationError` cannot close the
     /// parent stream first. The notification goes with `relatedRequestID`, the
     /// route of the request it withdraws.
-    private func withdraw(_ id: ID, relatedTo relatedRequestID: ID?, reason: String) async {
+    private func withdraw(
+        _ id: ID,
+        relatedTo relatedRequestID: ID?,
+        lifetime: RequestLifetime?,
+        reason: String
+    ) async {
         defer { completedWithdrawalCount += 1 }
         guard let pending = removePendingResponse(id: id)?.pending else {
             if case .unsent = outgoingRequestPhases[id] {
@@ -2287,25 +2704,32 @@ public actor Server {
         }
         if case .sending = outgoingRequestPhases[id] {
             outgoingRequestPhases[id] = .withdrawnWhileSending(
-                pending: pending, relatedRequestID: relatedRequestID, reason: reason)
+                pending: pending, relatedRequestID: relatedRequestID, lifetime: lifetime, reason: reason)
             return
         }
         defer { pending.resume(throwing: CancellationError()) }
-        guard let connection else { return }
-        await sendWithdrawal(id: id, relatedTo: relatedRequestID, reason: reason, on: connection)
+        guard let connection = activeConnection else { return }
+        await sendWithdrawal(
+            id: id, relatedTo: relatedRequestID, lifetime: lifetime, reason: reason, on: connection,
+            generation: connectionGeneration)
     }
 
     /// Sends `notifications/cancelled` for `id` on `connection`, logging any
     /// send failure at debug level.
     private func sendWithdrawal(
-        id: ID, relatedTo relatedRequestID: ID?, reason: String?, on connection: any Transport
+        id: ID,
+        relatedTo relatedRequestID: ID?,
+        lifetime: RequestLifetime?,
+        reason: String?,
+        on connection: any Transport,
+        generation: Int
     ) async {
-        if let relatedRequestID {
-            beginContextSend(for: relatedRequestID)
+        if let lifetime {
+            beginContextSend(for: lifetime, generation: generation)
         }
         defer {
-            if let relatedRequestID {
-                endContextSend(for: relatedRequestID)
+            if let lifetime {
+                endContextSend(for: lifetime, generation: generation)
             }
         }
         do {
@@ -2387,17 +2811,14 @@ public actor Server {
     /// Admits and spawns a handler task for an incoming request.
     private func dispatchIncomingRequest(
         _ request: AnyRequest, rawData: Data, paramsMaterialized: Bool, generation: Int
-    ) async {
+    ) {
         guard admit(request.id) else {
-            do {
-                try await sendResponse(
+            enqueueErrorReply(
+                BatchReply.response(
                     AnyMethod.response(
-                        id: request.id, error: .invalidRequest(Self.inProgress(request.id))))
-            } catch {
-                logger?.error(
-                    "Failed to send error response",
-                    metadata: ["id": "\(request.id)", "error": "\(error)"])
-            }
+                        id: request.id, error: .invalidRequest(Self.inProgress(request.id)))),
+                generation: generation,
+                requestID: request.id)
             return
         }
         // Handle request in a separate task to avoid blocking the receive loop
@@ -2418,7 +2839,7 @@ public actor Server {
         {
             await handleResponse(response)
         } else if let request = try? decoder.decode(AnyRequest.self, from: data) {
-            await dispatchIncomingRequest(
+            dispatchIncomingRequest(
                 request, rawData: data, paramsMaterialized: true, generation: generation)
         } else if case .invalid(_, let id, let reason) = try? decoder.decode(
             JSONRPCMessageKind.self, from: data)
@@ -2427,12 +2848,15 @@ public actor Server {
             // `jsonrpc` is invalid gets -32600; it is not a
             // notification.
             if let id {
-                try? await sendResponse(AnyMethod.response(id: id, error: .invalidRequest(reason)))
+                enqueueErrorReply(
+                    BatchReply.response(AnyMethod.response(id: id, error: .invalidRequest(reason))),
+                    generation: generation,
+                    requestID: id)
             } else {
-                await sendUnattributedError(.invalidRequest(reason))
+                enqueueErrorReply(BatchReply.unattributedError(.invalidRequest(reason)), generation: generation)
             }
         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
-            try await handleMessage(message)
+            dispatchIncomingNotification(message, generation: generation)
         } else {
             // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
             // for valid JSON that is not a message. Classified as
@@ -2444,20 +2868,23 @@ public actor Server {
             guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
                 let error = JSONRPCMessageKind.classificationError(for: data)
                 logger?.warning("Invalid message", metadata: ["error": "\(error)"])
-                await sendUnattributedError(error)
+                enqueueErrorReply(BatchReply.unattributedError(error), generation: generation)
                 return
             }
             let error = MCPError.invalidRequest("Invalid JSON-RPC message")
             logger?.warning("Invalid message", metadata: ["error": "\(error)"])
             switch item {
             case .invalid(let id?, _):
-                try? await sendResponse(AnyMethod.response(id: id, error: error))
+                enqueueErrorReply(
+                    BatchReply.response(AnyMethod.response(id: id, error: error)),
+                    generation: generation,
+                    requestID: id)
             case .invalidResponse(let id, _):
                 if let id { failPendingRequest(answeredBy: id) }
-                await sendUnattributedError(error)
+                enqueueErrorReply(BatchReply.unattributedError(error), generation: generation)
             case .invalid(nil, _), .request, .notification, .response:
                 // A message read here was not read above.
-                await sendUnattributedError(error)
+                enqueueErrorReply(BatchReply.unattributedError(error), generation: generation)
             }
         }
     }
@@ -2526,7 +2953,7 @@ public actor Server {
     private func notify<N: Notification>(
         _ notification: Message<N>, matching recipients: ((HandlerContext) -> Bool)?
     ) async throws {
-        guard let connection = connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
@@ -2540,36 +2967,121 @@ public actor Server {
 
     // MARK: - Context Operations
 
-    private func beginContextSend(for id: ID) {
-        activeContextSends[id, default: 0] += 1
+    private func beginContextSend(for lifetime: RequestLifetime, generation: Int) {
+        let key = ContextSendKey(generation: generation, lifetime: ObjectIdentifier(lifetime))
+        activeContextSends[key, default: 0] += 1
     }
 
-    private func endContextSend(for id: ID) {
-        let remaining = (activeContextSends[id] ?? 1) - 1
+    private func endContextSend(for lifetime: RequestLifetime, generation: Int) {
+        let key = ContextSendKey(generation: generation, lifetime: ObjectIdentifier(lifetime))
+        guard let current = activeContextSends[key] else { return }
+        let remaining = current - 1
         if remaining <= 0 {
-            activeContextSends.removeValue(forKey: id)
-            if let waiters = contextSendWaiters.removeValue(forKey: id) {
-                for waiter in waiters {
-                    waiter.resume()
+            activeContextSends.removeValue(forKey: key)
+            if let waiters = contextSendWaiters.removeValue(forKey: key) {
+                for waiter in waiters.values {
+                    waiter.resolve(.success(()))
                 }
             }
         } else {
-            activeContextSends[id] = remaining
+            activeContextSends[key] = remaining
         }
     }
 
-    private func drainContextSends(for id: ID) async {
-        while (activeContextSends[id] ?? 0) > 0 {
-            await withCheckedContinuation { continuation in
-                contextSendWaiters[id, default: []].append(continuation)
+    private func drainContextSends(
+        for lifetime: RequestLifetime,
+        generation: Int,
+        isListenStream: Bool,
+        isCancelled: () -> Bool
+    ) async {
+        activeContextSendDrainCount += 1
+        defer { activeContextSendDrainCount -= 1 }
+        let key = ContextSendKey(generation: generation, lifetime: ObjectIdentifier(lifetime))
+        while (activeContextSends[key] ?? 0) > 0,
+            generation == connectionGeneration,
+            connection != nil,
+            isListenStream || (loopOutcome == nil && !isStopping && !isEndingLoop),
+            !Task.isCancelled,
+            !isCancelled()
+        {
+            let waiterID = nextContextSendWaiterID
+            nextContextSendWaiterID &+= 1
+            let slot = ResponseSlot<Void>()
+            contextSendWaiters[key, default: [:]][waiterID] = slot
+            defer {
+                if let removed = contextSendWaiters[key]?.removeValue(forKey: waiterID) {
+                    if contextSendWaiters[key]?.isEmpty == true {
+                        contextSendWaiters.removeValue(forKey: key)
+                    }
+                    removed.resolve(.success(()))
+                }
+            }
+            _ = try? await withTaskCancellationHandler {
+                try await slot.value()
+            } onCancel: {
+                slot.resolve(.success(()))
             }
         }
+    }
+
+    private func clearContextSends(for lifetime: RequestLifetime, generation: Int) {
+        let key = ContextSendKey(generation: generation, lifetime: ObjectIdentifier(lifetime))
+        activeContextSends.removeValue(forKey: key)
+        if let waiters = contextSendWaiters.removeValue(forKey: key) {
+            for waiter in waiters.values {
+                waiter.resolve(.success(()))
+            }
+        }
+    }
+
+    private func clearContextSends(for generation: Int, excluding preservedLifetimes: Set<ObjectIdentifier> = []) {
+        let staleSendKeys = activeContextSends.keys.filter {
+            $0.generation == generation && !preservedLifetimes.contains($0.lifetime)
+        }
+        for key in staleSendKeys {
+            activeContextSends.removeValue(forKey: key)
+        }
+        let staleWaiterKeys = contextSendWaiters.keys.filter {
+            $0.generation == generation && !preservedLifetimes.contains($0.lifetime)
+        }
+        for key in staleWaiterKeys {
+            if let waiters = contextSendWaiters.removeValue(forKey: key) {
+                for waiter in waiters.values {
+                    waiter.resolve(.success(()))
+                }
+            }
+        }
+    }
+
+    /// Begins a tracked context send on the current generation (for tests).
+    func beginContextSendForTesting(lifetime: RequestLifetime) {
+        beginContextSend(for: lifetime, generation: connectionGeneration)
+    }
+
+    /// Clears and immediately re-increments a lifetime's context sends in a single actor turn (for tests).
+    func clearAndReIncrementContextSendForTesting(lifetime: RequestLifetime) {
+        let generation = connectionGeneration
+        clearContextSends(for: lifetime, generation: generation)
+        beginContextSend(for: lifetime, generation: generation)
+    }
+
+    /// Runs `drainContextSends` on the current generation (for tests).
+    func drainContextSendsForTesting(
+        lifetime: RequestLifetime,
+        isListenStream: Bool = false,
+        isCancelled: @Sendable () -> Bool
+    ) async {
+        await drainContextSends(
+            for: lifetime,
+            generation: connectionGeneration,
+            isListenStream: isListenStream,
+            isCancelled: isCancelled)
     }
 
     func checkContextActive(_ context: HandlerContext) throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
     }
@@ -2580,18 +3092,19 @@ public actor Server {
     ) async throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard let connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
+        let generation = connectionGeneration
         let notificationData = try encoder.encode(notification)
         if let event = SubscriptionEvent(notification) {
             publish(event, to: nil)
             let sessionlessHandshake = isSessionless && !context.isStateless
             guard isInitialized || sessionlessHandshake else { return }
         }
-        beginContextSend(for: context.requestID)
-        defer { endContextSend(for: context.requestID) }
+        beginContextSend(for: context.lifetime, generation: generation)
+        defer { endContextSend(for: context.lifetime, generation: generation) }
         try await connection.send(
             notificationData,
             options: TransportSendOptions(relatedRequestID: context.requestID)
@@ -2607,7 +3120,7 @@ public actor Server {
     ) async throws {
         try lifetime.check()
         try Task.checkCancellation()
-        guard let connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
         let notification = ProgressNotification.message(
@@ -2625,7 +3138,7 @@ public actor Server {
     ) async throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if context.isStateless {
@@ -2645,7 +3158,7 @@ public actor Server {
     ) async throws -> [String: InputResponse] {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if context.profile?.allowsServerRequests == false {
@@ -2672,7 +3185,7 @@ public actor Server {
     ) async throws -> CreateElicitation.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
@@ -2698,7 +3211,7 @@ public actor Server {
     ) async throws -> CreateElicitation.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
@@ -2736,7 +3249,7 @@ public actor Server {
     ) async throws -> CreateSamplingMessage.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateSamplingMessage.name, context: context) {
@@ -2866,6 +3379,21 @@ public actor Server {
     /// The task handling `subscriptions/listen` for `id`, if tracked. Tests await it.
     func listenRequestTask(for id: ID) -> Task<Void, Never>? { listenRequests[id] }
 
+    /// Overrides the timeout ``stop()`` waits for open listen streams to drain (for tests).
+    func setListenDrainTimeout(_ duration: Duration) {
+        listenDrainTimeout = duration
+    }
+
+    /// Overrides the timeout graceful EOF waits for queued error replies to flush (for tests).
+    func setErrorReplyDrainTimeout(_ duration: Duration) {
+        errorReplyDrainTimeout = duration
+    }
+
+    /// Overrides the byte budget for queued and in-flight out-of-band error replies (for tests).
+    func setErrorReplyQueueByteCapacity(_ bytes: Int) {
+        errorReplyQueueByteCapacity = max(1, bytes)
+    }
+
     /// Ends every open `subscriptions/listen` stream with its result.
     public func closeSubscriptions() {
         for listener in listeners.values {
@@ -2925,13 +3453,16 @@ public actor Server {
         guard let connection else {
             throw MCPError.notConnected
         }
+        guard let active = activeConnection, active === connection else {
+            throw MCPError.connectionClosed
+        }
         let generation = connectionGeneration
         let principalResolver = subscriptionPrincipal
         var principal: SubscriptionPrincipal?
         func checkActive() throws {
             try Task.checkCancellation()
             guard !isStopping, generation == connectionGeneration,
-                let current = self.connection, current === connection
+                let current = self.activeConnection, current === connection
             else {
                 throw MCPError.connectionClosed
             }
@@ -3008,6 +3539,9 @@ public actor Server {
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
             context: context, events: continuation)
+        if listenRequests[context.requestID] != nil {
+            openedListenRequestIDs.insert(context.requestID)
+        }
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
@@ -3044,7 +3578,7 @@ public actor Server {
     /// Send a request to the client and return a Task for the response
     func send<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) throws -> Task<M.Result, Error> {
         try context?.lifetime.check()
-        guard let connection = connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
@@ -3054,6 +3588,7 @@ public actor Server {
 
         let requestData = try encoder.encode(request)
         let relatedRequestID = context?.requestID
+        let lifetime = context?.lifetime
         let generation = connectionGeneration
         let warning = unassociatedRequestWarning(M.name, relatedTo: relatedRequestID)
 
@@ -3071,10 +3606,24 @@ public actor Server {
                     }
                     // No suspension from here to the registration, so a
                     // withdraw either finds the id unsent or registered.
-                    guard generation == self.connectionGeneration else {
-                        // `stop()` ended the connection before the request was
+                    guard generation == self.connectionGeneration,
+                        !self.isStopping,
+                        !self.isEndingLoop,
+                        self.loopOutcome == nil
+                    else {
+                        // `stop()` or stream end closed the connection before the request was
                         // registered, and no longer resumes it.
-                        continuation.resume(throwing: MCPError.connectionClosed)
+                        let closeError: MCPError
+                        if generation != self.connectionGeneration {
+                            closeError = .connectionClosed
+                        } else if let ending = self.endingLoop, ending.run == self.loopRun {
+                            closeError = ending.failure
+                        } else if case .failure(let error) = self.loopOutcome {
+                            closeError = Self.loopFailureError(for: error)
+                        } else {
+                            closeError = .connectionClosed
+                        }
+                        continuation.resume(throwing: closeError)
                         return
                     }
                     guard case .unsent = self.outgoingRequestPhases.removeValue(forKey: request.id) else {
@@ -3101,13 +3650,13 @@ public actor Server {
 
                     // Send the request
                     let sendError: (any Swift.Error)?
-                    if let relatedRequestID {
-                        self.beginContextSend(for: relatedRequestID)
+                    if let lifetime {
+                        self.beginContextSend(for: lifetime, generation: generation)
                     }
                     do {
                         defer {
-                            if let relatedRequestID {
-                                self.endContextSend(for: relatedRequestID)
+                            if let lifetime {
+                                self.endContextSend(for: lifetime, generation: generation)
                             }
                         }
                         try await connection.send(
@@ -3119,14 +3668,18 @@ public actor Server {
 
                     guard generation == self.connectionGeneration else { return }
                     let phase = self.outgoingRequestPhases.removeValue(forKey: request.id)
-                    if case .withdrawnWhileSending(let pending, let withdrawalRelatedID, let reason) = phase {
+                    if case .withdrawnWhileSending(
+                        let pending, let withdrawalRelatedID, let withdrawalLifetime, let reason
+                    ) = phase {
                         defer { pending.resume(throwing: CancellationError()) }
                         if sendError == nil {
                             await self.sendWithdrawal(
                                 id: request.id,
                                 relatedTo: withdrawalRelatedID,
+                                lifetime: withdrawalLifetime ?? lifetime,
                                 reason: reason,
-                                on: connection)
+                                on: connection,
+                                generation: generation)
                         }
                     } else if let sendError {
                         // If send fails, remove pending response and resume with error
@@ -3322,7 +3875,7 @@ public actor Server {
         toolChoice: CreateSamplingMessage.ToolChoice? = nil,
         meta: Metadata? = nil
     ) async throws -> CreateSamplingMessage.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3387,7 +3940,7 @@ public actor Server {
         requestedSchema: Elicitation.RequestedSchema = .init(),
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3454,7 +4007,7 @@ public actor Server {
         elicitationID: String,
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3569,7 +4122,7 @@ public actor Server {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func listRoots() async throws -> [Root] {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3603,9 +4156,12 @@ public actor Server {
     }
 
     /// A JSON-RPC response or an error whose `id` is `null` (JSON-RPC 2.0 §5, §6).
-    private enum BatchReply: Encodable {
+    enum BatchReply: ErrorReplyPayload, Sendable {
         case response(Response<AnyMethod>)
         case unattributedError(MCPError)
+
+        /// Shortest possible JSON encoding of any `BatchReply` (`{"jsonrpc":"2.0","id":0,"result":0}`).
+        static let minimumPossibleEncodedBytes = 35
 
         func encode(to encoder: Encoder) throws {
             switch self {
@@ -3619,72 +4175,315 @@ public actor Server {
             }
         }
 
-        private enum Keys: String, CodingKey { case jsonrpc, id, error }
-    }
-
-    /// Process a batch of requests and/or notifications
-    ///
-    /// - Parameter generation: The ``connectionGeneration`` the batch was
-    ///   received in; nothing is sent once ``stop()`` changed it.
-    private func handleBatch(_ batch: Batch, generation: Int) async throws {
-        logger?.trace("Processing batch request", metadata: ["size": "\(batch.items.count)"])
-        guard generation == connectionGeneration else { return }
-
-        if batch.items.isEmpty {
-            // Empty batch is invalid according to JSON-RPC spec
-            await sendUnattributedError(MCPError.invalidRequest("Batch array must not be empty"))
-            return
-        }
-
-        // Process each item in the batch and collect responses
-        var replies: [BatchReply] = []
-
-        for item in batch.items {
-            do {
-                switch item {
-                case .request(let request):
-                    // For batched requests, collect responses instead of sending immediately
-                    if let response = try await handleRequest(
-                        request, sendResponse: false, generation: generation)
-                    {
-                        replies.append(.response(response))
-                    }
-
-                case .notification(let notification):
-                    // Handle notification (no response needed)
-                    try await handleMessage(notification)
-
-                case .response:
-                    // Handled by the receive loop.
-                    continue
-
-                case .invalidResponse(_, let reason):
-                    // The request it answers was failed by the receive loop.
-                    replies.append(.unattributedError(.invalidRequest(reason)))
-
-                case .invalid(let id, let reason):
-                    let error = MCPError.invalidRequest(reason)
-                    if let id {
-                        replies.append(.response(AnyMethod.response(id: id, error: error)))
-                    } else {
-                        replies.append(.unattributedError(error))
-                    }
-                }
-            } catch {
-                // Only add errors to response for requests (notifications don't have responses)
-                if case .request(let request) = item {
-                    let mcpError =
-                        error as? MCPError ?? MCPError.internalError(error.localizedDescription)
-                    replies.append(.response(AnyMethod.response(id: request.id, error: mcpError)))
+        /// Non-allocating strict UTF-8 byte lower bound for this reply's JSON encoding.
+        ///
+        /// Never overestimates the actual encoded byte length so no reply that fits within
+        /// the byte budget can be rejected before encoding.
+        var minimumEncodedByteCount: Int {
+            switch self {
+            case .unattributedError(let error):
+                // `{"jsonrpc":"2.0","id":null,"error":` (35) + error + `}` (1)
+                return Self.saturatingAdd(36, Self.minimumEncodedErrorBytes(error))
+            case .response(let response):
+                // `{"jsonrpc":"2.0","id":` (22) + id + `,` (1) + member + `}` (1)
+                let base = Self.saturatingAdd(24, Self.minimumEncodedIDBytes(response.id))
+                switch response.result {
+                case .success:
+                    // `"result":` (9) + at least 1 byte JSON value
+                    return Self.saturatingAdd(base, 10)
+                case .failure(let error):
+                    // `"error":` (8) + error
+                    return Self.saturatingAdd(base, Self.saturatingAdd(8, Self.minimumEncodedErrorBytes(error)))
                 }
             }
         }
 
+        func minimumEncodedBytes(exceeding limit: Int) -> Bool {
+            minimumEncodedByteCount > limit
+        }
+
+        private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+            let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+            return overflow ? Int.max : sum
+        }
+
+        private static func decimalByteCount(_ value: Int) -> Int {
+            var remaining = value / 10
+            var count = value < 0 ? 2 : 1
+            while remaining != 0 {
+                count += 1
+                remaining /= 10
+            }
+            return count
+        }
+
+        private static func minimumEncodedIDBytes(_ id: ID?) -> Int {
+            guard let id else { return 4 } // null
+            switch id {
+            case .string(let value):
+                return saturatingAdd(2, value.utf8.count)
+            case .number(let value):
+                return decimalByteCount(value)
+            }
+        }
+
+        private static func minimumEncodedErrorBytes(_ error: MCPError) -> Int {
+            // `{"code":` + code + `,"message":"` + wireMessage + `"}` = 22 + code + message (+ optional `,"data":...`)
+            var bytes = saturatingAdd(22, decimalByteCount(error.code.rawValue))
+            switch error {
+            case .parseError(let detail):
+                bytes = saturatingAdd(bytes, 25) // "Parse error: Invalid JSON"
+                if let detail {
+                    // `": "` in message (2 + detail) + `,"data":{"detail":"..."}` (21 + detail)
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .invalidRequest(let detail):
+                bytes = saturatingAdd(bytes, 15) // "Invalid Request"
+                if let detail {
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .methodNotFound(let detail):
+                bytes = saturatingAdd(bytes, 16) // "Method not found"
+                if let detail {
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .invalidParams(let detail):
+                bytes = saturatingAdd(bytes, 14) // "Invalid params"
+                if let detail {
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .internalError(let detail):
+                bytes = saturatingAdd(bytes, 14) // "Internal error"
+                if let detail {
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .headerMismatch(let detail):
+                bytes = saturatingAdd(bytes, 15) // "Header mismatch"
+                if let detail {
+                    bytes = saturatingAdd(bytes, saturatingAdd(23, saturatingAdd(detail.utf8.count, detail.utf8.count)))
+                }
+            case .serverError(_, let message, let data):
+                bytes = saturatingAdd(bytes, message.utf8.count)
+                if data != nil {
+                    bytes = saturatingAdd(bytes, 9) // `,"data":` (8) + >= 1 byte JSON value
+                }
+            case .resourceNotFound(let uri, let message):
+                bytes = saturatingAdd(bytes, message?.utf8.count ?? saturatingAdd(20, uri.utf8.count))
+                bytes = saturatingAdd(bytes, saturatingAdd(18, uri.utf8.count)) // `,"data":{"uri":"..."}`
+            case .missingRequiredClientCapabilities(_, let message):
+                bytes = saturatingAdd(bytes, message?.utf8.count ?? 36)
+                bytes = saturatingAdd(bytes, 35) // `,"data":{"requiredCapabilities":{}}`
+            case .unsupportedProtocolVersion:
+                bytes = saturatingAdd(bytes, 24) // `,"data":{"supported":[]}`
+            case .urlElicitationRequired(let message, _):
+                bytes = saturatingAdd(bytes, message.utf8.count)
+                bytes = saturatingAdd(bytes, 27) // `,"data":{"elicitations":[]}`
+            case .connectionClosed, .transportError, .notConnected, .alreadyConnected, .requestFinished:
+                break
+            }
+            return bytes
+        }
+
+        private enum Keys: String, CodingKey { case jsonrpc, id, error }
+    }
+
+    /// Dispatches a JSON-RPC batch received on the receive loop.
+    ///
+    /// Empty and invalid-only batches have no request handlers to execute, so their
+    /// notifications are dispatched immediately in FIFO order and their error replies
+    /// are routed synchronously through the bounded error-reply queue (preserving
+    /// graceful-EOF delivery and bounding invalid-batch floods). Batches containing
+    /// requests run in a tracked task off the receive loop with bounded concurrency.
+    private func dispatchIncomingBatch(_ batch: Batch, generation: Int) {
+        logger?.trace("Processing batch request", metadata: ["size": "\(batch.items.count)"])
+        guard generation == connectionGeneration, loopOutcome == nil, !isStopping, !isEndingLoop else {
+            if generation == connectionGeneration {
+                for case .request(let request) in batch.items {
+                    startingRequests.removeValue(forKey: request.id)
+                }
+            }
+            return
+        }
+
+        if batch.items.isEmpty {
+            // Empty batch is invalid according to JSON-RPC spec
+            enqueueErrorReply(
+                BatchReply.unattributedError(MCPError.invalidRequest("Batch array must not be empty")),
+                generation: generation)
+            return
+        }
+
+        // Preserve deterministic batch order for replies and FIFO arrival order
+        // for notifications, while executing independent requests concurrently.
+        var repliesByIndex = Array<BatchReply?>(repeating: nil, count: batch.items.count)
+        var pendingRequests: [(Int, Request<AnyMethod>)] = []
+
+        for (index, item) in batch.items.enumerated() {
+            switch item {
+            case .request(let request):
+                pendingRequests.append((index, request))
+
+            case .notification(let notification):
+                // Handle notification in batch order (no response needed)
+                dispatchIncomingNotification(notification, generation: generation)
+
+            case .response:
+                // Handled by the receive loop.
+                continue
+
+            case .invalidResponse(_, let reason):
+                // The request it answers was failed by the receive loop.
+                repliesByIndex[index] = .unattributedError(.invalidRequest(reason))
+
+            case .invalid(let id, let reason):
+                let error = MCPError.invalidRequest(reason)
+                if let id {
+                    repliesByIndex[index] = .response(AnyMethod.response(id: id, error: error))
+                } else {
+                    repliesByIndex[index] = .unattributedError(error)
+                }
+            }
+        }
+
+        if pendingRequests.isEmpty {
+            let replies = repliesByIndex.compactMap { $0 }
+            if !replies.isEmpty {
+                enqueueErrorReply(replies, generation: generation)
+            }
+            return
+        }
+
+        nextBatchToken &+= 1
+        let token = nextBatchToken
+        let initialReplies = repliesByIndex
+        let requests = pendingRequests
+        let batchTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runBatch(
+                token: token,
+                initialReplies: initialReplies,
+                pendingRequests: requests,
+                generation: generation)
+        }
+        activeBatchTasks[token] = batchTask
+    }
+
+    private func runBatch(
+        token: UInt64,
+        initialReplies: [BatchReply?],
+        pendingRequests: [(Int, Request<AnyMethod>)],
+        generation: Int
+    ) async {
+        defer {
+            if generation == connectionGeneration {
+                activeBatchTasks.removeValue(forKey: token)
+            }
+        }
+        do {
+            try await handleBatch(
+                initialReplies: initialReplies,
+                pendingRequests: pendingRequests,
+                generation: generation)
+        } catch {
+            if !Task.isCancelled {
+                logger?.error("Error processing batch", metadata: ["error": "\(error)"])
+            }
+        }
+    }
+
+    private func executeBatchedRequest(
+        _ request: Request<AnyMethod>,
+        at index: Int,
+        generation: Int
+    ) async -> (Int, BatchReply?) {
+        do {
+            // For batched requests, collect responses instead of sending immediately
+            if let response = try await handleRequest(
+                request, sendResponse: false, generation: generation)
+            {
+                return (index, .response(response))
+            }
+            return (index, nil)
+        } catch is CancellationError {
+            return (index, nil)
+        } catch {
+            let mcpError =
+                error as? MCPError ?? MCPError.internalError(error.localizedDescription)
+            return (index, .response(AnyMethod.response(id: request.id, error: mcpError)))
+        }
+    }
+
+    /// Process a batch's admitted requests with bounded concurrency and send the collected replies.
+    ///
+    /// - Parameter generation: The ``connectionGeneration`` the batch was
+    ///   received in; nothing is sent once ``stop()`` or EOF ended it.
+    private func handleBatch(
+        initialReplies: [BatchReply?],
+        pendingRequests: [(Int, Request<AnyMethod>)],
+        generation: Int
+    ) async throws {
+        var nextIndex = 0
+        defer {
+            if generation == connectionGeneration {
+                while nextIndex < pendingRequests.count {
+                    startingRequests.removeValue(forKey: pendingRequests[nextIndex].1.id)
+                    nextIndex += 1
+                }
+            }
+        }
+        guard generation == connectionGeneration, loopOutcome == nil, !isStopping, !isEndingLoop, !Task.isCancelled else {
+            return
+        }
+
+        var repliesByIndex = initialReplies
+
+        await withTaskGroup(of: (Int, BatchReply?).self) { group in
+            let initialLimit = min(pendingRequests.count, Self.maxBatchConcurrency)
+            while nextIndex < initialLimit,
+                !Task.isCancelled,
+                generation == connectionGeneration,
+                loopOutcome == nil,
+                !isStopping,
+                !isEndingLoop
+            {
+                let (index, request) = pendingRequests[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    await self.executeBatchedRequest(request, at: index, generation: generation)
+                }
+            }
+            for await (index, reply) in group {
+                repliesByIndex[index] = reply
+                if nextIndex < pendingRequests.count,
+                    !Task.isCancelled,
+                    generation == connectionGeneration,
+                    loopOutcome == nil,
+                    !isStopping,
+                    !isEndingLoop
+                {
+                    let (nextItemIndex, nextRequest) = pendingRequests[nextIndex]
+                    nextIndex += 1
+                    group.addTask {
+                        await self.executeBatchedRequest(
+                            nextRequest, at: nextItemIndex, generation: generation)
+                    }
+                }
+            }
+        }
+
+        let replies = repliesByIndex.compactMap { $0 }
+
         // Send collected responses if any
-        if !replies.isEmpty, generation == connectionGeneration {
+        if !replies.isEmpty,
+            !Task.isCancelled,
+            generation == connectionGeneration,
+            loopOutcome == nil,
+            !isStopping,
+            !isEndingLoop
+        {
             let responseData = try encoder.encode(replies)
 
-            guard let connection = connection else {
+            guard let connection = activeConnection else {
                 throw MCPError.notConnected
             }
 
@@ -3722,13 +4521,18 @@ public actor Server {
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if generation == connectionGeneration {
-                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                if isListenStream {
+                    listenRequests.removeValue(forKey: request.id)
+                    openedListenRequestIDs.remove(request.id)
+                }
                 startingRequests.removeValue(forKey: request.id)
             }
         }
 
-        // Received on a connection that `stop()` ended, whose state is gone.
-        guard generation == connectionGeneration else {
+        // Received on a connection that `stop()` or loop-end already closed or began tearing down.
+        guard generation == connectionGeneration,
+            isListenStream ? connection != nil : activeConnection != nil
+        else {
             untrackStarting()
             return nil
         }
@@ -3741,10 +4545,13 @@ public actor Server {
             ])
 
         // Replies with an error without running a handler; not once `stop()`
-        // ended the connection.
+        // ended the connection or the request was cancelled.
         func reject(_ error: MCPError) async throws -> Response<AnyMethod>? {
+            let wasCancelled = generation == connectionGeneration && startingRequests[request.id] == true
             untrackStarting()
             guard generation == connectionGeneration else { return nil }
+            guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
+            if wasCancelled || Task.isCancelled { return nil }
             let response = AnyMethod.response(id: request.id, error: error)
             if sendResponse {
                 try await self.sendResponse(response)
@@ -3831,8 +4638,10 @@ public actor Server {
         // headers/auth via `context.httpRequest`. Transports that don't carry HTTP
         // context (stdio, in-memory) return nil.
         let httpRequest = await connection?.httpRequest(for: request.id)
-        // `stop()` may have run meanwhile, and a new connection may have started.
-        guard generation == connectionGeneration else {
+        // `stop()` or loop-end may have started meanwhile, or a new connection may have started.
+        guard generation == connectionGeneration,
+            isListenStream ? connection != nil : activeConnection != nil
+        else {
             untrackStarting()
             return nil
         }
@@ -4104,7 +4913,10 @@ public actor Server {
             guard isTracked else { return }
             isTracked = false
             if generation == connectionGeneration {
-                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                if isListenStream {
+                    listenRequests.removeValue(forKey: request.id)
+                    openedListenRequestIDs.remove(request.id)
+                }
                 if pendingRequestTasks[request.id] == handlerTask {
                     pendingRequestTasks.removeValue(forKey: request.id)
                     pendingRequestLifetimes.removeValue(forKey: request.id)
@@ -4143,10 +4955,18 @@ public actor Server {
             // `notifications/cancelled` SHOULD NOT send a response for the
             // cancelled request (2025-11-25 basic/utilities/cancellation).
             if handlerTask.isCancelled { return nil }
+            // Non-listen requests suppress their reply once shutdown or loop-end begins,
+            // while open `subscriptions/listen` streams still flush their closing result.
+            guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
 
-            await drainContextSends(for: request.id)
+            await drainContextSends(
+                for: lifetime,
+                generation: generation,
+                isListenStream: isListenStream,
+                isCancelled: { handlerTask.isCancelled })
             guard generation == connectionGeneration else { return nil }
             if handlerTask.isCancelled { return nil }
+            guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
 
             if sendResponse {
                 // The teardown of a stream the server closed names the id: it
@@ -4184,12 +5004,20 @@ public actor Server {
         } catch {
             lifetime.finish()
             guard generation == connectionGeneration else { return nil }
+            if handlerTask.isCancelled { return nil }
+            guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
             // This should not happen as errors are caught in the task
             let mcpError = error as? MCPError ?? MCPError.internalError(error.localizedDescription)
             let response = AnyMethod.response(id: request.id, error: mcpError)
 
-            await drainContextSends(for: request.id)
+            await drainContextSends(
+                for: lifetime,
+                generation: generation,
+                isListenStream: isListenStream,
+                isCancelled: { handlerTask.isCancelled })
             guard generation == connectionGeneration else { return nil }
+            if handlerTask.isCancelled { return nil }
+            guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
 
             if sendResponse {
                 release()
@@ -4437,7 +5265,11 @@ public actor Server {
         return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
-    private func handleMessage(_ message: Message<AnyNotification>) async throws {
+    /// Dispatches an incoming notification from the receive loop: runs built-in
+    /// cancellation handling immediately without blocking, and queues user-registered
+    /// handlers for FIFO execution off the receive loop.
+    private func dispatchIncomingNotification(_ message: Message<AnyNotification>, generation: Int) {
+        guard generation == connectionGeneration else { return }
         logger?.trace(
             "Processing notification",
             metadata: ["method": "\(message.method)"])
@@ -4448,18 +5280,43 @@ public actor Server {
         // 2026-07-28 client, which never initializes, and a cancellation is
         // always let through.
         if configuration.isStrict, !isInitialized, !isSessionless, !servedStatelessRequest,
-            message.method != InitializedNotification.name, message.method != CancelledNotification.name
+            !message.method.isExactly(InitializedNotification.name),
+            !message.method.isExactly(CancelledNotification.name)
         {
             logger?.warning(
                 "Notification before initialize ignored", metadata: ["method": "\(message.method)"])
             return
         }
 
+        if message.method.isExactly(CancelledNotification.name) {
+            handleBuiltInCancellation(message)
+        }
+
+        guard notificationHandlers[ExactString(message.method)]?.isEmpty == false else { return }
+        if case .dropped? = notificationQueue?.yield(message) {
+            logger?.warning(
+                "Dropped incoming notification because notification queue is full",
+                metadata: ["method": "\(message.method)"])
+        }
+    }
+
+    private func handleQueuedNotification(_ message: Message<AnyNotification>, generation: Int) async -> Bool {
+        guard !Task.isCancelled, generation == connectionGeneration, !isStopping, !isEndingLoop, loopOutcome == nil else {
+            return false
+        }
+        await handleMessage(message, generation: generation)
+        return true
+    }
+
+    private func handleMessage(_ message: Message<AnyNotification>, generation: Int) async {
         // Find notification handlers for this method
         guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
         for entry in handlers {
+            guard !Task.isCancelled, generation == connectionGeneration, !isStopping, !isEndingLoop, loopOutcome == nil else {
+                break
+            }
             do {
                 try await entry.box(message)
             } catch {
@@ -4496,15 +5353,153 @@ public actor Server {
         }
     }
 
-    /// Sends an error that answers no known request: `"id": null`
-    /// (JSON-RPC 2.0, section 5).
-    private func sendUnattributedError(_ error: MCPError) async {
-        guard let connection else { return }
-        do {
-            try await connection.send(try encoder.encode(BatchReply.unattributedError(error)))
-        } catch {
-            logger?.error("Failed to send error response", metadata: ["error": "\(error)"])
+    /// Sends an out-of-band error reply (`-32700`, `-32600`, duplicate-ID refusal, empty-batch
+    /// error, or invalid-only batch array) off the receive loop through a bounded per-connection
+    /// FIFO queue drained by a single serial task, so pipelined bursts on healthy transports are
+    /// never dropped while stalled peers cannot block subsequent requests or exhaust memory.
+    private func enqueueErrorReply<T: ErrorReplyPayload>(
+        _ payload: T,
+        generation: Int,
+        requestID: ID? = nil
+    ) {
+        guard generation == connectionGeneration,
+            !isStopping,
+            !isEndingLoop,
+            loopOutcome == nil,
+            !errorReplyQueue.isClosed,
+            connection != nil
+        else {
+            return
         }
+        if payload.minimumEncodedBytes(exceeding: errorReplyQueueByteCapacity) {
+            logOversizedErrorReplyDropped()
+            return
+        }
+        let remainingBytes = max(0, errorReplyQueueByteCapacity - errorReplyQueue.totalBytes)
+        guard
+            errorReplyQueue.hasItemCapacity(itemCapacity: Self.errorReplyQueueCapacity),
+            !payload.minimumEncodedBytes(exceeding: remainingBytes)
+        else {
+            logErrorReplyDropped()
+            return
+        }
+
+        let data: Data
+        do {
+            errorReplyEncodeCount += 1
+            data = try encoder.encode(payload)
+        } catch {
+            logErrorReplySendFailure(error, requestID: requestID)
+            return
+        }
+
+        if data.count > errorReplyQueueByteCapacity {
+            logOversizedErrorReplyDropped(payloadBytes: data.count)
+            return
+        }
+
+        guard
+            errorReplyQueue.enqueue(
+                .init(data: data, requestID: requestID),
+                capacity: Self.errorReplyQueueCapacity,
+                byteCapacity: errorReplyQueueByteCapacity)
+        else {
+            logErrorReplyDropped(payloadBytes: data.count)
+            return
+        }
+
+        if errorReplyQueue.drainTask == nil {
+            errorReplyQueue.drainID &+= 1
+            let drainID = errorReplyQueue.drainID
+            errorReplyQueue.drainTask = Task { [weak self] in
+                await self?.drainErrorReplies(generation: generation, drainID: drainID)
+            }
+        }
+    }
+
+    private func logErrorReplyDropped(payloadBytes: Int? = nil) {
+        guard !errorReplyQueue.didLogDrop else { return }
+        errorReplyQueue.didLogDrop = true
+        var metadata: Logger.Metadata = [
+            "limit": "\(Self.errorReplyQueueCapacity)",
+            "byteLimit": "\(errorReplyQueueByteCapacity)",
+            "queuedBytes": "\(errorReplyQueue.totalBytes)",
+        ]
+        if let payloadBytes {
+            metadata["payloadBytes"] = "\(payloadBytes)"
+        }
+        logger?.warning(
+            "Dropping error reply because error reply queue is full",
+            metadata: metadata)
+    }
+
+    private func logOversizedErrorReplyDropped(payloadBytes: Int? = nil) {
+        guard !errorReplyQueue.didLogOversizedDrop else { return }
+        errorReplyQueue.didLogOversizedDrop = true
+        var metadata: Logger.Metadata = [
+            "byteLimit": "\(errorReplyQueueByteCapacity)",
+            "queuedBytes": "\(errorReplyQueue.totalBytes)",
+        ]
+        if let payloadBytes {
+            metadata["payloadBytes"] = "\(payloadBytes)"
+        }
+        logger?.warning(
+            "Dropping oversized error reply because it exceeds error reply byte capacity",
+            metadata: metadata)
+    }
+
+    private func drainErrorReplies(generation: Int, drainID: UInt64) async {
+        defer {
+            if errorReplyQueue.drainID == drainID {
+                errorReplyQueue.completeSend()
+                errorReplyQueue.drainTask = nil
+                if errorReplyQueue.pendingCount <= Self.errorReplyQueueCapacity / 2,
+                    errorReplyQueue.totalBytes <= errorReplyQueueByteCapacity / 2
+                {
+                    errorReplyQueue.didLogDrop = false
+                }
+            }
+        }
+        while !Task.isCancelled,
+            generation == connectionGeneration,
+            loopOutcome == nil,
+            !isStopping,
+            errorReplyQueue.drainID == drainID,
+            let connection,
+            let next = errorReplyQueue.dequeue()
+        {
+            do {
+                try await connection.send(next.data)
+            } catch {
+                guard generation == connectionGeneration, errorReplyQueue.drainID == drainID else { return }
+                if !Task.isCancelled {
+                    logErrorReplySendFailure(error, requestID: next.requestID)
+                }
+                if case .connectionClosed = error as? MCPError {
+                    errorReplyQueue.reset()
+                    return
+                }
+                if case .notConnected = error as? MCPError {
+                    errorReplyQueue.reset()
+                    return
+                }
+            }
+            guard errorReplyQueue.drainID == drainID else { return }
+            errorReplyQueue.completeSend()
+            if errorReplyQueue.pendingCount <= Self.errorReplyQueueCapacity / 2,
+                errorReplyQueue.totalBytes <= errorReplyQueueByteCapacity / 2
+            {
+                errorReplyQueue.didLogDrop = false
+            }
+        }
+    }
+
+    private func logErrorReplySendFailure(_ error: any Swift.Error, requestID: ID?) {
+        var metadata: Logger.Metadata = ["error": "\(error)"]
+        if let requestID {
+            metadata["id"] = "\(requestID)"
+        }
+        logger?.error("Failed to send error response", metadata: metadata)
     }
 
     /// The handshake revisions this server serves, newest first.
@@ -4716,7 +5711,10 @@ public actor Server {
     /// registers. Returns `false` for a request that is unknown or complete.
     private func cancelRequestHandler(id: ID) -> Bool {
         if let task = pendingRequestTasks.removeValue(forKey: id) {
-            pendingRequestLifetimes.removeValue(forKey: id)?.cancel()
+            if let lifetime = pendingRequestLifetimes.removeValue(forKey: id) {
+                lifetime.cancel()
+                clearContextSends(for: lifetime, generation: connectionGeneration)
+            }
             task.cancel()
             return true
         }
@@ -4725,14 +5723,14 @@ public actor Server {
         return true
     }
 
-    private func registerCancellationHandler() {
-        addNotificationHandler(for: CancelledNotification.self) { [weak self] message in
-            guard let self else { return }
+    private func handleBuiltInCancellation(_ message: Message<AnyNotification>) {
+        do {
+            let data = try encoder.encode(message)
+            let typed = try decoder.decode(Message<CancelledNotification>.self, from: data)
+            let requestID = typed.params.requestID
+            let reason = typed.params.reason
 
-            let requestID = message.params.requestID
-            let reason = message.params.reason
-
-            await self.logger?.debug(
+            logger?.debug(
                 "Received cancellation notification",
                 metadata: [
                     "requestId": requestID.map { "\($0)" } ?? "none",
@@ -4741,7 +5739,7 @@ public actor Server {
             )
 
             guard let requestID = requestID else {
-                await self.logger?.warning(
+                logger?.warning(
                     "Received cancellation notification with no requestId (violates spec MUST)",
                     metadata: ["reason": reason.map { "\($0)" } ?? "none"]
                 )
@@ -4749,19 +5747,26 @@ public actor Server {
             }
 
             // Cancel the pending request task if it exists and remove from tracking
-            if await self.cancelRequestHandler(id: requestID) {
-                await self.logger?.debug(
+            if cancelRequestHandler(id: requestID) {
+                logger?.debug(
                     "Cancelled request",
                     metadata: ["requestId": "\(requestID)"]
                 )
             } else {
                 // Request may have already completed or is unknown
                 // Per MCP spec, we should ignore this gracefully
-                await self.logger?.trace(
+                logger?.trace(
                     "Cancellation notification for unknown or completed request",
                     metadata: ["requestId": "\(requestID)"]
                 )
             }
+        } catch {
+            logger?.error(
+                "Error handling notification",
+                metadata: [
+                    "method": "\(message.method)",
+                    "error": "\(error)",
+                ])
         }
     }
 
@@ -4835,5 +5840,34 @@ extension Server.Batch.Item: Decodable {
             // its `id` here is `nil`.
             self = .invalid(id: id, reason: format)
         }
+    }
+}
+
+/// Payload accepted by `Server.enqueueErrorReply`, able to reject guaranteed-oversized
+/// replies before allocating a JSON buffer.
+protocol ErrorReplyPayload: Encodable, Sendable {
+    /// Returns `true` when this payload's minimum possible encoded UTF-8 byte length strictly
+    /// exceeds `limit`. Must never overestimate the actual encoded byte length.
+    func minimumEncodedBytes(exceeding limit: Int) -> Bool
+}
+
+extension Array: ErrorReplyPayload where Element == Server.BatchReply {
+    func minimumEncodedBytes(exceeding limit: Int) -> Bool {
+        if isEmpty {
+            return 2 > limit
+        }
+        let minElementStride = Server.BatchReply.minimumPossibleEncodedBytes + 1
+        guard limit >= 1, count <= (limit - 1) / minElementStride else {
+            return true
+        }
+        var total = 1 + count // `[` + `]` + (count - 1) commas
+        for reply in self {
+            let replyMin = reply.minimumEncodedByteCount
+            if replyMin > limit - total {
+                return true
+            }
+            total += replyMin
+        }
+        return false
     }
 }

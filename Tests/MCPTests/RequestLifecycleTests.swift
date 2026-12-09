@@ -1604,7 +1604,11 @@ struct ServerReplyTests {
         try await peer.send(#"{"jsonrpc":"2.0","method":"notifications/vendor"}"#)
         try await peer.send(#"{"jsonrpc":"2.0","id":"response","result":{}}"#)
         try await peer.send(#"{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#)
+        // Error replies are sent off the receive loop, so wait for the error reply
+        // before synchronizing with the ping sentinel.
+        #expect(await peer.first { $0.objectValue?["id"] != "sentinel" } != nil)
         try await peer.sync("sentinel")
+        #expect(await eventually { await server.inFlightErrorReplyCount == 0 })
         let replies = await peer.received.filter { $0.objectValue?["id"] != "sentinel" }
         await peer.stop()
         await server.stop()

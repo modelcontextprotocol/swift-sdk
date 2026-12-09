@@ -1080,24 +1080,38 @@ struct SubscriptionTests {
     func testSubscribeAroundDisconnect() async throws {
         let transport = ListenScript()
         let client = try await connect(transport, capabilities: #"{"resources":{"subscribe":true}}"#)
+        defer { Task { await transport.releaseCancellations(); await client.disconnect() } }
+        await client.setDisconnectStreamCancelTimeout(.seconds(30))
 
         let subscribing = Task { try await client.subscribeToResource(uri: "test://a") }
         let first = try await transport.message(2)
         try await transport.acknowledge(first, #"{"resourceSubscriptions":["test://a"]}"#)
         try await within { try await subscribing.value }
 
-        // disconnect() waits while it closes the stream; subscribe meanwhile.
+        // (1) A subscription already waiting (unacknowledged) before disconnect() fails with connectionClosed.
+        let waiting = Task { try await client.subscribeToResource(uri: "test://pending") }
+        _ = try await transport.message(3)
+
+        // disconnect() detaches synchronously, then waits while it closes the open stream.
         await transport.holdCancellations()
         let closing = Task { await client.disconnect() }
-        _ = try await transport.message(3)
-        let during = Task { try await client.subscribeToResource(uri: "test://b") }
-        _ = try await transport.message(4)
-        await transport.releaseCancellations()
-        await #expect(throws: MCPError.connectionClosed) { try await within(.seconds(2)) { try await during.value } }
-        try await within { await closing.value }
+        let cancel = try await transport.message(4)
+        #expect(cancel["method"] == "notifications/cancelled")
+        await #expect(throws: MCPError.connectionClosed) { try await within(.seconds(30)) { try await waiting.value } }
 
+        // (2) A subscription started during held cancellation fails immediately with notConnected
+        // without sending another message on the closing transport.
         await #expect(throws: MCPError.notConnected) {
-            try await within(.seconds(2)) { try await client.subscribeToResource(uri: "test://c") }
+            try await within(.seconds(30)) { try await client.subscribeToResource(uri: "test://b") }
+        }
+        #expect(await transport.sent.count == 4)
+
+        await transport.releaseCancellations()
+        try await within(.seconds(30)) { await closing.value }
+
+        // (3) A call after disconnect() fails with notConnected.
+        await #expect(throws: MCPError.notConnected) {
+            try await within(.seconds(30)) { try await client.subscribeToResource(uri: "test://c") }
         }
     }
 

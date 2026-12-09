@@ -396,9 +396,10 @@ import Synchronization
         ///   - options: Ignored: stdio has no streams per request and no headers.
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()``,
         ///   ``MCPError/notConnected`` before ``connect()``,
-        ///   `CancellationError` if the task is
-        ///   cancelled while the message waits for an earlier one or for room in the output,
-        ///   before any of it is written, or the error of the write.
+        ///   `CancellationError` if the task is cancelled before any of the message is written
+        ///   (while waiting for an earlier send, while waiting for room in the output, or when
+        ///   a message larger than one atomic write cannot be guaranteed to finish without
+        ///   waiting), or the error of the write.
         public func send(_ message: Data, options: TransportSendOptions) async throws {
             guard !isClosed else {
                 throw MCPError.connectionClosed
@@ -417,6 +418,19 @@ import Synchronization
             try await acquireOutput()
             defer { releaseOutput() }
 
+            // A message that fits within one atomic write (`PIPE_BUF`) can still complete
+            // without waiting when a cancelled task sends into an output with room (for
+            // example a cancellation notification). A larger message on a readiness-watched
+            // descriptor could write a partial frame and then trap itself in an uncancellable
+            // wait, and a non-ready output would have to wait regardless of size, so reject
+            // both before writing anything.
+            let messageCount = message.count
+            if Task.isCancelled && writable.waitsForReadiness
+                && (messageCount + 1 > Self.blockingWriteLength || !writable.isReadyNow())
+            {
+                throw CancellationError()
+            }
+
             // A write to a blocking pipe, socket or terminal waits for room first, and writes
             // what that room holds. A non-blocking descriptor is written at once and fails with
             // `EAGAIN` when full; a regular file or a device such as /dev/null is always ready.
@@ -429,7 +443,6 @@ import Synchronization
             var isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
             var messageOffset = 0
             var newlineWritten = false
-            let messageCount = message.count
             while !newlineWritten {
                 // Writing without waiting keeps the actor until the output fills; give the
                 // read loop and disconnect() a turn now and then.
@@ -483,6 +496,11 @@ import Synchronization
                             try output.write(buffer)
                         }
                         messageOffset += written
+                    }
+                    if written == 0 {
+                        wouldBlock = true
+                        isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
+                        continue
                     }
                     bytesSinceYield += written
                     wouldBlock = false
@@ -635,6 +653,7 @@ import Synchronization
 
         private let descriptor: FileDescriptor
         private let direction: Direction
+        private let queue: DispatchQueue
         /// The source, or `nil` for a descriptor that is always ready.
         private let source: (any DispatchSourceProtocol)?
         private let state = Mutex(State())
@@ -655,6 +674,7 @@ import Synchronization
                 type == mode_t(S_IFIFO) || type == mode_t(S_IFSOCK) || isatty(descriptor.rawValue) == 1
             self.descriptor = descriptor
             self.direction = direction
+            self.queue = queue
             guard watched else {
                 self.source = nil
                 state.withLock { $0.isReleased = true }
@@ -702,7 +722,23 @@ import Synchronization
                 try state.withLock { state in
                     if state.isClosed { throw MCPError.connectionClosed }
                 }
-                if afterWouldBlock && cancellable && Task.isCancelled { throw CancellationError() }
+                if afterWouldBlock {
+                    // An unwatched non-blocking descriptor returning EAGAIN has no dispatch
+                    // source to wake us; pace retries briefly instead of spinning at 100% CPU.
+                    if cancellable {
+                        try await Task.sleep(for: .milliseconds(1))
+                    } else {
+                        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                            queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
+                                continuation.resume()
+                            }
+                        }
+                    }
+                    try state.withLock { state in
+                        if state.isClosed { throw MCPError.connectionClosed }
+                    }
+                    return
+                }
                 // Lets the actor that waits run other work between reads of a long file.
                 await Task.yield()
                 return

@@ -38,12 +38,8 @@ actor RawPeer {
     func first(
         within timeout: Duration = .seconds(30), where predicate: @Sendable (Value) -> Bool
     ) async -> Value? {
-        let deadline = ContinuousClock.now.advanced(by: timeout)
-        while true {
-            if let match = received.first(where: predicate) { return match }
-            guard ContinuousClock.now < deadline else { return nil }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
+        _ = await eventually(within: timeout) { await self.received.contains(where: predicate) }
+        return received.first(where: predicate)
     }
 
     /// Sends `initialize` and `notifications/initialized` at 2025-11-25.

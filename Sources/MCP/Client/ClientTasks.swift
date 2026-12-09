@@ -245,7 +245,7 @@ extension Client {
         } else {
             snapshot = try await getTask(id: handle.id)
         }
-        var answered: Set<String> = []
+        var answered: [ExactString: InputRequest] = [:]
         while true {
             if isV1 {
                 // 2025-11-25: tasks/result returns the outcome, and the server
@@ -299,9 +299,14 @@ extension Client {
             }
             do {
                 try Task.checkCancellation()
-                let pending =
-                    snapshot.status == .inputRequired
-                    ? (snapshot.inputRequests ?? [:]).filter { !answered.contains($0.key) } : [:]
+                let currentRequests = snapshot.status == .inputRequired ? (snapshot.inputRequests ?? [:]) : [:]
+                var currentByExactKey: [ExactString: InputRequest] = [:]
+                currentByExactKey.reserveCapacity(currentRequests.count)
+                for (key, request) in currentRequests {
+                    currentByExactKey[ExactString(key)] = request
+                }
+                answered = answered.filter { currentByExactKey[$0.key] == $0.value }
+                let pending = currentRequests.filter { answered[ExactString($0.key)] != $0.value }
                 if !pending.isEmpty {
                     guard pending.count <= maxInputRequests else {
                         throw MCPError.internalError(
@@ -312,7 +317,11 @@ extension Client {
                         .taskInput(key: key, taskID: taskID)
                     }
                     try await updateTask(id: handle.id, inputResponses: responses)
-                    answered.formUnion(responses.keys)
+                    for key in responses.keys {
+                        if let request = pending[key] {
+                            answered[ExactString(key)] = request
+                        }
+                    }
                 } else {
                     try await waitForTask(handle.id, timeout: options.pollInterval(suggested: snapshot.pollInterval))
                 }
