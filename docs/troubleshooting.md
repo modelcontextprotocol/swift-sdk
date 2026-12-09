@@ -313,8 +313,8 @@ A POST response stream that ends before its response, and that the transport
 cannot resume, fails its request with -32603: `The server closed the response
 stream without a response or an event ID to resume from` (the stream had no
 event IDs), or `The response stream could not be resumed` (the server refused
-the GET with `Last-Event-ID`, or closed the stream 10 times in a row without a
-new message). The server keeps
+the GET with `Last-Event-ID`, closed the stream 10 times in a row without a
+new message, or the stream reached the 1000-resumption lifetime cap). The server keeps
 no events for replay; the Go SDK's server, for example, has no event store by
 default. At 2026-07-28 there is no resumption, and the message is
 `The server closed the response stream without a response`.
@@ -452,8 +452,10 @@ Other causes of requests that do not complete:
 - A stdio server that writes logs to standard output. The client cannot
   decode those lines and logs `Unexpected message received by client` at
   `warning`.
-- `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests,
-  and `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
+- `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests
+  (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
+  and SSE GET streams, preserving larger finite values), and
+  `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
   wait for a session ID before the GET stream opens.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls

@@ -59,8 +59,9 @@ Checked on ubi9 and noble:
 
 - `URLRequest.timeoutInterval` is an idle timeout, as on Apple platforms: a stream that keeps
   sending is not cut, and one silent for longer fails with `NSURLErrorTimedOut`. The request's
-  value wins over `timeoutIntervalForRequest`, as on Apple platforms. The listen POST's
-  `listenIdleTimeout` (one hour) therefore works on both.
+  value wins over `timeoutIntervalForRequest`, as on Apple platforms. The `listenIdleTimeout`
+  floor (one hour) applied to `subscriptions/listen` POSTs and SSE GET streams therefore works on
+  both.
 - `URLSessionConfiguration.httpAdditionalHeaders` are added while the request is sent, after a
   `URLProtocol` sees it. The SDK copies them into each request it sends on Linux
   (`URLRequest.addingAdditionalHeaders(of:)`, for the transport's requests and the OAuth
