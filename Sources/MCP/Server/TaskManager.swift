@@ -562,8 +562,10 @@ public actor TaskManager {
     private var changeWaiters: [ExactString: [Int: ResponseSlot<Void>]] = [:]
     /// Receives every change, in order, by token.
     private var observers: [Int: AsyncStream<TaskRecord>.Continuation] = [:]
-    /// Store writes, in order.
-    private var persisting: Task<Void, Never>?
+    /// Store writes per task ID, serialized in FIFO order so unrelated tasks do
+    /// not block each other while preserving per-task write ordering.
+    private var persistingByTask: [ExactString: (token: UInt64, task: Task<Void, Never>)] = [:]
+    private var nextPersistToken: UInt64 = 0
     /// Monotonic local mutation counter per active task so an older resumed `persist`
     /// never overwrites a newer mutation or resurrects a retired task.
     private var mutations: [ExactString: UInt64] = [:]
@@ -1076,7 +1078,9 @@ public actor TaskManager {
         cursor: String?,
         limit: Int
     ) async throws -> (tasks: [TaskRecord], nextCursor: String?) {
+        try Task.checkCancellation()
         let owner = await owner(of: context)
+        try Task.checkCancellation()
         if bindsPrincipals, owner == nil {
             if cursor != nil { throw MCPError.invalidParams("Invalid cursor") }
             return ([], nil)
@@ -1089,9 +1093,11 @@ public actor TaskManager {
         var checkedCursor = cursor == nil
 
         while visible.count < limit + 1 {
+            try Task.checkCancellation()
             let needed = (limit + 1) - visible.count
             let requested = needed + (skipFirst ? 1 : 0)
             let batch = try await store.records(owner: owner, startingAt: nextStoreCursor, limit: requested)
+            try Task.checkCancellation()
             let slice = skipFirst ? batch.dropFirst() : batch[...]
 
             if !checkedCursor {
@@ -1190,8 +1196,17 @@ public actor TaskManager {
 
     /// Waits until the task finished, expired or no longer runs here.
     func waitUntilFinished(_ id: String) async throws {
+        try await waitUntilFinishedOrInputWithdrawn(id, keys: [])
+    }
+
+    /// Waits until the task finished, expired, no longer runs here, or any of
+    /// `keys` is no longer an outstanding input request on it.
+    func waitUntilFinishedOrInputWithdrawn(_ id: String, keys: Set<ExactString>) async throws {
         let key = ExactString(id)
         while let record = active[key], !record.status.isTerminal {
+            if !keys.allSatisfy({ record.inputRequests.exactValue(forKey: $0.value) != nil }) {
+                return
+            }
             if record.isExpired(at: Date()) {
                 await expire([record.id])
                 try? await store.remove(id: record.id)
@@ -1211,6 +1226,7 @@ public actor TaskManager {
     /// Asks the client for input and waits for every response.
     func requestInput(_ id: String, _ requests: [String: InputRequest]) async throws -> [String: InputResponse] {
         guard !requests.isEmpty else { return [:] }
+        try Task.checkCancellation()
         let key = ExactString(id)
         guard let expected = active[key], !expected.status.isTerminal else { throw CancellationError() }
         var record = expected
@@ -1241,7 +1257,7 @@ public actor TaskManager {
         let mutation = recordMutation(for: key)
         let requestsToAdd = addedRequests
         let dead = removedInputKeys[key] ?? []
-        try await persist(record, ifUnchangedFrom: expected, reapply: {
+        try await persist(record, ifUnchangedFrom: expected, cancellable: true, reapply: {
             Self.pruneInputKeys(dead, from: &$0)
             for (wire, req) in requestsToAdd { $0.inputRequests[wire] = req }
             $0.status = .inputRequired
@@ -1319,6 +1335,7 @@ public actor TaskManager {
         record.lastUpdatedAt = Date()
         active[key] = record
         let mutation = recordMutation(for: key)
+        wakeWaiters(id)
         await persistNonTerminal(
             record, ifUnchangedFrom: expected, key: key, id: id, mutation: mutation, prunedInputKeys: dead
         ) {
@@ -1529,16 +1546,20 @@ public actor TaskManager {
     private static let maximumTerminalCASRetries = 32
 
     /// Persists `updated` conditionally against `expected`, retrying from a fresh
-    /// store read on conflict, then runs `settle` on the actor in FIFO order before
-    /// unblocking the next queued store write.
+    /// store read on conflict, then runs `settle` on the actor in per-task FIFO
+    /// order before unblocking the next queued store write for the same task.
     private func persist<T: Sendable>(
         _ updated: TaskRecord,
         ifUnchangedFrom expected: TaskRecord,
         maxRetries: Int = maximumCASRetries,
+        cancellable: Bool = false,
         reapply: @escaping @Sendable (inout TaskRecord) -> Void,
         settle: @escaping @Sendable (isolated TaskManager, PersistOutcome) throws -> T
     ) async throws -> T {
-        let previous = persisting
+        let key = ExactString(updated.id)
+        let previous = persistingByTask[key]?.task
+        nextPersistToken &+= 1
+        let token = nextPersistToken
         let store = store
         let write = Task<Result<T, any Error>, Never> {
             await previous?.value
@@ -1547,12 +1568,28 @@ public actor TaskManager {
                 updated: updated,
                 ifUnchangedFrom: expected,
                 maxRetries: maxRetries,
+                cancellable: cancellable,
                 reapply: reapply
             )
-            return Result { try settle(self, outcome) }
+            let result = Result { try settle(self, outcome) }
+            self.clearPersistSentinel(key: key, token: token)
+            return result
         }
-        persisting = Task { _ = await write.value }
+        persistingByTask[key] = (token: token, task: Task { _ = await write.value })
+        if cancellable {
+            return try await withTaskCancellationHandler {
+                try await write.value.get()
+            } onCancel: {
+                write.cancel()
+            }
+        }
         return try await write.value.get()
+    }
+
+    private func clearPersistSentinel(key: ExactString, token: UInt64) {
+        if persistingByTask[key]?.token == token {
+            persistingByTask[key] = nil
+        }
     }
 
     private func persistNonTerminal(
@@ -1575,14 +1612,17 @@ public actor TaskManager {
         updated: TaskRecord,
         ifUnchangedFrom expected: TaskRecord,
         maxRetries: Int,
+        cancellable: Bool,
         reapply: @Sendable (inout TaskRecord) -> Void
     ) async -> PersistOutcome {
         do {
+            if cancellable { try Task.checkCancellation() }
             if try await store.update(updated, ifUnchangedFrom: expected) {
                 return .updated(updated)
             }
             for attempt in 0..<maxRetries {
                 if attempt > 0 { await Task.yield() }
+                if cancellable { try Task.checkCancellation() }
                 guard var fresh = try await store.record(id: updated.id), fresh.id.isExactly(updated.id) else {
                     return .missing
                 }
@@ -1592,6 +1632,7 @@ public actor TaskManager {
                 let expectedFresh = fresh
                 reapply(&fresh)
                 fresh.lastUpdatedAt = Date()
+                if cancellable { try Task.checkCancellation() }
                 if try await store.update(fresh, ifUnchangedFrom: expectedFresh) {
                     return .updated(fresh)
                 }

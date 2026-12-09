@@ -336,13 +336,57 @@ public struct SkillPackage: Sendable {
     }
 
     private static func readFiles(in directory: URL, path: String, enforcesLimits: Bool) throws -> [String: Data] {
+        var visitedCount = 0
+        return try readFiles(in: directory, path: path, enforcesLimits: enforcesLimits, visitedCount: &visitedCount)
+    }
+
+    static func readFiles(
+        in directory: URL,
+        path: String,
+        enforcesLimits: Bool,
+        visitedCount: inout Int
+    ) throws -> [String: Data] {
         let root = directory.resolvingSymlinksInPath()
         let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let manager = FileManager.default
+        // Verify `root` is a readable directory before enumerating; enumerator(at:)
+        // returns nil without throwing for missing or unreadable roots.
+        _ = try manager.contentsOfDirectory(atPath: root.path)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard
+            let enumerator = manager.enumerator(
+                at: root,
+                includingPropertiesForKeys: keys,
+                options: []
+            )
+        else {
+            return [:]
+        }
         var found: [(relative: String, url: URL)] = []
         var total = 0
-        for relative in try manager.subpathsOfDirectory(atPath: root.path) {
-            guard !isHidden(relative[...]) else { continue }
+        while let entry = enumerator.nextObject() as? URL {
+            visitedCount += 1
+            let entryValues = try? entry.resourceValues(forKeys: Set(keys))
+            let isRealDirectory = entryValues?.isDirectory == true && entryValues?.isSymbolicLink != true
+            if entry.lastPathComponent.hasPrefix(".") {
+                if isRealDirectory {
+                    enumerator.skipDescendants()
+                }
+                continue
+            }
+            if isRealDirectory {
+                continue
+            }
+            // Resolve the parent directory (never a symlink) so `/private`
+            // normalization on Darwin matches `root` while preserving any
+            // symlink leaf name in `relative`.
+            let normalizedEntry = entry.deletingLastPathComponent()
+                .resolvingSymlinksInPath()
+                .appendingPathComponent(entry.lastPathComponent)
+            let entryPath = normalizedEntry.path
+            guard entryPath.hasPrefix(rootPath) else { continue }
+            let relative = String(entryPath.dropFirst(rootPath.count))
+            guard !relative.isEmpty, !isHidden(relative[...]) else { continue }
             // A link is followed only when it stays in the directory and its
             // target is not hidden either: `env -> .env` is skipped as `.env`
             // is.

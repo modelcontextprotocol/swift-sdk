@@ -481,9 +481,14 @@ public actor Server {
     private var notificationHandlers: [ExactString: [(id: Int, box: NotificationHandlerBox)]] = [:]
     /// Next unique registration token for notification handlers.
     private var nextNotificationHandlerID = 0
-    /// Whether the built-in `notifications/cancelled` handler is registered:
-    /// once per server, not on every `start`.
-    private var registeredCancellationHandler = false
+    /// Maximum number of inbound notifications buffered for user-registered handlers
+    /// before newer notifications are dropped with a warning.
+    private static let notificationQueueCapacity = 1024
+    /// Inbound notifications queued for user-registered handlers, in arrival order.
+    private var notificationQueue: AsyncStream<Message<AnyNotification>>.Continuation?
+    /// Serial task draining `notificationQueue` off the receive loop so user
+    /// notification handlers can await server-to-client requests without deadlock.
+    private var notificationTask: Task<Void, Never>?
     /// Pending request tasks (for cancellation support)
     private var pendingRequestTasks: [ID: Task<EncodedHandlerResponse, Error>] = [:]
     /// Lifetime state for each pending request, cancelled alongside its handler task.
@@ -527,6 +532,8 @@ public actor Server {
     private(set) var taskObserverWaiters = 0
     /// Suspends observer registration in lifecycle tests.
     private var beforeAddingTaskObserver: (@Sendable () async -> Void)?
+    /// Suspends observer removal during loop-end teardown in lifecycle tests.
+    private var beforeRemovingTaskObserver: (@Sendable () async -> Void)?
     /// The 2025-11-25 tasks this server created, by the status last sent in
     /// `notifications/tasks/status`, with when each task expires.
     private var notifiedTasks: [String: (status: TaskStatus, expiresAt: Date?)] = [:]
@@ -586,6 +593,12 @@ public actor Server {
     /// The tasks handling `subscriptions/listen` requests, by request id, so
     /// that ``stop()`` can wait for the results of the streams it ends.
     private var listenRequests: [ID: Task<Void, Never>] = [:]
+    /// Request IDs of `subscriptions/listen` streams that opened (entered
+    /// `listeners`) and have not finished their teardown response yet.
+    private var openedListenRequestIDs: Set<ID> = []
+    /// Maximum time ``stop()`` waits for open `subscriptions/listen` streams to
+    /// flush their final results before cancelling them and disconnecting.
+    var listenDrainTimeout: Duration = .seconds(5)
     /// Whether a ``stop()`` is in progress: a listen stream that would open
     /// meanwhile is refused, another ``stop()`` or a `start` waits for this one, and
     /// a `start` that is connecting counts as stopped.
@@ -605,6 +618,12 @@ public actor Server {
     private var loopOutcome: Result<Void, any Swift.Error>? = .success(())
     /// Counts the runs started, so the end of a replaced run doesn't settle the current one.
     private var loopRun = 0
+    /// The run currently executing ``cleanUpAfterLoopEnd(run:error:)`` and the
+    /// failure it ended with, or `nil` when no loop teardown is in progress.
+    private var endingLoop: (run: Int, failure: MCPError)?
+    /// Counts executions of ``cleanUpAfterLoopEnd(run:error:)`` whose `defer` has finished.
+    /// Tests wait on it to synchronize past teardown cleanup.
+    private(set) var completedLoopEndCleanups = 0
     /// The callers of ``waitUntilFinished()`` waiting for the current run to end.
     private var loopWaiters: [CheckedContinuation<Void, any Swift.Error>] = []
     /// Runs before requests not covered by an initialized session; set at `Server.init`.
@@ -851,10 +870,6 @@ public actor Server {
             }
         }
         registerDefaultHandlers()
-        if !registeredCancellationHandler {
-            registeredCancellationHandler = true
-            registerCancellationHandler()
-        }
         // Hand off the queue before the first suspension so any waiter behind us
         // (such as a queued stop() or second start()) observes this run.
         if needsStopWaiterHandoff {
@@ -885,6 +900,19 @@ public actor Server {
         logger?.debug(
             "Server started", metadata: ["name": "\(info.name)", "version": "\(info.version)"]
         )
+
+        // User notification handlers run in arrival order, outside the receive loop,
+        // so a handler may await server-to-client requests without deadlocking.
+        let (inboundNotifications, notificationContinuation) = AsyncStream<Message<AnyNotification>>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.notificationQueueCapacity)
+        )
+        notificationQueue = notificationContinuation
+        notificationTask = Task { [weak self] in
+            for await message in inboundNotifications {
+                guard !Task.isCancelled, let self else { break }
+                guard await self.handleQueuedNotification(message, generation: generation) else { break }
+            }
+        }
 
         // Start message handling loop
         task = Task {
@@ -941,7 +969,7 @@ public actor Server {
                                 !scanned.hasResult, !scanned.hasError,
                                 let message = try? decoder.decode(AnyMessage.self, from: data)
                             {
-                                try await handleMessage(message)
+                                dispatchIncomingNotification(message, generation: generation)
                             } else if !scanned.hasMethod,
                                 scanned.hasResult != scanned.hasError,
                                 scanned.id != nil || (scanned.idIsNull && scanned.hasError),
@@ -982,7 +1010,7 @@ public actor Server {
             // Cancelled by stop() (or stop() is already in progress), which settles the
             // waiters once it has disconnected.
             if !Task.isCancelled && !isStopping {
-                loopDidEnd(run: run, error: streamError)
+                await cleanUpAfterLoopEnd(run: run, error: streamError)
             }
         }
     }
@@ -997,6 +1025,105 @@ public actor Server {
         initializeHook: @escaping @Sendable (Implementation, Client.Capabilities) async throws -> Void
     ) async throws {
         fatalError()
+    }
+
+    private static func loopFailureError(for error: (any Swift.Error)?) -> MCPError {
+        if let mcpError = error as? MCPError {
+            return mcpError
+        } else if let error {
+            return .transportError(error)
+        } else {
+            return .connectionClosed
+        }
+    }
+
+    private func drainPendingOutgoingRequests(throwing failure: MCPError) {
+        let pendingRequestsToFail = self.pendingRequests
+        self.pendingRequests = [:]
+        let phasesToFail = self.outgoingRequestPhases
+        self.outgoingRequestPhases = [:]
+        for (_, entry) in pendingRequestsToFail {
+            entry.pending.resume(throwing: failure)
+        }
+        for (_, phase) in phasesToFail {
+            if case .withdrawnWhileSending(let pending, _, _) = phase {
+                pending.resume(throwing: CancellationError())
+            }
+        }
+    }
+
+    /// Tears down in-flight connection state when the receive loop ends on its own
+    /// (EOF or fatal transport error) without ``stop()``, failing pending outgoing
+    /// requests, closing open subscriptions, cancelling non-listen handlers, and
+    /// detaching the task observer before settling ``waitUntilFinished()``.
+    ///
+    /// Leaves `connection` and `connectionGeneration` intact so a subsequent
+    /// ``stop()`` or ``start(transport:)`` still disconnects the transport cleanly
+    /// and preserves post-EOF task observer semantics.
+    private func cleanUpAfterLoopEnd(run: Int, error: (any Swift.Error)?) async {
+        guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+
+        let failure = Self.loopFailureError(for: error)
+        endingLoop = (run: run, failure: failure)
+        defer {
+            if endingLoop?.run == run, !isStopping {
+                endingLoop = nil
+            }
+            completedLoopEndCleanups += 1
+        }
+
+        closeSubscriptions()
+
+        let openListenIDs = openedListenRequestIDs
+        let handlerIDsToCancel = pendingRequestTasks.keys.filter { !openListenIDs.contains($0) }
+        for id in handlerIDsToCancel {
+            pendingRequestLifetimes.removeValue(forKey: id)?.cancel()
+            pendingRequestTasks.removeValue(forKey: id)?.cancel()
+        }
+        for id in startingRequests.keys where !openListenIDs.contains(id) {
+            startingRequests[id] = true
+        }
+
+        drainPendingOutgoingRequests(throwing: failure)
+
+        notificationQueue?.finish()
+        notificationQueue = nil
+        notificationTask?.cancel()
+        notificationTask = nil
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
+        notifiedTasks = [:]
+
+        // Detach any registered or in-flight task observer in a loop until the state
+        // settles at `.idle` without further suspension, so an observer registered while
+        // `removeObserver` is suspended cannot survive past `loopDidEnd`.
+        while true {
+            let previousObserver = taskObserverState
+            taskObserverState = .idle
+            switch previousObserver {
+            case .idle:
+                break
+            case .registering:
+                continue
+            case .registered(_, let manager, let token):
+                if let beforeRemovingTaskObserver { await beforeRemovingTaskObserver() }
+                await manager.removeObserver(token)
+                guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+                continue
+            }
+            break
+        }
+
+        // Re-drain non-suspending connection state after observer detachment settles
+        // at `.idle` so nothing can survive past `loopDidEnd`.
+        drainPendingOutgoingRequests(throwing: failure)
+        pendingHandshakeListChanged.removeAll()
+        handshakeListChangedDrainTask?.cancel()
+        handshakeListChangedDrainTask = nil
+        notifiedTasks = [:]
+
+        loopDidEnd(run: run, error: error)
     }
 
     /// Settles ``waitUntilFinished()`` for run `run`: every waiter returns, or throws
@@ -1033,9 +1160,9 @@ public actor Server {
     /// Stops the server.
     ///
     /// Open `subscriptions/listen` streams end with their result, as with
-    /// ``closeSubscriptions()``, and `stop()` waits until those results are
-    /// sent before it closes the transport. A stream that is still being
-    /// authorized is refused.
+    /// ``closeSubscriptions()``, and `stop()` waits for a bounded time until
+    /// those results are sent before cancelling stalled sends and closing the
+    /// transport. A stream that is still being authorized is refused.
     ///
     /// The server can be started again with
     /// ``start(transport:)``; the next
@@ -1075,6 +1202,34 @@ public actor Server {
         loopDidEnd(run: stoppedRun, error: nil)
     }
 
+    /// Waits for `tasks` to finish up to `timeout`; returns `true` if `timeout` elapsed first.
+    /// Uses `ResponseSlot` so an unstructured task stuck in a stalled `send` cannot block
+    /// the wait indefinitely.
+    private static func waitForListenDrain(
+        _ tasks: [Task<Void, Never>], timeout: Duration
+    ) async -> Bool {
+        let slot = ResponseSlot<Bool>()
+        let drainTask = Task {
+            for task in tasks {
+                await task.value
+            }
+            slot.resolve(.success(false))
+        }
+        let timerTask = Task {
+            do {
+                try await Task.sleep(for: timeout)
+                slot.resolve(.success(true))
+            } catch {
+                // Cancelled once the listen tasks finished draining.
+            }
+        }
+        defer {
+            timerTask.cancel()
+            drainTask.cancel()
+        }
+        return (try? await slot.value()) ?? true
+    }
+
     /// Tears down the current connection's subscriptions, task observer, in-flight requests,
     /// handshake state, and transport. Called under `isStopping = true` from ``stop()`` and
     /// from ``start(transport:)`` when restarting after a
@@ -1082,9 +1237,20 @@ public actor Server {
     private func tearDownConnection() async {
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
-        // transport first lost their results.
-        let ending = listeners.values.compactMap { listenRequests[$0.context.requestID] }
-        for handling in ending { await handling.value }
+        // transport first loses their results. Bound the wait so a stalled
+        // peer whose transport blocks `send` cannot deadlock `stop()`.
+        let endingIDs = openedListenRequestIDs.union(listeners.values.map(\.context.requestID))
+        let ending = endingIDs.compactMap { listenRequests[$0] }
+        if !ending.isEmpty {
+            let timedOut = await Self.waitForListenDrain(ending, timeout: listenDrainTimeout)
+            if timedOut {
+                for id in endingIDs {
+                    pendingRequestLifetimes[id]?.cancel()
+                    pendingRequestTasks[id]?.cancel()
+                    listenRequests[id]?.cancel()
+                }
+            }
+        }
 
         let previousObserver = taskObserverState
         taskObserverState = .idle
@@ -1094,6 +1260,10 @@ public actor Server {
         notifiedTasks = [:]
         task?.cancel()
         task = nil
+        notificationQueue?.finish()
+        notificationQueue = nil
+        notificationTask?.cancel()
+        notificationTask = nil
         unassociatedRequestMethods = []
         undeclaredCapabilityMethods = []
         clientLogLevel = nil
@@ -1113,21 +1283,11 @@ public actor Server {
         for handler in handlerTasks.values { handler.cancel() }
         startingRequests = [:]
         listenRequests = [:]
+        openedListenRequestIDs = []
 
         // Clear pending requests with errors. A request not registered yet
         // fails when it would register.
-        let pendingRequestsToCancel = self.pendingRequests
-        self.pendingRequests = [:]
-        let phasesToCancel = self.outgoingRequestPhases
-        self.outgoingRequestPhases = [:]
-        for (_, entry) in pendingRequestsToCancel {
-            entry.pending.resume(throwing: MCPError.connectionClosed)
-        }
-        for (_, phase) in phasesToCancel {
-            if case .withdrawnWhileSending(let pending, _, _) = phase {
-                pending.resume(throwing: CancellationError())
-            }
-        }
+        drainPendingOutgoingRequests(throwing: MCPError.connectionClosed)
 
         // The handshake belongs to the connection: after a restart the next
         // client sends its own `initialize`.
@@ -1140,6 +1300,7 @@ public actor Server {
         clientCapabilities = nil
         protocolVersion = nil
         servedStatelessRequest = false
+        endingLoop = nil
 
         // Cleared first: nothing is sent on a transport that is disconnecting.
         let stoppedConnection = connection
@@ -1222,6 +1383,16 @@ public actor Server {
 
     /// Whether the server currently has an active run started by `start`.
     var isRunning: Bool { loopOutcome == nil }
+
+    /// Whether the current run is actively tearing down in ``cleanUpAfterLoopEnd(run:error:)``.
+    private var isEndingLoop: Bool { endingLoop?.run == loopRun }
+
+    /// The transport while the receive loop is active; `nil` once the loop begins
+    /// ending (EOF or fatal error), ``stop()`` begins tearing down, or the run has
+    /// settled, even before ``stop()`` disconnects it.
+    private var activeConnection: (any Transport)? {
+        (!isStopping && !isEndingLoop && loopOutcome == nil) ? connection : nil
+    }
 
     // MARK: - Registration
 
@@ -1344,7 +1515,7 @@ public actor Server {
     /// preserving FIFO order across distinct methods; a mutation arriving while
     /// a send is already in flight still queues a follow-up notification.
     func emitListChanged<N: Notification>(_ notification: Message<N>) {
-        guard isRunning, !isStopping, connection != nil else { return }
+        guard isRunning, !isEndingLoop, !isStopping, connection != nil else { return }
         guard let event = SubscriptionEvent(notification) else { return }
 
         if !listeners.isEmpty, isListChangedDeclared(for: event, in: capabilities) {
@@ -1407,6 +1578,7 @@ public actor Server {
         }
         while !Task.isCancelled,
             isRunning,
+            !isEndingLoop,
             !isStopping,
             isInitialized,
             generation == connectionGeneration,
@@ -1424,7 +1596,7 @@ public actor Server {
         }
         if handshakeListChangedDrainID == drainID,
             generation == connectionGeneration,
-            !isRunning || isStopping || !isInitialized
+            !isRunning || isEndingLoop || isStopping || !isInitialized
         {
             pendingHandshakeListChanged.removeAll()
         }
@@ -1599,39 +1771,27 @@ public actor Server {
             if input.isEmpty {
                 try await manager.waitForChange(record.id, from: record, timeout: .seconds(30))
             } else {
-                let responses: [String: InputResponse]?
-                do {
-                    // Delivery ends when the task does, withdrawing the requests.
-                    let id = record.id
-                    responses = try await withThrowingTaskGroup(of: [String: InputResponse]?.self) { group in
-                        group.addTask { try await self.fulfill(input, relatedTask: id, context: context) }
+                // Fulfill and monitor each claimed key independently so withdrawing one
+                // input request cancels only that request without losing or re-sending siblings.
+                let id = record.id
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for (key, request) in input {
                         group.addTask {
-                            try await manager.waitUntilFinished(id)
-                            return nil
+                            try await self.deliverTaskInput(
+                                key: key,
+                                request: request,
+                                taskID: id,
+                                manager: manager,
+                                context: context
+                            )
                         }
-                        defer { group.cancelAll() }
-                        return try await group.next() ?? nil
                     }
-                } catch let error as MCPError
-                    where !Task.isCancelled && connection != nil && !Self.isConnectionFailure(error)
-                {
-                    await manager.failInput(record.id, Set(input.keys), error)
-                    responses = nil
-                } catch {
-                    await manager.releaseInput(record.id, input.keys)
-                    throw error
-                }
-                if let responses {
                     do {
-                        try await manager.submit(record.id, responses)
-                    } catch let error as MCPError where error.code == .invalidParams {
-                        await manager.failInput(record.id, Set(input.keys), error)
+                        try await group.waitForAll()
                     } catch {
-                        await manager.releaseInput(record.id, input.keys)
+                        group.cancelAll()
                         throw error
                     }
-                } else {
-                    await manager.releaseInput(record.id, input.keys)
                 }
             }
             guard let next = try await manager.lookup(record.id, context: context, generation: .v1) else {
@@ -1652,6 +1812,55 @@ public actor Server {
             throw record.error ?? MCPError.internalError("The task failed")
         default:
             throw MCPError.internalError("The task was cancelled")
+        }
+    }
+
+    /// Delivers a single claimed task input request on the `tasks/result` stream,
+    /// racing it against task completion or withdrawal of `key` and submitting
+    /// its response immediately on arrival.
+    private func deliverTaskInput(
+        key: String,
+        request: InputRequest,
+        taskID: String,
+        manager: TaskManager,
+        context: HandlerContext
+    ) async throws {
+        let exactKey = ExactString(key)
+        let response: InputResponse?
+        do {
+            response = try await withThrowingTaskGroup(of: InputResponse?.self) { group in
+                group.addTask {
+                    try await self.fulfill(request, relatedTask: taskID, context: context)
+                }
+                group.addTask {
+                    try await manager.waitUntilFinishedOrInputWithdrawn(taskID, keys: [exactKey])
+                    return nil
+                }
+                defer { group.cancelAll() }
+                return try await group.next() ?? nil
+            }
+        } catch let error as MCPError
+            where !Task.isCancelled && activeConnection != nil && !Self.isConnectionFailure(error)
+        {
+            await manager.failInput(taskID, [key], error)
+            return
+        } catch {
+            await manager.releaseInput(taskID, [key])
+            throw error
+        }
+
+        guard let response else {
+            await manager.releaseInput(taskID, [key])
+            return
+        }
+
+        do {
+            try await manager.submit(taskID, [key: response])
+        } catch let error as MCPError where error.code == .invalidParams {
+            await manager.failInput(taskID, [key], error)
+        } catch {
+            await manager.releaseInput(taskID, [key])
+            throw error
         }
     }
 
@@ -1722,7 +1931,7 @@ public actor Server {
 
     /// Starts observing the task manager's changes, once.
     func observeTasks(_ manager: TaskManager) async {
-        guard !isStopping, connection != nil, taskManager === manager else { return }
+        guard !isStopping, !isEndingLoop, connection != nil, taskManager === manager else { return }
         let generation = connectionGeneration
         while true {
             switch taskObserverState {
@@ -1738,7 +1947,9 @@ public actor Server {
             case .registered(_, let previousManager, let previousToken):
                 taskObserverState = .idle
                 await previousManager.removeObserver(previousToken)
-                guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager else {
+                guard !isStopping, !isEndingLoop, connection != nil, generation == connectionGeneration,
+                    taskManager === manager
+                else {
                     return
                 }
             case .idle, .registering:
@@ -1758,7 +1969,8 @@ public actor Server {
 
     private func registerTaskObserver(_ manager: TaskManager, generation: Int, attempt: Int) async {
         func isCurrentAttempt() -> Bool {
-            guard !isStopping, connection != nil, generation == connectionGeneration, taskManager === manager,
+            guard !isStopping, !isEndingLoop, connection != nil, generation == connectionGeneration,
+                taskManager === manager,
                 case .registering(let currentAttempt, _, _, _) = taskObserverState, currentAttempt == attempt
             else { return false }
             return true
@@ -1787,7 +1999,7 @@ public actor Server {
 
     /// Records a 2025-11-25 task this server created, for status notifications.
     private func trackTask(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
-        guard !Task.isCancelled, !isStopping, connection != nil,
+        guard !Task.isCancelled, !isStopping, activeConnection != nil,
             generation == connectionGeneration, taskManager === manager
         else { return }
         // A task that expired before it finished sends no last change:
@@ -1810,14 +2022,14 @@ public actor Server {
     /// for a 2025-11-25 task this server created, `notifications/tasks` on
     /// the listen streams that name a 2026-07-28 task.
     private func taskChanged(_ record: TaskRecord, generation: Int, manager: TaskManager) async {
-        guard !isStopping, generation == connectionGeneration, taskManager === manager else { return }
+        guard !isStopping, !isEndingLoop, generation == connectionGeneration, taskManager === manager else { return }
         switch record.generation {
         case .v1:
             guard let last = notifiedTasks[record.id]?.status else { return }
             let snapshot = record.snapshot(detailed: false)
             guard snapshot.status != last else { return }
             notifiedTasks[record.id] = snapshot.status.isTerminal ? nil : (snapshot.status, record.expiresAt)
-            guard isInitialized, let connection,
+            guard isInitialized, let connection = activeConnection,
                 let data = try? encoder.encode(TaskStatusNotification.message(snapshot))
             else { return }
             try? await connection.send(data)
@@ -2258,6 +2470,11 @@ public actor Server {
         beforeAddingTaskObserver = hook
     }
 
+    /// Installs a test hook before the task observer is removed during loop-end teardown.
+    func setBeforeRemovingTaskObserver(_ hook: (@Sendable () async -> Void)?) {
+        beforeRemovingTaskObserver = hook
+    }
+
     /// Whether `error` is local or the transport's, not the client's answer.
     private static func isConnectionFailure(_ error: MCPError) -> Bool {
         switch error {
@@ -2291,7 +2508,7 @@ public actor Server {
             return
         }
         defer { pending.resume(throwing: CancellationError()) }
-        guard let connection else { return }
+        guard let connection = activeConnection else { return }
         await sendWithdrawal(id: id, relatedTo: relatedRequestID, reason: reason, on: connection)
     }
 
@@ -2432,7 +2649,7 @@ public actor Server {
                 await sendUnattributedError(.invalidRequest(reason))
             }
         } else if let message = try? decoder.decode(AnyMessage.self, from: data) {
-            try await handleMessage(message)
+            dispatchIncomingNotification(message, generation: generation)
         } else {
             // JSON-RPC 2.0 §5.1: -32700 for invalid JSON, -32600
             // for valid JSON that is not a message. Classified as
@@ -2526,7 +2743,7 @@ public actor Server {
     private func notify<N: Notification>(
         _ notification: Message<N>, matching recipients: ((HandlerContext) -> Bool)?
     ) async throws {
-        guard let connection = connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
@@ -2569,7 +2786,7 @@ public actor Server {
     func checkContextActive(_ context: HandlerContext) throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
     }
@@ -2580,7 +2797,7 @@ public actor Server {
     ) async throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard let connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
@@ -2607,7 +2824,7 @@ public actor Server {
     ) async throws {
         try lifetime.check()
         try Task.checkCancellation()
-        guard let connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
         let notification = ProgressNotification.message(
@@ -2625,7 +2842,7 @@ public actor Server {
     ) async throws {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if context.isStateless {
@@ -2645,7 +2862,7 @@ public actor Server {
     ) async throws -> [String: InputResponse] {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if context.profile?.allowsServerRequests == false {
@@ -2672,7 +2889,7 @@ public actor Server {
     ) async throws -> CreateElicitation.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
@@ -2698,7 +2915,7 @@ public actor Server {
     ) async throws -> CreateElicitation.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateElicitation.name, context: context) {
@@ -2736,7 +2953,7 @@ public actor Server {
     ) async throws -> CreateSamplingMessage.Result {
         try Task.checkCancellation()
         try context.lifetime.check()
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
         if let refusal = serverRequestRefusal(CreateSamplingMessage.name, context: context) {
@@ -2866,6 +3083,11 @@ public actor Server {
     /// The task handling `subscriptions/listen` for `id`, if tracked. Tests await it.
     func listenRequestTask(for id: ID) -> Task<Void, Never>? { listenRequests[id] }
 
+    /// Overrides the timeout ``stop()`` waits for open listen streams to drain (for tests).
+    func setListenDrainTimeout(_ duration: Duration) {
+        listenDrainTimeout = duration
+    }
+
     /// Ends every open `subscriptions/listen` stream with its result.
     public func closeSubscriptions() {
         for listener in listeners.values {
@@ -2922,7 +3144,7 @@ public actor Server {
     private func serveListen(
         _ params: OpenSubscriptionStream.Parameters, context: HandlerContext
     ) async throws -> OpenSubscriptionStream.Result {
-        guard let connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
         let generation = connectionGeneration
@@ -2931,7 +3153,7 @@ public actor Server {
         func checkActive() throws {
             try Task.checkCancellation()
             guard !isStopping, generation == connectionGeneration,
-                let current = self.connection, current === connection
+                let current = self.activeConnection, current === connection
             else {
                 throw MCPError.connectionClosed
             }
@@ -3008,6 +3230,9 @@ public actor Server {
             filter: filter, resources: Set((filter.resourceSubscriptions ?? []).map { ExactString($0) }),
             tasks: Set((filter.taskIDs ?? []).map { ExactString($0) }),
             context: context, events: continuation)
+        if listenRequests[context.requestID] != nil {
+            openedListenRequestIDs.insert(context.requestID)
+        }
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
@@ -3044,7 +3269,7 @@ public actor Server {
     /// Send a request to the client and return a Task for the response
     func send<M: Method>(_ request: Request<M>, context: HandlerContext? = nil) throws -> Task<M.Result, Error> {
         try context?.lifetime.check()
-        guard let connection = connection else {
+        guard let connection = activeConnection else {
             throw MCPError.notConnected
         }
 
@@ -3071,10 +3296,24 @@ public actor Server {
                     }
                     // No suspension from here to the registration, so a
                     // withdraw either finds the id unsent or registered.
-                    guard generation == self.connectionGeneration else {
-                        // `stop()` ended the connection before the request was
+                    guard generation == self.connectionGeneration,
+                        !self.isStopping,
+                        !self.isEndingLoop,
+                        self.loopOutcome == nil
+                    else {
+                        // `stop()` or stream end closed the connection before the request was
                         // registered, and no longer resumes it.
-                        continuation.resume(throwing: MCPError.connectionClosed)
+                        let closeError: MCPError
+                        if generation != self.connectionGeneration {
+                            closeError = .connectionClosed
+                        } else if let ending = self.endingLoop, ending.run == self.loopRun {
+                            closeError = ending.failure
+                        } else if case .failure(let error) = self.loopOutcome {
+                            closeError = Self.loopFailureError(for: error)
+                        } else {
+                            closeError = .connectionClosed
+                        }
+                        continuation.resume(throwing: closeError)
                         return
                     }
                     guard case .unsent = self.outgoingRequestPhases.removeValue(forKey: request.id) else {
@@ -3322,7 +3561,7 @@ public actor Server {
         toolChoice: CreateSamplingMessage.ToolChoice? = nil,
         meta: Metadata? = nil
     ) async throws -> CreateSamplingMessage.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3387,7 +3626,7 @@ public actor Server {
         requestedSchema: Elicitation.RequestedSchema = .init(),
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3454,7 +3693,7 @@ public actor Server {
         elicitationID: String,
         meta: Metadata? = nil
     ) async throws -> CreateElicitation.Result {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3569,7 +3808,7 @@ public actor Server {
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/roots
     @available(*, deprecated, message: "Roots is deprecated by the specification (SEP-2577) and can be removed in the first revision released on or after 2027-07-28. To migrate, pass directories or files in tool arguments, resource URIs or server configuration.")
     public func listRoots() async throws -> [Root] {
-        guard connection != nil else {
+        guard activeConnection != nil else {
             throw MCPError.notConnected
         }
 
@@ -3652,7 +3891,7 @@ public actor Server {
 
                 case .notification(let notification):
                     // Handle notification (no response needed)
-                    try await handleMessage(notification)
+                    dispatchIncomingNotification(notification, generation: generation)
 
                 case .response:
                     // Handled by the receive loop.
@@ -3722,7 +3961,10 @@ public actor Server {
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if generation == connectionGeneration {
-                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                if isListenStream {
+                    listenRequests.removeValue(forKey: request.id)
+                    openedListenRequestIDs.remove(request.id)
+                }
                 startingRequests.removeValue(forKey: request.id)
             }
         }
@@ -4104,7 +4346,10 @@ public actor Server {
             guard isTracked else { return }
             isTracked = false
             if generation == connectionGeneration {
-                if isListenStream { listenRequests.removeValue(forKey: request.id) }
+                if isListenStream {
+                    listenRequests.removeValue(forKey: request.id)
+                    openedListenRequestIDs.remove(request.id)
+                }
                 if pendingRequestTasks[request.id] == handlerTask {
                     pendingRequestTasks.removeValue(forKey: request.id)
                     pendingRequestLifetimes.removeValue(forKey: request.id)
@@ -4437,7 +4682,11 @@ public actor Server {
         return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
-    private func handleMessage(_ message: Message<AnyNotification>) async throws {
+    /// Dispatches an incoming notification from the receive loop: runs built-in
+    /// cancellation handling immediately without blocking, and queues user-registered
+    /// handlers for FIFO execution off the receive loop.
+    private func dispatchIncomingNotification(_ message: Message<AnyNotification>, generation: Int) {
+        guard generation == connectionGeneration else { return }
         logger?.trace(
             "Processing notification",
             metadata: ["method": "\(message.method)"])
@@ -4448,18 +4697,43 @@ public actor Server {
         // 2026-07-28 client, which never initializes, and a cancellation is
         // always let through.
         if configuration.isStrict, !isInitialized, !isSessionless, !servedStatelessRequest,
-            message.method != InitializedNotification.name, message.method != CancelledNotification.name
+            !message.method.isExactly(InitializedNotification.name),
+            !message.method.isExactly(CancelledNotification.name)
         {
             logger?.warning(
                 "Notification before initialize ignored", metadata: ["method": "\(message.method)"])
             return
         }
 
+        if message.method.isExactly(CancelledNotification.name) {
+            handleBuiltInCancellation(message)
+        }
+
+        guard notificationHandlers[ExactString(message.method)]?.isEmpty == false else { return }
+        if case .dropped? = notificationQueue?.yield(message) {
+            logger?.warning(
+                "Dropped incoming notification because notification queue is full",
+                metadata: ["method": "\(message.method)"])
+        }
+    }
+
+    private func handleQueuedNotification(_ message: Message<AnyNotification>, generation: Int) async -> Bool {
+        guard !Task.isCancelled, generation == connectionGeneration, !isStopping, !isEndingLoop, loopOutcome == nil else {
+            return false
+        }
+        await handleMessage(message, generation: generation)
+        return true
+    }
+
+    private func handleMessage(_ message: Message<AnyNotification>, generation: Int) async {
         // Find notification handlers for this method
         guard let handlers = notificationHandlers[ExactString(message.method)] else { return }
 
         // Convert notification parameters to concrete type and call handlers
         for entry in handlers {
+            guard !Task.isCancelled, generation == connectionGeneration, !isStopping, !isEndingLoop, loopOutcome == nil else {
+                break
+            }
             do {
                 try await entry.box(message)
             } catch {
@@ -4725,14 +4999,14 @@ public actor Server {
         return true
     }
 
-    private func registerCancellationHandler() {
-        addNotificationHandler(for: CancelledNotification.self) { [weak self] message in
-            guard let self else { return }
+    private func handleBuiltInCancellation(_ message: Message<AnyNotification>) {
+        do {
+            let data = try encoder.encode(message)
+            let typed = try decoder.decode(Message<CancelledNotification>.self, from: data)
+            let requestID = typed.params.requestID
+            let reason = typed.params.reason
 
-            let requestID = message.params.requestID
-            let reason = message.params.reason
-
-            await self.logger?.debug(
+            logger?.debug(
                 "Received cancellation notification",
                 metadata: [
                     "requestId": requestID.map { "\($0)" } ?? "none",
@@ -4741,7 +5015,7 @@ public actor Server {
             )
 
             guard let requestID = requestID else {
-                await self.logger?.warning(
+                logger?.warning(
                     "Received cancellation notification with no requestId (violates spec MUST)",
                     metadata: ["reason": reason.map { "\($0)" } ?? "none"]
                 )
@@ -4749,19 +5023,26 @@ public actor Server {
             }
 
             // Cancel the pending request task if it exists and remove from tracking
-            if await self.cancelRequestHandler(id: requestID) {
-                await self.logger?.debug(
+            if cancelRequestHandler(id: requestID) {
+                logger?.debug(
                     "Cancelled request",
                     metadata: ["requestId": "\(requestID)"]
                 )
             } else {
                 // Request may have already completed or is unknown
                 // Per MCP spec, we should ignore this gracefully
-                await self.logger?.trace(
+                logger?.trace(
                     "Cancellation notification for unknown or completed request",
                     metadata: ["requestId": "\(requestID)"]
                 )
             }
+        } catch {
+            logger?.error(
+                "Error handling notification",
+                metadata: [
+                    "method": "\(message.method)",
+                    "error": "\(error)",
+                ])
         }
     }
 

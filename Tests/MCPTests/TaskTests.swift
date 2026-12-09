@@ -2513,10 +2513,11 @@ private actor CallRace {
 
 // MARK: - Lifecycle edges
 
-/// A store that counts its reads of one task.
+/// A store that counts its reads of one task and `listPage` calls.
 private actor CountingTaskStore: TaskStore {
     private let base = InMemoryTaskStore()
     private(set) var reads = 0
+    private(set) var listPageCalls = 0
 
     func insert(_ record: TaskRecord) async throws { await base.insert(record) }
     func record(id: String) async throws -> TaskRecord? {
@@ -2526,6 +2527,10 @@ private actor CountingTaskStore: TaskStore {
     func update(_ record: TaskRecord) async throws { await base.update(record) }
     func remove(id: String) async throws { await base.remove(id: id) }
     func records(owner: String?) async throws -> [TaskRecord] { await base.records(owner: owner) }
+    func records(owner: String?, startingAt cursor: String?, limit: Int) async throws -> [TaskRecord] {
+        listPageCalls += 1
+        return try await base.records(owner: owner, startingAt: cursor, limit: limit)
+    }
     func removeExpired(asOf date: Date) async throws -> [String] { await base.removeExpired(asOf: date) }
 }
 
@@ -3085,6 +3090,62 @@ struct TaskLifecycleEdgeTests {
 
         try await verify(InMemoryTaskStore())
         try await verify(MinimalTaskStore())
+    }
+
+    @Test("TaskManager.listPage throws CancellationError immediately for a pre-cancelled task")
+    func listPageThrowsForPreCancelledTask() async throws {
+        let store = CountingTaskStore()
+        let principalCalls = Counter()
+        let manager = TaskManager(
+            store: store,
+            configuration: .init(pollInterval: .milliseconds(10)),
+            principal: PrincipalResolver { _ in
+                await principalCalls.increment()
+                return nil
+            }
+        )
+        let context = Server.HandlerContext(
+            requestID: 1, method: ListTasks.name, protocolVersion: Version.v2025_11_25)
+
+        let cancelledListing = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await manager.listPage(context: context, generation: .v1, cursor: nil, limit: 10)
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await cancelledListing.value
+        }
+        #expect(await store.listPageCalls == 0)
+        #expect(await principalCalls.value == 0)
+    }
+
+    @Test("TaskManager.listPage throws CancellationError when cancelled while resolving principal")
+    func listPageThrowsWhenCancelledDuringPrincipalResolution() async throws {
+        let store = CountingTaskStore()
+        let gate = ValidationGate()
+        defer { Task { await gate.open() } }
+
+        let manager = TaskManager(
+            store: store,
+            configuration: .init(pollInterval: .milliseconds(10)),
+            principal: PrincipalResolver { _ in
+                await gate.wait()
+                return nil
+            }
+        )
+        let context = Server.HandlerContext(
+            requestID: 1, method: ListTasks.name, protocolVersion: Version.v2025_11_25)
+
+        let listing = Task {
+            try await manager.listPage(context: context, generation: .v1, cursor: nil, limit: 10)
+        }
+        #expect(await eventually { await gate.arrivals == 1 })
+        listing.cancel()
+        await gate.open()
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await listing.value
+        }
+        #expect(await store.listPageCalls == 0)
     }
 
     @Test("Shared store: cancel from another manager wins over a racing finish")
