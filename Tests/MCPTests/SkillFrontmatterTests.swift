@@ -320,3 +320,886 @@ struct SkillFrontmatterTests {
         #expect(!SkillFrontmatter.equivalent("data:text/plain;base64,aGk=", "data:,hi"))
     }
 }
+
+@Suite("SkillFrontmatter Worker Pool", .timeLimit(.minutes(2)))
+struct SkillFrontmatterWorkerPoolTests {
+    @Test("Lazy zero-thread start and bounded worker cap under concurrent burst")
+    func testConcurrentBurstCapsWorkerThreads() async throws {
+        let testPool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 4)
+        defer { testPool.shutdown() }
+
+        #expect(testPool.workerCount == 0)
+
+        let totalJobs = 64
+        let maxObservedWorkers = Locked(0)
+
+        let poolResults = try await withThrowingTaskGroup(of: Int.self) { group in
+            for index in 0..<totalJobs {
+                group.addTask {
+                    try await testPool.run {
+                        let current = testPool.workerCount
+                        maxObservedWorkers.withLock { $0 = max($0, current) }
+                        return index * 2
+                    }
+                }
+            }
+            var values: [Int] = []
+            for try await value in group {
+                values.append(value)
+            }
+            return values
+        }
+
+        #expect(poolResults.count == totalJobs)
+        #expect(Set(poolResults) == Set((0..<totalJobs).map { $0 * 2 }))
+        #expect(testPool.workerCount >= 1)
+        #expect(testPool.workerCount <= testPool.maxWorkers)
+        #expect(maxObservedWorkers.withLock { $0 } <= testPool.maxWorkers)
+
+        // Also exercise the shared SkillFrontmatter.parse burst end-to-end.
+        let parsed = try await withThrowingTaskGroup(of: Int.self) { group in
+            for index in 0..<totalJobs {
+                group.addTask {
+                    let result = try await SkillFrontmatter.parse("name: skill-\(index)\nindex: \(index)")
+                    return result["index"]?.intValue ?? -1
+                }
+            }
+            var indices: [Int] = []
+            for try await idx in group {
+                indices.append(idx)
+            }
+            return indices
+        }
+
+        #expect(parsed.count == totalJobs)
+        #expect(Set(parsed) == Set(0..<totalJobs))
+        #expect(SkillFrontmatter.parsingPool.workerCount >= 1)
+        #expect(SkillFrontmatter.parsingPool.workerCount <= SkillFrontmatter.parsingPool.maxWorkers)
+    }
+
+    @Test("Pre-cancelled tasks throw CancellationError without spawning workers or executing work")
+    func testPreCancelledTaskThrowsImmediately() async {
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 2)
+        defer { pool.shutdown() }
+
+        let executed = Locked(false)
+        let preCancelledTask = Task<Void, Never> {
+            withUnsafeCurrentTask { $0?.cancel() }
+            await #expect(throws: CancellationError.self) {
+                _ = try await pool.run {
+                    executed.withLock { $0 = true }
+                    return 42
+                }
+            }
+            await #expect(throws: CancellationError.self) {
+                _ = try await SkillFrontmatter.parse("name: cancelled")
+            }
+            await #expect(throws: CancellationError.self) {
+                _ = try await SkillFrontmatter.parse(document: "---\nname: cancelled\n---\n")
+            }
+        }
+        await preCancelledTask.value
+
+        #expect(!executed.withLock { $0 })
+        #expect(pool.workerCount == 0)
+    }
+
+    @Test("Queued task cancelled before worker dequeue throws CancellationError without running work")
+    func testQueuedTaskCancellationSkipsExecution() async throws {
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        defer { pool.shutdown() }
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let blockerTask = Task {
+            try await pool.run {
+                gate.markStartedAndWait()
+                return "blocker-done"
+            }
+        }
+
+        // Wait until the single worker is actively blocked inside blockerTask.
+        #expect(await eventually { gate.didStart })
+
+        let cancelledJobRan = Locked(false)
+        let queuedTask = Task {
+            try await pool.run {
+                cancelledJobRan.withLock { $0 = true }
+                return "should-never-run"
+            }
+        }
+
+        // Wait until queuedTask is sitting in the FIFO queue behind blockerTask.
+        #expect(await eventually { pool.queuedCount == 1 })
+
+        queuedTask.cancel()
+
+        // queuedTask must resume immediately with CancellationError while blockerTask is still blocked.
+        await #expect(throws: CancellationError.self) {
+            _ = try await queuedTask.value
+        }
+        #expect(pool.queuedCount == 0)
+        #expect(!cancelledJobRan.withLock { $0 })
+
+        // Enqueue a follow-up job, release blockerTask, and verify normal progress resumes.
+        let followUpTask = Task {
+            try await pool.run { "follow-up-done" }
+        }
+        gate.release()
+
+        #expect(try await blockerTask.value == "blocker-done")
+        #expect(try await followUpTask.value == "follow-up-done")
+        #expect(!cancelledJobRan.withLock { $0 })
+        #expect(pool.workerCount == 1)
+    }
+
+    @Test("Cancelling head, middle, and tail queued jobs preserves strict FIFO order")
+    func testCancellingHeadMiddleTailPreservesFIFOOrder() async throws {
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        defer { pool.shutdown() }
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let blockerTask = Task {
+            try await pool.run {
+                gate.markStartedAndWait()
+                return -1
+            }
+        }
+        #expect(await eventually { gate.didStart })
+
+        let executedOrder = Locked<[Int]>([])
+        var queuedTasks: [Task<Int, any Error>] = []
+        for index in 0..<5 {
+            let task = Task {
+                try await pool.run {
+                    executedOrder.withLock { $0.append(index) }
+                    return index
+                }
+            }
+            queuedTasks.append(task)
+            // Wait after each enqueue so queue insertion order is deterministically [0, 1, 2, 3, 4].
+            #expect(await eventually { pool.queuedCount == index + 1 })
+        }
+
+        // Cancel head (0), middle (2), and tail (4).
+        for cancelledIndex in [0, 2, 4] {
+            queuedTasks[cancelledIndex].cancel()
+        }
+        for cancelledIndex in [0, 2, 4] {
+            await #expect(throws: CancellationError.self) {
+                _ = try await queuedTasks[cancelledIndex].value
+            }
+        }
+        #expect(pool.queuedCount == 2)
+
+        gate.release()
+        #expect(try await blockerTask.value == -1)
+        #expect(try await queuedTasks[1].value == 1)
+        #expect(try await queuedTasks[3].value == 3)
+        #expect(executedOrder.withLock { $0 } == [1, 3])
+        #expect(pool.queuedCount == 0)
+    }
+
+    @Test("shutdown() cancels queued jobs, rejects post-shutdown runs, and stops all workers")
+    func testShutdownCancelsQueuedJobsAndStopsWorkers() async throws {
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let blockerTask = Task {
+            try await pool.run {
+                gate.markStartedAndWait()
+                return "blocker-done"
+            }
+        }
+        #expect(await eventually { gate.didStart })
+
+        let queuedWorkRan = Locked(0)
+        var queuedTasks: [Task<Int, any Error>] = []
+        for index in 0..<3 {
+            let task = Task {
+                try await pool.run {
+                    queuedWorkRan.withLock { $0 += 1 }
+                    return index
+                }
+            }
+            queuedTasks.append(task)
+            #expect(await eventually { pool.queuedCount == index + 1 })
+        }
+
+        pool.shutdown()
+
+        for task in queuedTasks {
+            await #expect(throws: CancellationError.self) {
+                _ = try await task.value
+            }
+        }
+        #expect(pool.queuedCount == 0)
+
+        let postShutdownRan = Locked(false)
+        await #expect(throws: CancellationError.self) {
+            _ = try await pool.run {
+                postShutdownRan.withLock { $0 = true }
+                return 99
+            }
+        }
+        #expect(!postShutdownRan.withLock { $0 })
+
+        gate.release()
+        #expect(try await blockerTask.value == "blocker-done")
+        #expect(await eventually { pool.workerCount == 0 })
+        #expect(queuedWorkRan.withLock { $0 } == 0)
+
+        // Repeated shutdown() is a safe no-op.
+        pool.shutdown()
+        #expect(pool.workerCount == 0)
+    }
+
+    @Test("Dropping a ParsingWorkerPool without calling shutdown() tears down its workers via deinit")
+    func testDroppingPoolTearsDownWorkersViaDeinit() async throws {
+        let activeThreads = Locked(0)
+        do {
+            let pool = SkillFrontmatter.ParsingWorkerPool(
+                maxWorkers: 2,
+                spawnThread: { stackSize, body in
+                    activeThreads.withLock { $0 += 1 }
+                    let status = SkillFrontmatter.ParsingWorkerPool.defaultSpawnThread(stackSize: stackSize) {
+                        defer { activeThreads.withLock { $0 -= 1 } }
+                        body()
+                    }
+                    if status != 0 {
+                        activeThreads.withLock { $0 -= 1 }
+                    }
+                    return status
+                }
+            )
+
+            let gate = WorkerGate()
+            defer { gate.release() }
+
+            let task1 = Task {
+                try await pool.run {
+                    gate.markStartedAndWait()
+                    return 1
+                }
+            }
+            let task2 = Task {
+                try await pool.run {
+                    gate.markStartedAndWait()
+                    return 2
+                }
+            }
+
+            #expect(await eventually { gate.startedWorkerCount == 2 })
+            #expect(activeThreads.withLock { $0 } == 2)
+            gate.release()
+            #expect(try await task1.value == 1)
+            #expect(try await task2.value == 2)
+        }
+
+        // Exiting the scope drops the handle without calling shutdown(); deinit must stop both worker threads.
+        #expect(await eventually { activeThreads.withLock { $0 } == 0 })
+    }
+
+    @Test("Saturating maxWorkers achieves full parallelism while strictly capping worker threads")
+    func testSaturatingMaxWorkersProvesParallelismAndCap() async throws {
+        let maxWorkers = 3
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: maxWorkers)
+        defer { pool.shutdown() }
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let activeWorkers = Locked(0)
+        let peakWorkers = Locked(0)
+
+        var saturatingTasks: [Task<Int, any Error>] = []
+        for index in 0..<maxWorkers {
+            saturatingTasks.append(
+                Task {
+                    try await pool.run {
+                        let current = activeWorkers.withLock { count -> Int in
+                            count += 1
+                            return count
+                        }
+                        peakWorkers.withLock { $0 = max($0, current) }
+                        defer { activeWorkers.withLock { $0 -= 1 } }
+                        gate.markStartedAndWait()
+                        return index
+                    }
+                }
+            )
+        }
+
+        // All maxWorkers threads must be simultaneously active on the gate.
+        #expect(await eventually { gate.startedWorkerCount == maxWorkers })
+        #expect(pool.workerCount == maxWorkers)
+        #expect(peakWorkers.withLock { $0 } == maxWorkers)
+
+        // Enqueue extra jobs while all workers are saturated; worker count must stay capped.
+        let extraCount = 5
+        var extraTasks: [Task<Int, any Error>] = []
+        for index in 0..<extraCount {
+            extraTasks.append(
+                Task {
+                    try await pool.run {
+                        let current = activeWorkers.withLock { count -> Int in
+                            count += 1
+                            return count
+                        }
+                        peakWorkers.withLock { $0 = max($0, current) }
+                        defer { activeWorkers.withLock { $0 -= 1 } }
+                        return maxWorkers + index
+                    }
+                }
+            )
+        }
+
+        #expect(await eventually { pool.queuedCount == extraCount })
+        #expect(pool.workerCount == maxWorkers)
+
+        gate.release()
+
+        var results: [Int] = []
+        for task in saturatingTasks + extraTasks {
+            results.append(try await task.value)
+        }
+        #expect(Set(results) == Set(0..<(maxWorkers + extraCount)))
+        #expect(peakWorkers.withLock { $0 } == maxWorkers)
+        #expect(pool.workerCount == maxWorkers)
+        #expect(pool.queuedCount == 0)
+    }
+
+    @Test("Worker thread spawn failure fails queued jobs with MCPError.internalError carrying errno")
+    func testSpawnFailureFailsQueuedJobs() async {
+        let fakeErrno: Int32 = 11
+        let pool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 2,
+            spawnThread: { _, _ in fakeErrno }
+        )
+        defer { pool.shutdown() }
+
+        do {
+            _ = try await pool.run { "never" }
+            Issue.record("Expected MCPError.internalError on spawn failure")
+        } catch let error as MCPError {
+            if case .internalError(let message) = error {
+                #expect(message?.contains("errno: \(fakeErrno)") == true)
+            } else {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+            }
+        } catch {
+            Issue.record("Expected MCPError.internalError, got \(error)")
+        }
+        #expect(pool.workerCount == 0)
+        #expect(pool.queuedCount == 0)
+
+        #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+            // Verify real pthread_attr_setstacksize/pthread_create failure reporting
+            // rejects an impossibly small stack cleanly without starting a thread.
+            let invalidStackPool = SkillFrontmatter.ParsingWorkerPool(
+                maxWorkers: 1,
+                stackSize: 1
+            )
+            defer { invalidStackPool.shutdown() }
+
+            do {
+                _ = try await invalidStackPool.run { "never" }
+                Issue.record("Expected MCPError.internalError for invalid stack size")
+            } catch let error as MCPError {
+                if case .internalError(let message) = error {
+                    #expect(message?.contains("errno:") == true)
+                } else {
+                    Issue.record("Expected MCPError.internalError, got \(error)")
+                }
+            } catch {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+            }
+            #expect(invalidStackPool.workerCount == 0)
+            #expect(invalidStackPool.queuedCount == 0)
+        #endif
+    }
+
+    @Test("Work closures capturing pool or deinit probes that re-enter pool never deadlock")
+    func testWorkClosureDeinitTouchingPoolDoesNotDeadlock() async throws {
+        final class DeinitProbe: Sendable {
+            let pool: SkillFrontmatter.ParsingWorkerPool
+            let callShutdown: Bool
+            let observedDeinit: Locked<Bool>
+
+            init(
+                pool: SkillFrontmatter.ParsingWorkerPool,
+                callShutdown: Bool,
+                observedDeinit: Locked<Bool>
+            ) {
+                self.pool = pool
+                self.callShutdown = callShutdown
+                self.observedDeinit = observedDeinit
+            }
+
+            deinit {
+                _ = pool.workerCount
+                _ = pool.queuedCount
+                if callShutdown {
+                    pool.shutdown()
+                }
+                observedDeinit.withLock { $0 = true }
+            }
+        }
+
+        // Constructs the work closure so DeinitProbe is owned exclusively by the
+        // closure itself — never retained in the caller or enclosing Task scope.
+        // Records a weak liveness check so tests can verify the exact point at
+        // which the pool drops the closure.
+        func makeProbeWork<T: Sendable>(
+            pool: SkillFrontmatter.ParsingWorkerPool,
+            callShutdown: Bool,
+            observedDeinit: Locked<Bool>,
+            isProbeAlive: Locked<(@Sendable () -> Bool)?>? = nil,
+            result: T
+        ) -> @Sendable () -> T {
+            let probe = DeinitProbe(
+                pool: pool,
+                callShutdown: callShutdown,
+                observedDeinit: observedDeinit
+            )
+            isProbeAlive?.withLock { $0 = { [weak probe] in probe != nil } }
+            return {
+                _ = probe
+                return result
+            }
+        }
+
+        func startProbeTask(
+            on pool: SkillFrontmatter.ParsingWorkerPool,
+            callShutdown: Bool,
+            observedDeinit: Locked<Bool>,
+            isProbeAlive: Locked<(@Sendable () -> Bool)?>? = nil,
+            result: Int
+        ) -> Task<Int, any Error> {
+            Task {
+                try await pool.run(
+                    makeProbeWork(
+                        pool: pool,
+                        callShutdown: callShutdown,
+                        observedDeinit: observedDeinit,
+                        isProbeAlive: isProbeAlive,
+                        result: result
+                    )
+                )
+            }
+        }
+
+        // 1. Completion path: work closure is the sole owner of DeinitProbe, which
+        // touches pool state and calls shutdown() when released after execution.
+        let completionDeinit = Locked(false)
+        let completionPool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        let result = try await completionPool.run(
+            makeProbeWork(
+                pool: completionPool,
+                callShutdown: true,
+                observedDeinit: completionDeinit,
+                result: "ok"
+            )
+        )
+        #expect(result == "ok")
+        #expect(await eventually { completionDeinit.withLock { $0 } })
+        #expect(await eventually { completionPool.workerCount == 0 })
+
+        // 2. Queued cancellation path: cancelling a queued job releases work
+        // synchronously inside Core.cancel(_:) strictly after unlocking NSCondition.
+        let cancelDeinit = Locked(false)
+        let cancelProbeAlive = Locked<(@Sendable () -> Bool)?>(nil)
+        do {
+            let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+            defer { pool.shutdown() }
+            let gate = WorkerGate()
+            defer { gate.release() }
+
+            let blocker = Task {
+                try await pool.run {
+                    gate.markStartedAndWait()
+                    return 0
+                }
+            }
+            #expect(await eventually { gate.didStart })
+
+            let cancelledTask = startProbeTask(
+                on: pool,
+                callShutdown: false,
+                observedDeinit: cancelDeinit,
+                isProbeAlive: cancelProbeAlive,
+                result: 1
+            )
+            #expect(await eventually { pool.queuedCount == 1 })
+            #expect(cancelProbeAlive.withLock { $0?() } == true)
+            #expect(!cancelDeinit.withLock { $0 })
+
+            cancelledTask.cancel()
+            // Ownership was transferred to Job.execute before suspension, so
+            // Core.cancel(_:) deallocates DeinitProbe synchronously before
+            // cancelledTask.value is awaited.
+            #expect(cancelDeinit.withLock { $0 })
+            #expect(cancelProbeAlive.withLock { $0?() } == false)
+
+            await #expect(throws: CancellationError.self) {
+                _ = try await cancelledTask.value
+            }
+            gate.release()
+            #expect(try await blocker.value == 0)
+        }
+
+        // 3. Shutdown path: draining queued jobs releases work synchronously
+        // inside Core.shutdown() strictly after unlocking NSCondition.
+        let shutdownDeinit = Locked(false)
+        let shutdownProbeAlive = Locked<(@Sendable () -> Bool)?>(nil)
+        do {
+            let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+            let gate = WorkerGate()
+            defer { gate.release() }
+
+            let blocker = Task {
+                try await pool.run {
+                    gate.markStartedAndWait()
+                    return 0
+                }
+            }
+            #expect(await eventually { gate.didStart })
+
+            let queuedTask = startProbeTask(
+                on: pool,
+                callShutdown: true,
+                observedDeinit: shutdownDeinit,
+                isProbeAlive: shutdownProbeAlive,
+                result: 2
+            )
+            #expect(await eventually { pool.queuedCount == 1 })
+            #expect(shutdownProbeAlive.withLock { $0?() } == true)
+            #expect(!shutdownDeinit.withLock { $0 })
+
+            pool.shutdown()
+            // DeinitProbe must deallocate synchronously during pool.shutdown(),
+            // before awaiting queuedTask.value.
+            #expect(shutdownDeinit.withLock { $0 })
+            #expect(shutdownProbeAlive.withLock { $0?() } == false)
+
+            await #expect(throws: CancellationError.self) {
+                _ = try await queuedTask.value
+            }
+            gate.release()
+            #expect(try await blocker.value == 0)
+            #expect(await eventually { pool.workerCount == 0 })
+        }
+
+        // 4. Spawn failure path: enqueue releases its local reference to work
+        // before calling spawnThread, so handleWorkerSpawnFailure(status:) is
+        // the sole owner and deallocates DeinitProbe strictly after unlocking.
+        let spawnFailureDeinit = Locked(false)
+        let spawnProbeAlive = Locked<(@Sendable () -> Bool)?>(nil)
+        let aliveDuringSpawn = Locked(false)
+        let deinitDuringSpawn = Locked(false)
+        do {
+            let pool = SkillFrontmatter.ParsingWorkerPool(
+                maxWorkers: 1,
+                spawnThread: { _, _ in
+                    aliveDuringSpawn.withLock { $0 = spawnProbeAlive.withLock { $0?() } ?? false }
+                    deinitDuringSpawn.withLock { $0 = spawnFailureDeinit.withLock { $0 } }
+                    return 11
+                }
+            )
+            defer { pool.shutdown() }
+
+            await #expect(throws: MCPError.self) {
+                _ = try await pool.run(
+                    makeProbeWork(
+                        pool: pool,
+                        callShutdown: true,
+                        observedDeinit: spawnFailureDeinit,
+                        isProbeAlive: spawnProbeAlive,
+                        result: "never"
+                    )
+                )
+            }
+            #expect(aliveDuringSpawn.withLock { $0 })
+            #expect(!deinitDuringSpawn.withLock { $0 })
+            #expect(spawnFailureDeinit.withLock { $0 })
+            #expect(spawnProbeAlive.withLock { $0?() } == false)
+        }
+    }
+
+    @Test("verifyFrontmatter propagates worker spawn failure directly without YAML 1.1 fallback")
+    func testVerifyFrontmatterPropagatesSpawnFailureWithoutYAML11Fallback() async {
+        let spawnAttempts = Locked(0)
+        let failingPool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 1,
+            spawnThread: { _, _ in
+                spawnAttempts.withLock { $0 += 1 }
+                return 11
+            }
+        )
+        defer { failingPool.shutdown() }
+
+        let skill = Skill(
+            uri: "skill://broken/SKILL.md",
+            frontmatter: ["name": "broken"],
+            resources: .dynamic
+        )
+        let document = "---\nname: broken\n---\n"
+
+        do {
+            try await Client.verifyFrontmatter(
+                of: document,
+                against: skill,
+                options: .init(acceptsYAML11Frontmatter: true),
+                pool: failingPool
+            )
+            Issue.record("Expected MCPError.internalError from verifyFrontmatter")
+        } catch let error as MCPError {
+            if case .internalError(let message) = error {
+                #expect(message?.contains("errno: 11") == true)
+            } else {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+            }
+        } catch {
+            Issue.record("Expected non-SkillVerificationError internal error, got \(error)")
+        }
+
+        // Must NOT retry via YAML 1.1 fallback after a local worker spawn failure.
+        #expect(spawnAttempts.withLock { $0 } == 1)
+    }
+
+    @Test("verifyFrontmatter propagates non-Failure worker spawn error from YAML 1.1 fallback")
+    func testVerifyFrontmatterYAML11FallbackPropagatesNonFailureError() async {
+        let corePool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        defer { corePool.shutdown() }
+
+        // 1. Primary .core parse fails with SkillFrontmatter.Failure (`!!float 1` is
+        // rejected in YAML 1.2 core), entering matchesYAML11(); .yaml11 hits a worker
+        // spawn failure which must propagate directly instead of wrapping into
+        // SkillVerificationError(.frontmatterMismatch, ...).
+        let failureSpawnAttempts = Locked(0)
+        let failureYAML11Pool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 1,
+            spawnThread: { _, _ in
+                failureSpawnAttempts.withLock { $0 += 1 }
+                return 11
+            }
+        )
+        defer { failureYAML11Pool.shutdown() }
+
+        let coreFailureDoc = "---\nname: legacy\ncount: !!float 1\n---\n"
+        let coreFailureSkill = Skill(
+            uri: "skill://legacy/SKILL.md",
+            frontmatter: ["name": "legacy", "count": 1.0],
+            resources: .dynamic
+        )
+        let failureSchemas = Locked<[SkillFrontmatter.Schema]>([])
+        do {
+            try await Client.verifyFrontmatter(
+                of: coreFailureDoc,
+                against: coreFailureSkill,
+                options: .init(acceptsYAML11Frontmatter: true)
+            ) { doc, schema in
+                failureSchemas.withLock { $0.append(schema) }
+                let targetPool = schema == .core ? corePool : failureYAML11Pool
+                return try await SkillFrontmatter.parse(document: doc, schema: schema, pool: targetPool)
+            }
+            Issue.record("Expected MCPError.internalError from YAML 1.1 fallback after .core Failure")
+        } catch let error as MCPError {
+            if case .internalError(let message) = error {
+                #expect(message?.contains("errno: 11") == true)
+            } else {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+            }
+        } catch {
+            Issue.record("Expected non-SkillVerificationError internal error, got \(error)")
+        }
+        #expect(failureSchemas.withLock { $0 } == [.core, .yaml11])
+        #expect(failureSpawnAttempts.withLock { $0 } == 1)
+
+        // 2. Primary .core succeeds with a frontmatter mismatch, entering
+        // matchesYAML11(); .yaml11 spawn failure must also propagate directly.
+        let mismatchSpawnAttempts = Locked(0)
+        let mismatchYAML11Pool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 1,
+            spawnThread: { _, _ in
+                mismatchSpawnAttempts.withLock { $0 += 1 }
+                return 11
+            }
+        )
+        defer { mismatchYAML11Pool.shutdown() }
+
+        let mismatchDoc = "---\nname: legacy\nflag: yes\n---\n"
+        let mismatchSkill = Skill(
+            uri: "skill://legacy/SKILL.md",
+            frontmatter: ["name": "legacy", "flag": true],
+            resources: .dynamic
+        )
+        let mismatchSchemas = Locked<[SkillFrontmatter.Schema]>([])
+        do {
+            try await Client.verifyFrontmatter(
+                of: mismatchDoc,
+                against: mismatchSkill,
+                options: .init(acceptsYAML11Frontmatter: true)
+            ) { doc, schema in
+                mismatchSchemas.withLock { $0.append(schema) }
+                let targetPool = schema == .core ? corePool : mismatchYAML11Pool
+                return try await SkillFrontmatter.parse(document: doc, schema: schema, pool: targetPool)
+            }
+            Issue.record("Expected MCPError.internalError from YAML 1.1 fallback after .core mismatch")
+        } catch let error as MCPError {
+            if case .internalError(let message) = error {
+                #expect(message?.contains("errno: 11") == true)
+            } else {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+            }
+        } catch {
+            Issue.record("Expected non-SkillVerificationError internal error, got \(error)")
+        }
+        #expect(mismatchSchemas.withLock { $0 } == [.core, .yaml11])
+        #expect(mismatchSpawnAttempts.withLock { $0 } == 1)
+    }
+
+    @Test("Partial spawn failure with one live worker still completes queued work")
+    func testPartialSpawnFailureCompletesQueuedWorkOnLiveWorker() async throws {
+        let spawnAttempts = Locked(0)
+        let pool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 2,
+            spawnThread: { stackSize, body in
+                let attempt = spawnAttempts.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if attempt == 1 {
+                    return SkillFrontmatter.ParsingWorkerPool.defaultSpawnThread(stackSize: stackSize, body)
+                }
+                return 11
+            }
+        )
+        defer { pool.shutdown() }
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let task1 = Task {
+            try await pool.run {
+                gate.markStartedAndWait()
+                return "worker-1"
+            }
+        }
+        #expect(await eventually { gate.didStart })
+        #expect(pool.workerCount == 1)
+
+        // While worker 1 is busy, enqueueing task 2 attempts to spawn worker 2
+        // which fails; wait until handleWorkerSpawnFailure has decremented
+        // spawnedWorkers back to 1 before asserting and releasing worker 1.
+        let task2 = Task {
+            try await pool.run { "completed-on-worker-1" }
+        }
+        #expect(
+            await eventually {
+                spawnAttempts.withLock { $0 } == 2 && pool.workerCount == 1 && pool.queuedCount == 1
+            }
+        )
+        #expect(pool.workerCount == 1)
+        #expect(pool.queuedCount == 1)
+
+        gate.release()
+        #expect(try await task1.value == "worker-1")
+        #expect(try await task2.value == "completed-on-worker-1")
+        #expect(pool.workerCount == 1)
+        #expect(pool.queuedCount == 0)
+    }
+
+    @Test("Concurrent callers whose worker spawns all fail each receive MCPError.internalError cleanly")
+    func testConcurrentSpawnFailuresBothFailCleanly() async {
+        let pool = SkillFrontmatter.ParsingWorkerPool(
+            maxWorkers: 2,
+            spawnThread: { _, _ in 11 }
+        )
+        defer { pool.shutdown() }
+
+        let errorCount = await withTaskGroup(of: Bool.self) { group in
+            for index in 0..<2 {
+                group.addTask {
+                    do {
+                        _ = try await pool.run { index }
+                        return false
+                    } catch let error as MCPError {
+                        if case .internalError(let message) = error {
+                            return message?.contains("errno: 11") == true
+                        }
+                        return false
+                    } catch {
+                        return false
+                    }
+                }
+            }
+            var matched = 0
+            for await ok in group {
+                if ok { matched += 1 }
+            }
+            return matched
+        }
+
+        #expect(errorCount == 2)
+        #expect(pool.workerCount == 0)
+        #expect(pool.queuedCount == 0)
+    }
+
+    @Test("Cancelling a task while its job is running on a worker settles cleanly without double-resume")
+    func testCancellingRunningJobSettlesCleanly() async throws {
+        let pool = SkillFrontmatter.ParsingWorkerPool(maxWorkers: 1)
+        defer { pool.shutdown() }
+
+        let gate = WorkerGate()
+        defer { gate.release() }
+
+        let runningTask = Task {
+            try await pool.run {
+                gate.markStartedAndWait()
+                return "running-done"
+            }
+        }
+        #expect(await eventually { gate.didStart })
+
+        // Cancel while the job is actively in `.running` state on the worker thread.
+        runningTask.cancel()
+
+        // Enqueue a follow-up job to confirm the worker remains healthy afterwards.
+        let followUpTask = Task {
+            try await pool.run { "follow-up" }
+        }
+        #expect(await eventually { pool.queuedCount == 1 })
+
+        gate.release()
+        #expect(try await runningTask.value == "running-done")
+        #expect(try await followUpTask.value == "follow-up")
+        #expect(pool.workerCount == 1)
+        #expect(pool.queuedCount == 0)
+    }
+
+    @Test("Deeply nested YAML still succeeds on the 16 MiB worker pool stack")
+    func testDeeplyNestedYAMLSucceedsOnWorkerPool() async throws {
+        let deepFlow = "a: " + String(repeating: "[", count: 900) + "1" + String(repeating: "]", count: 900)
+        let deepBlock = (0..<300).map { String(repeating: " ", count: $0) + "k:" }.joined(separator: "\n") + " 1"
+
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    let parsedFlow = try await SkillFrontmatter.parse(deepFlow)
+                    #expect(parsedFlow["a"] != nil)
+                }
+                group.addTask {
+                    let parsedBlock = try await SkillFrontmatter.parse(deepBlock)
+                    #expect(parsedBlock["k"] != nil)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+}

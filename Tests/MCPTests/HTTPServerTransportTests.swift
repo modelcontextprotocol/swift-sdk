@@ -3687,3 +3687,1184 @@ struct HTTPResponseAndProtocolTests {
         await stateless.disconnect()
     }
 }
+
+@Suite("StatefulHTTPServerTransport SSE Backpressure", .timeLimit(.minutes(2)))
+struct StatefulHTTPServerTransportBackpressureTests {
+    private func initializeSession(
+        transport: StatefulHTTPServerTransport
+    ) async throws -> String {
+        try await transport.connect()
+        let initBody = Data(
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
+                .utf8
+        )
+        let response = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.contentType: ContentType.json,
+                ],
+                body: initBody
+            )
+        )
+        let sessionID = try #require(response.headers[HTTPHeaderName.sessionID])
+        let initReply = Data(
+            #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"test","version":"1.0"}}}"#
+                .utf8
+        )
+        try await transport.send(initReply)
+        return sessionID
+    }
+
+    private func makeNotification(seq: Int, label: String = "seq") -> Data {
+        Data(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"\#(label)-\#(seq)"}}"#
+                .utf8
+        )
+    }
+
+    private func extractEventID(from chunk: String) throws -> String {
+        let idLine = try #require(chunk.split(separator: "\n").first { $0.hasPrefix("id: ") })
+        return String(idLine.dropFirst("id: ".count))
+    }
+
+    @Test("Standalone GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    func testStandaloneGETSSEStreamBoundedBuffering() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let extra = 500
+        let total = limit + extra
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: total + 100
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let getResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let stream) = getResponse.body else {
+            Issue.record("Expected .stream response for GET")
+            await transport.disconnect()
+            return
+        }
+
+        // Flood more events than the live buffer holds while the consumer is paused.
+        // Slot 0 is the priming event; notifications 0..<(limit - 1) fill the buffer,
+        // and notification (limit - 1) detaches and finishes the stalled stream.
+        for seq in 0..<total {
+            try await transport.send(makeNotification(seq: seq))
+        }
+
+        // Without disconnecting the transport, the stalled stream must yield its
+        // contiguous buffered prefix and reach clean EOF.
+        var initialChunks: [String] = []
+        for try await chunk in stream {
+            initialChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let deliveredMessages = limit - 1
+        #expect(initialChunks.count == limit)
+        #expect(!initialChunks[0].contains("seq-"))
+        #expect(initialChunks[1].contains(#""seq-0""#))
+        #expect(initialChunks.last?.contains(#""seq-\#(deliveredMessages - 1)""#) == true)
+
+        // Reconnect with the last delivered Last-Event-ID to replay the remaining events gap-free.
+        let lastEventID = try extractEventID(from: try #require(initialChunks.last))
+        let resumedGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastEventID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected .stream response for resumed GET, got \(resumedGet.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        await transport.disconnect()
+
+        var resumedChunks: [String] = []
+        for try await chunk in resumedStream {
+            resumedChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let expectedRemaining = total - deliveredMessages
+        // Remaining notifications followed by the fresh priming event on the open standalone stream.
+        #expect(resumedChunks.count == expectedRemaining + 1)
+        for offset in 0..<expectedRemaining {
+            #expect(resumedChunks[offset].contains(#""seq-\#(deliveredMessages + offset)""#))
+        }
+        #expect(!resumedChunks[expectedRemaining].contains("seq-"))
+    }
+
+    @Test("Request POST SSE stream preserves server-to-client requests and resumes remaining events plus final response")
+    func testRequestPOSTSSEStreamBoundedBufferingPreservesRequestsAndFinalResponse() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let extra = 500
+        let totalNotifications = limit + extra
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: totalNotifications + 100
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestBody = Data(
+            #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"slow"}}"#.utf8
+        )
+        let postResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.contentType: ContentType.json,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ],
+                body: requestBody
+            )
+        )
+        guard case .stream(let stream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            await transport.disconnect()
+            return
+        }
+
+        // Send a server-to-client request early in the stream (must NOT be silently evicted).
+        let serverPing = Data(#"{"jsonrpc":"2.0","id":99,"method":"ping"}"#.utf8)
+        try await transport.send(
+            serverPing,
+            options: TransportSendOptions(relatedRequestID: .number(42))
+        )
+
+        // Flood notifications while the consumer is paused, then send the final response.
+        for seq in 0..<totalNotifications {
+            try await transport.send(
+                makeNotification(seq: seq),
+                options: TransportSendOptions(relatedRequestID: .number(42))
+            )
+        }
+        let finalResponse = Data(
+            #"{"jsonrpc":"2.0","id":42,"result":{"content":[],"isError":false}}"#.utf8
+        )
+        try await transport.send(finalResponse)
+
+        // Initial stream delivers contiguous prefix [priming, serverPing, seq-0..<(limit-2)] and finishes cleanly.
+        var initialChunks: [String] = []
+        for try await chunk in stream {
+            initialChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let deliveredNotifications = limit - 2
+        #expect(initialChunks.count == limit)
+        #expect(initialChunks[1].contains(#""method":"ping""#))
+        #expect(initialChunks[1].contains(#""id":99"#))
+        #expect(initialChunks[2].contains(#""seq-0""#))
+        #expect(initialChunks.last?.contains(#""seq-\#(deliveredNotifications - 1)""#) == true)
+
+        // Reconnect with Last-Event-ID: stream is now closed (!isOpen), so all remaining
+        // notifications plus the final JSON-RPC response replay gap-free and close cleanly.
+        let lastEventID = try extractEventID(from: try #require(initialChunks.last))
+        let resumed = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastEventID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumed.body else {
+            Issue.record("Expected .stream response for resumed POST, got \(resumed.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        var resumedChunks: [String] = []
+        for try await chunk in resumedStream {
+            resumedChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let expectedRemaining = totalNotifications - deliveredNotifications
+        #expect(resumedChunks.count == expectedRemaining + 1)
+        for offset in 0..<expectedRemaining {
+            #expect(resumedChunks[offset].contains(#""seq-\#(deliveredNotifications + offset)""#))
+        }
+        #expect(resumedChunks.last?.contains(#""id":42"#) == true)
+        #expect(resumedChunks.last?.contains(#""result""#) == true)
+
+        await transport.disconnect()
+    }
+
+    @Test("Resumed GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    func testResumedGETSSEStreamBoundedBuffering() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let extra = 500
+        let total = limit + extra
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: total + 100
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        // Open initial standalone GET stream to obtain a valid priming event ID.
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected .stream response for initial GET")
+            await transport.disconnect()
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+
+        // Resume the standalone stream with Last-Event-ID.
+        let resumedGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected .stream response for resumed GET, got \(resumedGet.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        for seq in 0..<total {
+            try await transport.send(makeNotification(seq: seq))
+        }
+
+        // Stalled resumed stream delivers contiguous prefix [priming, seq-0..<(limit-1)] and finishes cleanly.
+        var chunks: [String] = []
+        for try await chunk in resumedStream {
+            chunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let deliveredMessages = limit - 1
+        #expect(chunks.count == limit)
+        #expect(!chunks[0].contains("seq-"))
+        #expect(chunks[1].contains(#""seq-0""#))
+        #expect(chunks.last?.contains(#""seq-\#(deliveredMessages - 1)""#) == true)
+
+        // Reconnect again with the last delivered ID to receive all remaining events.
+        let nextLastEventID = try extractEventID(from: try #require(chunks.last))
+        let secondResume = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: nextLastEventID,
+                ]
+            )
+        )
+        guard case .stream(let secondStream) = secondResume.body else {
+            Issue.record("Expected .stream response for second resumed GET, got \(secondResume.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        await transport.disconnect()
+
+        var secondChunks: [String] = []
+        for try await chunk in secondStream {
+            secondChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let expectedRemaining = total - deliveredMessages
+        #expect(secondChunks.count == expectedRemaining + 1)
+        for offset in 0..<expectedRemaining {
+            #expect(secondChunks[offset].contains(#""seq-\#(deliveredMessages + offset)""#))
+        }
+    }
+
+    @Test("Resuming an open stream with >1024 replayed events still caps subsequent live traffic at 1024")
+    func testResumedOpenStreamLargeReplayStillCapsLiveTraffic() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let replayCount = 1150
+        let liveTotal = limit + 200
+        let storeCapacity = replayCount + liveTotal + 100
+        #expect(replayCount > limit)
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: storeCapacity
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        // Open initial standalone GET stream to get a valid priming event ID.
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected .stream response for initial GET")
+            await transport.disconnect()
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+
+        // Store >1024 events for replay.
+        for seq in 0..<replayCount {
+            try await transport.send(makeNotification(seq: seq, label: "replay"))
+        }
+
+        // Resume via Last-Event-ID (open standalone stream).
+        let resumedGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected .stream response for resumed GET, got \(resumedGet.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        // Send >1024 live events BEFORE the consumer drains the resumed stream.
+        // Live traffic must still be capped at `limit` (1024), NOT inflated to `replayCount`.
+        for seq in 0..<liveTotal {
+            try await transport.send(makeNotification(seq: seq, label: "live"))
+        }
+
+        // Without disconnecting, draining resumedStream must yield all `replayCount`
+        // replayed events followed by exactly `limit` live chunks (1 priming + `limit - 1`
+        // live notifications), then clean EOF.
+        var chunks: [String] = []
+        for try await chunk in resumedStream {
+            chunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        let deliveredLiveMessages = limit - 1
+        #expect(chunks.count == replayCount + limit)
+        for seq in 0..<replayCount {
+            #expect(chunks[seq].contains(#""replay-\#(seq)""#))
+        }
+        #expect(!chunks[replayCount].contains("replay-"))
+        #expect(!chunks[replayCount].contains("live-"))
+        for seq in 0..<deliveredLiveMessages {
+            #expect(chunks[replayCount + 1 + seq].contains(#""live-\#(seq)""#))
+        }
+
+        // Reconnect with the last delivered live event ID to verify remaining live events replay gap-free.
+        let lastLiveID = try extractEventID(from: try #require(chunks.last))
+        let tailResume = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastLiveID,
+                ]
+            )
+        )
+        guard case .stream(let tailStream) = tailResume.body else {
+            Issue.record("Expected .stream response for tail resume, got \(tailResume.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        let remainingLiveCount = liveTotal - deliveredLiveMessages
+        var tailIterator = tailStream.makeAsyncIterator()
+        for offset in 0..<remainingLiveCount {
+            let chunk = String(decoding: try #require(try await tailIterator.next()), as: UTF8.self)
+            #expect(chunk.contains(#""live-\#(deliveredLiveMessages + offset)""#))
+        }
+        // Read the fresh priming event as well.
+        let tailPriming = String(decoding: try #require(try await tailIterator.next()), as: UTF8.self)
+        #expect(!tailPriming.contains("live-"))
+
+        // Now verify dropping a resumed open stream mid-replay unregisters
+        // the underlying live stream cleanly so a fresh non-resumed GET succeeds (200, not 409).
+        do {
+            let midReplayResume = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                        HTTPHeaderName.lastEventID: lastLiveID,
+                    ]
+                )
+            )
+            guard case .stream(let midReplayStream) = midReplayResume.body else {
+                Issue.record("Expected .stream response for mid-replay resume, got \(midReplayResume.statusCode)")
+                await transport.disconnect()
+                return
+            }
+            var iterator = midReplayStream.makeAsyncIterator()
+            let first = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            #expect(first.contains(#""live-\#(deliveredLiveMessages)""#))
+        }
+
+        // Exiting the scope drops `midReplayStream`, triggering `ReplayCancellationGuard.deinit`,
+        // which unregisters the standalone stream; wait for a fresh non-resumed GET to get 200.
+        var freshGetStatus = 409
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            let freshGet = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            freshGetStatus = freshGet.statusCode
+            if freshGetStatus == 200 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(freshGetStatus == 200)
+
+        await transport.disconnect()
+    }
+
+    @Test("ReplayStreamPump streams live events in order after >1024 replay and still enforces 1024 live cap")
+    func testReplayStreamPumpLiveStreamingAfterLargeReplayEnforcesLiveCap() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let replayCount = limit + 126
+        let liveStreamedCount = 5
+        let liveOverflowTotal = limit + 100
+        let storeCapacity = replayCount + liveStreamedCount + liveOverflowTotal + 100
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: storeCapacity
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected .stream response for initial GET")
+            await transport.disconnect()
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+
+        for seq in 0..<replayCount {
+            try await transport.send(makeNotification(seq: seq, label: "replay"))
+        }
+
+        let resumedGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected .stream response for resumed GET, got \(resumedGet.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        let finishedReplay = Locked(false)
+        let liveReceived = Locked<[String]>([])
+        let overflowChunks = Locked<[String]>([])
+        let overflowGate = AsyncStream<Void>.makeStream()
+
+        let consumerTask = Task<Void, any Error> {
+            var iterator = resumedStream.makeAsyncIterator()
+            for seq in 0..<replayCount {
+                let chunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(chunk.contains(#""replay-\#(seq)""#))
+            }
+
+            // Drain the fresh priming event on the live stream so the buffer is empty.
+            let livePriming = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            #expect(!livePriming.contains("replay-"))
+            #expect(!livePriming.contains("live-"))
+            finishedReplay.withLock { $0 = true }
+
+            // Actively receive new live events arriving through ReplayStreamPump.
+            for seq in 0..<liveStreamedCount {
+                let chunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(chunk.contains(#""live-\#(seq)""#))
+                liveReceived.withLock { $0.append(chunk) }
+            }
+
+            // Pause while the producer floods >1024 live events to verify the 1024 live cap.
+            var gateIterator = overflowGate.stream.makeAsyncIterator()
+            _ = await gateIterator.next()
+
+            while let chunk = try await iterator.next() {
+                overflowChunks.withLock { $0.append(String(decoding: chunk, as: UTF8.self)) }
+            }
+        }
+        defer {
+            consumerTask.cancel()
+            overflowGate.continuation.finish()
+        }
+
+        #expect(await eventually { finishedReplay.withLock { $0 } })
+
+        // Send live events one by one while the consumer is awaiting the live iterator.
+        for seq in 0..<liveStreamedCount {
+            try await transport.send(makeNotification(seq: seq, label: "live"))
+            #expect(await eventually { liveReceived.withLock { $0.count } == seq + 1 })
+        }
+
+        // Now flood >1024 live events while the consumer is paused; the live buffer
+        // must cap at `limit` (1024) and detach cleanly without disconnecting the transport.
+        for seq in 0..<liveOverflowTotal {
+            try await transport.send(makeNotification(seq: seq, label: "overflow"))
+        }
+
+        overflowGate.continuation.yield()
+        overflowGate.continuation.finish()
+        try await consumerTask.value
+
+        let overflow = overflowChunks.withLock { $0 }
+        #expect(overflow.count == limit)
+        #expect(overflow.first?.contains(#""overflow-0""#) == true)
+        #expect(overflow.last?.contains(#""overflow-\#(limit - 1)""#) == true)
+
+        await transport.disconnect()
+    }
+
+    @Test("Cancelling consumer Task mid-replay or while awaiting live events unregisters live stream cleanly")
+    func testReplayStreamPumpConsumerTaskCancellationUnregistersLiveStream() async throws {
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: 500
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected .stream response for initial GET")
+            await transport.disconnect()
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+
+        // 1. Consumer Task cancelled mid-replay while `midReplayStream` remains retained.
+        for seq in 0..<100 {
+            try await transport.send(makeNotification(seq: seq, label: "mid-replay"))
+        }
+        let midReplayResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let midReplayStream) = midReplayResponse.body else {
+            Issue.record("Expected .stream response for mid-replay GET, got \(midReplayResponse.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        // Confirm the resumed stream is registered (a second non-resumed GET returns 409).
+        let conflictBeforeMidCancel = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        #expect(conflictBeforeMidCancel.statusCode == 409)
+
+        let receivedFirstReplay = Locked(false)
+        let midReplayGate = AsyncStream<Void>.makeStream()
+        let midReplayTask = Task<Void, any Error> {
+            var count = 0
+            for try await chunk in midReplayStream {
+                if count == 0 {
+                    #expect(String(decoding: chunk, as: UTF8.self).contains(#""mid-replay-0""#))
+                    receivedFirstReplay.withLock { $0 = true }
+                    var gateIterator = midReplayGate.stream.makeAsyncIterator()
+                    _ = await gateIterator.next()
+                }
+                count += 1
+            }
+        }
+        #expect(await eventually { receivedFirstReplay.withLock { $0 } })
+        midReplayTask.cancel()
+        midReplayGate.continuation.finish()
+        try await midReplayTask.value
+
+        // Even while `midReplayStream` is still retained, Task cancellation must have
+        // unregistered the live stream so a fresh non-resumed GET succeeds with 200.
+        var midCancelFreshResponse: HTTPResponse?
+        let midCancelDeadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < midCancelDeadline {
+            let candidate = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            if candidate.statusCode == 200 {
+                midCancelFreshResponse = candidate
+                break
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        withExtendedLifetime(midReplayStream) {}
+        guard let freshAfterMidCancel = midCancelFreshResponse,
+            case .stream(let secondInitialStream) = freshAfterMidCancel.body
+        else {
+            Issue.record("Expected fresh non-resumed GET to succeed (200) after mid-replay Task cancellation")
+            await transport.disconnect()
+            return
+        }
+        var secondInitialIterator = secondInitialStream.makeAsyncIterator()
+        let secondPriming = String(decoding: try #require(try await secondInitialIterator.next()), as: UTF8.self)
+        let secondPrimingID = try extractEventID(from: secondPriming)
+
+        // 2. Consumer Task cancelled while suspended awaiting a live event in ReplayStreamPump.
+        let liveReplayCount = 5
+        for seq in 0..<liveReplayCount {
+            try await transport.send(makeNotification(seq: seq, label: "to-live"))
+        }
+        let liveAwaitResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: secondPrimingID,
+                ]
+            )
+        )
+        guard case .stream(let liveAwaitStream) = liveAwaitResponse.body else {
+            Issue.record("Expected .stream response for live-await GET, got \(liveAwaitResponse.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        let conflictBeforeLiveCancel = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        #expect(conflictBeforeLiveCancel.statusCode == 409)
+
+        let reachedLiveAwait = Locked(false)
+        let liveAwaitTask = Task<Void, any Error> {
+            var iterator = liveAwaitStream.makeAsyncIterator()
+            for seq in 0..<liveReplayCount {
+                let chunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(chunk.contains(#""to-live-\#(seq)""#))
+            }
+            let freshPriming = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            #expect(!freshPriming.contains("to-live-"))
+
+            // Live buffer is now empty; the next call suspends awaiting a live event.
+            reachedLiveAwait.withLock { $0 = true }
+            while let _ = try await iterator.next() {}
+        }
+
+        #expect(await eventually { reachedLiveAwait.withLock { $0 } })
+        await Task.yield()
+        liveAwaitTask.cancel()
+        try await liveAwaitTask.value
+
+        // Even while `liveAwaitStream` is still retained, Task cancellation must have
+        // torn down and unregistered the live stream cleanly.
+        var liveCancelFreshStatus = 409
+        let liveCancelDeadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < liveCancelDeadline {
+            let candidate = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            liveCancelFreshStatus = candidate.statusCode
+            if liveCancelFreshStatus == 200 { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        withExtendedLifetime(liveAwaitStream) {}
+        #expect(liveCancelFreshStatus == 200)
+
+        await transport.disconnect()
+    }
+
+    @Test("Resuming a closed POST request stream with >1024 stored events delivers all events including final response")
+    func testResumedClosedPOSTStreamReplaysOver1024EventsIncludingFinalResponse() async throws {
+        let notificationCount = 1150
+        #expect(notificationCount > StatefulHTTPServerTransport.maxBufferedSSEEvents)
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: notificationCount + 100
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestBody = Data(
+            #"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"bulk"}}"#.utf8
+        )
+        let postResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.contentType: ContentType.json,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ],
+                body: requestBody
+            )
+        )
+        guard case .stream(let postStream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            await transport.disconnect()
+            return
+        }
+
+        // Read the priming event ID, then simulate mid-call disconnect.
+        var postIterator = postStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await postIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+        await transport.closeSSEStream(forRequestID: .number(77))
+
+        // While disconnected, emit >1024 notifications and the final JSON-RPC response,
+        // closing the request stream (`!isOpen`).
+        for seq in 0..<notificationCount {
+            try await transport.send(
+                makeNotification(seq: seq),
+                options: TransportSendOptions(relatedRequestID: .number(77))
+            )
+        }
+        let finalResponse = Data(
+            #"{"jsonrpc":"2.0","id":77,"result":{"content":[],"isError":false}}"#.utf8
+        )
+        try await transport.send(finalResponse)
+
+        // Resume the closed POST stream via Last-Event-ID.
+        let resumed = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumed.body else {
+            Issue.record("Expected .stream response for closed POST resume, got \(resumed.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        // Without disconnecting, all notificationCount events plus the final response
+        // must arrive in order and the stream must close cleanly.
+        var chunks: [String] = []
+        for try await chunk in resumedStream {
+            chunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+
+        #expect(chunks.count == notificationCount + 1)
+        for seq in 0..<notificationCount {
+            #expect(chunks[seq].contains(#""seq-\#(seq)""#))
+        }
+        #expect(chunks.last?.contains(#""id":77"#) == true)
+        #expect(chunks.last?.contains(#""result""#) == true)
+
+        await transport.disconnect()
+    }
+
+    @Test("Overflowing an open POST stream clears httpRequest(for:) and resumes live traffic through final response")
+    func testOpenPOSTStreamOverflowClearsHTTPRequestAndResumesLiveThroughFinalResponse() async throws {
+        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let preOverflowNotifications = limit + 200
+        let liveNotifications = 5
+        let requestID: ID = .number(88)
+
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: preOverflowNotifications + liveNotifications + 100
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestBody = Data(
+            #"{"jsonrpc":"2.0","id":88,"method":"tools/call","params":{"name":"streaming"}}"#.utf8
+        )
+        let postResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.contentType: ContentType.json,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ],
+                body: requestBody
+            )
+        )
+        guard case .stream(let initialStream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            await transport.disconnect()
+            return
+        }
+
+        // Before overflow, the in-flight HTTP request context is still registered.
+        #expect(await transport.httpRequest(for: requestID) != nil)
+
+        // Overflow the live POST stream BEFORE the final JSON-RPC response is sent.
+        for seq in 0..<preOverflowNotifications {
+            try await transport.send(
+                makeNotification(seq: seq, label: "pre"),
+                options: TransportSendOptions(relatedRequestID: requestID)
+            )
+        }
+
+        // detachSSEStream clears httpRequestContexts immediately while the request remains open.
+        #expect(await transport.httpRequest(for: requestID) == nil)
+
+        // Without disconnecting, drain the initial stream's contiguous prefix [priming, pre-0..<(limit-1)].
+        var initialChunks: [String] = []
+        for try await chunk in initialStream {
+            initialChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+        let deliveredPre = limit - 1
+        #expect(initialChunks.count == limit)
+        #expect(!initialChunks[0].contains("pre-"))
+        #expect(initialChunks[1].contains(#""pre-0""#))
+        #expect(initialChunks.last?.contains(#""pre-\#(deliveredPre - 1)""#) == true)
+
+        // Reconnect with Last-Event-ID while request 88 is still open.
+        let lastEventID = try extractEventID(from: try #require(initialChunks.last))
+        let resumed = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastEventID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumed.body else {
+            Issue.record("Expected .stream response for open POST resume, got \(resumed.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        let expectedReplayedPre = preOverflowNotifications - deliveredPre
+        let finishedReplay = Locked(false)
+        let receivedLiveCount = Locked(0)
+
+        let consumerTask = Task<String, any Error> {
+            var iterator = resumedStream.makeAsyncIterator()
+            for offset in 0..<expectedReplayedPre {
+                let chunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(chunk.contains(#""pre-\#(deliveredPre + offset)""#))
+            }
+
+            // Fresh priming event on the open resumed request stream.
+            let primingChunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            #expect(!primingChunk.contains("pre-"))
+            #expect(!primingChunk.contains("live-"))
+            finishedReplay.withLock { $0 = true }
+
+            // Subsequent live notifications arrive through ReplayStreamPump in order.
+            for seq in 0..<liveNotifications {
+                let chunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+                #expect(chunk.contains(#""live-\#(seq)""#))
+                receivedLiveCount.withLock { $0 += 1 }
+            }
+
+            // Final JSON-RPC response arrives and closes the stream cleanly (EOF).
+            let responseChunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            let eof = try await iterator.next()
+            #expect(eof == nil)
+            return responseChunk
+        }
+
+        #expect(await eventually { finishedReplay.withLock { $0 } })
+
+        for seq in 0..<liveNotifications {
+            try await transport.send(
+                makeNotification(seq: seq, label: "live"),
+                options: TransportSendOptions(relatedRequestID: requestID)
+            )
+            #expect(await eventually { receivedLiveCount.withLock { $0 } == seq + 1 })
+        }
+
+        let finalResponse = Data(
+            #"{"jsonrpc":"2.0","id":88,"result":{"content":[],"isError":false}}"#.utf8
+        )
+        try await transport.send(finalResponse)
+
+        let responseChunk = try await consumerTask.value
+        #expect(responseChunk.contains(#""id":88"#))
+        #expect(responseChunk.contains(#""result""#))
+
+        await transport.disconnect()
+    }
+
+    @Test("Cancelling or dropping a superseded resumed stream mid-replay does not unregister its replacement")
+    func testSupersededResumedStreamCancellationDoesNotUnregisterReplacementStream() async throws {
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            eventStoreCapacity: 500
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        let initialGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let initialStream) = initialGet.body else {
+            Issue.record("Expected .stream response for initial GET")
+            await transport.disconnect()
+            return
+        }
+        var initialIterator = initialStream.makeAsyncIterator()
+        let priming = String(decoding: try #require(try await initialIterator.next()), as: UTF8.self)
+        let primingID = try extractEventID(from: priming)
+
+        let replayCount = 20
+        for seq in 0..<replayCount {
+            try await transport.send(makeNotification(seq: seq, label: "seed"))
+        }
+
+        // 1. Open a first resumed stream with pending replay events and pause it mid-replay.
+        let firstResume = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: primingID,
+                ]
+            )
+        )
+        guard case .stream(let firstStream) = firstResume.body else {
+            Issue.record("Expected .stream response for first resumed GET, got \(firstResume.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        let firstReadStarted = Locked(false)
+        let firstGate = AsyncStream<Void>.makeStream()
+        let firstTask = Task<Void, any Error> {
+            var iterator = firstStream.makeAsyncIterator()
+            let firstChunk = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+            #expect(firstChunk.contains(#""seed-0""#))
+            firstReadStarted.withLock { $0 = true }
+            var gateIterator = firstGate.stream.makeAsyncIterator()
+            _ = await gateIterator.next()
+            while let _ = try await iterator.next() {}
+        }
+        #expect(await eventually { firstReadStarted.withLock { $0 } })
+
+        // 2. Supersede the first resumed stream with a second Last-Event-ID resumption,
+        // cancel the first stream's consumer Task mid-replay, then supersede and drop
+        // the second stream mid-replay via ReplayCancellationGuard.deinit.
+        let thirdResume: HTTPResponse
+        do {
+            let secondResume = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                        HTTPHeaderName.lastEventID: primingID,
+                    ]
+                )
+            )
+            guard case .stream(let secondStream) = secondResume.body else {
+                Issue.record("Expected .stream response for second resumed GET, got \(secondResume.statusCode)")
+                firstTask.cancel()
+                firstGate.continuation.finish()
+                await transport.disconnect()
+                return
+            }
+
+            // Cancel the first stream's consumer Task mid-replay (invoking onCancel with
+            // the older generation) while the second stream is active.
+            firstTask.cancel()
+            firstGate.continuation.finish()
+            try await firstTask.value
+
+            // Read one replay event on secondStream so it is paused mid-replay, then
+            // supersede it with thirdResume and drop secondStream on scope exit.
+            var secondIterator = secondStream.makeAsyncIterator()
+            let secondFirst = String(decoding: try #require(try await secondIterator.next()), as: UTF8.self)
+            #expect(secondFirst.contains(#""seed-0""#))
+
+            thirdResume = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                        HTTPHeaderName.lastEventID: primingID,
+                    ]
+                )
+            )
+        }
+        // Exiting the `do` block drops `secondStream` mid-replay, firing its
+        // ReplayCancellationGuard.deinit with the superseded generation.
+        guard case .stream(let activeStream) = thirdResume.body else {
+            Issue.record("Expected .stream response for third resumed GET, got \(thirdResume.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        // Give the superseded streams' detached streamDisconnected tasks ample turns to execute.
+        for _ in 0..<20 {
+            await Task.yield()
+        }
+
+        // A fresh non-resumed GET must still get 409 Conflict: neither superseded stream's
+        // onCancel may unregister the active replacement stream.
+        let conflictResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        #expect(conflictResponse.statusCode == 409)
+
+        // Drain the replayed events + priming event from the replacement stream and verify
+        // subsequent live events still arrive on it.
+        var activeIterator = activeStream.makeAsyncIterator()
+        for seq in 0..<replayCount {
+            let chunk = String(decoding: try #require(try await activeIterator.next()), as: UTF8.self)
+            #expect(chunk.contains(#""seed-\#(seq)""#))
+        }
+        let activePriming = String(decoding: try #require(try await activeIterator.next()), as: UTF8.self)
+        #expect(!activePriming.contains("seed-"))
+
+        for seq in 0..<3 {
+            try await transport.send(makeNotification(seq: seq, label: "after-supersede"))
+            let liveChunk = String(decoding: try #require(try await activeIterator.next()), as: UTF8.self)
+            #expect(liveChunk.contains(#""after-supersede-\#(seq)""#))
+        }
+
+        // Confirm once more after live delivery that a fresh non-resumed GET still gets 409.
+        let stillConflicting = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        #expect(stillConflicting.statusCode == 409)
+
+        await transport.disconnect()
+    }
+}

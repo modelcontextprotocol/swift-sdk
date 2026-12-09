@@ -400,6 +400,14 @@ extension Client {
     ///   `SKILL.md` fails size, digest, or frontmatter verification; or any
     ///   ``MCPError``, transport, or cancellation error from reading `SKILL.md`.
     public func loadSkill(_ skill: Skill, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
+        try await loadSkill(skill, options: options, frontmatterPool: SkillFrontmatter.parsingPool)
+    }
+
+    func loadSkill(
+        _ skill: Skill,
+        options: SkillLoadingOptions,
+        frontmatterPool: SkillFrontmatter.ParsingWorkerPool
+    ) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
             throw SkillVerificationError(
                 .invalidEntry, uri: skill.uri, message: "\(skill.uri) is not the URI of a \(Skill.manifestFileName)")
@@ -453,35 +461,49 @@ extension Client {
         guard let content = String(data: data, encoding: .utf8) else {
             throw SkillVerificationError(.frontmatterMismatch, uri: skill.uri, message: "\(skill.uri) is not UTF-8")
         }
-        try await Self.verifyFrontmatter(of: content, against: skill, options: options)
+        try await Self.verifyFrontmatter(of: content, against: skill, options: options, pool: frontmatterPool)
         return LoadedSkill(
             skill: skill, content: content, rootURI: rootURI, client: self, options: options, bytesRead: data.count)
     }
 
-    /// Parses off the client's executor: the parser's thread is waited for
-    /// without blocking it.
-    private static func verifyFrontmatter(
-        of document: String, against skill: Skill, options: SkillLoadingOptions
+    /// Parses off the client's executor on the bounded frontmatter worker pool,
+    /// suspending without blocking the caller.
+    static func verifyFrontmatter(
+        of document: String,
+        against skill: Skill,
+        options: SkillLoadingOptions,
+        pool: SkillFrontmatter.ParsingWorkerPool = SkillFrontmatter.parsingPool
     ) async throws {
+        try await verifyFrontmatter(of: document, against: skill, options: options) { document, schema in
+            try await SkillFrontmatter.parse(document: document, schema: schema, pool: pool)
+        }
+    }
+
+    static func verifyFrontmatter(
+        of document: String,
+        against skill: Skill,
+        options: SkillLoadingOptions,
+        parse: (String, SkillFrontmatter.Schema) async throws -> [String: Value]
+    ) async throws {
+        func matchesYAML11() async throws -> Bool {
+            guard options.acceptsYAML11Frontmatter else { return false }
+            do {
+                let legacy = try await parse(document, .yaml11)
+                return SkillFrontmatter.matches(legacy, skill.frontmatter)
+            } catch is SkillFrontmatter.Failure {
+                return false
+            }
+        }
+
         let core: [String: Value]
         do {
-            core = try await SkillFrontmatter.parse(document: document)
-        } catch {
-            if options.acceptsYAML11Frontmatter,
-                let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
-                SkillFrontmatter.matches(legacy, skill.frontmatter)
-            {
-                return
-            }
+            core = try await parse(document, .core)
+        } catch let error as SkillFrontmatter.Failure {
+            if try await matchesYAML11() { return }
             throw SkillVerificationError(.frontmatterMismatch, uri: skill.uri, message: "\(skill.uri): \(error)")
         }
         if SkillFrontmatter.matches(core, skill.frontmatter) { return }
-        if options.acceptsYAML11Frontmatter,
-            let legacy = try? await SkillFrontmatter.parse(document: document, schema: .yaml11),
-            SkillFrontmatter.matches(legacy, skill.frontmatter)
-        {
-            return
-        }
+        if try await matchesYAML11() { return }
         let fields = Set(core.keys).union(skill.frontmatter.keys).sorted().filter { key in
             !SkillFrontmatter.equivalent(core[key] ?? .null, skill.frontmatter[key] ?? .null)
                 || (core[key] == nil) != (skill.frontmatter[key] == nil)
