@@ -98,10 +98,12 @@ extension Client.Configuration: ExpressibleByArrayLiteral {
         /// and requested lifetime.
         ///
         /// - Parameters:
-        ///   - minimumPollInterval: The shortest wait between task polls;
-        ///     defaults to 100 milliseconds.
-        ///   - maximumPollInterval: The longest wait between task polls;
-        ///     defaults to 30 seconds.
+        ///   - minimumPollInterval: The shortest wait between task polls
+        ///     (clamped to at least 10 milliseconds at runtime); defaults to
+        ///     100 milliseconds.
+        ///   - maximumPollInterval: The longest wait between task polls
+        ///     (clamped up to the effective minimum if smaller); defaults to
+        ///     30 seconds.
         ///   - defaultPollInterval: The wait between polls when the server
         ///     suggests none; defaults to 1 second.
         ///   - augmentation: When to request task execution for tool calls at

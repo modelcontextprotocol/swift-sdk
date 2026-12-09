@@ -79,6 +79,11 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     /// The client that sent this request, used by ``cancel(reason:)`` and timeout waits.
     private let client: Client
 
+    /// The client registration identity `(connectionGeneration, token)` captured
+    /// when the handle was created, or `nil` for handles not backed by a tracked
+    /// client registration.
+    let registrationIdentity: (generation: Int, token: UUID)?
+
     /// The result.
     ///
     /// Cancelling the task that awaits it cancels the request, unlike `Task.value`:
@@ -168,17 +173,34 @@ public struct RequestHandle<Output: Sendable & Decodable>: Sendable {
     ///
     /// - Parameter reason: Optional human-readable reason for the cancellation.
     public func cancel(reason: String? = nil) async {
-        try? await client.cancelRequest(id, reason: reason)
+        if let registrationIdentity {
+            await client.cancelRequest(
+                id,
+                reason: reason,
+                expectedGeneration: registrationIdentity.generation,
+                expectedToken: registrationIdentity.token
+            )
+        } else {
+            try? await client.cancelRequest(id, reason: reason)
+        }
         task.cancel()
     }
 
     /// Creates a handle for a request sent by `client`.
-    init(id: ID, method: String, task: Task<Output, Error>, progress: Progress, client: Client) {
+    init(
+        id: ID,
+        method: String,
+        task: Task<Output, Error>,
+        progress: Progress,
+        client: Client,
+        registrationIdentity: (generation: Int, token: UUID)? = nil
+    ) {
         self.id = id
         self.method = method
         self.task = task
         self.progress = progress
         self.client = client
+        self.registrationIdentity = registrationIdentity
     }
 
     /// Replaced by ``Client/send(_:)``.
