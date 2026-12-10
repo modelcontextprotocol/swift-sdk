@@ -8,7 +8,7 @@ from a compiled example in [`Examples/`](../Examples).
 
 ## Installation
 
-The package requires Swift 6.1 or later (Xcode 16.3 or later). The minimum
+The package requires Swift 6.2 or later (Xcode 26.0 or later). The minimum
 platforms are macOS 15, iOS 18, Mac Catalyst 18,
 watchOS 11, tvOS 18 and visionOS 2; for older deployment targets, stay on
 0.12 ([platform policy](../VERSIONING.md#platforms)). On Linux, the stdio

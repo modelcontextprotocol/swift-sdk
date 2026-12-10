@@ -190,7 +190,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - `Response.id` (and its `Identifiable.ID` type) changed from `ID` to `ID?` so JSON `"id": null`
   on unattributed error responses is distinct from `""`; unwrap `response.id` where non-optional
   `ID` is expected ([details](docs/migration.md#responseid)).
-- Swift 6.1 tools are required.
+- Swift 6.2 tools are required.
 - The minimum platforms are macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11 and
   visionOS 2 (were macOS 13, Mac Catalyst 16, iOS 16, tvOS 16, watchOS 9 and visionOS 1). For
   older deployment targets, stay on 0.12 ([details](docs/migration.md#platforms)).
@@ -516,8 +516,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   an array over HTTP, an object with no `method`, `result` or `error`) with -32600 instead of
   -32700, which is kept for a body that is not JSON. A response whose `jsonrpc` is not `"2.0"`
   gets -32600 (HTTP 400) instead of 202, and is answered with `"id": null`, alone or in a batch.
-  An error response with `"id": null` (JSON-RPC 2.0 §5) is accepted with 202 instead of 400, and
-  gets no reply in a batch.
+  An error response with `"id": null` and without a `result` (JSON-RPC 2.0 §5) is accepted with
+  202 instead of 400, and gets no reply in a batch; on `Client`, invalid batch items no longer
+  drop valid sibling responses and empty response batches `[]` are logged as unexpected.
 - A server-to-client request answered with a message `Server` cannot read fails with -32603 instead
   of waiting forever, on every transport, alone or in a batch. Over HTTP the answer still gets
   400 when its `jsonrpc` is not `"2.0"`. `Client` likewise fails its request on an answer whose

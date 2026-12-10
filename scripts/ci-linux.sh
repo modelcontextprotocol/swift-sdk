@@ -27,7 +27,7 @@
 #                     Passed to scripts/ci/run-jobs.sh: only the gated, or only
 #                     the advisory, jobs; count advisory failures.
 #   --image <ref>     Builder image (default: $CI_LINUX_IMAGE, else
-#                     swift:6.1-rhel-ubi9).
+#                     swift:6.2-rhel-ubi9).
 #   --platform <p>    linux/arm64 (Apple silicon default) or linux/amd64
 #                     (x86_64; emulated, much slower).
 #   --cpus <n>        CPUs for the container (default: 8).
@@ -87,7 +87,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SOURCE="$ROOT"
-IMAGE="${CI_LINUX_IMAGE:-swift:6.1-rhel-ubi9}"
+IMAGE="${CI_LINUX_IMAGE:-swift:6.2-rhel-ubi9}"
 PLATFORM=""
 CPUS=8
 MEMORY=16G

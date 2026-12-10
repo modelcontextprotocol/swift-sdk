@@ -574,23 +574,18 @@ public struct Response<M: Method>: Hashable, Identifiable, Codable, Sendable {
         } else {
             id = try container.decode(ID.self, forKey: .id)
         }
+        if id == nil, container.contains(.result) {
+            throw DecodingError.dataCorruptedError(
+                forKey: .id, in: container,
+                debugDescription: "A success response cannot have a null ID")
+        }
         if let result = try? container.decode(M.Result.self, forKey: .result) {
-            guard id != nil else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .id, in: container,
-                    debugDescription: "A success response cannot have a null ID")
-            }
             self.result = .success(result)
         } else if let error = try? container.decode(MCPError.self, forKey: .error) {
             self.result = .failure(error)
         } else {
             // Decode again to report where the result or the error is wrong.
             if container.contains(.result) {
-                if id == nil {
-                    throw DecodingError.dataCorruptedError(
-                        forKey: .id, in: container,
-                        debugDescription: "A success response cannot have a null ID")
-                }
                 _ = try container.decode(M.Result.self, forKey: .result)
             } else if container.contains(.error) {
                 _ = try container.decode(MCPError.self, forKey: .error)

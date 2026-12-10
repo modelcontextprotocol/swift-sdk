@@ -26,26 +26,26 @@ jobs:
         include:
           # macOS uses the Swift toolchain bundled with Xcode: a standalone toolchain
           # cannot build against a newer Xcode's macOS SDK.
-          # Pinned leg: Xcode 16.3 ships Swift 6.1, matching the Linux job.
+          # Pinned leg: Xcode 26.0 ships Swift 6.2, matching the Linux job.
           - os: macos-15
-            xcode: "16.3"
-            swift-version: 6.1 (Xcode 16.3)
+            xcode: "26.0"
+            swift-version: 6.2 (Xcode 26.0)
           # Current leg: catches breakage from new Xcode and SDK releases.
           - os: macos-latest
             swift-version: Xcode default
           - os: ubuntu-latest
-            container: swift:6.1-rhel-ubi9
-            swift-version: "6.1 (RHEL UBI 9)"
+            container: swift:6.2-rhel-ubi9
+            swift-version: "6.2 (RHEL UBI 9)"
           - os: ubuntu-latest
-            container: swift:6.1-noble
-            swift-version: "6.1 (Ubuntu 24.04)"
+            container: swift:6.2-noble
+            swift-version: "6.2 (Ubuntu 24.04)"
 
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     name: Test (${{ matrix.os }}, Swift ${{ matrix.swift-version }})
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select Xcode
         if: matrix.xcode
         run: sudo xcode-select -s /Applications/Xcode_${{ matrix.xcode }}.app
@@ -66,7 +66,7 @@ jobs:
             job: apple-ios
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build for the device, test on the simulator
         run: scripts/ci/run-jobs.sh ${{ matrix.job }}
       - name: Upload the test results
@@ -82,7 +82,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: DocC and weave check
         run: scripts/ci/run-jobs.sh docs
 
@@ -92,7 +92,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Compare with the newest release
@@ -103,10 +103,10 @@ jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-latest
-    container: swift:6.1-noble
+    container: swift:6.2-noble
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Run each target for a minute
         run: scripts/ci/run-jobs.sh fuzz
       - name: Upload crashing inputs
@@ -128,13 +128,13 @@ jobs:
         include:
           - os: macos-latest
           - os: ubuntu-latest
-            container: swift:6.1-rhel-ubi9
+            container: swift:6.2-rhel-ubi9
           - os: ubuntu-latest
-            container: swift:6.1-noble
+            container: swift:6.2-noble
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         if: runner.os == 'macOS'
         with:
@@ -160,11 +160,11 @@ jobs:
         include:
           - os: macos-latest
           - os: ubuntu-latest
-            container: swift:6.1-rhel-ubi9
+            container: swift:6.2-rhel-ubi9
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         if: runner.os == 'macOS'
         with:
@@ -194,13 +194,13 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         swift-version:
-          - 6.1.2
+          - 6.2.4
     runs-on: ${{ matrix.os }}
     container: swift:${{ matrix.swift-version }}-noble
     timeout-minutes: 30
     steps:
       - name: Check out code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install static SDK and build
         env:
           BUILD_FLAGS: ""
