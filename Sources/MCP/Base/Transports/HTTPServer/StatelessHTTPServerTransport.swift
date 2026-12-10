@@ -32,7 +32,7 @@ import Logging
 ///   `Authorization` header as exactly one request in flight with that id;
 ///   the cancelled request's HTTP response then ends without a JSON-RPC
 ///   response: 202 Accepted, or the end of its SSE stream.
-/// - At most ``maximumBufferedMessages`` messages are buffered per request for a
+/// - At most 1,024 messages are buffered per request for a
 ///   slow client; older notifications are dropped first, never the response.
 /// - An open SSE stream carries a `: keep-alive` comment every
 ///   `keepAliveInterval` (15 seconds by default), so that idle streams such
@@ -101,7 +101,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
 
     /// The most messages buffered for one request while its client reads
     /// slowly. The oldest are dropped first; the response is always last.
-    public static let maximumBufferedMessages = 1024
+    static let maximumBufferedMessages = 1024
 
     /// In-flight requests keyed by the internal id given to the server,
     /// always a `.string` ID.
@@ -404,7 +404,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
-                extraHeaders: [HTTPHeaderName.allow: "POST"]
+                headers: [HTTPHeaderName.allow: "POST"]
             )
         }
     }

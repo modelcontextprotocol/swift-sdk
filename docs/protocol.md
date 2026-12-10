@@ -355,6 +355,18 @@ To add headers to every request (an API key, a user agent), pass `requestModifie
 
 Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -32022 and `data.supported` set to the handshake revisions, so a client in `.automatic` mode falls back to `initialize`.
 
+Open GET and POST SSE streams send `: keep-alive` comments every 15 seconds by default.
+Set `keepAliveInterval:` to another positive duration, or `nil` (also zero or a negative
+value) to disable them. Comments carry no event ID and are not kept for replay; they use
+the same bounded live-stream buffer as messages. Negative `retryInterval:` values omit
+the SSE retry field; zero requests immediate reconnection.
+
+`Server.start(transport:)` calls `prepare(servingProtocolVersions:)` with the configured
+revisions. The stateful transport filters these to `Version.handshake` revisions; validators
+and -32022 errors advertise that filtered set. Without preparation, it serves `Version.handshake`.
+After `disconnect()` or DELETE, every request gets 404 before validators or responders run.
+Serve public metadata and server cards in the router before dispatching to a session transport.
+
 The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25. `sessionPrincipal:` binds the session to the principal of its `initialize` request ([Session hijacking](#session-hijacking)).
 
 Header validation errors take precedence over malformed POST bodies. On unsupported HTTP methods, validator responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or 503 take precedence over a transport-generated 405. Validator responses do not include `Mcp-Session-Id`; transport-owned errors include it only if the request already carried the matching ID. A successful `initialize` still returns the newly assigned ID. On a session bound with `sessionPrincipal:`, the ID is echoed only once the request's principal has been checked.
@@ -409,8 +421,8 @@ Validation errors:
 
 | Status | Cause |
 |---|---|
-| 400 | Empty or invalid JSON-RPC body; missing `Mcp-Session-Id`, including after termination; request before `initialize`; second `initialize`; unsupported `MCP-Protocol-Version` (-32022); a stateless request (-32022). |
-| 404 | Unknown or expired session ID, including any ID sent after the session ended, and a request whose session ended while its validators ran. With `sessionPrincipal:`, also a request whose principal did not create the session, and any second `initialize` on the session. A transport stopped before a session existed answers 400, as before `initialize`. |
+| 400 | Empty or invalid JSON-RPC body; missing `Mcp-Session-Id` on an active transport; request before `initialize`; second `initialize`; unsupported `MCP-Protocol-Version` (-32022); a stateless request (-32022). |
+| 404 | Unknown or expired session ID, including any ID sent after the session ended, and a request whose session ended while its validators ran. With `sessionPrincipal:`, also a request whose principal did not create the session, and any second `initialize` on the session. Every request after disconnect or DELETE gets 404 before validators run, even if no session existed. |
 | 403, 421 | `Origin` or `Host` not allowed by `OriginValidator`. |
 | 406 | POST `Accept` lacks `application/json` or `text/event-stream`; GET `Accept` lacks `text/event-stream`. |
 | 415 | `Content-Type` is not `application/json`. |
@@ -1172,7 +1184,7 @@ Details:
 try await client.ping()  // `ping`, or `server/discover` at 2026-07-28
 ```
 
-The server answers `ping` with an empty result. `Server` has no method to ping the client, and the SDK has no keep-alive timer. `NetworkTransport` sends no heartbeat either; it skips the heartbeat frames a 0.12 `NetworkTransport` sends, so call `Client.ping()` periodically to check a connection.
+The server answers `ping` with an empty result. `Server` has no method to ping the client, and sends no protocol-level keep-alive automatically. The HTTP server transports can send SSE keep-alive comments. `NetworkTransport` sends no heartbeat either; it skips the heartbeat frames a 0.12 `NetworkTransport` sends, so call `Client.ping()` periodically to check a connection.
 
 ### Progress
 

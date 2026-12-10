@@ -555,7 +555,7 @@ After:
 `.stream(AsyncThrowingStream<Data, any Error>)`), `bodyData: Data?`, and static
 factories (`.accepted(headers:)`, `.ok(headers:)`,
 `.data(_:statusCode:headers:)`, `.stream(_:headers:)`,
-`.error(statusCode:_:id:sessionID:extraHeaders:)`).
+`.error(statusCode:_:id:sessionID:headers:)`).
 
 - New `HTTPServerTransport` protocol adopted by `StatefulHTTPServerTransport`
   and `StatelessHTTPServerTransport`.
@@ -953,6 +953,34 @@ application code if needed:
 > untrusted input cannot trigger local file or network reads. When formatting a
 > `data:` URL, validate `mimeType` against trusted `type/subtype` tokens rather
 > than interpolating untrusted input (a `,` ends the RFC 2397 header early).
+
+### HTTP server parity
+
+`HTTPResponse.error(statusCode:_:id:sessionID:headers:)` replaces the `extraHeaders:`
+label, with an unavailable rename tombstone for the 0.12 API. For example:
+
+```swift
+let response = HTTPResponse.error(
+    statusCode: 405, .invalidRequest("Method Not Allowed"),
+    headers: ["Allow": "GET, HEAD, OPTIONS"])
+```
+
+The prerelease `StatelessHTTPServerTransport.maximumBufferedMessages` constant is now
+internal; the live buffer remains 1,024 messages. Stateful GET and POST SSE streams now
+send keep-alive comments every 15 seconds; pass `keepAliveInterval: nil` to disable them.
+Non-positive keep-alive intervals normalize to nil; negative retry intervals omit the retry
+field, while zero remains immediate reconnection.
+
+Stateful `prepare(servingProtocolVersions:)` filters the server's configured versions to
+handshake revisions for validation and -32022 responses. Stateful POST validator errors
+now echo the request ID. After disconnect or DELETE, both HTTP transports return 404
+before validators, including responders, run. Handle public discovery routes before
+session dispatch if they must remain available.
+
+Server-card HEAD, 304 and OPTIONS responses now use `.empty` bodies; HEAD keeps
+Content-Length. Protected resource metadata uses sorted, unescaped JSON, adds
+`response(to:)`, supports HEAD and OPTIONS, returns 405 with Allow for unsupported methods,
+and returns 500 on encoding failure instead of an empty 200.
 
 ### HTTP client errors
 

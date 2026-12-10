@@ -879,7 +879,7 @@ struct StatefulHTTPServerTransportTests {
 
     // MARK: - Terminated State
 
-    @Test("A terminated session returns 404 only for its own ID")
+    @Test("A terminated session returns 404 regardless of its session ID")
     func testTerminatedSessionStatus() async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)
@@ -889,7 +889,7 @@ struct StatefulHTTPServerTransportTests {
             makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: sessionID)
         )
         #expect(post.statusCode == 404)
-        #expect(post.headers[HTTPHeaderName.sessionID] == sessionID)
+        #expect(post.headers[HTTPHeaderName.sessionID] == nil)
 
         let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
         #expect(get.statusCode == 404)
@@ -899,7 +899,7 @@ struct StatefulHTTPServerTransportTests {
 
         let withoutSession = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeInitializeBody()))
-        #expect(withoutSession.statusCode == 400)
+        #expect(withoutSession.statusCode == 404)
         #expect(withoutSession.headers[HTTPHeaderName.sessionID] == nil)
 
         let otherSession = await transport.handleRequest(
@@ -908,7 +908,7 @@ struct StatefulHTTPServerTransportTests {
         #expect(otherSession.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A terminated session validates Origin and Host before session status")
+    @Test("A terminated session returns 404 before Origin and Host validators")
     func testTerminatedSessionRejectsOriginAndHost() async throws {
         let transport = StatefulHTTPServerTransport()
         let sessionID = try await initializeSession(transport: transport)
@@ -920,7 +920,7 @@ struct StatefulHTTPServerTransportTests {
             headers[HTTPHeaderName.origin] = "https://other.example"
             let response = await transport.handleRequest(
                 HTTPRequest(method: "POST", headers: headers, body: post.body))
-            #expect(response.statusCode == 403)
+            #expect(response.statusCode == 404)
             #expect(response.headers[HTTPHeaderName.sessionID] == nil)
         }
 
@@ -929,11 +929,11 @@ struct StatefulHTTPServerTransportTests {
         headers[HTTPHeaderName.host] = "other.example"
         let response = await transport.handleRequest(
             HTTPRequest(method: "POST", headers: headers, body: post.body))
-        #expect(response.statusCode == 421)
+        #expect(response.statusCode == 404)
         #expect(response.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A terminated session validates Bearer authorization before session status")
+    @Test("A terminated session returns 404 before Bearer authorization")
     func testTerminatedSessionRequiresAuthorization() async throws {
         let transport = makeAuthenticatedStatefulTransport { _, _, _ in .valid(BearerTokenInfo()) }
         let sessionID = try await initializeSession(transport: transport, authorization: "Bearer valid")
@@ -942,8 +942,8 @@ struct StatefulHTTPServerTransportTests {
         for candidate in [sessionID, "other-session"] {
             let rejected = await transport.handleRequest(
                 makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: candidate))
-            #expect(rejected.statusCode == 401)
-            #expect(rejected.headers[HTTPHeaderName.wwwAuthenticate]?.contains("Bearer ") == true)
+            #expect(rejected.statusCode == 404)
+            #expect(rejected.headers[HTTPHeaderName.wwwAuthenticate] == nil)
             #expect(rejected.headers[HTTPHeaderName.sessionID] == nil)
         }
 
@@ -954,18 +954,18 @@ struct StatefulHTTPServerTransportTests {
         #expect(stale.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A transport stopped before initialization returns 400")
+    @Test("A transport stopped before initialization returns 404")
     func testTerminatedBeforeInitialization() async {
         let transport = makeStatefulTransport()
         await transport.disconnect()
 
         let response = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeInitializeBody()))
-        #expect(response.statusCode == 400)
+        #expect(response.statusCode == 404)
 
         let withSession = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: "unknown"))
-        #expect(withSession.statusCode == 400)
+        #expect(withSession.statusCode == 404)
         #expect(withSession.headers[HTTPHeaderName.sessionID] == nil)
     }
 
@@ -1020,7 +1020,7 @@ struct StatefulHTTPServerTransportTests {
         await gate.open()
         let response = await post.value
         #expect(response.statusCode == 404)
-        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
+        #expect(response.headers[HTTPHeaderName.sessionID] == nil)
         if case .stream = response.body {
             Issue.record("A POST on a terminated session opened a stream")
         }
@@ -3589,7 +3589,7 @@ struct HTTPResponseAndProtocolTests {
             .methodNotFound("missing"),
             id: .number(7),
             sessionID: "sess-1",
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: "Bearer"])
+            headers: [HTTPHeaderName.wwwAuthenticate: "Bearer"])
         #expect(full.statusCode == 401)
         #expect(
             full.headers == [
@@ -3614,7 +3614,7 @@ struct HTTPResponseAndProtocolTests {
             statusCode: 404,
             .invalidRequest("gone"),
             id: .string("req-1"),
-            extraHeaders: [HTTPHeaderName.contentType: "application/problem+json"])
+            headers: [HTTPHeaderName.contentType: "application/problem+json"])
         #expect(overridden.headers == [HTTPHeaderName.contentType: "application/problem+json"])
         let overriddenBody = try #require(overridden.bodyData)
         let overriddenObject = try #require(
@@ -3623,7 +3623,7 @@ struct HTTPResponseAndProtocolTests {
 
         // withRequestID fills in a missing id and preserves status, headers, and error.
         let withSession = HTTPResponse.error(
-            statusCode: 400, .invalidRequest("bad"), sessionID: "s-9", extraHeaders: ["X-Custom": "v"])
+            statusCode: 400, .invalidRequest("bad"), sessionID: "s-9", headers: ["X-Custom": "v"])
         let stamped = withSession.withRequestID(.string("req-9"))
         #expect(stamped.statusCode == 400)
         #expect(stamped.headers == withSession.headers)
@@ -3731,9 +3731,9 @@ struct StatefulHTTPServerTransportBackpressureTests {
         return String(idLine.dropFirst("id: ".count))
     }
 
-    @Test("Standalone GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    @Test("Standalone GET SSE stream bounds buffer to maximumBufferedSSEEvents, finishes cleanly, and resumes gap-free")
     func testStandaloneGETSSEStreamBoundedBuffering() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let total = limit + extra
 
@@ -3816,7 +3816,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Request POST SSE stream preserves server-to-client requests and resumes remaining events plus final response")
     func testRequestPOSTSSEStreamBoundedBufferingPreservesRequestsAndFinalResponse() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let totalNotifications = limit + extra
 
@@ -3915,9 +3915,9 @@ struct StatefulHTTPServerTransportBackpressureTests {
         await transport.disconnect()
     }
 
-    @Test("Resumed GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    @Test("Resumed GET SSE stream bounds buffer to maximumBufferedSSEEvents, finishes cleanly, and resumes gap-free")
     func testResumedGETSSEStreamBoundedBuffering() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let total = limit + extra
 
@@ -4016,7 +4016,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Resuming an open stream with >1024 replayed events still caps subsequent live traffic at 1024")
     func testResumedOpenStreamLargeReplayStillCapsLiveTraffic() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let replayCount = 1150
         let liveTotal = limit + 200
         let storeCapacity = replayCount + liveTotal + 100
@@ -4175,7 +4175,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("ReplayStreamPump streams live events in order after >1024 replay and still enforces 1024 live cap")
     func testReplayStreamPumpLiveStreamingAfterLargeReplayEnforcesLiveCap() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let replayCount = limit + 126
         let liveStreamedCount = 5
         let liveOverflowTotal = limit + 100
@@ -4486,7 +4486,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
     @Test("Resuming a closed POST request stream with >1024 stored events delivers all events including final response")
     func testResumedClosedPOSTStreamReplaysOver1024EventsIncludingFinalResponse() async throws {
         let notificationCount = 1150
-        #expect(notificationCount > StatefulHTTPServerTransport.maxBufferedSSEEvents)
+        #expect(notificationCount > StatefulHTTPServerTransport.maximumBufferedSSEEvents)
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
@@ -4571,7 +4571,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Overflowing an open POST stream clears httpRequest(for:) and resumes live traffic through final response")
     func testOpenPOSTStreamOverflowClearsHTTPRequestAndResumesLiveThroughFinalResponse() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let preOverflowNotifications = limit + 200
         let liveNotifications = 5
         let requestID: ID = .number(88)

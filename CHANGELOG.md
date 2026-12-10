@@ -13,6 +13,14 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 
 ### Breaking changes
 
+- Align HTTP server APIs: rename `HTTPResponse.error(extraHeaders:)` to `headers:`
+  with a 0.12 unavailable tombstone; make the prerelease stateless buffer constant internal.
+  Stateful streams default to 15-second SSE keep-alives (disable with `keepAliveInterval: nil`),
+  filter prepared versions to handshake revisions, and echo POST validator request IDs.
+  Both transports return 404 before validators after disconnect. Server-card no-body
+  responses use `.empty`; protected resource metadata adds HEAD/OPTIONS/405 routing,
+  sorted JSON and explicit encoding-failure responses.
+
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).

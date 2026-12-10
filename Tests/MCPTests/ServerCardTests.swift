@@ -275,7 +275,7 @@ struct ServerCardResponderTests {
         for header in [etag, "W/\(etag)", "\"other\", \(etag)", "*"] {
             let response = try #require(responder.response(to: request(headers: ["If-None-Match": header])))
             #expect(response.statusCode == 304, "\(header)")
-            #expect(response.bodyData?.isEmpty != false)
+            if case .empty = response.body {} else { Issue.record("304 must use .empty") }
             #expect(response.headers[HTTPHeaderName.etag] == etag)
         }
         #expect(responder.response(to: request(headers: ["if-none-match": "\"other\""]))?.statusCode == 200)
@@ -285,10 +285,12 @@ struct ServerCardResponderTests {
     func methodsAndPaths() {
         let preflight = responder.response(to: request("OPTIONS"))
         #expect(preflight?.statusCode == 204)
+        if case .empty? = preflight?.body {} else { Issue.record("OPTIONS must use .empty") }
         #expect(preflight?.headers["Access-Control-Allow-Methods"] == "GET")
         #expect(preflight?.headers["Access-Control-Allow-Headers"] == "Content-Type, If-None-Match")
         let head = responder.response(to: request("HEAD"))
-        #expect(head?.statusCode == 200 && head?.bodyData?.isEmpty != false)
+        #expect(head?.statusCode == 200)
+        if case .empty? = head?.body {} else { Issue.record("HEAD must use .empty") }
         #expect(head?.headers["Content-Length"] == responder.response(to: request())?.bodyData.map { String($0.count) })
         #expect(head?.headers[HTTPHeaderName.etag] == responder.response(to: request())?.headers[HTTPHeaderName.etag])
         #expect(responder.response(to: request("POST"))?.statusCode == 405)

@@ -78,19 +78,19 @@ public struct ServerCardResponder: HTTPRequestValidator {
             headers[HTTPHeaderName.etag] = etag
             headers[HTTPHeaderName.cacheControl] = cacheControl
             if let tags = request.value(forHeader: HTTPHeaderName.ifNoneMatch), Self.matches(tags, etag) {
-                return .data(Data(), statusCode: 304, headers: headers)
+                return HTTPResponse(statusCode: 304, headers: headers, body: .empty)
             }
             headers[HTTPHeaderName.contentType] = ServerCard.mediaType
             guard request.method.uppercased() == "HEAD" else { return .data(body, headers: headers) }
             // The body is empty: an adapter must not derive the length from it.
             headers["Content-Length"] = String(body.count)
-            return .data(Data(), headers: headers)
+            return HTTPResponse(statusCode: 200, headers: headers, body: .empty)
         case "OPTIONS":
-            return .data(Data(), statusCode: 204, headers: cors)
+            return HTTPResponse(statusCode: 204, headers: cors, body: .empty)
         default:
             return .error(
                 statusCode: 405, .invalidRequest("Method Not Allowed"),
-                extraHeaders: [HTTPHeaderName.allow: "GET, HEAD, OPTIONS"])
+                headers: [HTTPHeaderName.allow: "GET, HEAD, OPTIONS"])
         }
     }
 

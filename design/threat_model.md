@@ -80,7 +80,7 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 | What | Bound |
 |---|---|
-| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maximumBufferedMessages` (1024) |
+| Messages buffered per stateless exchange | 1,024 (internal stateless exchange bound) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
 | Listen streams per server, URIs per stream | `maximumSubscriptionStreams` (1000), `maximumResourceSubscriptions` (256), 4096-byte URIs |
 | Listen streams per principal | `maximumSubscriptionStreamsPerPrincipal` (100), with `setSubscriptionPrincipal(_:)` |
@@ -90,6 +90,12 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 The transports do not bound request bodies, the number of sessions, or idle time: the HTTP
 framework does. `Examples/http-server` shows a body limit (4 MiB) and a session cap (100).
+
+After disconnect, both HTTP server transports answer 404 before validators or responders
+run, regardless of the session header. Routers that must keep public discovery available
+serve card and OAuth metadata responders before session dispatch. Stateful keep-alive
+comments share each live stream's 1,024-chunk buffer and are not stored for replay; a slow
+consumer still causes stream detachment when that bound is reached.
 
 ## Client side
 
