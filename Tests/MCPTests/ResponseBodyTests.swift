@@ -479,8 +479,12 @@ struct ResponseBodyTests {
             stop.ifLoading(self) { [self] in
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 probe?.onStart?()
-                if probe?.completeImmediately == true {
+            }
+            if probe?.completeImmediately == true {
+                stop.ifLoading(self) { [self] in
                     client?.urlProtocol(self, didLoad: Data("ok".utf8))
+                }
+                stop.ifLoading(self) { [self] in
                     client?.urlProtocolDidFinishLoading(self)
                 }
             }

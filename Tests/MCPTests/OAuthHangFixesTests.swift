@@ -94,14 +94,17 @@ private final class SlowlorisHTTPServer: Sendable {
     }
 
     func stop() {
-        let connections = state.withLock { s -> [Int32] in
+        let shouldWake = state.withLock { s -> Bool in
+            guard !s.stopped else { return false }
             s.stopped = true
-            return Array(s.activeConnections)
+            for fd in s.activeConnections {
+                _ = shutdown(fd, Int32(SHUT_RDWR))
+            }
+            return true
         }
-        for fd in connections {
-            _ = shutdown(fd, Int32(SHUT_RDWR))
+        if shouldWake {
+            LoopbackTCP.wakeListener(onPort: port)
         }
-        LoopbackTCP.wakeListener(onPort: port)
     }
 
     private func isStopped() -> Bool {
