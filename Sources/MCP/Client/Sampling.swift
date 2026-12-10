@@ -36,17 +36,7 @@ public enum Sampling {
         ///   - role: The message role.
         ///   - content: The message content.
         ///   - meta: Optional metadata for the message.
-        @available(
-            *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
-        )
         public init(role: Role, content: Content, meta: Metadata? = nil) {
-            self.role = role
-            self.content = content
-            self.meta = meta
-        }
-
-        /// Private initializer for convenience methods to avoid deprecation warnings
-        private init(_role role: Role, _content content: Content, meta: Metadata? = nil) {
             self.role = role
             self.content = content
             self.meta = meta
@@ -59,7 +49,7 @@ public enum Sampling {
         ///   - meta: Optional metadata for the message.
         /// - Returns: A message with ``MCP/Role/user`` role.
         public static func user(_ content: Content, meta: Metadata? = nil) -> Message {
-            return Message(_role: .user, _content: content, meta: meta)
+            return Message(role: .user, content: content, meta: meta)
         }
 
         /// Creates an assistant message with the specified content.
@@ -69,7 +59,7 @@ public enum Sampling {
         ///   - meta: Optional metadata for the message.
         /// - Returns: A message with ``MCP/Role/assistant`` role.
         public static func assistant(_ content: Content, meta: Metadata? = nil) -> Message {
-            return Message(_role: .assistant, _content: content, meta: meta)
+            return Message(role: .assistant, content: content, meta: meta)
         }
 
         /// Content types for sampling messages
@@ -651,11 +641,11 @@ public enum CreateSamplingMessage: Method {
             public static let none: Mode = "none"
         }
 
-        /// The tool choice mode. If omitted, defaults to `.auto`.
+        /// The tool choice mode.
         ///
-        /// The initializers and decoding store `.auto` for an omitted mode;
-        /// assigning `nil` omits the field on the wire, which has the same meaning.
-        public var mode: Mode?
+        /// Decoding stores ``Mode/auto`` when `mode` is omitted on the wire,
+        /// and encoding omits ``Mode/auto`` (the default).
+        public var mode: Mode
 
         /// Creates a tool choice.
         ///
@@ -695,7 +685,7 @@ public enum CreateSamplingMessage: Method {
 
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: CodingKeys.self)
-            if let mode, mode != .auto {
+            if mode != .auto {
                 try container.encode(mode, forKey: .mode)
             }
         }
@@ -738,28 +728,28 @@ public enum CreateSamplingMessage: Method {
         ///
         /// - Parameters:
         ///   - messages: The conversation history to send to the model.
-        ///   - modelPreferences: Optional model selection preferences.
-        ///   - systemPrompt: An optional system prompt.
-        ///   - includeContext: What MCP server context to include, if any.
-        ///   - temperature: Sampling temperature controlling randomness.
         ///   - maxTokens: The maximum number of tokens to generate.
+        ///   - modelPreferences: Preferences for selecting a model.
+        ///   - systemPrompt: An optional system prompt.
+        ///   - includeContext: Which MCP server contexts to include.
+        ///   - temperature: Sampling temperature.
         ///   - stopSequences: Sequences that stop generation when encountered.
-        ///   - meta: Optional request metadata.
         ///   - tools: Tools made available for the model to call.
         ///   - toolChoice: Controls how the model chooses among `tools`.
         ///   - metadata: Provider-specific metadata to pass to the model.
+        ///   - meta: Optional request metadata.
         public init(
             messages: [Sampling.Message],
+            maxTokens: Int,
             modelPreferences: Sampling.ModelPreferences? = nil,
             systemPrompt: String? = nil,
             includeContext: Sampling.ContextInclusion? = nil,
             temperature: Double? = nil,
-            maxTokens: Int,
             stopSequences: [String]? = nil,
-            meta: Metadata? = nil,
             tools: [Tool]? = nil,
             toolChoice: ToolChoice? = nil,
-            metadata: [String: Value]? = nil
+            metadata: [String: Value]? = nil,
+            meta: Metadata? = nil
         ) {
             self.messages = messages
             self.modelPreferences = modelPreferences
@@ -773,6 +763,23 @@ public enum CreateSamplingMessage: Method {
             self.toolChoice = toolChoice
             self.metadata = metadata
         }
+
+        /// Replaced by ``init(messages:maxTokens:modelPreferences:systemPrompt:includeContext:temperature:stopSequences:tools:toolChoice:metadata:meta:)``.
+        @_disfavoredOverload
+        @available(*, unavailable, message: "Pass maxTokens: immediately after messages:, and meta: last")
+        public init(
+            messages: [Sampling.Message],
+            modelPreferences: Sampling.ModelPreferences? = nil,
+            systemPrompt: String? = nil,
+            includeContext: Sampling.ContextInclusion? = nil,
+            temperature: Double? = nil,
+            maxTokens: Int,
+            stopSequences: [String]? = nil,
+            _meta: Metadata? = nil,
+            tools: [Tool]? = nil,
+            toolChoice: ToolChoice? = nil,
+            metadata: [String: Value]? = nil
+        ) { fatalError() }
 
         private enum CodingKeys: String, CodingKey {
             case messages, modelPreferences, systemPrompt, includeContext, temperature
@@ -809,15 +816,15 @@ public enum CreateSamplingMessage: Method {
         ///
         /// - Parameters:
         ///   - model: The name of the model that produced the completion.
-        ///   - stopReason: Why generation stopped, if reported.
         ///   - role: The role of the completion message.
         ///   - content: The completion content.
+        ///   - stopReason: Why generation stopped, if reported.
         ///   - meta: Optional metadata about this result.
         public init(
             model: String,
-            stopReason: Sampling.StopReason? = nil,
             role: Sampling.Message.Role,
             content: Sampling.Message.Content,
+            stopReason: Sampling.StopReason? = nil,
             meta: Metadata? = nil
         ) {
             self.model = model
@@ -826,6 +833,17 @@ public enum CreateSamplingMessage: Method {
             self.content = content
             self.meta = meta
         }
+
+        /// Replaced by ``init(model:role:content:stopReason:meta:)``.
+        @_disfavoredOverload
+        @available(*, unavailable, message: "Pass stopReason: after content:, and rename _meta: to meta:")
+        public init(
+            model: String,
+            stopReason: Sampling.StopReason? = nil,
+            role: Sampling.Message.Role,
+            content: Sampling.Message.Content,
+            _meta: Metadata? = nil
+        ) { fatalError() }
 
         private enum CodingKeys: String, CodingKey, CaseIterable {
             case model, stopReason, role, content
@@ -874,16 +892,16 @@ extension CreateSamplingMessage.Parameters {
         guard let requested = includeContext, requested > maximum else { return self }
         return CreateSamplingMessage.Parameters(
             messages: messages,
+            maxTokens: maxTokens,
             modelPreferences: modelPreferences,
             systemPrompt: systemPrompt,
             includeContext: maximum,
             temperature: temperature,
-            maxTokens: maxTokens,
             stopSequences: stopSequences,
-            meta: meta,
             tools: tools,
             toolChoice: toolChoice,
-            metadata: metadata
+            metadata: metadata,
+            meta: meta
         )
     }
 
@@ -956,3 +974,5 @@ extension CreateSamplingMessage.Parameters {
         })
     }
 }
+
+extension CreateSamplingMessage.Parameters: MutableMetaParameters {}

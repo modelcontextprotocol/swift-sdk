@@ -1239,7 +1239,6 @@ struct ServerHangFixesTests {
         for i in 0..<5 {
             let expired = TaskRecord(
                 id: "expired-\(i)",
-                owner: nil,
                 protocolVersion: Version.v2025_11_25,
                 method: CallTool.name,
                 createdAt: Date(timeIntervalSinceNow: -120),

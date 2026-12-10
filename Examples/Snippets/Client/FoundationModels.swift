@@ -15,7 +15,7 @@ import MCP
         confirm: @escaping @Sendable (MCP.Tool, [String: Value]) async throws -> Bool
     ) async throws -> LanguageModelSession {
         // The server's model-visible tools whose input schema converts.
-        let tools = try await client.languageModelTools { tool, arguments in
+        let tools = try await client.listLanguageModelTools { tool, arguments in
             try await confirm(tool, arguments)
         }
         return LanguageModelSession(

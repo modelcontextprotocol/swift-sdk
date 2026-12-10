@@ -318,6 +318,8 @@ public struct Resource: Hashable, Codable, Sendable {
     /// Renamed to ``MCP/Annotations``.
     @available(*, unavailable, renamed: "MCP.Annotations")
     public typealias Annotations = MCP.Annotations
+    /// Reference type for resources.
+    public typealias Reference = ResourceReference
 }
 
 // MARK: -
@@ -340,7 +342,7 @@ public enum ListResources: Method {
         /// Creates the parameters of a request for the page at `cursor`.
         ///
         /// - Parameter cursor: See ``cursor``.
-        public init(cursor: String) {
+        public init(cursor: String?) {
             self.cursor = cursor
         }
     }
@@ -671,7 +673,7 @@ public enum ListResourceTemplates: Method {
         /// Creates the parameters of a request for the page at `cursor`.
         ///
         /// - Parameter cursor: See ``cursor``.
-        public init(cursor: String) {
+        public init(cursor: String?) {
             self.cursor = cursor
         }
     }
@@ -872,6 +874,10 @@ public enum UnsubscribeFromResource: Method {
         Response(id: id, result: Result(meta: meta))
     }
 }
+
+extension SubscribeToResource.Parameters: MutableMetaParameters {}
+
+extension UnsubscribeFromResource.Parameters: MutableMetaParameters {}
 
 /// Renamed to ``UnsubscribeFromResource``.
 @available(*, unavailable, renamed: "UnsubscribeFromResource")

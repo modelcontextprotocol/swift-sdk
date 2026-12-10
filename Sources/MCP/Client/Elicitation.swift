@@ -160,6 +160,45 @@ public enum CreateElicitation: Method {
             .url(URLMode(message: message, url: url, elicitationID: elicitationID, meta: meta))
         }
 
+        /// Request metadata carried by elicitation parameters.
+        ///
+        /// For `.unknown`, reads and updates the `_meta` object on the underlying
+        /// JSON object payload.
+        public var meta: Metadata? {
+            get {
+                switch self {
+                case .form(let form): return form.meta
+                case .url(let url): return url.meta
+                case .unknown(_, .object(let fields)):
+                    if case .object(let metaFields) = fields["_meta"] {
+                        return Metadata(fields: metaFields)
+                    }
+                    return nil
+                case .unknown:
+                    return nil
+                }
+            }
+            set {
+                switch self {
+                case .form(var form):
+                    form.meta = newValue
+                    self = .form(form)
+                case .url(var url):
+                    url.meta = newValue
+                    self = .url(url)
+                case .unknown(let mode, let value):
+                    if let newValue {
+                        var fields = value.objectValue ?? [:]
+                        fields["_meta"] = .object(newValue.fields)
+                        self = .unknown(mode: mode, .object(fields))
+                    } else if case .object(var fields) = value {
+                        fields.removeValue(forKey: "_meta")
+                        self = .unknown(mode: mode, .object(fields))
+                    }
+                }
+            }
+        }
+
         /// Parameters for form-based elicitation
         public struct Form: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
@@ -214,7 +253,7 @@ public enum CreateElicitation: Method {
             /// Message displayed to the user describing the request
             public var message: String
             /// Elicitation mode (always "url")
-            public var mode: Elicitation.Mode
+            public let mode: Elicitation.Mode
             /// URL for the user to visit
             public var url: String
             /// Unique identifier for this elicitation
@@ -272,6 +311,23 @@ public enum CreateElicitation: Method {
                 case message, mode, url
                 case elicitationID = "elicitationId"
                 case meta = "_meta"
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let decodedMode = try container.decode(Elicitation.Mode.self, forKey: .mode)
+                guard decodedMode == .url else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .mode,
+                        in: container,
+                        debugDescription: "Expected mode 'url', got '\(decodedMode.rawValue)'"
+                    )
+                }
+                self.mode = .url
+                self.message = try container.decode(String.self, forKey: .message)
+                self.url = try container.decode(String.self, forKey: .url)
+                self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+                self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             }
         }
 
@@ -447,6 +503,8 @@ extension CreateElicitation.Parameters: Codable {
         }
     }
 }
+
+extension CreateElicitation.Parameters: MutableMetaParameters {}
 
 /// Notification sent when a URL-based elicitation is complete
 public enum ElicitationCompleteNotification: Notification {

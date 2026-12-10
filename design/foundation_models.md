@@ -131,12 +131,12 @@ API, all additive:
 
 | Declaration | Behavior |
 |---|---|
-| `MCP.Tool.init<Arguments: Generable>(name:description:arguments:title:annotations:icons:meta:execution:) throws` | `inputSchema` is `Arguments.generationSchema` encoded as JSON Schema. Throws `GenerationSchema.JSONSchemaError` when the root is not `type: "object"`, which MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool.init<Arguments: Generable>(name:description:arguments:title:annotations:icons:execution:meta:) throws` | `inputSchema` is `Arguments.generationSchema` encoded as JSON Schema. Throws `GenerationSchema.JSONSchemaError` when the root is not `type: "object"`, which MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | The same with `output: Output.Type` (`Output: Generable`) | Also fills `outputSchema`, with the same rule. |
-| `MCP.Tool.init(_ tool: some FoundationModels.Tool, title:annotations:icons:meta:execution:) throws` | `name`, `description` and `parameters` come from the tool, and `outputSchema` from `Output` when it is a `Generable` object, so one tool serves a local session and MCP. |
-| `CallTool.Parameters.arguments<T: ConvertibleFromGeneratedContent>(as:) throws -> T` | Missing `arguments` count as `{}`. Rejects `Value.int`s outside IEEE-754 exact `Double` precision (`±2^53`, compared in `Int64`) and non-finite numbers rather than rounding. An integer literal that does not fit in `Int` (above `2^31` on 32-bit watchOS) is decoded by `Value` as a `Double`, already rounded, before the check. A conversion failure throws `MCPError.invalidParams` (-32602); any `MCPError` thrown by `T.init` passes through unchanged. |
+| `MCP.Tool.init(_ tool: some FoundationModels.Tool, title:annotations:icons:execution:meta:) throws` | `name`, `description` and `parameters` come from the tool, and `outputSchema` from `Output` when it is a `Generable` object, so one tool serves a local session and MCP. |
+| `CallTool.Parameters.arguments<T: ConvertibleFromGeneratedContent>(as:) throws -> T` | Missing `arguments` count as `{}`. Rejects `Value.int`s outside IEEE-754 exact `Double` precision (`±2^53`, compared in `Int64`) and non-finite numbers rather than rounding. An integer literal that does not fit in `Int` (above `2^31` on 32-bit watchOS) is already a rounded `Double` before the check. A conversion failure throws `MCPError.invalidParams` (-32602); any `MCPError` thrown by `T.init` passes through unchanged. |
 | `CallTool.Result.init(_ output: some ConvertibleToGeneratedContent, isError:meta:) throws` | A structure becomes `structuredContent`, plus its JSON as one text block (encoded via `Value` and `JSONEncoder`, throwing `EncodingError` on non-finite numbers); null-valued object properties (such as `nil` optionals built with `GeneratedContent(properties:)`) are omitted so `structuredContent` conforms to the non-nullable properties of a `GenerationSchema`. A string becomes one text block and no `structuredContent`. Anything else becomes one text block with its JSON. |
-| `FoundationModels.Tool.call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result`, where `Output: ConvertibleToGeneratedContent` | Decodes the arguments, calls `call(arguments:)` and wraps the output. An error thrown by the tool becomes a result with `isError: true` and `(error as? LocalizedError)?.errorDescription ?? "The tool failed."` as text: the bridged `localizedDescription` of other errors names the module, type and case. `MCPError` and `CancellationError` (including cancelled tasks) are rethrown unchanged. |
+| `FoundationModels.Tool.call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result`, where `Output: ConvertibleToGeneratedContent` | Decodes the arguments (returning a sanitized `isError: true` result per SEP-1303 on invalid arguments, matching `Server.addTool`), calls `call(arguments:)` and wraps the output. An error thrown by the tool becomes a result with `isError: true` and `(error as? LocalizedError)?.errorDescription ?? "The tool failed."` as text: the bridged `localizedDescription` of other errors names the module, type and case. `MCPError` and `CancellationError` (including cancelled tasks) are rethrown unchanged. |
 
 Generated schema → JSON Schema. `GenerationSchema` is `Codable`; the bridge encodes it into a
 `Value` and uses it unchanged:
@@ -156,7 +156,7 @@ of changing the wire silently.
 ### Client: MCP tools for a `LanguageModelSession` (#169)
 
 ```swift
-let tools = try await client.languageModelTools { tool, arguments in
+let tools = try await client.listLanguageModelTools { tool, arguments in
     try await confirm(tool, arguments)
 }
 let session = LanguageModelSession(tools: tools, instructions: "Answer with the tools.")
@@ -192,8 +192,9 @@ Conversion is bounded to depth `32` (`maxDepth`, matching `MCPRequestHeaders.max
 debug builds never overflow a cooperative thread stack) and `1,024` converted subschema nodes
 (`maxNodes`, counting inlined expansions so DAGs cannot blow up exponentially).
 
-What cannot be safely loosened throws `GenerationSchema.JSONSchemaError`, a struct with the JSON
-pointer of the offending subschema and a readable reason, like `Tool.HeaderParameter.InvalidAnnotation`:
+What cannot be safely loosened throws `GenerationSchema.JSONSchemaError`, a `Hashable` struct
+carrying the JSON pointer of the offending subschema, an open `Reason` classification (matching
+the open-type pattern in `VERSIONING.md`), and a readable `message`:
 
 - A root, or a choice of a root `anyOf`/`oneOf` (nested choices included), that does not
   resolve to an object, is a schema-valued map, or requires `minProperties > 0` without
@@ -223,11 +224,11 @@ pointer of the offending subschema and a readable reason, like `Tool.HeaderParam
   fallback when empty) and returned as text so the model can recover. Protocol and transport
   errors are thrown; the session reports them as `LanguageModelSession.ToolCallError`.
 
-`Client.languageModelTools(approval:) async throws -> [Client.LanguageModelTool]` follows
+`Client.listLanguageModelTools(approval:) async throws -> [Client.LanguageModelTool]` follows
 `nextCursor` through `listTools` (stopping on an empty or repeated cursor, or after
 `maxListingPages` = 100 pages) and keeps distinct model-visible tools (`isVisibleToModel`).
 
-### Failure policy of `languageModelTools(approval:)`
+### Failure policy of `listLanguageModelTools(approval:)`
 
 One server tool with a schema the bridge cannot express must not make the whole server unusable
 from a session:
@@ -241,7 +242,7 @@ So the per-tool conversion throws a typed error (`LanguageModelTool.init` and
 `GenerationSchema.init(jsonSchema:name:)`), and the list operation is lenient like the SDK's own
 client:
 
-- `languageModelTools(approval:)` throws for what makes the list unavailable: a missing `tools`
+- `listLanguageModelTools(approval:)` throws for what makes the list unavailable: a missing `tools`
   capability, a failed `tools/list`, a transport error.
 - A tool whose schema cannot be converted is left out, and a sanitized warning naming the tool and
   the error is logged through the client's logger.

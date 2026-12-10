@@ -820,8 +820,8 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
     await client.withSamplingHandler { _ in
         await counters.add("sampling")
         return CreateSamplingMessage.Result(
-            model: "interop-model", stopReason: .endTurn, role: .assistant,
-            content: .text("interop sampling reply"))
+            model: "interop-model", role: .assistant,
+            content: .text("interop sampling reply"), stopReason: .endTurn)
     }
     await client.setElicitationHandler { parameters, _ in
         await counters.add("elicitation")

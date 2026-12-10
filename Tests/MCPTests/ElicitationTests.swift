@@ -765,4 +765,64 @@ struct ElicitationIntegrationTests {
         await client.disconnect()
         await server.stop()
     }
+
+    @Test("CreateElicitation.Parameters meta accessor and Request.meta merging")
+    func testElicitationParametersMetaAndMerging() throws {
+        var form: CreateElicitation.Parameters = .form(
+            message: "Name?",
+            meta: Metadata(fields: ["k": "own"]))
+        #expect(form.meta?["k"] == .string("own"))
+        form.meta = Metadata(fields: ["k": "updated"])
+        #expect(form.meta?["k"] == .string("updated"))
+
+        let formReq = CreateElicitation.request(
+            form, id: 1, meta: Metadata(fields: ["k": "outer", "extra": "yes"]))
+        let formJSON = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(formReq))
+        let formMeta = formJSON.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(formMeta?["k"] == .string("updated"))
+        #expect(formMeta?["extra"] == .string("yes"))
+
+        var url: CreateElicitation.Parameters = .url(
+            message: "Sign in", url: "https://example.com/auth", elicitationID: "e1",
+            meta: Metadata(fields: ["k": "url-own"]))
+        #expect(url.meta?["k"] == .string("url-own"))
+        url.meta = Metadata(fields: ["k": "url-updated"])
+        #expect(url.meta?["k"] == .string("url-updated"))
+        let urlReq = CreateElicitation.request(
+            url, id: 2, meta: Metadata(fields: ["k": "outer", "extra": "yes"]))
+        let urlJSON = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(urlReq))
+        let urlMeta = urlJSON.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(urlMeta?["k"] == .string("url-updated"))
+        #expect(urlMeta?["extra"] == .string("yes"))
+
+        // .unknown preserves, updates, clears, and merges _meta in its raw object payload.
+        var unknownWithMeta: CreateElicitation.Parameters = .unknown(
+            mode: Elicitation.Mode(rawValue: "biometric"),
+            ["mode": "biometric", "prompt": "Touch ID", "_meta": ["k": "unk-own"]])
+        #expect(unknownWithMeta.meta?["k"] == .string("unk-own"))
+        unknownWithMeta.meta = Metadata(fields: ["k": "unk-updated"])
+        #expect(unknownWithMeta.meta?["k"] == .string("unk-updated"))
+        let unknownReq1 = CreateElicitation.request(
+            unknownWithMeta, id: 3, meta: Metadata(fields: ["k": "outer", "extra": "yes"]))
+        let unknownJSON1 = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(unknownReq1))
+        let unknownMeta1 = unknownJSON1.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(unknownMeta1?["k"] == .string("unk-updated"))
+        #expect(unknownMeta1?["extra"] == .string("yes"))
+
+        unknownWithMeta.meta = nil
+        #expect(unknownWithMeta.meta == nil)
+        let unknownReq2 = CreateElicitation.request(
+            unknownWithMeta, id: 4, meta: Metadata(fields: ["extra": "injected"]))
+        let unknownJSON2 = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(unknownReq2))
+        let unknownMeta2 = unknownJSON2.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(unknownMeta2?["extra"] == .string("injected"))
+        #expect(unknownMeta2?["k"] == nil)
+
+        // Direct URLMode decoding rejects a mismatched mode value.
+        let mismatchedMode = Data(
+            #"{"mode":"form","message":"Sign in","url":"https://example.com","elicitationId":"e1"}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(CreateElicitation.Parameters.URLMode.self, from: mismatchedMode)
+        }
+    }
 }

@@ -52,10 +52,10 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     ///
     /// - Parameters:
     ///   - id: See ``id``.
-    ///   - owner: See ``owner``.
     ///   - protocolVersion: See ``protocolVersion``.
     ///   - method: See ``method``.
     ///   - createdAt: See ``createdAt``.
+    ///   - owner: See ``owner``.
     ///   - timeToLive: See ``timeToLive``.
     ///   - pollInterval: See ``pollInterval``.
     ///   - status: See ``status``.
@@ -66,12 +66,12 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     ///   - error: See ``error``.
     public init(
         id: String,
-        owner: String?,
         protocolVersion: String,
         method: String,
         createdAt: Date,
-        timeToLive: Duration?,
-        pollInterval: Duration?,
+        owner: String? = nil,
+        timeToLive: Duration? = nil,
+        pollInterval: Duration? = nil,
         status: TaskStatus = .working,
         statusMessage: String? = nil,
         lastUpdatedAt: Date? = nil,
@@ -454,7 +454,7 @@ public actor InMemoryTaskStore: TaskStore {
 /// returns `nil` for gets no tasks.
 public actor TaskManager {
     /// Limits and defaults of a ``TaskManager``.
-    public struct Configuration: Sendable {
+    public struct Configuration: Hashable, Codable, Sendable {
         /// The lifetime of a task when the client asks for none; `nil` for
         /// no limit.
         public var defaultTimeToLive: Duration?
@@ -510,6 +510,77 @@ public actor TaskManager {
             self.maximumActiveTasks = maximumActiveTasks
             self.maximumActiveTasksPerPrincipal = maximumActiveTasksPerPrincipal
             self.sendsStatusNotifications = sendsStatusNotifications
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case defaultTimeToLiveMs
+            case maximumTimeToLiveMs
+            case pollIntervalMs
+            case maximumActiveTasks
+            case maximumActiveTasksPerPrincipal
+            case sendsStatusNotifications
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeMillisecondsOrNull(defaultTimeToLive, forKey: .defaultTimeToLiveMs)
+            try container.encodeMillisecondsOrNull(maximumTimeToLive, forKey: .maximumTimeToLiveMs)
+            try container.encodeMilliseconds(pollInterval, forKey: .pollIntervalMs)
+            try container.encode(maximumActiveTasks, forKey: .maximumActiveTasks)
+            try container.encode(maximumActiveTasksPerPrincipal, forKey: .maximumActiveTasksPerPrincipal)
+            try container.encode(sendsStatusNotifications, forKey: .sendsStatusNotifications)
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let defaults = Configuration()
+            if container.contains(.defaultTimeToLiveMs) {
+                if try container.decodeNil(forKey: .defaultTimeToLiveMs) {
+                    defaultTimeToLive = nil
+                } else {
+                    guard let value = container.decodeDuration(forKey: .defaultTimeToLiveMs) else {
+                        throw DecodingError.dataCorruptedError(
+                            forKey: .defaultTimeToLiveMs,
+                            in: container,
+                            debugDescription: "Expected a non-negative finite millisecond value for 'defaultTimeToLiveMs'"
+                        )
+                    }
+                    defaultTimeToLive = value
+                }
+            } else {
+                defaultTimeToLive = defaults.defaultTimeToLive
+            }
+            if container.contains(.maximumTimeToLiveMs) {
+                if try container.decodeNil(forKey: .maximumTimeToLiveMs) {
+                    maximumTimeToLive = nil
+                } else {
+                    guard let value = container.decodeDuration(forKey: .maximumTimeToLiveMs) else {
+                        throw DecodingError.dataCorruptedError(
+                            forKey: .maximumTimeToLiveMs,
+                            in: container,
+                            debugDescription: "Expected a non-negative finite millisecond value for 'maximumTimeToLiveMs'"
+                        )
+                    }
+                    maximumTimeToLive = value
+                }
+            } else {
+                maximumTimeToLive = defaults.maximumTimeToLive
+            }
+            if container.contains(.pollIntervalMs), !(try container.decodeNil(forKey: .pollIntervalMs)) {
+                guard let value = container.decodeDuration(forKey: .pollIntervalMs) else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .pollIntervalMs,
+                        in: container,
+                        debugDescription: "Expected a non-negative finite millisecond value for 'pollIntervalMs'"
+                    )
+                }
+                pollInterval = value
+            } else {
+                pollInterval = defaults.pollInterval
+            }
+            maximumActiveTasks = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasks) ?? defaults.maximumActiveTasks
+            maximumActiveTasksPerPrincipal = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasksPerPrincipal) ?? defaults.maximumActiveTasksPerPrincipal
+            sendsStatusNotifications = try container.decodeIfPresent(Bool.self, forKey: .sendsStatusNotifications) ?? defaults.sendsStatusNotifications
         }
     }
 
@@ -750,8 +821,9 @@ public actor TaskManager {
     /// - Parameters:
     ///   - id: The identifier of the task to fail.
     ///   - error: The protocol error to record as the task's failure.
-    public func fail(id: String, with error: MCPError) async {
-        try? await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
+    /// - Throws: Any error thrown while persisting the failure to ``store``.
+    public func fail(id: String, with error: MCPError) async throws {
+        try await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
     /// Cancels a task and its work.
@@ -851,8 +923,8 @@ public actor TaskManager {
         }
         let pollMs = max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds)
         let record = TaskRecord(
-            id: TaskIdentifier.make(), owner: owner, protocolVersion: protocolVersion, method: method,
-            createdAt: Date(),
+            id: TaskIdentifier.make(), protocolVersion: protocolVersion, method: method,
+            createdAt: Date(), owner: owner,
             timeToLive: ttlMs.map { Duration(wireMilliseconds: max(1, $0)) },
             pollInterval: Duration(wireMilliseconds: pollMs))
         // Reserved before the first suspension, so the limits hold.

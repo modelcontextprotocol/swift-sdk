@@ -453,7 +453,7 @@ public actor Server {
     /// Whether the caller explicitly declared `skills.directoryRead == true` in `Server.init`.
     private let explicitlyDeclaredDirectoryRead: Bool
     /// The server configuration
-    public private(set) var configuration: Configuration
+    public nonisolated let configuration: Configuration
 
     /// Request handlers, by method name. A request selects one only by the
     /// same code points: `ExactString` keys.
@@ -3257,15 +3257,15 @@ public actor Server {
         }
         let params = CreateSamplingMessage.Parameters(
             messages: messages,
+            maxTokens: maxTokens,
             modelPreferences: modelPreferences,
             systemPrompt: systemPrompt,
             includeContext: includeContext,
             temperature: temperature,
-            maxTokens: maxTokens,
             stopSequences: stopSequences,
-            meta: meta,
             tools: tools,
-            toolChoice: toolChoice
+            toolChoice: toolChoice,
+            meta: meta
         )
         try validateClientCapability(\.sampling, "Sampling", context: context)
         if params.usesTools {
@@ -3881,15 +3881,15 @@ public actor Server {
 
         let params = CreateSamplingMessage.Parameters(
             messages: messages,
+            maxTokens: maxTokens,
             modelPreferences: modelPreferences,
             systemPrompt: systemPrompt,
             includeContext: includeContext,
             temperature: temperature,
-            maxTokens: maxTokens,
             stopSequences: stopSequences,
-            meta: meta,
             tools: tools,
-            toolChoice: toolChoice
+            toolChoice: toolChoice,
+            meta: meta
         )
         try validateClientCapability(\.sampling, "Sampling")
         // The specification forbids tools without `sampling.tools` (a MUST),
@@ -5171,7 +5171,7 @@ public actor Server {
         var cursor: String?
         for _ in 0..<maxToolListPages {
             try Task.checkCancellation()
-            let params = cursor.map { ListTools.Parameters(cursor: $0) } ?? ListTools.Parameters()
+            let params = ListTools.Parameters(cursor: cursor)
             guard let result = try? await handler(params, context) else {
                 try Task.checkCancellation()
                 return nil
@@ -5583,7 +5583,7 @@ public actor Server {
         registerDefault(DiscoverServer.self) { [weak self] _, context in
             guard let self else { throw MCPError.internalError("Server is gone") }
             return DiscoverServer.Result(
-                supportedVersions: await self.configuration.protocolVersions,
+                supportedVersions: self.configuration.protocolVersions,
                 capabilities: await self.advertisedCapabilities(
                     for: context.protocolVersion ?? Version.stateless[0]),
                 instructions: self.instructions

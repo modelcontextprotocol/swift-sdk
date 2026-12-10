@@ -255,22 +255,23 @@ struct ServerSnippetTests {
                 server, mode: mode, capabilities: [.sampling(tools: true)]
             ) { client in
                 await client.withSamplingHandler { params in
-                    await choices.add(params.toolChoice?.mode?.rawValue ?? "-")
+                    await choices.add(params.toolChoice?.mode.rawValue ?? "-")
                     // Call the tool first; answer once the result is there.
                     if case .toolResult(let result)? = params.messages.last?.content.blocks.first,
                         let weather = result.content.first?.textValue
                     {
                         return CreateSamplingMessage.Result(
-                            model: "m", stopReason: .endTurn, role: .assistant, content: .text("Go to \(weather)"))
+                            model: "m", role: .assistant, content: .text("Go to \(weather)"), stopReason: .endTurn)
                     }
                     if params.toolChoice?.mode == CreateSamplingMessage.ToolChoice.Mode.none {
                         return CreateSamplingMessage.Result(
-                            model: "m", stopReason: .endTurn, role: .assistant, content: .text("Either"))
+                            model: "m", role: .assistant, content: .text("Either"), stopReason: .endTurn)
                     }
                     return CreateSamplingMessage.Result(
-                        model: "m", stopReason: .toolUse, role: .assistant,
+                        model: "m", role: .assistant,
                         content: .single(
-                            .toolUse(Sampling.ToolUseContent(id: "1", name: "get_weather", input: ["city": "Paris"]))))
+                            .toolUse(Sampling.ToolUseContent(id: "1", name: "get_weather", input: ["city": "Paris"]))),
+                        stopReason: .toolUse)
                 }
             }
             let answer = text(try await client.callTool(name: "advise").content)
@@ -674,7 +675,7 @@ struct SkillSnippetTests {
         await server.serveSkills(from: DailyReportSkill())
         let client = try await connect(server, mode: mode)
         #expect(try await client.listSkills().skills.isEmpty)
-        let entry = try await client.getSkill(uri: DailyReportSkill.uri)
+        let entry = try await client.getSkill(uri: DailyReportSkill.uri).skill
         #expect(entry.resources == .dynamic)
         await #expect(throws: SkillVerificationError.self) { try await client.loadSkill(entry) }
         let loaded = try await client.loadSkill(entry, options: Client.SkillLoadingOptions(allowsDynamic: true))

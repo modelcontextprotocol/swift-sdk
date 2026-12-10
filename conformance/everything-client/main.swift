@@ -415,7 +415,7 @@ func runRequestMetadataScenario(_ args: [String]) async throws {
             sampling: .init(), elicitation: .init(form: .init(), url: .init()),
             roots: .init(listChanged: true)))
     await client.withSamplingHandler { _ in
-        CreateSamplingMessage.Result(model: "stub", stopReason: .endTurn, role: .assistant, content: .text("stub"))
+        CreateSamplingMessage.Result(model: "stub", role: .assistant, content: .text("stub"), stopReason: .endTurn)
     }
     await client.setElicitationHandler { _, _ in CreateElicitation.Result(action: .decline) }
     await client.withRootsHandler { [] }

@@ -32,8 +32,8 @@ import Foundation
         ///   - title: See ``title``.
         ///   - annotations: See ``annotations``.
         ///   - icons: See ``icons``.
-        ///   - meta: See ``meta``.
         ///   - execution: See ``execution``.
+        ///   - meta: See ``meta``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` is not an object, as MCP requires
         ///   (a `@Generable` enum or a `String` cannot be the arguments), or
@@ -45,8 +45,8 @@ import Foundation
             title: String? = nil,
             annotations: Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
-            execution: Execution? = nil
+            execution: Execution? = nil,
+            meta: Metadata? = nil
         ) throws {
             self.init(
                 name: name,
@@ -55,8 +55,8 @@ import Foundation
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution)
+                execution: execution,
+                meta: meta)
         }
 
         /// Creates a tool whose input and output schemas are the generation
@@ -74,8 +74,8 @@ import Foundation
         ///   - title: See ``title``.
         ///   - annotations: See ``annotations``.
         ///   - icons: See ``icons``.
-        ///   - meta: See ``meta``.
         ///   - execution: See ``execution``.
+        ///   - meta: See ``meta``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the schema of `arguments` or `output` is not an object, as
         ///   MCP requires, or `EncodingError` when a schema contains a
@@ -88,8 +88,8 @@ import Foundation
             title: String? = nil,
             annotations: Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
-            execution: Execution? = nil
+            execution: Execution? = nil,
+            meta: Metadata? = nil
         ) throws {
             self.init(
                 name: name,
@@ -99,8 +99,8 @@ import Foundation
                 annotations: annotations,
                 outputSchema: try Self.objectSchema(Output.generationSchema, of: "output"),
                 icons: icons,
-                meta: meta,
-                execution: execution)
+                execution: execution,
+                meta: meta)
         }
 
         /// Creates the MCP definition of a FoundationModels tool.
@@ -115,8 +115,8 @@ import Foundation
         ///   - title: See ``title``.
         ///   - annotations: See ``annotations``.
         ///   - icons: See ``icons``.
-        ///   - meta: See ``meta``.
         ///   - execution: See ``execution``.
+        ///   - meta: See ``meta``.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError``
         ///   when the tool's parameters are not an object, as MCP requires, or
         ///   `EncodingError` when a schema contains a non-finite bound.
@@ -125,8 +125,8 @@ import Foundation
             title: String? = nil,
             annotations: Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
-            execution: Execution? = nil
+            execution: Execution? = nil,
+            meta: Metadata? = nil
         ) throws {
             var outputSchema: Value?
             if let output = T.Output.self as? any Generable.Type {
@@ -143,8 +143,8 @@ import Foundation
                 annotations: annotations,
                 outputSchema: outputSchema,
                 icons: icons,
-                meta: meta,
-                execution: execution)
+                execution: execution,
+                meta: meta)
         }
 
         /// `schema` as JSON Schema, which must be an object.
@@ -152,7 +152,8 @@ import Foundation
             let value = try Value(encoding: schema)
             guard value.objectValue?["type"]?.stringValue == "object" else {
                 throw GenerationSchema.JSONSchemaError(
-                    pointer: "", reason: "The schema of the tool's \(role) must be an object")
+                    pointer: "", reason: .invalidRoot,
+                    message: "The schema of the tool's \(role) must be an object")
             }
             return value
         }
@@ -303,23 +304,28 @@ import Foundation
         /// Decodes the arguments, calls `call(arguments:)` and returns its
         /// output with `CallTool.Result(_:isError:meta:)`.
         ///
-        /// An error the tool throws becomes a result with `isError` set, so that
-        /// the model can read it and correct the call. The text is the error's
-        /// `errorDescription` when it conforms to `LocalizedError`, and
-        /// `"The tool failed."` otherwise: the bridged `localizedDescription`
-        /// of other errors names the module, type and case, which must not
-        /// reach an untrusted client. Conform the error to `LocalizedError` (or
-        /// catch errors in the tool) to send a specific message. `MCPError` and
-        /// `CancellationError` are thrown unchanged.
+        /// Invalid arguments return a sanitized tool error result (`isError: true`)
+        /// per SEP-1303, matching ``MCP/Server/addTool(_:title:annotations:icons:execution:meta:)``
+        /// so that the model can read the error and correct the call.
+        ///
+        /// An error the tool throws becomes a result with `isError` set as well.
+        /// The text is the error's `errorDescription` when it conforms to
+        /// `LocalizedError`, and `"The tool failed."` otherwise: the bridged
+        /// `localizedDescription` of other errors names the module, type and
+        /// case, which must not reach an untrusted client. Conform the error to
+        /// `LocalizedError` (or catch errors in the tool) to send a specific
+        /// message. `MCPError` and `CancellationError` are thrown unchanged.
         ///
         /// - Parameter parameters: The incoming `tools/call` parameters.
-        /// - Returns: The encoded tool call result, or an error result with `isError` set when the tool throws a non-MCP error.
-        /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not match
-        ///   the tool's `Arguments`, or any ``MCPError`` or `CancellationError`
-        ///   thrown while executing the tool.
+        /// - Returns: The encoded tool call result, or an error result with `isError` set when arguments are invalid or the tool throws a non-MCP error.
+        /// - Throws: Any ``MCPError`` or `CancellationError` thrown while executing the tool.
         public func call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result {
-            let arguments = try parameters.arguments(as: Arguments.self)
-            return try await call(decodedArguments: arguments)
+            switch try Server.decodeFoundationModelsArguments(parameters, as: Arguments.self, toolName: name) {
+            case .success(let arguments):
+                return try await call(decodedArguments: arguments)
+            case .failure(let errorResult):
+                return errorResult
+            }
         }
 
         func call(decodedArguments arguments: Arguments) async throws -> CallTool.Result {

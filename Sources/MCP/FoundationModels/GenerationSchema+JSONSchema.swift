@@ -8,21 +8,73 @@ import Foundation
     extension GenerationSchema {
         /// Why a JSON Schema cannot be used as a generation schema, or as the
         /// schema of an MCP tool.
-        public struct JSONSchemaError: Error, CustomStringConvertible, LocalizedError, Sendable {
+        public struct JSONSchemaError: Error, CustomStringConvertible, LocalizedError, Hashable, Sendable {
+            /// The category of a ``JSONSchemaError``.
+            ///
+            /// Open type: new static members can appear in minor releases.
+            public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+                ExpressibleByStringLiteral
+            {
+                /// The raw string identifier of the reason.
+                public let rawValue: String
+
+                /// Creates a reason from its raw string identifier.
+                ///
+                /// - Parameter rawValue: The raw string identifier.
+                public init(rawValue: String) { self.rawValue = rawValue }
+
+                /// Creates a reason from a string literal.
+                ///
+                /// - Parameter value: The raw string identifier.
+                public init(stringLiteral value: String) { self.rawValue = value }
+
+                /// The root schema (or a tool's input/output schema) is not a supported object schema.
+                public static let invalidRoot = Reason(rawValue: "invalidRoot")
+                /// The schema is malformed or contains an invalid keyword value.
+                public static let invalidSchema = Reason(rawValue: "invalidSchema")
+                /// The schema uses a JSON Schema construct that cannot be represented as a generation schema.
+                public static let unsupportedKeyword = Reason(rawValue: "unsupportedKeyword")
+                /// A `$ref` is non-local, unresolved, or forms an unsupported cycle.
+                public static let invalidReference = Reason(rawValue: "invalidReference")
+                /// Numeric or array bounds are contradictory or exceed conversion limits.
+                public static let invalidBounds = Reason(rawValue: "invalidBounds")
+                /// The schema exceeds the maximum nesting depth.
+                public static let tooDeep = Reason(rawValue: "tooDeep")
+                /// The schema exceeds the maximum converted subschema count.
+                public static let tooLarge = Reason(rawValue: "tooLarge")
+
+                /// The reason's ``rawValue``.
+                public var description: String { rawValue }
+
+                /// Matches a ``JSONSchemaError`` whose ``JSONSchemaError/reason`` equals `pattern`.
+                public static func ~= (pattern: Reason, error: any Error) -> Bool {
+                    (error as? JSONSchemaError)?.reason == pattern
+                }
+            }
+
             /// The JSON Pointer (RFC 6901) of the subschema at fault, empty
             /// for the root.
             public let pointer: String
-            /// A readable reason.
-            public let reason: String
+            /// The category of failure.
+            public let reason: Reason
+            /// A readable explanation of the failure.
+            public let message: String
 
-            init(pointer: String, reason: String) {
+            /// Creates a JSON Schema conversion error.
+            ///
+            /// - Parameters:
+            ///   - pointer: The JSON Pointer (RFC 6901) of the subschema at fault, or `""` for the root.
+            ///   - reason: The category of failure.
+            ///   - message: A readable explanation of the failure.
+            public init(pointer: String, reason: Reason, message: String) {
                 self.pointer = pointer
                 self.reason = reason
+                self.message = message
             }
 
-            /// The reason, prefixed with the pointer unless it is the root.
+            /// The message, prefixed with the pointer unless it is the root.
             public var description: String {
-                pointer.isEmpty ? reason : "\(pointer): \(reason)"
+                pointer.isEmpty ? message : "\(pointer): \(message)"
             }
 
             /// The same text as ``description``.
@@ -153,7 +205,9 @@ import Foundation
                 isObjectType = false
             }
             guard isObjectType else {
-                throw JSONSchemaError(pointer: rootPointer, reason: "The root schema must have type \"object\"")
+                throw JSONSchemaError(
+                    pointer: rootPointer, reason: .invalidRoot,
+                    message: "The root schema must have type \"object\"")
             }
             let properties = keywords["properties"]?.objectValue ?? [:]
             if properties.isEmpty && keywords["anyOf"] == nil && keywords["oneOf"] == nil {
@@ -182,20 +236,20 @@ import Foundation
         ) throws {
             if let minProperties = count(keywords["minProperties"]), minProperties > 0 {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/minProperties",
-                    reason: "A root schema without properties cannot require minProperties > 0")
+                    pointer: "\(pointer)/minProperties", reason: .invalidRoot,
+                    message: "A root schema without properties cannot require minProperties > 0")
             }
             if keywords["patternProperties"] != nil {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/patternProperties",
-                    reason: "A root schema that is a typed map is not supported")
+                    pointer: "\(pointer)/patternProperties", reason: .invalidRoot,
+                    message: "A root schema that is a typed map is not supported")
             }
             if let additional = keywords["additionalProperties"],
                 additional != .bool(false) && additional != .bool(true) && additional != .object([:])
             {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/additionalProperties",
-                    reason: "A root schema that is a typed map is not supported")
+                    pointer: "\(pointer)/additionalProperties", reason: .invalidRoot,
+                    message: "A root schema that is a typed map is not supported")
             }
         }
 
@@ -213,7 +267,9 @@ import Foundation
             _ choices: Value, keyword: String, at pointer: String, in document: Value, depth: Int = 0
         ) throws -> Value {
             guard depth <= maxDepth else {
-                throw JSONSchemaError(pointer: pointer, reason: "The schema is nested deeper than \(maxDepth) levels")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooDeep,
+                    message: "The schema is nested deeper than \(maxDepth) levels")
             }
             guard let list = choices.arrayValue else { return choices }
             var resolved: [Value] = []
@@ -225,7 +281,8 @@ import Foundation
                 let branchPointer = "\(pointer)/\(keyword)/\(index)"
                 guard var branch = resolveObjectChoiceBranch(option, in: document) else {
                     throw JSONSchemaError(
-                        pointer: branchPointer, reason: "Every choice of the root schema must be an object")
+                        pointer: branchPointer, reason: .invalidRoot,
+                        message: "Every choice of the root schema must be an object")
                 }
                 // Conversion follows the first of `anyOf` and `oneOf`, so check the same one.
                 if let nestedKeyword = ["anyOf", "oneOf"].first(where: { branch[$0] != nil }),
@@ -255,25 +312,34 @@ import Foundation
             while true {
                 guard steps <= Self.maxDepth else {
                     throw JSONSchemaError(
-                        pointer: pointer, reason: "The schema is nested deeper than \(Self.maxDepth) levels")
+                        pointer: pointer, reason: .tooDeep,
+                        message: "The schema is nested deeper than \(Self.maxDepth) levels")
                 }
                 guard let keywords = current.objectValue else {
-                    throw JSONSchemaError(pointer: pointer, reason: "The schema must be an object")
+                    throw JSONSchemaError(
+                        pointer: pointer, reason: .invalidSchema,
+                        message: "The schema must be an object")
                 }
                 if let ref = keywords["$ref"] {
                     guard let refString = ref.stringValue else {
-                        throw JSONSchemaError(pointer: "\(pointer)/$ref", reason: "$ref must be a string")
+                        throw JSONSchemaError(
+                            pointer: "\(pointer)/$ref", reason: .invalidSchema,
+                            message: "$ref must be a string")
                     }
                     if refString == "#" {
-                        throw JSONSchemaError(pointer: "\(pointer)/$ref", reason: "Root schema cannot reference itself directly")
+                        throw JSONSchemaError(
+                            pointer: "\(pointer)/$ref", reason: .invalidReference,
+                            message: "Root schema cannot reference itself directly")
                     }
                     guard let resolved = Self.resolveLocalPointer(refString, in: document) else {
                         throw JSONSchemaError(
-                            pointer: "\(pointer)/$ref",
-                            reason: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
+                            pointer: "\(pointer)/$ref", reason: .invalidReference,
+                            message: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
                     }
                     guard visited.insert(resolved.pointer).inserted else {
-                        throw JSONSchemaError(pointer: "\(pointer)/$ref", reason: "Cyclic root $ref is not supported")
+                        throw JSONSchemaError(
+                            pointer: "\(pointer)/$ref", reason: .invalidReference,
+                            message: "Cyclic root $ref is not supported")
                     }
                     current = resolved.schema
                     pointer = resolved.pointer
@@ -283,11 +349,13 @@ import Foundation
                 if let allOf = keywords["allOf"] {
                     guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
                         throw JSONSchemaError(
-                            pointer: "\(pointer)/allOf", reason: "allOf must be a non-empty list of schemas")
+                            pointer: "\(pointer)/allOf", reason: .invalidSchema,
+                            message: "allOf must be a non-empty list of schemas")
                     }
                     guard schemas.count == 1 else {
                         throw JSONSchemaError(
-                            pointer: "\(pointer)/allOf", reason: "allOf with more than one schema is not supported")
+                            pointer: "\(pointer)/allOf", reason: .unsupportedKeyword,
+                            message: "allOf with more than one schema is not supported")
                     }
                     current = schemas[0]
                     pointer = "\(pointer)/allOf/0"
@@ -304,7 +372,8 @@ import Foundation
             totalNodes += count
             if totalNodes > Self.maxNodes {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxNodes) converted subschemas")
             }
         }
 
@@ -313,7 +382,8 @@ import Foundation
         ) throws -> Converted {
             guard depth <= Self.maxDepth else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: "The schema is nested deeper than \(Self.maxDepth) levels")
+                    pointer: pointer, reason: .tooDeep,
+                    message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
             if !reserved, !pointer.isEmpty, let existing = namedReferences[pointer] {
                 try addNodes(1, at: pointer)
@@ -327,11 +397,15 @@ import Foundation
             case .bool(true):
                 return Converted(schema: Self.anyJSON)
             case .bool(false):
-                throw JSONSchemaError(pointer: pointer, reason: "The schema false accepts no value")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .invalidSchema,
+                    message: "The schema false accepts no value")
             case .object(let keywords):
                 return try convert(keywords, at: pointer, name: name, reserved: reserved, depth: depth)
             default:
-                throw JSONSchemaError(pointer: pointer, reason: "A schema must be an object or a boolean")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .invalidSchema,
+                    message: "A schema must be an object or a boolean")
             }
         }
 
@@ -340,18 +414,22 @@ import Foundation
         ) throws -> Converted {
             if let ref = keywords["$ref"] {
                 guard let ref = ref.stringValue else {
-                    throw JSONSchemaError(pointer: "\(pointer)/$ref", reason: "$ref must be a string")
+                    throw JSONSchemaError(
+                        pointer: "\(pointer)/$ref", reason: .invalidSchema,
+                        message: "$ref must be a string")
                 }
                 return try reference(ref, at: pointer, name: name, depth: depth)
             }
             if let allOf = keywords["allOf"] {
                 guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
                     throw JSONSchemaError(
-                        pointer: "\(pointer)/allOf", reason: "allOf must be a non-empty list of schemas")
+                        pointer: "\(pointer)/allOf", reason: .invalidSchema,
+                        message: "allOf must be a non-empty list of schemas")
                 }
                 guard schemas.count == 1 else {
                     throw JSONSchemaError(
-                        pointer: "\(pointer)/allOf", reason: "allOf with more than one schema is not supported")
+                        pointer: "\(pointer)/allOf", reason: .unsupportedKeyword,
+                        message: "allOf with more than one schema is not supported")
                 }
                 return try convert(
                     schemas[0], at: "\(pointer)/allOf/0", name: name, reserved: reserved, depth: depth + 1)
@@ -373,7 +451,8 @@ import Foundation
                 }
                 if value == .null {
                     throw JSONSchemaError(
-                        pointer: "\(pointer)/const", reason: "A schema that accepts only null is not supported")
+                        pointer: "\(pointer)/const", reason: .unsupportedKeyword,
+                        message: "A schema that accepts only null is not supported")
                 }
                 return Converted(schema: Self.schema(ofType: Self.type(of: value)))
             }
@@ -385,7 +464,9 @@ import Foundation
             case .array(let list)?:
                 let rawTypes = list.compactMap(\.stringValue)
                 guard rawTypes.count == list.count else {
-                    throw JSONSchemaError(pointer: "\(pointer)/type", reason: "type must list strings")
+                    throw JSONSchemaError(
+                        pointer: "\(pointer)/type", reason: .invalidSchema,
+                        message: "type must list strings")
                 }
                 var seenTypes = Set<String>()
                 types = rawTypes.filter { seenTypes.insert($0).inserted }
@@ -398,12 +479,16 @@ import Foundation
                     return Converted(schema: Self.anyJSON)
                 }
             default:
-                throw JSONSchemaError(pointer: "\(pointer)/type", reason: "type must be a string or a list of strings")
+                throw JSONSchemaError(
+                    pointer: "\(pointer)/type", reason: .invalidSchema,
+                    message: "type must be a string or a list of strings")
             }
             let nullable = types.contains("null")
             types.removeAll { $0 == "null" }
             guard !types.isEmpty else {
-                throw JSONSchemaError(pointer: pointer, reason: "A schema that accepts only null is not supported")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
             }
             if types.count > 1 {
                 let schemaName = reserved ? name : unique(name)
@@ -451,7 +536,9 @@ import Foundation
             case "boolean":
                 return Converted(schema: DynamicGenerationSchema(type: Bool.self))
             default:
-                throw JSONSchemaError(pointer: "\(pointer)/type", reason: "Unknown type \"\(type)\"")
+                throw JSONSchemaError(
+                    pointer: "\(pointer)/type", reason: .invalidSchema,
+                    message: "Unknown type \"\(type)\"")
             }
         }
 
@@ -519,12 +606,14 @@ import Foundation
                 rawMax = min(rawMax ?? cap, cap)
             }
             if let rawMin, let rawMax, rawMin > rawMax {
-                throw JSONSchemaError(pointer: pointer, reason: "minItems is greater than maxItems")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .invalidBounds,
+                    message: "minItems is greater than maxItems")
             }
             if let rawMin, rawMin > Self.maxMinimumArrayElements {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/minItems",
-                    reason: "minItems exceeds \(Self.maxMinimumArrayElements)")
+                    pointer: "\(pointer)/minItems", reason: .invalidBounds,
+                    message: "minItems exceeds \(Self.maxMinimumArrayElements)")
             }
             let maximum = rawMax.flatMap { $0 <= Self.maxMaximumArrayElements ? $0 : nil }
             return Converted(
@@ -538,7 +627,9 @@ import Foundation
             reserved: Bool, depth: Int
         ) throws -> Converted {
             guard let choices = choices.arrayValue, !choices.isEmpty else {
-                throw JSONSchemaError(pointer: "\(pointer)/\(keyword)", reason: "\(keyword) must be a non-empty list")
+                throw JSONSchemaError(
+                    pointer: "\(pointer)/\(keyword)", reason: .invalidSchema,
+                    message: "\(keyword) must be a non-empty list")
             }
             var nullable = false
             var options: [(schema: Value, pointer: String)] = []
@@ -550,7 +641,9 @@ import Foundation
                 }
             }
             guard !options.isEmpty else {
-                throw JSONSchemaError(pointer: pointer, reason: "A schema that accepts only null is not supported")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
             }
             if options.count == 1 {
                 var converted = try convert(
@@ -577,12 +670,16 @@ import Foundation
             _ values: Value, _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool
         ) throws -> Converted {
             guard let values = values.arrayValue, !values.isEmpty else {
-                throw JSONSchemaError(pointer: "\(pointer)/enum", reason: "enum must be a non-empty list")
+                throw JSONSchemaError(
+                    pointer: "\(pointer)/enum", reason: .invalidSchema,
+                    message: "enum must be a non-empty list")
             }
             let nullable = values.contains(.null)
             let others = values.filter { $0 != .null }
             guard !others.isEmpty else {
-                throw JSONSchemaError(pointer: pointer, reason: "A schema that accepts only null is not supported")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
             }
             let strings = others.compactMap(\.stringValue)
             if strings.count == others.count {
@@ -603,15 +700,16 @@ import Foundation
         ) throws -> Converted {
             guard depth <= Self.maxDepth else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: "The schema is nested deeper than \(Self.maxDepth) levels")
+                    pointer: pointer, reason: .tooDeep,
+                    message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
             if ref == "#" {
                 return Converted(schema: DynamicGenerationSchema(referenceTo: effectiveRootName))
             }
             guard let target = Self.resolveLocalPointer(ref, in: document) else {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/$ref",
-                    reason: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
+                    pointer: "\(pointer)/$ref", reason: .invalidReference,
+                    message: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
             }
             if let existing = namedReferences[target.pointer] {
                 return Converted(
@@ -634,8 +732,8 @@ import Foundation
             }
             guard activeReferences.insert(target.pointer).inserted else {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/$ref",
-                    reason: "A recursive reference must target an object or choice schema")
+                    pointer: "\(pointer)/$ref", reason: .invalidReference,
+                    message: "A recursive reference must target an object or choice schema")
             }
             defer { activeReferences.remove(target.pointer) }
             if let cached = inlined[target.pointer] {
@@ -678,7 +776,9 @@ import Foundation
                 upper = maxVal.map { $0.rounded(.down) }
             }
             if let lower, let upper, lower > upper {
-                throw JSONSchemaError(pointer: pointer, reason: "The minimum is greater than the maximum")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .invalidBounds,
+                    message: "The minimum is greater than the maximum")
             }
             let maxMag = Double(Self.maxIntegerGuideMagnitude)
             let minimum = lower.flatMap { abs($0) <= maxMag ? Int(exactly: $0) : nil }
@@ -702,7 +802,9 @@ import Foundation
             let rawMin = lowers.max()
             let rawMax = uppers.min()
             if let rawMin, let rawMax, rawMin > rawMax {
-                throw JSONSchemaError(pointer: pointer, reason: "The minimum is greater than the maximum")
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .invalidBounds,
+                    message: "The minimum is greater than the maximum")
             }
             let minimum = rawMin.flatMap { $0.isFinite && abs($0) <= Self.maxDoubleGuideMagnitude ? $0 : nil }
             let maximum = rawMax.flatMap { $0.isFinite && abs($0) <= Self.maxDoubleGuideMagnitude ? $0 : nil }

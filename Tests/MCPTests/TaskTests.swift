@@ -21,7 +21,7 @@ private func record(
     _ version: String = Version.v2026_07_28, status: TaskStatus = .working, timeToLive: Duration? = .seconds(60)
 ) -> TaskRecord {
     TaskRecord(
-        id: "t1", owner: nil, protocolVersion: version, method: CallTool.name,
+        id: "t1", protocolVersion: version, method: CallTool.name,
         createdAt: created, timeToLive: timeToLive, pollInterval: .milliseconds(500), status: status)
 }
 
@@ -285,7 +285,7 @@ struct TaskWireTests {
         #expect(try wireString(decodedRecord) == fixture)
 
         let unlimited = TaskRecord(
-            id: "t2", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            id: "t2", protocolVersion: Version.v2026_07_28, method: CallTool.name,
             createdAt: created, timeToLive: nil, pollInterval: nil, status: .working)
         let unlimitedWire = try wireString(unlimited)
         #expect(
@@ -405,7 +405,7 @@ struct TaskWireTests {
         let parsed = try #require(TaskTimestamp.date(from: string))
         #expect(abs(parsed.timeIntervalSince1970 - readBack) < 0.001)
         let record = TaskRecord(
-            id: "t", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
+            id: "t", protocolVersion: Version.v2026_07_28, method: CallTool.name, createdAt: date,
             timeToLive: nil, pollInterval: nil)
         let snapshot = record.snapshot(detailed: true)
         let wire = try encoded(snapshot).objectValue
@@ -855,7 +855,7 @@ struct StatelessTaskServerTests {
         let manager = TaskManager()
         try await manager.store.insert(
             TaskRecord(
-                id: "task-K", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                id: "task-K", protocolVersion: Version.v2026_07_28, method: CallTool.name,
                 createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed,
                 result: try Value(encoding: CallTool.Result(content: [.text("stored")]))))
         let server = try await TaskServer(manager: manager)
@@ -880,11 +880,11 @@ struct StatelessTaskServerTests {
         // InMemoryTaskStore keeps canonically equivalent IDs and owners distinct.
         let store = InMemoryTaskStore()
         let first = TaskRecord(
-            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
+            id: kelvinID, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: Date(), owner: kelvinOwner, timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
         let second = TaskRecord(
-            id: signID, owner: signOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
+            id: signID, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: Date(), owner: signOwner, timeToLive: nil, pollInterval: .milliseconds(10), status: .completed)
         await store.insert(first)
         await store.insert(second)
         #expect(await store.record(id: kelvinID)?.id.isExactly(kelvinID) == true)
@@ -912,8 +912,8 @@ struct StatelessTaskServerTests {
         }
         let customStore = CanonicalStore()
         let expired = TaskRecord(
-            id: kelvinID, owner: kelvinOwner, protocolVersion: Version.v2026_07_28, method: CallTool.name,
-            createdAt: Date().addingTimeInterval(-60), timeToLive: .milliseconds(1),
+            id: kelvinID, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            createdAt: Date().addingTimeInterval(-60), owner: kelvinOwner, timeToLive: .milliseconds(1),
             pollInterval: .milliseconds(10), status: .working)
         await customStore.insert(expired)
         let customManager = TaskManager(store: customStore, principal: PrincipalResolver { $0.clientInfo?.name })
@@ -1084,11 +1084,11 @@ struct StatelessTaskServerTests {
         let deadline = ContinuousClock.now + .seconds(30)
         while await !ended.isSet, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         #expect(await ended.isSet)
-        await manager.fail(id: id, with: .internalError("late"))
+        try await manager.fail(id: id, with: .internalError("late"))
         #expect(try await manager.record(id: id)?.status == .completed)
     }
 
-    @Test("Work handed to another system: fail(id:with:) fails the task without throwing and ends waitUntilFinished()")
+    @Test("Work handed to another system: fail(id:with:) fails the task and ends waitUntilFinished()")
     func externalFailure() async throws {
         let manager = TaskManager()
         let ended = Flag()
@@ -1113,7 +1113,7 @@ struct StatelessTaskServerTests {
         let created = try await wire.send(
             message(id: 1, method: CallTool.name, params: ["name": "job"], capabilities: tasksCapabilities))
         let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
-        await manager.fail(id: id, with: .internalError("job failed"))
+        try await manager.fail(id: id, with: .internalError("job failed"))
         let got = try await wire.send(
             message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
         let task = try #require(got.first?.objectValue?["result"]?.objectValue)
@@ -1432,9 +1432,26 @@ struct ClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
         let id = try #require(created.task?.taskID)
-        #expect(try await client.cancelTask(id: id) == nil)
+        #expect(try await client.cancelTask(id: id).task == nil)
         #expect(try await client.getTask(id: id).status == .cancelled)
         await #expect(throws: MCPError.self) { try await client.getTask(id: "unknown") }
+
+        // cancelTask returns the full CancelTask.Result, preserving _meta alongside any snapshot.
+        let metaServer = Server(info: .init(name: "s", version: "1"), capabilities: .init())
+        await metaServer.setHandler(for: CancelTask.self) { params, _ in
+            CancelTask.Result(
+                task: TaskSnapshot(taskID: params.taskID, status: .cancelled, createdAt: Date()),
+                meta: Metadata(fields: ["vendor.example/reason": "user-request"]))
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await metaServer.start(transport: st)
+        let metaClient = Client(info: .init(name: "c", version: "1"))
+        try await metaClient.connect(transport: ct)
+        defer { Task { await metaClient.disconnect(); await metaServer.stop() } }
+        let cancelledResult = try await metaClient.cancelTask(id: "t-meta")
+        #expect(cancelledResult.task?.taskID == "t-meta")
+        #expect(cancelledResult.task?.status == .cancelled)
+        #expect(cancelledResult.meta?["vendor.example/reason"] == .string("user-request"))
     }
 
     @Test("A connection that closes while result() waits between polls ends it with the connection's error")
@@ -1859,8 +1876,8 @@ struct HandshakeTaskServerTests {
         let manager = TaskManager(principal: PrincipalResolver { context in context.clientInfo?.name })
         try await manager.store.insert(
             TaskRecord(
-                id: "task-K", owner: "c", protocolVersion: Version.v2025_11_25, method: CallTool.name,
-                createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
+                id: "task-K", protocolVersion: Version.v2025_11_25, method: CallTool.name,
+                createdAt: Date(), owner: "c", timeToLive: nil, pollInterval: .milliseconds(10)))
         let server = try await HandshakeTaskServer(manager: manager)
         defer { Task { await server.stop() } }
         let listed = try await server.result(ListTasks.name, ["cursor": "task-K"])
@@ -1990,7 +2007,7 @@ struct HandshakeClientTaskTests {
         #expect(try await client.getTask(id: task.taskID).status == .working)
         #expect(try await client.listTasks().tasks.map(\.taskID) == [task.taskID])
         let cancelled = try await client.cancelTask(id: task.taskID)
-        #expect(cancelled?.status == .cancelled)
+        #expect(cancelled.task?.status == .cancelled)
         await #expect(throws: TaskCancelledError.self) { try await client.taskHandle(for: task).result() }
     }
 
@@ -2781,7 +2798,7 @@ struct TaskLifecycleEdgeTests {
     func outOfRangeCreationDateWait(createdAt: TimeInterval) async throws {
         let store = CountingTaskStore()
         let record = TaskRecord(
-            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            id: "foreign", protocolVersion: Version.v2025_11_25, method: CallTool.name,
             createdAt: Date(timeIntervalSinceReferenceDate: createdAt), timeToLive: .seconds(60),
             pollInterval: .milliseconds(50))
         try await store.insert(record)
@@ -2806,7 +2823,7 @@ struct TaskLifecycleEdgeTests {
     func foreignNonPositivePollIntervalSleeps(pollInterval: Duration) async throws {
         let store = InMemoryTaskStore()
         let record = TaskRecord(
-            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            id: "foreign", protocolVersion: Version.v2025_11_25, method: CallTool.name,
             createdAt: Date(), timeToLive: .seconds(60), pollInterval: pollInterval)
         await store.insert(record)
         let manager = TaskManager(store: store, configuration: .init(pollInterval: .milliseconds(60)))
@@ -2822,7 +2839,7 @@ struct TaskLifecycleEdgeTests {
     func foreignZeroConfiguredPollIntervalSleeps() async throws {
         let store = InMemoryTaskStore()
         let record = TaskRecord(
-            id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            id: "foreign", protocolVersion: Version.v2025_11_25, method: CallTool.name,
             createdAt: Date(), timeToLive: .seconds(60), pollInterval: nil)
         await store.insert(record)
         let manager = TaskManager(store: store, configuration: .init(pollInterval: .zero))
@@ -2838,7 +2855,7 @@ struct TaskLifecycleEdgeTests {
     func taskRecordIsUnchangedWithNaNDates() {
         let nanDate = Date(timeIntervalSinceReferenceDate: .nan)
         let base = TaskRecord(
-            id: "t", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+            id: "t", protocolVersion: Version.v2025_11_25, method: CallTool.name,
             createdAt: nanDate, timeToLive: .seconds(60), pollInterval: .milliseconds(50), lastUpdatedAt: nanDate)
         #expect(base.isUnchanged(from: base))
         var statusChanged = base
@@ -2874,7 +2891,7 @@ struct TaskLifecycleEdgeTests {
         let store = InMemoryTaskStore()
         let start = ContinuousClock.now
         let record = TaskRecord(
-            id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+            id: "foreign", protocolVersion: Version.v2026_07_28, method: CallTool.name,
             createdAt: Date(), timeToLive: .milliseconds(200), pollInterval: .seconds(120))
         await store.insert(record)
         let manager = TaskManager(store: store)
@@ -2889,7 +2906,7 @@ struct TaskLifecycleEdgeTests {
         let store = CountingTaskStore()
         try await store.insert(
             TaskRecord(
-                id: "foreign", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+                id: "foreign", protocolVersion: Version.v2025_11_25, method: CallTool.name,
                 createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100)))
         let server = try await HandshakeTaskServer(manager: TaskManager(store: store))
         defer { Task { await server.stop() } }
@@ -2905,7 +2922,7 @@ struct TaskLifecycleEdgeTests {
         let store = InMemoryTaskStore()
         await store.insert(
             TaskRecord(
-                id: "foreign", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                id: "foreign", protocolVersion: Version.v2026_07_28, method: CallTool.name,
                 createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(100), status: .inputRequired,
                 inputRequests: ["k": .elicitation(message: "Name?", requestedSchema: .init())]))
         let server = try await TaskServer(manager: TaskManager(store: store))
@@ -2972,7 +2989,7 @@ struct TaskLifecycleEdgeTests {
         #expect(try await server.call("slow")["content"] == [["type": "text", "text": "inline"]])
         try await manager.store.insert(
             TaskRecord(
-                id: "ownerless", owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                id: "ownerless", protocolVersion: Version.v2026_07_28, method: CallTool.name,
                 createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         #expect(try await server.errorCode(GetTask.name, ["taskId": "ownerless"]) == -32602)
         #expect(try await server.errorCode(CancelTask.name, ["taskId": "ownerless"]) == -32602)
@@ -2980,7 +2997,7 @@ struct TaskLifecycleEdgeTests {
         let anonymous = TaskManager(principal: PrincipalResolver { _ in nil })
         try await anonymous.store.insert(
             TaskRecord(
-                id: "ownerless", owner: nil, protocolVersion: Version.v2025_11_25, method: CallTool.name,
+                id: "ownerless", protocolVersion: Version.v2025_11_25, method: CallTool.name,
                 createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10)))
         let handshake = try await HandshakeTaskServer(manager: anonymous)
         defer { Task { await handshake.stop() } }
@@ -3028,15 +3045,15 @@ struct TaskLifecycleEdgeTests {
             for index in 0..<5 {
                 try await store.insert(
                     TaskRecord(
-                        id: "t\(index)", owner: "alice", protocolVersion: Version.v2025_11_25,
+                        id: "t\(index)", protocolVersion: Version.v2025_11_25,
                         method: CallTool.name, createdAt: base.addingTimeInterval(Double(index)),
-                        timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+                        owner: "alice", timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
             }
             try await store.insert(
                 TaskRecord(
-                    id: "bob-0", owner: "bob", protocolVersion: Version.v2025_11_25,
+                    id: "bob-0", protocolVersion: Version.v2025_11_25,
                     method: CallTool.name, createdAt: base.addingTimeInterval(0.5),
-                    timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+                    owner: "bob", timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
 
             #expect(try await store.records(owner: "alice", startingAt: nil, limit: 2).map(\.id) == ["t0", "t1"])
             #expect(try await store.records(owner: "alice", startingAt: "t2", limit: 2).map(\.id) == ["t2", "t3"])
@@ -3054,14 +3071,14 @@ struct TaskLifecycleEdgeTests {
             // Interleave an expired task and another generation to exercise TaskManager.listPage paging.
             try await store.insert(
                 TaskRecord(
-                    id: "expired-1", owner: "alice", protocolVersion: Version.v2025_11_25,
+                    id: "expired-1", protocolVersion: Version.v2025_11_25,
                     method: CallTool.name, createdAt: base.addingTimeInterval(-60),
-                    timeToLive: .milliseconds(1), pollInterval: .milliseconds(10)))
+                    owner: "alice", timeToLive: .milliseconds(1), pollInterval: .milliseconds(10)))
             try await store.insert(
                 TaskRecord(
-                    id: "v2-1", owner: "alice", protocolVersion: Version.v2026_07_28,
+                    id: "v2-1", protocolVersion: Version.v2026_07_28,
                     method: CallTool.name, createdAt: base.addingTimeInterval(2.5),
-                    timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
+                    owner: "alice", timeToLive: .seconds(600), pollInterval: .milliseconds(10)))
 
             let manager = TaskManager(store: store, principal: PrincipalResolver { $0.clientInfo?.name })
             let alice = Server.HandlerContext(
@@ -4364,7 +4381,7 @@ struct TaskLifecycleEdgeTests {
         for await _ in entered1 { break }
 
         let failTask1 = Task {
-            await manager.fail(id: rec1.id, with: .internalError("late failure"))
+            try await manager.fail(id: rec1.id, with: .internalError("late failure"))
         }
         let failEnteredDeadline = ContinuousClock.now + .seconds(30)
         while await manager.inFlightTerminalCount(rec1.id) < 2 {
@@ -4379,7 +4396,7 @@ struct TaskLifecycleEdgeTests {
         signalRelease1.yield()
         signalRelease1.finish()
         try await completeTask1.value
-        await failTask1.value
+        try await failTask1.value
         #expect(await finishSecondCASRan.value)
 
         let rec1Sentinel = try #require(
@@ -4464,7 +4481,6 @@ struct TaskLifecycleEdgeTests {
         // or emit a duplicate observer notification when another settlement already completed it.
         let remote = TaskRecord(
             id: "remote-task-f24",
-            owner: nil,
             protocolVersion: Version.v2026_07_28,
             method: CallTool.name,
             createdAt: Date(),
@@ -4825,7 +4841,7 @@ struct TaskLifecycleEdgeTests {
         }
 
         let succeedingFail = Task {
-            await manager.fail(id: rec3.id, with: .internalError("failed-before-start"))
+            try await manager.fail(id: rec3.id, with: .internalError("failed-before-start"))
         }
         for await _ in entered3 { break }
         #expect(await manager.inFlightTerminalCount(rec3.id) == 1)
@@ -4845,13 +4861,13 @@ struct TaskLifecycleEdgeTests {
 
         signalRelease3.yield()
         signalRelease3.finish()
-        await succeedingFail.value
+        try await succeedingFail.value
         #expect(await !manager.hasDeferredWork(rec3.id))
         let rec3Final = try #require(try await manager.record(id: rec3.id))
         #expect(rec3Final.status == .failed)
         #expect(await !flag3.ran)
 
-        // 4. Failing fail(id:with:) (which swallows persist errors) still releases deferred work.
+        // 4. Failing fail(id:with:) propagates persist errors and still releases deferred work.
         let rec4 = try #require(
             try await manager.create(
                 context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
@@ -4871,7 +4887,7 @@ struct TaskLifecycleEdgeTests {
             throw TransientFinishError()
         }
         let failingFail = Task {
-            await manager.fail(id: rec4.id, with: .internalError("transient-fail"))
+            try await manager.fail(id: rec4.id, with: .internalError("transient-fail"))
         }
         for await _ in entered4 { break }
         #expect(await manager.inFlightTerminalCount(rec4.id) == 1)
@@ -4891,7 +4907,9 @@ struct TaskLifecycleEdgeTests {
 
         signalRelease4.yield()
         signalRelease4.finish()
-        await failingFail.value
+        await #expect(throws: TransientFinishError.self) {
+            try await failingFail.value
+        }
         let deadline4 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline4 {
             if try await manager.record(id: rec4.id)?.status == .completed { break }

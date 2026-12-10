@@ -10,7 +10,7 @@ import Foundation
         ///
         /// The tool's name, description, `inputSchema`, and (when `Output` is a
         /// `Generable` object) `outputSchema` are generated via
-        /// ``MCP/Tool/init(_:title:annotations:icons:meta:execution:)``.
+        /// ``MCP/Tool/init(_:title:annotations:icons:execution:meta:)``.
         ///
         /// Incoming arguments are decoded into `T.Arguments` via
         /// ``CallTool/Parameters/arguments(as:)`` before task creation; invalid
@@ -38,8 +38,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
         ///   ``ToolRegistration/remove()`` is called.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError`` when
@@ -53,16 +53,16 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
-            execution: MCP.Tool.Execution? = nil
+            execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil
         ) throws -> ToolRegistration where T.Output: ConvertibleToGeneratedContent {
             let definition = try MCP.Tool(
                 tool,
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             let toolName = definition.name
             return registerTool(definition) { params, context, logger in
@@ -126,8 +126,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         ///   - handler: An asynchronous closure receiving the decoded arguments
         ///     and ``HandlerContext``, returning a ``CallTool/Result``.
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
@@ -145,8 +145,8 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
             execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil,
             handler: @escaping @Sendable (Arguments, HandlerContext) async throws -> CallTool.Result
         ) throws -> ToolRegistration {
             let definition = try MCP.Tool(
@@ -156,8 +156,8 @@ import Foundation
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             return registerTool(definition) { params, context, logger in
                 let decoded: Arguments
@@ -223,8 +223,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         ///   - handler: An asynchronous closure receiving the decoded arguments
         ///     and ``HandlerContext``, returning the `Output` value.
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
@@ -243,8 +243,8 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
             execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil,
             handler: @escaping @Sendable (Arguments, HandlerContext) async throws -> Output
         ) throws -> ToolRegistration {
             let definition = try MCP.Tool(
@@ -255,8 +255,8 @@ import Foundation
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             return registerTool(definition) { params, context, logger in
                 let decoded: Arguments
@@ -273,7 +273,7 @@ import Foundation
             }
         }
 
-        private static func decodeFoundationModelsArguments<Arguments: ConvertibleFromGeneratedContent>(
+        static func decodeFoundationModelsArguments<Arguments: ConvertibleFromGeneratedContent>(
             _ params: CallTool.Parameters,
             as type: Arguments.Type,
             toolName: String

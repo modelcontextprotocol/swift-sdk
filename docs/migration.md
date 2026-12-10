@@ -37,7 +37,7 @@ each change that breaks source code.
 | `OAuthAuthorizationError` | Struct with `code` and detail properties; value-taking factories removed (unavailable); 3 codes renamed; `pkceS256Unavailable` removed; 12 new codes; URLs redacted | Build with `OAuthAuthorizationError(code:...)`, match static pattern members and read properties |
 | Durations | `TimeInterval` and `Int` millisecond APIs became Swift `Duration`; saved JSON config keys stay `...Ms` | Pass `Duration` values such as `.seconds(60)` or `.milliseconds(3000)` |
 | Extension points | `RequestStateCodec` is `async throws`; `SkillCatalog` methods take `context:`; `TaskStore` adds pagination and conditional update; `PrincipalResolver` shared; `serveTasks`/`serveSkills` before `start` | Update custom codecs, skill catalogs and task stores |
-| Parameter order | Defaulted parameters moved after required parameters on 8 initializers (`Tool`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`) | Reorder arguments to put defaulted parameters last |
+| Parameter order | Defaulted parameters moved after required parameters on 10 initializers (`Tool` with `execution:` before `meta:`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`, `CreateSamplingMessage.Parameters`, `CreateSamplingMessage.Result`) | Reorder arguments to put defaulted parameters last |
 | API that is now internal | `OAuthURLValidator`, `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`, `DefaultOAuthWWWAuthenticateParser`, `challengeParser:`, value-taking `OAuthAuthorizationError` factories, `InMemoryTransport.init(logger:)`, `Server.send(_ response:)`, `RequestHandle.init` | Use `HTTPAuthorizationChallenge.bearerChallenge`/`.dpopChallenge`, `InMemoryTransport.makePair()`, or return from handlers |
 | `Client.Capabilities.experimental` | `[String: String]?` became `[String: Value]?` | Pass `Value`s |
 | Open structs | `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `ToolChoice.Mode`, `OAuthAccessToken.TokenType`, `OAuthTokenExchange.TokenType` are open structs (`PrivateKeyJWTSigningAlgorithm` removed) | Add a `default` to `switch` statements; drop optional binding on `Mode(rawValue:)` |
@@ -46,7 +46,7 @@ each change that breaks source code.
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
 | Peer result decoding | An undecodable result throws `ResultDecodingError` (separate from `MCPError`) | Catch `ResultDecodingError` to inspect malformed results; use a `Method` with `Result == Value` for raw access |
 | `Version.latest` | Unavailable tombstone with fix-it to `Version.latestHandshake` | Rename to `Version.latestHandshake` (or `Version.stateless[0]` for newest overall) |
-| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
+| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable and `ToolChoice.mode` is non-optional `Mode` | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
 | `Resource.Content` | `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`) replaces `text` and `blob` | Switch on `body` |
 | `Value.data` and `Data` URL helpers | `Value.data` and `Data` RFC 2397 helpers are removed | Remove `case .data` branches; read `stringValue` and parse/format `data:` URLs in application code |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
@@ -472,9 +472,9 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
   `websiteURL`, and `icons`, whose flat initializer parameters carry unavailable
   tombstones). Shorthand `Client(name:version:...)` and
   `Server(name:version:...)` initializers remain available for the common case.
-- `Client.info` and `configuration` are `nonisolated let`; `Client.capabilities`,
-  `Server.capabilities`, and `Server.configuration` are actor-isolated
-  `private(set)` (read them with `await` from outside the actor).
+- `Client.info`, `Client.configuration`, `Server.info`, and `Server.configuration`
+  are `nonisolated let`; `Client.capabilities` and `Server.capabilities` are
+  actor-isolated `private(set)` (read them with `await` from outside the actor).
 - `Server.init`'s `capabilities:` parameter now defaults to `nil`, deriving
   capabilities automatically from handlers registered via `setHandler(for:_:)`.
   Pass explicit `capabilities:` (including `capabilities: []`) to disable
@@ -993,14 +993,17 @@ whole-millisecond `...Ms` JSON keys (`discoveryTimeoutMs`, `ttlMs`,
 Initializers that placed defaulted parameters before required parameters were
 reordered so required parameters come first and defaulted parameters come last:
 
-- `Tool.init(name:description:inputSchema:title:annotations:outputSchema:icons:meta:execution:)` (unavailable tombstone for `title:` before `description:`)
+- `Tool.init(name:description:inputSchema:title:annotations:outputSchema:icons:execution:meta:)` (unavailable tombstone for `title:` before `description:`; `execution:` moved before `meta:`)
 - `GetPrompt.Result.init(messages:description:meta:)` (unavailable tombstone for `description:` before `messages:`)
 - `Initialize.Parameters.init(capabilities:clientInfo:protocolVersion:)` (unavailable tombstone for `protocolVersion:` first)
+- `CreateSamplingMessage.Parameters.init(messages:maxTokens:modelPreferences:systemPrompt:includeContext:temperature:stopSequences:metadata:tools:toolChoice:task:meta:)` (unavailable tombstone for `maxTokens:` after defaulted parameters)
+- `CreateSamplingMessage.Result.init(model:role:content:stopReason:meta:)` (unavailable tombstone for `stopReason:` before `role:` and `content:`)
 - `Resource.Content.init(uri:body:mimeType:meta:)`
 - `UIResource.init(uri:name:body:title:description:ui:)` and `init(uri:name:html:title:description:ui:)`
 - `AppResourceContents.init(uri:html:content:ui:)`
 - `TaskSnapshot.init(taskID:status:createdAt:statusMessage:...)`
-- `TaskRecord.init(id:owner:protocolVersion:method:createdAt:timeToLive:pollInterval:status:...)`
+- `TaskRecord.init(id:protocolVersion:method:createdAt:owner:timeToLive:pollInterval:status:...)`
+- `CreateElicitation.Parameters.URLMode.mode` is now a read-only constant (`let mode: Elicitation.Mode = .url`), matching `Form.mode`.
 
 ### API that is now internal
 

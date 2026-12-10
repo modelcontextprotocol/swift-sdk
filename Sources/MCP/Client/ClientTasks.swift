@@ -205,22 +205,23 @@ extension Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listTasks(cursor: String? = nil) async throws -> ListTasks.Result {
         try validateTasks(ListTasks.name)
-        return try await perform(ListTasks.request(cursor.map { .init(cursor: $0) } ?? .init()))
+        return try await perform(ListTasks.request(.init(cursor: cursor)))
     }
 
     /// Asks the server to cancel a task (`tasks/cancel`).
     ///
     /// - Parameter id: The task's identifier.
-    /// - Returns: The cancelled task at 2025-11-25; `nil` at 2026-07-28,
-    ///   where the server only acknowledges and ``getTask(id:)`` reads the
-    ///   new state.
+    /// - Returns: The ``CancelTask/Result``, carrying the cancelled task in
+    ///   ``CancelTask/Result/task`` at 2025-11-25 (`nil` at 2026-07-28, where
+    ///   the server only acknowledges and ``getTask(id:)`` reads the new
+    ///   state) along with any optional metadata.
     /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode when the server
     ///   does not declare tasks; ``MCPError/notConnected`` when the client is
     ///   not connected; or any transport, cancellation, or server error.
     @discardableResult
-    public func cancelTask(id: String) async throws -> TaskSnapshot? {
+    public func cancelTask(id: String) async throws -> CancelTask.Result {
         try validateTasks(CancelTask.name)
-        return try await perform(CancelTask.request(.init(taskID: id))).task
+        return try await perform(CancelTask.request(.init(taskID: id)))
     }
 
     /// In strict mode, throws -32601 when the server did not declare tasks.
