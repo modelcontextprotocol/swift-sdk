@@ -119,9 +119,9 @@ public actor Server {
             case maximumSubscriptionsPerStream
         }
 
-        /// Decodes a configuration; keys added after `strict` take their
-        /// defaults when absent. Negative subscription counts throw
-        /// `DecodingError.dataCorrupted`.
+        /// Decodes a saved configuration, keeping the 0.12 `strict` key.
+        /// Missing keys take their Swift defaults. Negative subscription counts
+        /// throw `DecodingError.dataCorrupted`.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
@@ -1858,7 +1858,8 @@ public actor Server {
     /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``; which tools may do
     /// so is declared by each tool's `execution.taskSupport` in `tools/list`.
     ///
-    /// This always advertises the tasks extension, even when `derivesCapabilities` is false.
+    /// This always advertises the tasks extension, even when you pass explicit
+    /// `capabilities:` to `Server.init`.
     ///
     /// Servers that serve the same clients, such as the per-session servers
     /// of a stateful HTTP transport, should share one manager.

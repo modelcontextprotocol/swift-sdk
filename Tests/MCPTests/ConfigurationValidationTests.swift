@@ -88,6 +88,36 @@ struct ConfigurationValidationTests {
         }
     }
 
+    @Test("Negative legacy Duration values are rejected under their legacy key")
+    func negativeLegacyDurations() throws {
+        let negative = String(decoding: try JSONEncoder().encode(Duration.seconds(-2)), as: UTF8.self)
+        rejects(Client.Configuration.self, "discoveryTimeout", negative)
+        for key in ["minimumPollInterval", "maximumPollInterval", "defaultPollInterval", "requestedTTL"] {
+            rejects(Client.Configuration.TaskOptions.self, key, negative)
+        }
+    }
+
+    @Test("Cache hints clamp negative lifetimes and reject a negative saved ttlMs")
+    func cacheHintValidation() throws {
+        var hint = CacheHint(timeToLive: .seconds(-1), scope: .private)
+        #expect(hint.timeToLive == .zero)
+        hint.timeToLive = .milliseconds(-5)
+        #expect(hint.timeToLive == .zero)
+        // A clamped hint round-trips equal.
+        let data = try JSONEncoder().encode(hint)
+        #expect(try JSONDecoder().decode(CacheHint.self, from: data) == hint)
+
+        rejects(CacheHint.self, "ttlMs", "-5")
+        #expect(throws: DecodingError.self) {
+            _ = try decode(Server.Configuration.self, #"{"defaultCacheHint":{"scope":"private","ttlMs":-5}}"#)
+        }
+        #expect(throws: DecodingError.self) {
+            _ = try decode(Server.Configuration.self, #"{"cacheHints":{"tools/list":{"scope":"private","ttlMs":-1}}}"#)
+        }
+        let zero = try decode(Server.Configuration.self, #"{"defaultCacheHint":{"scope":"private","ttlMs":0}}"#)
+        #expect(zero.defaultCacheHint == .uncached)
+    }
+
     @Test("Request timeout retains its required duration and defaults optional fields")
     func requestTimeoutJSON() throws {
         #expect(try decode(RequestTimeout.self, #"{"durationMs":20}"#) == RequestTimeout(.milliseconds(20)))

@@ -181,15 +181,15 @@ import Logging
                 didSet { maximumAttempts = max(1, maximumAttempts) }
             }
             /// Delay before the first retry. Negative values clamp to zero.
+            /// ``backoffDelay(forAttempt:)`` never waits longer than ``maximumDelay``.
             public var initialDelay: Duration {
-                didSet {
-                    initialDelay = max(.zero, initialDelay)
-                    maximumDelay = max(maximumDelay, initialDelay)
-                }
+                didSet { initialDelay = max(.zero, initialDelay) }
             }
-            /// Maximum backoff delay, clamped to at least ``initialDelay``.
+            /// Upper bound of every backoff delay, the first included. Negative values
+            /// clamp to zero. Clamped on its own, like ``RetryPolicy/maximumDelay``, so the
+            /// order in which the two delays are set does not matter.
             public var maximumDelay: Duration {
-                didSet { maximumDelay = max(initialDelay, max(.zero, maximumDelay)) }
+                didSet { maximumDelay = max(.zero, maximumDelay) }
             }
             /// Exponential multiplier, clamped to one if non-finite or below one.
             public var multiplier: Double {
@@ -202,7 +202,7 @@ import Logging
             ///   - isEnabled: Whether to retry failed connections. Defaults to true.
             ///   - maximumAttempts: Total dial attempts including the first. Defaults to five.
             ///   - initialDelay: First retry delay. Defaults to 500 milliseconds.
-            ///   - maximumDelay: Upper bound, at least the initial delay. Defaults to 30 seconds.
+            ///   - maximumDelay: Upper bound of every delay. Defaults to 30 seconds.
             ///   - multiplier: Finite exponential multiplier, at least one. Defaults to 1.5.
             public init(
                 isEnabled: Bool = true,
@@ -214,7 +214,7 @@ import Logging
                 self.isEnabled = isEnabled
                 self.maximumAttempts = max(1, maximumAttempts)
                 self.initialDelay = max(.zero, initialDelay)
-                self.maximumDelay = max(self.initialDelay, max(.zero, maximumDelay))
+                self.maximumDelay = max(.zero, maximumDelay)
                 self.multiplier = multiplier.isFinite && multiplier >= 1 ? multiplier : 1
             }
 
@@ -228,7 +228,7 @@ import Logging
             /// - Parameter attempt: The retry's one-based index; lower values use the first delay.
             /// - Returns: The bounded delay before the next dial attempt.
             public func backoffDelay(forAttempt attempt: Int) -> Duration {
-                guard attempt > 1, initialDelay > .zero else { return initialDelay }
+                guard attempt > 1, initialDelay > .zero else { return min(initialDelay, maximumDelay) }
                 let initial = initialDelay.components
                 let maximum = maximumDelay.components
                 let base = Double(initial.seconds) + Double(initial.attoseconds) / 1e18
@@ -779,7 +779,6 @@ import Logging
 
         /// Caps timeouts before adding them to `ContinuousClock.now` so values such
         /// as `.seconds(Int64.max)` cannot overflow `Instant` or `Task.sleep(until:)`.
-        private static let maxTimeoutSeconds: Double = 100 * 365 * 24 * 60 * 60
         private static let maxTimeoutDuration: Duration = .seconds(Int64(100) * 365 * 24 * 60 * 60)
 
         private static func deadline(after duration: Duration) -> ContinuousClock.Instant {

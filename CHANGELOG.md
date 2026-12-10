@@ -24,8 +24,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   negative values to zero; attempt, round, and concurrency counts require at least one.
   Server configuration and its option rename `maximumResourceSubscriptions` to `maximumSubscriptionsPerStream`,
   covering resource URIs and task IDs separately. `serveAppResources` now requires
-  registration before startup, matching `serveTasks` and `serveSkills`.
-
+  registration before startup, matching `serveTasks` and `serveSkills`. Reconnection
+  delays clamp independently, like `RetryPolicy`, and `maximumDelay` caps every wait.
+  `CacheHint` clamps a negative `timeToLive` to zero, and a saved negative `ttlMs` throws.
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
@@ -106,8 +107,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - Extension points: `RequestStateCodec.seal(_:)` and `unseal(_:)` are `async throws`
   (`RequestStateProtection.unprotected`, `AESGCMRequestStateCodec.KeyError`), `SkillCatalog`
   methods take `context: Server.HandlerContext`, `TaskStore` adds pagination and conditional update
-  methods, and `serveTasks(with:)` and `serveSkills(from:listsInResources:)` must be called before
-  `Server.start(transport:)` (`serveAppResources(_:listsInResources:)` stays callable at runtime)
+  methods, and `serveTasks(with:)`, `serveSkills(from:listsInResources:)` and
+  `serveAppResources(_:listsInResources:)` must be called before `Server.start(transport:)`
   ([details](docs/migration.md#extension-points)).
 - Defaulted initializer parameters moved after required parameters on `Tool`, `GetPrompt.Result`,
   `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`,

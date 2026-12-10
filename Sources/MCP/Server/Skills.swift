@@ -646,7 +646,7 @@ extension Server {
     /// page sees both; the cursors are the server's own.
     ///
     /// Call it before the server starts. This always advertises the skills
-    /// extension, even when `derivesCapabilities` is false.
+    /// extension, even when you pass explicit `capabilities:` to `Server.init`.
     ///
     /// - Parameters:
     ///   - catalog: The skill catalog serving skills and skill files.

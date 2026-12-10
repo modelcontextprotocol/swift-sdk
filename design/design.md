@@ -520,8 +520,9 @@ let registration = await server.addNotificationHandler(for: RootsListChangedNoti
 - `addNotificationHandler(for:_:)` appends and returns a `NotificationHandlerRegistration` whose
   `remove()` unregisters the handler. Every handler for a method runs, in order. Errors are logged.
 - Built-in feature registration uses `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
-  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks` and
-  `serveSkills` are called before `start`; `serveAppResources` can be called again to replace views.
+  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks`,
+  `serveSkills` and `serveAppResources` are called before `start`; a second `serveAppResources` call
+  before `start` replaces the views.
 - `start(transport:)` registers the built-in default handlers for
   `initialize`, `ping`, `logging/setLevel`, `subscriptions/listen`, and `server/discover` only when
   no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.

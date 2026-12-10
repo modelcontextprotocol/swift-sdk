@@ -37,7 +37,7 @@ task IDs, while still allowing list-change streams.
 The per-stream cap applies separately to resource URIs and task IDs in `subscriptions/listen`.
 
 `serveTasks`, `serveSkills`, and `serveAppResources` must be called before `start(transport:)`.
-Each always advertises its extension, even when `derivesCapabilities` is false.
+Each always advertises its extension, even when you pass explicit `capabilities:` to `Server.init`.
 
 `Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumSubscriptionsPerStream(...)`). A strict server for handshake clients only:
 

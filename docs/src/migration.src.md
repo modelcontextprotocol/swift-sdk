@@ -116,7 +116,7 @@ internalized initializers — the table notes the reason.
 | `NetworkTransport.ReconnectionConfiguration.default` | `.enabled` | fix-it (0.12) |
 | `NetworkTransport.ReconnectionConfiguration.maxAttempts` / `init(enabled:maxAttempts:backoffMultiplier:)` | `maximumAttempts` (total dial attempts) / `init(isEnabled:maximumAttempts:initialDelay:maximumDelay:multiplier:)` | message (0.12): pass the old retry count plus one |
 | `NetworkTransport.ReconnectionConfiguration.backoffMultiplier` | `multiplier` | fix-it (0.12) |
-| `NetworkTransport.connectionTimeout` / `connectionTimeout:` | `connectTimeout` / `connectTimeout:` | none: prerelease only |
+| `NetworkTransport.init(…connectionTimeout:…)` | `connectTimeout:` | none: prerelease only |
 | `OAuthConfiguration.RetryPolicy` / `retryPolicy` | `AuthorizationLimits` / `authorizationLimits` | fix-it (0.12) |
 | `OAuthConfiguration.enterpriseManaged(...retryPolicy:)` | `enterpriseManaged(...authorizationLimits:)` | none: prerelease only |
 | `Server.Configuration.maximumResourceSubscriptions` / `.Option.maximumResourceSubscriptions(_:)` | `maximumSubscriptionsPerStream` / `.Option.maximumSubscriptionsPerStream(_:)` | none: prerelease only |

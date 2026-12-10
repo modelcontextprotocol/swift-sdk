@@ -91,18 +91,6 @@ extension KeyedDecodingContainer {
     func decodeDuration(forKey key: Key) -> Duration? {
         decodeMilliseconds(forKey: key).map(Duration.init(wireMilliseconds:))
     }
-
-    /// The milliseconds at `key` as a duration or, when `key` is absent, the
-    /// duration at `legacyKey` in `Duration`'s own `Codable` form
-    /// (`[high, low]` attoseconds), which configurations saved by
-    /// prereleases of 1.0 use.
-    ///
-    /// - Throws: The errors of `decodeIfPresent(Duration.self, forKey:)`
-    ///   for `legacyKey`.
-    func decodeDuration(forKey key: Key, legacyKey: Key) throws -> Duration? {
-        if contains(key) { return decodeDuration(forKey: key) }
-        return try decodeIfPresent(Duration.self, forKey: legacyKey)
-    }
 }
 
 extension KeyedEncodingContainer {

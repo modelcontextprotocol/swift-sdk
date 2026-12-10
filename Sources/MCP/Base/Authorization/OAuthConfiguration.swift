@@ -376,7 +376,7 @@ public struct OAuthConfiguration: Sendable {
     // MARK: - Authorization Limits
 
     /// Controls retry behavior for authorization challenges.
-    public struct AuthorizationLimits: Sendable {
+    public struct AuthorizationLimits: Hashable, Sendable {
         /// Maximum number of total attempts for a single MCP request, including
         /// the initial attempt (`1` allows no non-nonce retry; the default `3`
         /// allows up to `2` retries).

@@ -367,9 +367,13 @@ import Testing
             #expect(config.maximumDelay == .zero && config.multiplier == 1)
             config.maximumAttempts = -1
             config.initialDelay = .seconds(2)
-            #expect(config.maximumDelay == .seconds(2))
+            #expect(config.initialDelay == .seconds(2) && config.maximumDelay == .zero)
             config.maximumDelay = .seconds(-1)
-            #expect(config.maximumDelay == .seconds(2))
+            #expect(config.maximumDelay == .zero)
+            // An initial delay above the cap waits only the cap.
+            config.maximumDelay = .seconds(1)
+            #expect(config.backoffDelay(forAttempt: 1) == .seconds(1))
+            #expect(config.backoffDelay(forAttempt: 2) == .seconds(1))
             config.multiplier = .infinity
             #expect(config.maximumAttempts == 1 && config.multiplier == 1)
             config.initialDelay = .seconds(-1)
@@ -380,6 +384,25 @@ import Testing
             #expect(config.backoffDelay(forAttempt: 3) == .milliseconds(50))
             #expect(config.backoffDelay(forAttempt: Int.max) == .milliseconds(50))
             #expect(config.backoffDelay(forAttempt: Int.min) == .milliseconds(20))
+        }
+
+        @Test("Reconnection delays clamp independently, so mutation order does not matter")
+        func reconnectionDelayOrder() {
+            var maximumFirst = NetworkTransport.ReconnectionConfiguration.enabled
+            maximumFirst.maximumDelay = .milliseconds(100)
+            maximumFirst.initialDelay = .milliseconds(50)
+            var initialFirst = NetworkTransport.ReconnectionConfiguration.enabled
+            initialFirst.initialDelay = .milliseconds(50)
+            initialFirst.maximumDelay = .milliseconds(100)
+            #expect(maximumFirst == initialFirst)
+            #expect(maximumFirst.initialDelay == .milliseconds(50))
+            #expect(maximumFirst.maximumDelay == .milliseconds(100))
+
+            // Raising the initial delay for a while leaves the cap untouched.
+            var raised = NetworkTransport.ReconnectionConfiguration.enabled
+            raised.initialDelay = .seconds(60)
+            raised.initialDelay = .milliseconds(500)
+            #expect(raised == .enabled)
         }
 
         @Test("maximumAttempts counts the initial dial, including a one-attempt budget", arguments: [1, 3])
@@ -412,11 +435,11 @@ import Testing
 
             let infConfig = NetworkTransport.ReconnectionConfiguration(
                 isEnabled: true, maximumAttempts: 5, multiplier: .infinity)
-            #expect(infConfig.backoffDelay(forAttempt: 2) > .zero)
+            #expect(infConfig.backoffDelay(forAttempt: 2) == .milliseconds(500))
 
             let hugeConfig = NetworkTransport.ReconnectionConfiguration(
                 isEnabled: true, maximumAttempts: 5, multiplier: 1e300)
-            #expect(hugeConfig.backoffDelay(forAttempt: 2) > .zero)
+            #expect(hugeConfig.backoffDelay(forAttempt: 2) == .seconds(30))
         }
 
         @Test("Connect Success")
@@ -942,6 +965,24 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test("A reconnect after a lost connection dials at most maximumAttempts times", arguments: [1, 2])
+        func reconnectAttemptBudget(attempts: Int) async throws {
+            // The first connection is ready; every reconnect dial is refused.
+            let (transport, made) = Self.dialing(
+                { index in index == 0 ? [.ready] : [.failed(.posix(.ECONNREFUSED))] },
+                reconnection: .init(maximumAttempts: attempts, initialDelay: .zero))
+            try await transport.connect()
+            let stream = await transport.receive()
+            try #require(made.latest).simulateFailure(error: NWError.posix(.ECONNRESET))
+
+            let finished = await outcome(within: .seconds(30)) { for try await _ in stream {} }
+            #expect(!finished.didTimeOut, "the stream stayed open")
+            #expect(finished.error != nil, "a failed reconnect must finish the stream with an error")
+            #expect(made.count == 1 + attempts)
+            #expect(made.all.allSatisfy { $0.isCancelRequested })
+            await transport.disconnect()
+        }
+
         @Test("Receive failure with reconnection disabled cancels the connection")
         func testReceiveFailureWithReconnectionDisabledCancelsConnection() async throws {
             let mockConnection = MockNetworkConnection()
@@ -1390,14 +1431,16 @@ import Testing
 
         @Test("Non-finite or huge multiplier does not trap in Duration.seconds")
         func testNonFiniteOrHugeBackoffMultiplierDoesNotTrap() async throws {
-            // Attempt 1 fails (backoff = 0.5 * multiplier^0 = 0.5s), attempt 2 fails
-            // (backoff = 0.5 * multiplier^1 = .infinity / 1e300 / NaN), bounded by connectTimeout.
+            // Non-finite multipliers clamp to one, so every retry waits the 0.5 s initial
+            // delay and the third dial connects. 1e300 caps the second wait at maximumDelay
+            // (30 s), so connectTimeout ends connect() first. The outer bound stays above
+            // connectTimeout so a hang fails here, not in a generic test timeout.
             for multiplier in [Double.infinity, 1e300, Double.nan] {
                 let (transport, made) = Self.dialing(
                     { attempt in attempt < 2 ? [.failed(.posix(.ECONNREFUSED))] : [.ready] },
-                    connectTimeout: !multiplier.isFinite ? .seconds(30) : .milliseconds(1200),
+                    connectTimeout: !multiplier.isFinite ? .seconds(10) : .milliseconds(1200),
                     reconnection: .init(isEnabled: true, maximumAttempts: 3, multiplier: multiplier))
-                let result = await outcome(within: .seconds(10)) { try await transport.connect() }
+                let result = await outcome(within: .seconds(30)) { try await transport.connect() }
                 #expect(!result.didTimeOut, "connect() hung for multiplier \(multiplier)")
                 if !multiplier.isFinite {
                     #expect(result.error == nil, "Non-finite multiplier should clamp to one and connect: \(result)")
