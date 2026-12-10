@@ -543,16 +543,20 @@ public struct ProtectedResourceMetadataResponder: HTTPRequestValidator {
         case "OPTIONS":
             return HTTPResponse(statusCode: 204, headers: allow, body: .empty)
         case "GET", "HEAD":
-            guard case .success(let data) = encodedMetadata else {
-                let failure = HTTPResponse.error(
-                    statusCode: 500, .internalError("Protected resource metadata encoding failed"))
-                return request.method.uppercased() == "HEAD"
-                    ? HTTPResponse(statusCode: failure.statusCode, headers: failure.headers, body: .empty)
-                    : failure
+            let isHead = request.method.uppercased() == "HEAD"
+            let response: HTTPResponse
+            if case .success(let data) = encodedMetadata {
+                response = HTTPResponse(
+                    statusCode: 200, headers: [HTTPHeaderName.contentType: ContentType.json], body: .data(data))
+            } else {
+                response = .error(statusCode: 500, .internalError("Protected resource metadata encoding failed"))
             }
-            let headers = [HTTPHeaderName.contentType: ContentType.json, "Content-Length": String(data.count)]
-            return HTTPResponse(statusCode: 200, headers: headers,
-                body: request.method.uppercased() == "HEAD" ? .empty : .data(data))
+            guard isHead else { return response }
+            // HEAD: GET's headers and its body's length, without the body (RFC 9110 §9.3.2),
+            // as ServerCardResponder does.
+            var headers = response.headers
+            headers["Content-Length"] = String(response.bodyData?.count ?? 0)
+            return HTTPResponse(statusCode: response.statusCode, headers: headers, body: .empty)
         default:
             return .error(statusCode: 405, .invalidRequest("Method Not Allowed"), headers: allow)
         }

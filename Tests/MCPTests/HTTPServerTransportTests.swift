@@ -3692,6 +3692,8 @@ struct HTTPResponseAndProtocolTests {
 
 @Suite("StatefulHTTPServerTransport SSE Backpressure", .serialized, .timeLimit(.minutes(2)))
 struct StatefulHTTPServerTransportBackpressureTests {
+    // Every transport here turns keep-alives off: these tests assert exact chunk counts
+    // and order, which a keep-alive comment on a stalled runner would shift.
     private func initializeSession(
         transport: StatefulHTTPServerTransport
     ) async throws -> String {
@@ -3739,6 +3741,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: total + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -3822,6 +3825,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: totalNotifications + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -3923,6 +3927,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: total + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4024,6 +4029,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: storeCapacity
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4183,6 +4189,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: storeCapacity
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4295,6 +4302,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
     func testReplayStreamPumpConsumerTaskCancellationUnregistersLiveStream() async throws {
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: 500
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4490,6 +4498,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: notificationCount + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4578,6 +4587,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: preOverflowNotifications + liveNotifications + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4704,6 +4714,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
     func testSupersededResumedStreamCancellationDoesNotUnregisterReplacementStream() async throws {
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: 500
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4872,7 +4883,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Cancelling consumer task on ReplayStreamPump during live wait unregisters stream even while stream reference is retained")
     func testReplayStreamPumpCancellationWhileRetainedUnregistersLiveStream() async throws {
-        let transport = StatefulHTTPServerTransport(validators: [])
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: nil)
         let sessionID = try await initializeSession(transport: transport)
 
         let initialGet = await transport.handleRequest(

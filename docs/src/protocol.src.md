@@ -279,7 +279,7 @@ reject can't tell a stopped transport from a live one; see the 400 and 404 rows 
 
 The default validators, `StatefulHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresEventStream)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`, `SessionValidator()`. Pass `validators:` to replace them, for example to add authentication or allow other hosts. The transport runs them in order, and the first that returns a response ends the request. A validator may suspend (`validate` is `async`), but the built-in ones other than `BearerTokenValidator` run without suspending, so with them each request is handled without other requests in between. While a validator suspends, the transport handles other requests: it validates a request again when its session is created, or dropped by a refused `initialize`, meanwhile, and answers a request whose session ended meanwhile as one on a terminated session. A `notifications/cancelled` whose validators finish before those of the request it cancels is ignored. `sessionIDGenerator:` replaces the UUID generator; IDs must be visible ASCII (0x21-0x7E) or the transport answers 500. `retryInterval:` sets the SSE `retry:` field of the priming event; priming events are sent at 2025-03-26 through 2025-11-25. `sessionPrincipal:` binds the session to the principal of its `initialize` request ([Session hijacking](#session-hijacking)).
 
-Header validation errors take precedence over malformed POST bodies. On unsupported HTTP methods, validator responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or 503 take precedence over a transport-generated 405. Validator responses do not include `Mcp-Session-Id`; transport-owned errors include it only if the request already carried the matching ID. A successful `initialize` still returns the newly assigned ID. On a session bound with `sessionPrincipal:`, the ID is echoed only once the request's principal has been checked.
+Header validation errors take precedence over malformed POST bodies. On unsupported HTTP methods, validator responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421, 500 or 503 take precedence over a transport-generated 405. Validator responses do not include `Mcp-Session-Id`; transport-owned errors include it only if the request already carried the matching ID. A successful `initialize` still returns the newly assigned ID. On a session bound with `sessionPrincipal:`, the ID is echoed only once the request's principal has been checked.
 
 Your HTTP layer keeps one transport and one `Server` per session and routes by `Mcp-Session-Id`. The snippet leaves out what a deployed router needs: create a session only for a POST `initialize`, cap the number of sessions, and close idle ones, as [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) does:
 
@@ -302,7 +302,7 @@ Validation errors:
 
 `StatelessHTTPServerTransport` answers each POST with one exchange and keeps no session. One transport and one `Server` serve every client.
 
-- POST only; other methods get 405 with `Allow: POST` unless a validator answers with 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or 503. A responder's 405 keeps its own `Allow` header.
+- POST only; other methods get 405 with `Allow: POST` unless a validator answers with 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421, 500 or 503. A responder's 405 keeps its own `Allow` header.
 - `Mcp-Session-Id` is neither read nor set.
 - The reply is a single JSON body. When the handler sends notifications for the request (progress, logs, listen events) and the client accepts `text/event-stream`, the reply becomes an SSE stream that carries them and ends with the response. Without SSE in `Accept`, those notifications are dropped, and `subscriptions/listen` is refused with 406.
 - Each request gets an internal JSON-RPC id (`mcp-http-<uuid>`) while in flight, so clients may reuse ids. The response carries the client's id again.
@@ -311,7 +311,7 @@ Validation errors:
 - A POSTed `notifications/cancelled` is honored only when it carries the same `Authorization` header as exactly one request in flight with that id (compared by value: `1` and `"1"` differ). The cancelled request's HTTP response then ends without a JSON-RPC response: 202 Accepted when no reply was sent yet, or the end of its SSE stream.
 - An open SSE reply carries a `: keep-alive` comment every `keepAliveInterval` (15 seconds; `nil` turns it off), so that idle listen streams survive client and proxy timeouts.
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
-- After `disconnect()` every request gets 404, also one whose validators were still running; a request in flight at that moment gets 503.
+- After `disconnect()`, validators and responders still run first, and their rejection wins, also when the transport stops while they run; a request they let through gets 404. A request already in flight at that moment gets 503.
 
 The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
 
@@ -622,7 +622,7 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 A protected server puts two validators in front of its transport's other validators:
 
-- `ProtectedResourceMetadataResponder` answers GET `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document. Put it first, so discovery needs no token.
+- `ProtectedResourceMetadataResponder` answers GET and HEAD for `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document, OPTIONS with 204, and other methods with 405 and `Allow`; an encoding failure is a 500. Put it first, so discovery needs no token.
 - `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenVerifier` closure verifies the token (signature, introspection) and returns a `BearerTokenValidator.Result`. The closure is `async`: it can call an introspection endpoint (RFC 7662) or fetch signing keys without blocking a thread, and the transport handles other requests while it waits. It does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-pipeline

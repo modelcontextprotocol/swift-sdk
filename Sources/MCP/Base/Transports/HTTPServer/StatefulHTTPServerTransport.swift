@@ -47,15 +47,33 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// Defaults to 15 seconds; `nil` and non-positive values disable comments.
     public let keepAliveInterval: Duration?
     private var keepAliveTask: Task<Void, Never>?
+    /// Identifies the current keep-alive timer, so a cancelled one can't clear its replacement.
+    private var keepAliveGeneration = 0
     private var servedVersions = Version.handshake
 
-    /// Sets the served revisions, filtering out revisions that do not use sessions.
-    /// `Server.start(transport:)` calls this before connecting. Until then, all
-    /// `Version.handshake` revisions are served.
+    /// Sets the served revisions, keeping the revisions that use sessions, in order and
+    /// without duplicates. `Server.start(transport:)` calls this before connecting.
+    /// Until then, all `Version.handshake` revisions are served.
+    ///
+    /// SSE priming follows the served revisions: an `initialize` negotiates among them,
+    /// as `Server` does, and a request without `MCP-Protocol-Version` uses the newest. With
+    /// no handshake revision served, -32022 lists none and `Server` refuses `initialize`.
     ///
     /// - Parameter versions: The server's protocol revisions, newest first.
     public func prepare(servingProtocolVersions versions: [String]) async {
-        servedVersions = versions.filter { Version.handshake.contains($0) }
+        var seen = Set<String>()
+        servedVersions = versions.filter { Version.handshake.contains($0) && seen.insert($0).inserted }
+    }
+
+    /// The revision a session negotiates for `requested`: the requested one when served,
+    /// else the newest served one, as `Server` negotiates `initialize`.
+    private func negotiatedVersion(for requested: String) -> String {
+        servedVersions.contains(requested) ? requested : defaultVersion
+    }
+
+    /// The revision for a request without `MCP-Protocol-Version`: the newest served one.
+    private var defaultVersion: String {
+        servedVersions.first ?? Version.latestHandshake
     }
     private let sessionPrincipal: SessionPrincipal?
 
@@ -495,7 +513,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(servedVersions))
             }
-            return terminatedResponse(to: request, validated: validated.response)
+            // POST answers echo the JSON-RPC id, as on a live session.
+            let requestID = request.method.uppercased() == "POST" ? Self.requestID(in: request.body) : nil
+            return terminatedResponse(to: request, validated: validated.response, requestID: requestID)
         }
 
         switch request.method.uppercased() {
@@ -611,22 +631,40 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// request that names a session that existed and 400 otherwise. A bound
     /// session's principal is not checked here, so its 404 is that of an
     /// unknown session: it neither echoes the ID nor says the session ended.
-    private func terminatedResponse(to request: HTTPRequest, validated response: HTTPResponse?) -> HTTPResponse {
+    ///
+    /// Every answer echoes `requestID`, so a POST gets the same JSON-RPC `id` before
+    /// and after the session ends.
+    private func terminatedResponse(
+        to request: HTTPRequest, validated response: HTTPResponse?, requestID: ID? = nil
+    ) -> HTTPResponse {
         if let response {
-            return withoutSessionHeader(response)
+            return withoutSessionHeader(response).withRequestID(requestID)
         }
         let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
         let hasEndedSession = sessionID != nil && requestedSessionID != nil
         if owner != nil, hasEndedSession {
-            return Self.unknownSessionResponse
+            return Self.unknownSessionResponse.withRequestID(requestID)
         }
-        return .error(
+        return HTTPResponse.error(
             statusCode: hasEndedSession ? 404 : 400,
             .invalidRequest(hasEndedSession
                 ? "Not Found: Session has been terminated"
                 : "Bad Request: No active session"),
             sessionID: echoedSessionID(for: request)
-        )
+        ).withRequestID(requestID)
+    }
+
+    /// The JSON-RPC id of a POST body, for echoing in error responses.
+    private static func requestID(in body: Data?) -> ID? {
+        requestID(of: body.flatMap(JSONRPCMessageKind.classifyWithMetaProtocolVersion)?.kind)
+    }
+
+    private static func requestID(of kind: JSONRPCMessageKind?) -> ID? {
+        switch kind {
+        case .request(let id, _): id
+        case .invalid(_, let id, _): id
+        default: nil
+        }
     }
 
     // MARK: - POST Handler
@@ -637,12 +675,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let body = request.body
         let classified = body.flatMap(JSONRPCMessageKind.classifyWithMetaProtocolVersion)
         let messageKind = classified?.kind
-        let requestID: ID?
-        switch messageKind {
-        case .request(let id, _): requestID = id
-        case .invalid(_, let id, _): requestID = id
-        default: requestID = nil
-        }
+        let requestID = Self.requestID(of: messageKind)
 
         // Requests at 2026-07-28 and later carry no session; this transport
         // serves handshake revisions only, whether the stateless version is
@@ -663,7 +696,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     method: "POST", sessionID: nil, isInitializeRequest: true,
                     supportedProtocolVersions: Set(servedVersions))
             }.response
-            guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+            guard !terminated else {
+                return terminatedResponse(to: request, validated: errorResponse, requestID: requestID)
+            }
             if let errorResponse {
                 return errorResponse.withRequestID(requestID)
             }
@@ -687,7 +722,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let errorResponse = validated.response
         // The session may have ended while the validators ran; nothing below
         // may open a stream or reach the server then.
-        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
+        guard !terminated else {
+            return terminatedResponse(to: request, validated: errorResponse, requestID: requestID)
+        }
         if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
@@ -853,7 +890,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         register(sseContinuation, for: .standalone)
 
         // Extract protocol version for priming event
-        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
 
         // Send priming event
         sendPrimingEvent(
@@ -1028,7 +1065,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let generation = register(liveContinuation, for: replay.stream)
 
         // Send a new priming event so the client can resume again if disconnected
-        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
         sendPrimingEvent(
             on: replay.stream,
             continuation: liveContinuation,
@@ -1318,19 +1355,25 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// One timer serves all live streams; a weak capture leaves idle transports releasable.
     private func startKeepAliveIfNeeded() {
         guard keepAliveTask == nil, let interval = keepAliveInterval else { return }
+        // Clamped so a huge interval, such as `.seconds(.max)`, can't overflow the clock.
+        let sleep = AsyncSleeper.clamp(interval)
+        keepAliveGeneration &+= 1
+        let generation = keepAliveGeneration
         keepAliveTask = Task { [weak self] in
             while !Task.isCancelled {
-                do { try await Task.sleep(for: interval) } catch { return }
-                guard !Task.isCancelled, await self?.sendKeepAlive() == true else { return }
+                do { try await Task.sleep(for: sleep) } catch { return }
+                guard !Task.isCancelled, await self?.sendKeepAlive(generation: generation) == true
+                else { return }
             }
         }
     }
 
-    private func sendKeepAlive() -> Bool {
-        guard !terminated,
-            standaloneSSEContinuation != nil || !requestSSEContinuations.isEmpty
-        else {
-            keepAliveTask = nil
+    /// Sends one keep-alive comment to every open stream. Returns false, and clears the
+    /// timer, once no stream is left open (also when yielding detached the last one).
+    private func sendKeepAlive(generation: Int) -> Bool {
+        guard generation == keepAliveGeneration else { return false }
+        guard !terminated, hasOpenSSEStream else {
+            stopKeepAlive()
             return false
         }
         let comment = Data(": keep-alive\n\n".utf8)
@@ -1340,7 +1383,20 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         for (id, continuation) in requestSSEContinuations {
             yieldSSE(comment, to: continuation, stream: .request(id))
         }
+        guard hasOpenSSEStream else {
+            stopKeepAlive()
+            return false
+        }
         return true
+    }
+
+    private var hasOpenSSEStream: Bool {
+        standaloneSSEContinuation != nil || !requestSSEContinuations.isEmpty
+    }
+
+    private func stopKeepAlive() {
+        keepAliveTask?.cancel()
+        keepAliveTask = nil
     }
 
     private func sendPrimingEvent(
@@ -1364,10 +1420,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         {
             // The revision the session is negotiated to, but a client asking
             // for an older one than any served keeps its own.
-            return min(version, Version.negotiate(clientRequestedVersion: version))
+            return min(version, negotiatedVersion(for: version))
         }
         // For other requests, use the header
-        return request.value(forHeader: HTTPHeaderName.protocolVersion) ?? Version.latestHandshake
+        return request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
     }
 
     // MARK: - Session Helpers
@@ -1460,6 +1516,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         storedBytes = 0
         storedEventCounts.removeAll()
         evictedThrough.removeAll()
+        stopKeepAlive()
     }
 
     /// Terminates the session, closing all active streams.

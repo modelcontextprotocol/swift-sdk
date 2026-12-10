@@ -10,7 +10,7 @@ import Logging
 ///
 /// Behavior:
 /// - POST only; other methods get 405 unless a validator answers with 2xx,
-///   304, 400 with an authentication challenge, 401, 403, 405, 421 or 503.
+///   304, 400 with an authentication challenge, 401, 403, 405, 421, 500 or 503.
 /// - No `Mcp-Session-Id` header is read or set.
 /// - The response is a single JSON body. When the handler sends notifications
 ///   for the request (progress, logging) and the client accepts
@@ -234,8 +234,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     }
 
     /// Stops the transport: ends every in-flight exchange and the incoming
-    /// stream; later requests get 404. Calling it again, or before
-    /// ``connect()``, leaves the transport stopped.
+    /// stream. Later requests still run validators and responders first; a
+    /// rejection wins, and a request they let through gets 404. Calling it
+    /// again, or before ``connect()``, leaves the transport stopped.
     public func disconnect() async {
         terminate()
     }
@@ -372,7 +373,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// Only POST is supported:
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - Other methods: a successful validator response, 304, 400 with an authentication
-    ///   challenge, 401, 403, 405, 421 or 503; otherwise 405
+    ///   challenge, 401, 403, 405, 421, 500 or 503; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
     /// suspend. After ``disconnect()``, validators and responders still run
@@ -503,8 +504,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             return errorResponse.withRequestID(requestID)
         }
         // The transport may have stopped while the validators ran; nothing
-        // below may reach the server then.
-        guard !terminated else { return Self.terminatedResponse }
+        // below may reach the server then. The 404 echoes the id, as every
+        // POST error does.
+        guard !terminated else { return Self.terminatedResponse.withRequestID(requestID) }
 
         guard let body, !body.isEmpty else {
             return .error(statusCode: 400, .parseError("Empty request body"))
