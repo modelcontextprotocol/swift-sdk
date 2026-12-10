@@ -238,7 +238,16 @@ extension URLSession {
         maximumResponseBytes: Int?
     ) async throws -> (Data, URLResponse) {
         let guardDelegate = OAuthRedirectGuard(policy: policy, validator: validator)
-        return try await withStreamedResponse(for: request, redirects: guardDelegate) { body, response in
+        let streamByteCap: Int?
+        if let maximumResponseBytes {
+            let maxBytes = max(0, maximumResponseBytes)
+            streamByteCap = maxBytes == .max ? nil : maxBytes + 1
+        } else {
+            streamByteCap = 0
+        }
+        return try await withStreamedResponse(
+            for: request, redirects: guardDelegate, maximumBytes: streamByteCap
+        ) { body, response in
             guard let maximumResponseBytes else {
                 return (Data(), response)
             }

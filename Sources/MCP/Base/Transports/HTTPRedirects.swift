@@ -290,15 +290,20 @@ extension URLSession {
     /// Streams `request` with credential separation, `redirects` validation,
     /// and deterministic ``StreamingSession`` and ``ResponseBody`` teardown,
     /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
+    /// When `maximumBytes` is non-nil, the Linux streaming delegate stops
+    /// buffering and cancels the underlying task once that many body bytes
+    /// have been received.
     func withStreamedResponse<T>(
         for request: URLRequest,
         redirects: any HTTPRedirectDeciding,
+        maximumBytes: Int? = nil,
         _ bodyHandler: (ResponseBody, URLResponse) async throws -> T
     ) async throws -> T {
         try await withSeparatedCredentials(for: request) { request, session, configuration in
             let streaming = StreamingSession(configuration: configuration, redirects: redirects)
             defer { streaming.invalidate() }
-            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            let (body, response) = try await session.responseBody(
+                for: request, streaming: streaming, maximumBytes: maximumBytes)
             defer { body.cancel() }
             return try await bodyHandler(body, response)
         }

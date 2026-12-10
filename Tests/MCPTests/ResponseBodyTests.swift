@@ -447,6 +447,8 @@ struct ResponseBodyTests {
     private final class CancelProbeURLProtocol: URLProtocol {
         struct Probe: Sendable {
             var completeImmediately = false
+            var chunks: [Data] = []
+            var failAtEnd = false
             var onStart: (@Sendable () -> Void)? = nil
             var onStop: (@Sendable () -> Void)? = nil
         }
@@ -477,7 +479,16 @@ struct ResponseBodyTests {
                 headerFields: ["Content-Type": "text/event-stream"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             probe?.onStart?()
-            if probe?.completeImmediately == true {
+            if let probe, !probe.chunks.isEmpty {
+                for chunk in probe.chunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                if probe.failAtEnd {
+                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                } else if probe.completeImmediately {
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+            } else if probe?.completeImmediately == true {
                 client?.urlProtocol(self, didLoad: Data("ok".utf8))
                 client?.urlProtocolDidFinishLoading(self)
             }
@@ -1005,9 +1016,15 @@ struct ResponseBodyTests {
             delegate.urlSession(session, task: task, didCompleteWithError: URLError(.cancelled))
             #expect(delegate.completedEarlyCount == 0)
 
-            // 3. A pre-cancelled start() still observes early completion via awaitingRegistration
-            //    and leaves completedEarly empty after unwinding.
-            let (holdURL, holdKey) = CancelProbeURLProtocol.url(.init(completeImmediately: false))
+            // 3. A pre-cancelled start() short-circuits before resuming the task,
+            //    still invokes `resumed`, and leaves completedEarly empty after unwinding.
+            let startCount = Mutex(0)
+            let resumedCount = Mutex(0)
+            let (holdURL, holdKey) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    onStart: { startCount.withLock { $0 += 1 } }
+                ))
             defer { CancelProbeURLProtocol.removeProbe(forKey: holdKey) }
             let (_, cancelBodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancelCompletion = ResponseBody.Completion()
@@ -1015,12 +1032,107 @@ struct ResponseBodyTests {
             let cancelledStart = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
                 _ = try await delegate.start(
-                    cancelledTask, body: cancelBodyContinuation, completion: cancelCompletion)
+                    cancelledTask, body: cancelBodyContinuation, completion: cancelCompletion,
+                    resumed: { resumedCount.withLock { $0 += 1 } })
             }
             let cancelledResult = await outcome(within: .seconds(30)) { try await cancelledStart.value }
             #expect(!cancelledResult.didTimeOut)
             #expect(cancelledResult.error != nil)
+            #expect(resumedCount.withLock { $0 } == 1)
+            #expect(startCount.withLock { $0 } == 0)
             #expect(delegate.completedEarlyCount == 0)
+        }
+
+        @Test("StreamingSessionDelegate caps buffered bytes and cancels task when maximumBytes is reached", .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateBoundedStreamingCapsAndCancels() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            let streaming = StreamingSession(configuration: config)
+            defer { streaming.invalidate(along: session) }
+
+            // 1. Over cap on an open stream: cancels the task on the delegate queue
+            //    before the consumer reads `body`, and delivers exactly `maximumBytes`
+            //    cleanly without surfacing URLError(.cancelled).
+            do {
+                let stopCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)],
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url), streaming: streaming, maximumBytes: 15)
+                defer { body.cancel() }
+
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                let collected = try await body.collect()
+                #expect(collected == Data("0123456789abcde".utf8))
+                #expect(stopCount.withLock { $0 } == 1)
+            }
+
+            // 2. maximumBytes == 0 (headers-only): buffers zero bytes and cancels
+            //    immediately on the first non-empty chunk.
+            do {
+                let stopCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        chunks: [Data("unexpected-body".utf8)],
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url), streaming: streaming, maximumBytes: 0)
+                defer { body.cancel() }
+
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                let collected = try await body.collect()
+                #expect(collected.isEmpty)
+            }
+
+            // 3. Under cap: completes naturally with all bytes intact.
+            do {
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: true,
+                        chunks: [Data("01234".utf8), Data("56789".utf8)]
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url), streaming: streaming, maximumBytes: 15)
+                defer { body.cancel() }
+
+                let collected = try await body.collect()
+                #expect(collected == Data("0123456789".utf8))
+            }
+
+            // 4. Error below cap is preserved and not masked as truncation.
+            do {
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        chunks: [Data("0123456789".utf8)],
+                        failAtEnd: true
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url), streaming: streaming, maximumBytes: 15)
+                defer { body.cancel() }
+
+                await #expect(throws: URLError.self) {
+                    _ = try await body.collect()
+                }
+            }
+
+            #expect(streaming.delegate.completedEarlyCount == 0)
         }
     #endif
 }
