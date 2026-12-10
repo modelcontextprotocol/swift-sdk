@@ -6,6 +6,13 @@ import Testing
 
 @Suite("Protocol snippets", .timeLimit(.minutes(2)))
 struct ProtocolSnippetTests {
+    @Test func configurableTransportLimits() {
+        _ = httpWithLargeMessages(endpoint: URL(string: "https://example.com/mcp")!)
+        #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+        _ = stdioWithLargeMessages()
+        #endif
+    }
+
     @Test func handshakeNegotiatesLatestHandshakeRevision() async throws {
         let version = try await connectWithHandshake(server: await makeLifecycleServer())
         #expect(version == Version.v2025_11_25)

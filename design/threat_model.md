@@ -101,8 +101,9 @@ are queued; the rest, a duplicate in-flight id, and any such request at 2026-07-
 **Multi round-trip.** At most `maximumRounds` (10) rounds and `maximumInputRequests` (16) input requests per
 round. Cancelling the call cancels the round in progress.
 
-**HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`
-response body longer than 16 MiB fails its request. A server's `retry:` is clamped to 10 ms ... 60 s
+**HTTP responses.** An SSE line or event data over `maximumMessageLength` fails the stream,
+and an `application/json` response body over it fails its request. The default is 16 MiB;
+callers can raise it or pass `Int.max` for no limit. A server's `retry:` is clamped to 10 ms ... 60 s
 and reconnects back off to 60 s. A handshake POST stream is resumed at most 10 consecutive times
 without progress (tracked over a 2,048-event-ID digest window) and 1,000 times total. Standalone SSE
 GETs, resumption GETs, and `subscriptions/listen` POSTs use an idle timeout of at least 3,600 s

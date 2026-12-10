@@ -7,6 +7,24 @@ import Testing
 // through offThreadPool, so they do not hold the cooperative pool's threads.
 @Suite("Server-sent event parser", .serialized)
 struct ServerSentEventParserTests {
+    @Test("Custom parser limits hold for byte and chunk input", arguments: [true, false])
+    func customLimits(chunked: Bool) throws {
+        #expect(ServerSentEventParser.maxLineLength == 16 << 20)
+        #expect(ServerSentEventParser.maxEventLength == 16 << 20)
+        var parser = ServerSentEventParser(maximumLineLength: 8, maximumEventLength: 4)
+        func feed(_ text: String) throws {
+            if chunked {
+                try parser.consume(Data(text.utf8)) { _ in }
+            } else {
+                for byte in text.utf8 { _ = try parser.consume(byte) }
+            }
+        }
+        try feed("data: ab\n")
+        #expect(throws: ServerSentEventParser.EventTooLong.self) { try feed("data: cd\n") }
+        parser = ServerSentEventParser(maximumLineLength: 8, maximumEventLength: 20)
+        #expect(throws: ServerSentEventParser.LineTooLong.self) { try feed("123456789") }
+    }
+
     /// Parses `text` and returns the events, then checks that `finish()` returns none.
     func events(_ text: String) throws -> [ServerSentEvent] {
         try events(Array(text.utf8))

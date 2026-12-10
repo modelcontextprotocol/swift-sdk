@@ -75,6 +75,15 @@ struct ServerSentEventParser {
     /// included; a larger event fails the stream.
     static let maxEventLength = maxLineLength
 
+    let maximumLineLength: Int
+    let maximumEventLength: Int
+
+    init(maximumLineLength: Int = Self.maxLineLength, maximumEventLength: Int = Self.maxEventLength) {
+        precondition(maximumLineLength > 0 && maximumEventLength > 0)
+        self.maximumLineLength = maximumLineLength
+        self.maximumEventLength = maximumEventLength
+    }
+
     struct LineTooLong: Swift.Error {}
     struct EventTooLong: Swift.Error {}
 
@@ -92,7 +101,7 @@ struct ServerSentEventParser {
             return try endLine()
         default:
             afterCR = false
-            guard line.count < Self.maxLineLength else { throw LineTooLong() }
+            guard line.count < maximumLineLength else { throw LineTooLong() }
             line.append(byte)
             return nil
         }
@@ -148,13 +157,13 @@ struct ServerSentEventParser {
                     let isCR = (base[lineEnd] == 0x0D)
                     afterCR = isCR
                     if line.isEmpty {
-                        guard segLen <= Self.maxLineLength else { throw LineTooLong() }
+                        guard segLen <= maximumLineLength else { throw LineTooLong() }
                         let slice = UnsafeBufferPointer(start: base.advanced(by: i), count: segLen)
                         if let event = try processLine(slice) {
                             onEvent(event)
                         }
                     } else {
-                        guard line.count + segLen <= Self.maxLineLength else { throw LineTooLong() }
+                        guard line.count + segLen <= maximumLineLength else { throw LineTooLong() }
                         if segLen > 0 {
                             line.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: segLen))
                         }
@@ -169,7 +178,7 @@ struct ServerSentEventParser {
                     }
                 } else {
                     let segLen = count - i
-                    guard line.count + segLen <= Self.maxLineLength else { throw LineTooLong() }
+                    guard line.count + segLen <= maximumLineLength else { throw LineTooLong() }
                     afterCR = false
                     line.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: segLen))
                     break
@@ -253,7 +262,7 @@ struct ServerSentEventParser {
         case 4 where ptr[0] == 0x64 && ptr[1] == 0x61 && ptr[2] == 0x74 && ptr[3] == 0x61: // "data"
             // Appended in place: each line costs its own length.
             let prefixLen = data.map { $0.count + 1 } ?? 0
-            guard prefixLen + valueLen <= Self.maxEventLength else { throw EventTooLong() }
+            guard prefixLen + valueLen <= maximumEventLength else { throw EventTooLong() }
             if valueLen == 0 {
                 if data == nil {
                     data = Data()
@@ -273,7 +282,7 @@ struct ServerSentEventParser {
                     // Replace ill-formed UTF-8 bytes with U+FFFD while enforcing maxEventLength
                     // incrementally so oversized invalid lines fail without a 3x temporary String.
                     let repaired = try Self.repairUTF8(
-                        valuePtr, count: valueLen, maxBytes: Self.maxEventLength - prefixLen)
+                        valuePtr, count: valueLen, maxBytes: maximumEventLength - prefixLen)
                     if data == nil {
                         data = repaired
                     } else {
@@ -488,6 +497,7 @@ struct ChunkedServerSentEvents: AsyncSequence {
     typealias Element = ServerSentEvent
 
     let body: ResponseBody
+    var maximumMessageLength: Int = ServerSentEventParser.maxLineLength
 
     struct AsyncIterator: AsyncIteratorProtocol {
         var base: ResponseBody.AsyncIterator
@@ -535,7 +545,8 @@ struct ChunkedServerSentEvents: AsyncSequence {
     }
 
     func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(base: body.makeAsyncIterator())
+        AsyncIterator(base: body.makeAsyncIterator(), parser: ServerSentEventParser(
+            maximumLineLength: maximumMessageLength, maximumEventLength: maximumMessageLength))
     }
 }
 

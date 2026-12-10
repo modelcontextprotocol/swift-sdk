@@ -253,3 +253,18 @@ func registerDetachedWork(on server: Server) async {
     }
     // endsnippet
 }
+
+
+// snippet: transport-stdio-limit
+#if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+func stdioWithLargeMessages() -> StdioTransport {
+    StdioTransport(maximumMessageLength: 64 << 20)
+}
+#endif
+// endsnippet
+
+// snippet: transport-http-limit
+func httpWithLargeMessages(endpoint: URL) -> HTTPClientTransport {
+    HTTPClientTransport(endpoint: endpoint, maximumMessageLength: 64 << 20)
+}
+// endsnippet
