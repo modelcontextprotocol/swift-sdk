@@ -54,7 +54,7 @@ import Logging
     /// fails (`.failed`, for example refused or reset) ends `connect()` with its error, unless
     /// reconnection is on. `connectionTimeout`, 30 seconds by default, bounds the whole call: once
     /// it passes, `connect()` cancels the connection, logs the path's `unsatisfiedReason`, and
-    /// throws the last `NWError` it saw, or `ETIMEDOUT`.
+    /// throws `MCPError.transportError` wrapping the last `NWError` it saw, or `ETIMEDOUT`.
     ///
     /// Reconnection is off by default; see ``ReconnectionConfiguration`` for when to turn it on.
     /// A graceful close by the peer finishes the receive stream with ``MCPError/connectionClosed``
@@ -469,8 +469,9 @@ import Logging
         /// keeps waiting; one that fails is retried only with reconnection on. The whole call
         /// takes at most `connectionTimeout`.
         ///
-        /// - Throws: The connection's `NWError` when it fails and no attempt is left, or the last
-        ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectionTimeout` passes;
+        /// - Throws: ``MCPError/transportError(_:)`` wrapping the connection's `NWError`
+        ///   when no attempt remains, or the last error (`ETIMEDOUT` when none was seen)
+        ///   once `connectionTimeout` passes;
         ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile, after
         ///   ``disconnect()``, or once the connection ended; `CancellationError` when the task is
         ///   cancelled; or ``MCPError/alreadyConnected`` when the transport is already connected
@@ -491,7 +492,12 @@ import Logging
             isConnecting = true
             defer { isConnecting = false }
 
-            try await dial(until: Self.deadline(after: connectionTimeout))
+            do {
+                try await dial(until: Self.deadline(after: connectionTimeout))
+            } catch {
+                if error is CancellationError || error is MCPError { throw error }
+                throw MCPError.transportError(error)
+            }
             isConnected = true
             logger.debug("Network transport connected")
             receiveLoopTask = Task { await self.receiveLoop() }
@@ -827,7 +833,7 @@ import Logging
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once the
         ///   connection ended; ``MCPError/notConnected`` before ``connect()`` returns, and
         ///   while the transport reconnects after a lost connection;
-        ///   ``MCPError/internalError(_:)`` with the `NWError` when the connection fails the send.
+        ///   ``MCPError/transportError(_:)`` wrapping the original `NWError` when sending fails.
         public func send(_ message: Data, options: TransportSendOptions) async throws {
             guard !isClosed else {
                 throw MCPError.connectionClosed
@@ -857,7 +863,7 @@ import Logging
                                         "error": "\(error)",
                                         "connectionLost": "\(error.isConnectionLost)",
                                     ])
-                                continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                                continuation.resume(throwing: MCPError.transportError(error))
                             })
                         nwConnection.send(
                             content: Self.newlineData,
@@ -872,7 +878,7 @@ import Logging
                                             "error": "\(error)",
                                             "connectionLost": "\(error.isConnectionLost)",
                                         ])
-                                    continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                                    continuation.resume(throwing: MCPError.transportError(error))
                                 } else {
                                     continuation.resume()
                                 }
@@ -900,7 +906,7 @@ import Logging
                                     "error": "\(error)",
                                     "connectionLost": "\(error.isConnectionLost)",
                                 ])
-                            continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                            continuation.resume(throwing: MCPError.transportError(error))
                         } else {
                             continuation.resume()
                         }

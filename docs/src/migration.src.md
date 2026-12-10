@@ -954,6 +954,34 @@ application code if needed:
 > `data:` URL, validate `mimeType` against trusted `type/subtype` tokens rather
 > than interpolating untrusted input (a `,` ends the RFC 2397 header early).
 
+### HTTP client initialization and negotiation
+
+The two prerelease initializers are replaced by one, with this parameter order:
+`endpoint`, `configuration`, `maximumMessageLength`, `opensStandaloneStream`,
+`sessionIDWaitTimeout`, `protocolVersion`, `authorizer`, `requestModifier`, `logger`.
+`requestModifier` is optional and defaults to `nil`; both the labeled closure and
+trailing-closure forms work, as does passing an optional closure variable. These
+prerelease overloads get no tombstones. The shipped 0.12 initializer keeps its
+unavailable message pointing to the new signature.
+
+`protocolVersion` now defaults to `nil`; when omitted, the public read-only
+property stays nil until negotiation. `connect()` does not start a standalone GET task while it
+is unknown. `Client` starts it by reporting a handshake revision; stateless
+negotiation never starts it, including after slow discovery. An explicit handshake
+revision still starts it in `connect()`. The session-ID timeout begins when that
+task starts, and negative values clamp to zero.
+
+Pre-negotiation POST headers retain their old behavior: `_meta` wins, otherwise
+the explicit/negotiated revision is used, with `Version.latestHandshake` as the
+fallback. Direct users sending raw `initialize` must pass `protocolVersion:` or
+call `didNegotiate(protocolVersion:)` themselves to enable the standalone stream.
+
+`NetworkTransport.connect()` and `send(_:options:)` now throw
+`MCPError.transportError` wrapping the original `NWError`, instead of a raw
+`NWError` or an `internalError` send-error string. `CancellationError` and existing
+`MCPError` values pass through unchanged. HTTPClientTransport continues to leave
+URLSession `URLError` values unwrapped for caller retry policies.
+
 ### HTTP client errors
 
 `HTTPClientTransport` throws `MCPError.transportError(_:)` with a typed error

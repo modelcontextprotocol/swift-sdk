@@ -25,7 +25,8 @@ import Synchronization
 ///
 /// The transport supports two modes:
 /// - Regular HTTP (`opensStandaloneStream: false`): Simple request/response pattern
-/// - Streaming HTTP with SSE (`opensStandaloneStream: true`): Enables server-to-client push messages
+/// - Streaming HTTP with SSE (`opensStandaloneStream: true`): Enables server-to-client
+///   push after a handshake revision is known; no standalone GET is opened for stateless revisions.
 ///
 /// ``disconnect()`` ends the connection at once. A transport dropped without
 /// it is still released, and then stops its GET stream and invalidates its
@@ -71,6 +72,10 @@ import Synchronization
 /// eligible 4xx responses must fit both this limit and a 1 MiB ceiling; larger
 /// bodies fall back to the HTTP status error.
 ///
+/// HTTP status, authorizer, and request-modifier failures are wrapped in
+/// ``MCPError/transportError(_:)`` (cancellation passes through). `URLSession`
+/// network failures remain unwrapped `URLError` values for caller retry policies.
+///
 /// ## Example Usage
 ///
 /// ```swift
@@ -108,7 +113,9 @@ public actor HTTPClientTransport: Transport {
     /// The session ID assigned by the server, used for maintaining state across requests
     public private(set) var sessionID: String?
 
-    /// The negotiated protocol version to send in MCP-Protocol-Version header
+    /// The explicitly configured or negotiated revision; `nil` until negotiation
+    /// when no initial revision was passed. POST headers prefer the message's
+    /// `_meta` version, then this value, then the latest handshake revision.
     public private(set) var protocolVersion: String?
 
     private let opensStandaloneStream: Bool
@@ -121,7 +128,8 @@ public actor HTTPClientTransport: Transport {
     /// Logger instance for transport-related events
     public nonisolated let logger: Logger
 
-    /// Maximum time to wait for a session ID before opening the standalone SSE stream.
+    /// Maximum wait for a session ID after a handshake revision is known.
+    /// Negative values clamp to zero; zero opens the standalone stream immediately.
     public let sessionIDWaitTimeout: Duration
 
     /// Replaced by ``sessionIDWaitTimeout``.
@@ -254,73 +262,12 @@ public actor HTTPClientTransport: Transport {
         return configuration
     }
 
-    /// Creates a new HTTP transport client with the specified endpoint.
+    /// Creates an HTTP client transport with an optional request modifier.
     ///
-    /// - Parameters:
-    ///   - endpoint: The server URL to connect to
-    ///   - configuration: URLSession configuration to use for HTTP requests. Defaults to
-    ///     ``defaultConfiguration``. A custom configuration needs an
-    ///     `httpMaximumConnectionsPerHost` above the number of concurrent requests plus one;
-    ///     the transport logs a warning when it is at the platform default of 6 or lower.
-    ///     The transport sets an `Authorization`, `Proxy-Authorization`, `Cookie`,
-    ///     `Mcp-Session-Id` or `DPoP` of its `httpAdditionalHeaders` on each of its
-    ///     requests that doesn't set that header itself, so a redirect treats them
-    ///     as the request's own; `configuration` is not changed. The requests of
-    ///     the authorizer, such as token requests, don't get them.
-    ///     Long-lived streams (`subscriptions/listen` POSTs and SSE GET streams) use an
-    ///     idle timeout of at least 3600 seconds—preserving larger finite
-    ///     `timeoutIntervalForRequest` values, and falling back to 3600 seconds for
-    ///     non-finite values—and can be overridden per request via `requestModifier` using
-    ///     ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:)``.
-    ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
-    ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
-    ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
-    ///   - authorizer: Optional ``HTTPClientAuthorizer`` for automatic token acquisition and retries.
-    ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
-    ///     loopback host, without a fragment, and fails each request to another one with
-    ///     ``MCPError/transportError(_:)`` wrapping
-    ///     ``OAuthAuthorizationError/insecureEndpoint`` (or
-    ///     ``OAuthAuthorizationError/invalidResourceURI`` for a fragment) before it
-    ///     calls the authorizer. It asks again for each redirect to the same origin,
-    ///     during the request: unlike the first call, that time counts against
-    ///     ``Client/Configuration/discoveryTimeout``, ``Client/Configuration/connectTimeout``,
-    ///     ``Client/Configuration/requestTimeout``, and `RequestHandle.value(timeout:)`.
-    ///   - maximumMessageLength: The most bytes an application/json response body, one SSE
-    ///     line, or the data of one SSE event may hold. Defaults to 16 MiB. Pass `Int.max`
-    ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
-    ///     on the wire after base64 encoding. An oversized body or event fails with `internalError`.
-    ///   - logger: Optional logger instance for transport events
-    public init(
-        endpoint: URL,
-        configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
-        opensStandaloneStream: Bool = true,
-        sessionIDWaitTimeout: Duration = .seconds(10),
-        protocolVersion: String = Version.latestHandshake,
-        authorizer: (any HTTPClientAuthorizer)? = nil,
-        maximumMessageLength: Int = 16 << 20,
-        logger: Logger? = nil
-    ) {
-        if configuration.httpMaximumConnectionsPerHost <= Self.platformDefaultMaximumConnectionsPerHost {
-            logger?.warning(
-                "URLSessionConfiguration allows \(configuration.httpMaximumConnectionsPerHost) connections per host; concurrent requests that wait for a server-to-client reply can deadlock. Raise httpMaximumConnectionsPerHost, or use HTTPClientTransport.defaultConfiguration."
-            )
-        }
-        let (configuration, credentials) = HTTPRedirect.separatingCredentials(of: configuration)
-        self.init(
-            endpoint: endpoint,
-            session: URLSession(configuration: configuration),
-            configurationCredentials: credentials,
-            opensStandaloneStream: opensStandaloneStream,
-            sessionIDWaitTimeout: sessionIDWaitTimeout,
-            protocolVersion: protocolVersion,
-            authorizer: authorizer,
-            requestModifier: nil,
-            maximumMessageLength: maximumMessageLength,
-            logger: logger
-        )
-    }
-
-    /// Creates a new HTTP transport client with the specified endpoint and request modifier.
+    /// Without `Client`, pass a handshake `protocolVersion` to open the standalone
+    /// stream at `connect()`, or call `didNegotiate(protocolVersion:)` after reading
+    /// the initialize response. Sending raw `initialize` does not negotiate the
+    /// transport automatically.
     ///
     /// - Parameters:
     ///   - endpoint: The server URL to connect to
@@ -337,9 +284,16 @@ public actor HTTPClientTransport: Transport {
     ///     idle timeout of at least 3600 seconds—preserving larger finite
     ///     `timeoutIntervalForRequest` values, and falling back to 3600 seconds for
     ///     non-finite values—and can be overridden per request via `requestModifier`.
+    ///   - maximumMessageLength: The most bytes an application/json response body, one SSE
+    ///     line, or the data of one SSE event may hold. Defaults to 16 MiB. Pass `Int.max`
+    ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
+    ///     on the wire after base64 encoding. An oversized body or event fails with `internalError`.
     ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
-    ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
-    ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
+    ///   - sessionIDWaitTimeout: Maximum wait for a session ID once a handshake
+    ///     revision is known. Defaults to 10 seconds; negative values clamp to zero.
+    ///   - protocolVersion: Initial revision, or `nil` (the default) to wait for
+    ///     negotiation before starting a standalone GET. An explicit handshake
+    ///     revision starts the GET task in `connect()`; a stateless revision never does.
     ///   - authorizer: Optional ``HTTPClientAuthorizer`` for automatic token acquisition and retries.
     ///     With one, the transport requires `endpoint` to be `https`, or `http` on a
     ///     loopback host, without a fragment, and fails each request to another one with
@@ -352,11 +306,7 @@ public actor HTTPClientTransport: Transport {
     ///     call, that time counts against ``Client/Configuration/discoveryTimeout``,
     ///     ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
     ///     and `RequestHandle.value(timeout:)`.
-    ///   - maximumMessageLength: The most bytes an application/json response body, one SSE
-    ///     line, or the data of one SSE event may hold. Defaults to 16 MiB. Pass `Int.max`
-    ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
-    ///     on the wire after base64 encoding. An oversized body or event fails with `internalError`.
-    ///   - requestModifier: Changes each request before it is sent, for example to add a
+    ///   - requestModifier: Optional modifier (default `nil`), for example to add a
     ///     header or override `URLRequest.timeoutInterval` (including the 3600-second
     ///     minimum idle timeout applied to long-lived `subscriptions/listen` POSTs and
     ///     SSE GET streams). It runs after the transport's headers and before the authorizer's,
@@ -375,12 +325,12 @@ public actor HTTPClientTransport: Transport {
     public init(
         endpoint: URL,
         configuration: URLSessionConfiguration = HTTPClientTransport.defaultConfiguration,
+        maximumMessageLength: Int = 16 << 20,
         opensStandaloneStream: Bool = true,
         sessionIDWaitTimeout: Duration = .seconds(10),
-        protocolVersion: String = Version.latestHandshake,
+        protocolVersion: String? = nil,
         authorizer: (any HTTPClientAuthorizer)? = nil,
-        maximumMessageLength: Int = 16 << 20,
-        requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void,
+        requestModifier: (@Sendable (inout URLRequest) async throws -> Void)? = nil,
         logger: Logger? = nil
     ) {
         if configuration.httpMaximumConnectionsPerHost <= Self.platformDefaultMaximumConnectionsPerHost {
@@ -403,10 +353,10 @@ public actor HTTPClientTransport: Transport {
         )
     }
 
-    /// Replaced by ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:)``.
+    /// Replaced by ``init(endpoint:configuration:maximumMessageLength:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:)``.
     @available(
         *, unavailable,
-        message: "Use init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
+        message: "Use init(endpoint:configuration:maximumMessageLength:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
     )
     public init(
         endpoint: URL,
@@ -431,7 +381,7 @@ public actor HTTPClientTransport: Transport {
         configurationCredentials: [String: String] = [:],
         opensStandaloneStream: Bool = false,
         sessionIDWaitTimeout: Duration = .seconds(10),
-        protocolVersion: String = Version.latestHandshake,
+        protocolVersion: String? = nil,
         authorizer: (any HTTPClientAuthorizer)? = nil,
         requestModifier: (@Sendable (inout URLRequest) async throws -> Void)? = nil,
         maximumMessageLength: Int = 16 << 20,
@@ -457,7 +407,7 @@ public actor HTTPClientTransport: Transport {
             configuration: session.configuration,
             redirects: HTTPClientRedirects(authorize: Self.redirectAuthorization(authorizer), logger: logger))
         self.opensStandaloneStream = opensStandaloneStream
-        self.sessionIDWaitTimeout = sessionIDWaitTimeout
+        self.sessionIDWaitTimeout = max(.zero, sessionIDWaitTimeout)
         self.protocolVersion = protocolVersion
         self.requestModifier = requestModifier
         self.authorizer = authorizer
@@ -543,9 +493,10 @@ public actor HTTPClientTransport: Transport {
 
     /// Establishes connection with the transport.
     ///
-    /// With `opensStandaloneStream`, this starts the standalone GET stream; it opens
-    /// once the server has assigned a session ID, or after
-    /// ``sessionIDWaitTimeout``. Call ``disconnect()`` to end the
+    /// With `opensStandaloneStream` and an explicit handshake revision, this starts
+    /// the standalone GET task. Otherwise it waits for `didNegotiate(protocolVersion:)`
+    /// to report a handshake revision. It opens once the server has assigned a
+    /// session ID, or after ``sessionIDWaitTimeout`` from that task's start. Call ``disconnect()`` to end the
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
     ///
@@ -568,15 +519,17 @@ public actor HTTPClientTransport: Transport {
         logger.debug("HTTP transport connected")
     }
 
-    /// Whether the transport's current revision uses sessions and a standalone GET stream.
+    /// Whether session semantics remain possible. An unknown revision retains
+    /// handshake POST/session behavior; standalone startup separately requires
+    /// a known revision.
     private var usesSessions: Bool {
         !isStateless && (protocolVersion.map { Version.profile(for: $0).usesSessions } ?? true)
     }
 
     /// Starts the standalone GET stream task when `opensStandaloneStream` is enabled and the
-    /// current protocol revision uses sessions.
+    /// current protocol revision is known and uses sessions.
     private func startStreamingIfNeeded() {
-        guard opensStandaloneStream, isConnected, usesSessions, streamingTask == nil else { return }
+        guard opensStandaloneStream, isConnected, protocolVersion != nil, usesSessions, streamingTask == nil else { return }
         let reference = WeakReference(self)
         let signal = sessionIDSignal
         let timeout = sessionIDWaitTimeout
@@ -645,11 +598,14 @@ public actor HTTPClientTransport: Transport {
     /// At a revision without sessions (2026-07-28) the transport also drops
     /// its session ID and its GET stream, and stops resuming response
     /// streams. ``Client`` calls it after `initialize` and after
-    /// `server/discover`.
+    /// `server/discover`. A handshake revision starts the standalone GET task
+    /// when enabled and connected. Direct callers invoke this themselves unless
+    /// they passed an explicit initial revision.
     ///
     /// - Parameter version: The negotiated protocol version.
     public func didNegotiate(protocolVersion version: String) async {
         if Version.profile(for: version).usesSessions {
+            isStateless = false
             protocolVersion = version
             startStreamingIfNeeded()
         } else {
@@ -981,7 +937,7 @@ public actor HTTPClientTransport: Transport {
         var retriedNonce = false
         let operationKey = message.operationKey
         // A stateless request names its version in `_meta`; the header must match.
-        let version = message.protocolVersion ?? protocolVersion
+        let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
 
         while true {
             var request = URLRequest(url: endpoint)
@@ -1189,8 +1145,8 @@ public actor HTTPClientTransport: Transport {
     /// sessions (2026-07-28) have no `Mcp-Session-Id`, so neither a
     /// connection switched to one nor a request whose effective revision has
     /// no sessions takes it. The reply to `server/discover` arrives before
-    /// ``Client`` calls ``didNegotiate(protocolVersion:)``: a session ID on it
-    /// would open the GET stream first. `initialize` without a stateless
+    /// ``Client`` calls ``didNegotiate(protocolVersion:)``; discovery does not
+    /// establish a session. `initialize` without a stateless
     /// `_meta` version is always a handshake request, so fallback from a
     /// transport configured with `2026-07-28` still records its session ID.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
@@ -1955,7 +1911,7 @@ public actor HTTPClientTransport: Transport {
         after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage
     ) async throws {
         let requestData = message.data
-        let version = message.protocolVersion ?? protocolVersion
+        let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
         guard !isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
             deliverStreamLoss(for: requestData, reason: "The server closed the response stream without a response")
             return

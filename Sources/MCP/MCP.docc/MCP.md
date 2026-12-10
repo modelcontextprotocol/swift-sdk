@@ -105,6 +105,10 @@ module name:
   (`Combine.Empty`); `Foundation` and `SwiftUI` do not bring it in. Write
   `MCP.Empty`.
 
+The HTTP client has one initializer with an optional request modifier and an initially
+unknown (`nil`) protocol version. A standalone GET starts only after a handshake revision
+is known; direct callers configure it explicitly or report negotiation themselves.
+
 ## Topics
 
 ### Essentials

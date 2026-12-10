@@ -509,6 +509,11 @@ To receive progress for a request, put a progress token in its `_meta` and eithe
 
 ## Timeouts and retries
 
+`NetworkTransport.connect()` and `send(_:options:)` wrap network failures in
+`MCPError.transportError`, while `HTTPClientTransport` wraps HTTP status, endpoint validation,
+authorizer and request-modifier failures but leaves URLSession's `URLError` unwrapped;
+`CancellationError` and existing NetworkTransport `MCPError` values pass through unchanged.
+
 Timeouts and retries are opt-in: `Client.Configuration.connectTimeout` and `requestTimeout` default to `nil`, and `retryPolicy` defaults to `.none`.
 
 %include Examples/Snippets/Client/Notifications.swift timeouts-and-retries

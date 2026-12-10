@@ -13,6 +13,15 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 
 ### Breaking changes
 
+- Consolidate `HTTPClientTransport` into one initializer, with `maximumMessageLength:`
+  after `configuration:` and optional `requestModifier:`. `protocolVersion` defaults to
+  `nil`; the standalone GET task starts only when a handshake revision is known.
+  Direct callers must pass a handshake revision or report negotiation themselves.
+  Negative `sessionIDWaitTimeout` values clamp to zero. NetworkTransport connect/send
+  network failures now throw `MCPError.transportError` wrapping the original `NWError`,
+  preserving cancellation and existing MCP errors. HTTP URLSession `URLError` values
+  remain unwrapped.
+
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
