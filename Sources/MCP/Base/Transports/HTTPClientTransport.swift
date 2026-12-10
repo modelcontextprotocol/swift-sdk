@@ -441,7 +441,8 @@ public actor HTTPClientTransport: Transport {
         /// Waits for ``signal()`` for at most `timeout`.
         func wait(timeout: Duration) async -> Outcome {
             let timer = Task { [self] in
-                try await Task.sleep(for: timeout)
+                // Clamped so a huge timeout, such as `.seconds(.max)`, can't overflow the clock.
+                try await Task.sleep(for: AsyncSleeper.clamp(timeout))
                 end(timedOut: true)
             }
             defer { timer.cancel() }
@@ -530,6 +531,12 @@ public actor HTTPClientTransport: Transport {
     /// current protocol revision is known and uses sessions.
     private func startStreamingIfNeeded() {
         guard opensStandaloneStream, isConnected, protocolVersion != nil, usesSessions, streamingTask == nil else { return }
+        // A stateless switch or an expired session ended the previous signal. With no
+        // session ID yet, wait on a fresh one so sessionIDWaitTimeout applies again. No
+        // listener waits on the old signal: streamingTask is nil.
+        if sessionID == nil {
+            sessionIDSignal = SessionIDSignal()
+        }
         let reference = WeakReference(self)
         let signal = sessionIDSignal
         let timeout = sessionIDWaitTimeout
@@ -1539,10 +1546,12 @@ public actor HTTPClientTransport: Transport {
 
     /// Records the reply to the standalone GET: its session ID, or why the
     /// server refused the stream, which it throws. Cancels `reply.stream` and
-    /// throws `CancellationError` if the transport disconnected or serves a
-    /// revision without sessions.
+    /// throws `CancellationError` if the transport disconnected, serves a
+    /// revision without sessions, or the calling stream task was cancelled.
     func acceptStandaloneStream(_ reply: EventStreamReply) throws {
-        guard isConnected && usesSessions else {
+        // A cancelled stream task (replaced after a stateless round trip, or stopped)
+        // must not touch the state of a newer stream.
+        guard isConnected && usesSessions && !Task.isCancelled else {
             reply.stream.cancel()
             throw CancellationError()
         }

@@ -52,10 +52,10 @@ each change that breaks source code.
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Use `KeychainOAuthTokenStorage` on Apple platforms or update custom stores; set `endpointOverrides.resource` for persistence |
-| `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
+| `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `(@Sendable (inout URLRequest) async throws -> Void)?`, `nil` by default | Mutate the request in place and drop `return` |
 | `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
-| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
+| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default; `connect()` and `send(_:options:)` failures throw `MCPError.transportError` wrapping the `NWError` | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in with `.enabled` if needed; match `transportError` instead of a raw `NWError` |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilFinished()` | Renamed from `waitUntilCompleted()` and now `async throws`; `Server.start` throws `alreadyConnected` / `connectionClosed` | Rename and add `try` |
 | `Client.withBatch` and `Client.Batch` | `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `add(_:)` returns `RequestHandle` and throws `requestFinished` after return | Trailing-closure calls compile; rename `addRequest(_:)` to `add(_:)` and avoid escaping `Batch` |
@@ -1217,13 +1217,17 @@ func dataURLString(_ data: Data, mimeType: String) -> String {
 
 ### HTTP client initialization and negotiation
 
-The two prerelease initializers are replaced by one, with this parameter order:
+`HTTPClientTransport` has one initializer, with this parameter order:
 `endpoint`, `configuration`, `maximumMessageLength`, `opensStandaloneStream`,
 `sessionIDWaitTimeout`, `protocolVersion`, `authorizer`, `requestModifier`, `logger`.
-`requestModifier` is optional and defaults to `nil`; both the labeled closure and
-trailing-closure forms work, as does passing an optional closure variable. These
-prerelease overloads get no tombstones. The shipped 0.12 initializer keeps its
-unavailable message pointing to the new signature.
+The 0.12.1 initializer (`streaming:`, `sseInitializationTimeout:`, a returning
+`requestModifier`) is unavailable, with a message pointing to it. `requestModifier`
+is optional and defaults to `nil`; both the labeled closure and trailing-closure
+forms work, as does passing an optional closure variable.
+
+HTTPClientTransport leaves URLSession `URLError` values unwrapped for caller retry
+policies; HTTP status, authorizer and request-modifier failures are wrapped in
+`MCPError.transportError(_:)`.
 
 `protocolVersion` now defaults to `nil`; when omitted, the public read-only
 property stays nil until negotiation. `connect()` does not start a standalone GET task while it
@@ -1236,12 +1240,6 @@ Pre-negotiation POST headers retain their old behavior: `_meta` wins, otherwise
 the explicit/negotiated revision is used, with `Version.latestHandshake` as the
 fallback. Direct users sending raw `initialize` must pass `protocolVersion:` or
 call `didNegotiate(protocolVersion:)` themselves to enable the standalone stream.
-
-`NetworkTransport.connect()` and `send(_:options:)` now throw
-`MCPError.transportError` wrapping the original `NWError`, instead of a raw
-`NWError` or an `internalError` send-error string. `CancellationError` and existing
-`MCPError` values pass through unchanged. HTTPClientTransport continues to leave
-URLSession `URLError` values unwrapped for caller retry policies.
 
 ### HTTP client errors
 
@@ -1382,7 +1380,7 @@ so the first request after launch finds its token immediately.
 
 `HTTPClientTransport.init`'s `requestModifier` changed from
 `(URLRequest) -> URLRequest` to
-`@Sendable (inout URLRequest) async throws -> Void` (default `{ _ in }`). It
+`(@Sendable (inout URLRequest) async throws -> Void)?` (default `nil`). It
 runs after the transport's headers and before the authorizer's headers and
 `Mcp-Session-Id`. An error it throws fails the request with
 `MCPError.transportError(_:)`, and its time does not count against
@@ -1528,6 +1526,11 @@ let defaults = StatefulHTTPServerTransport()
 - `MCPError.isResourceTemporarilyUnavailable(_:)` is removed: transports handle
   `EAGAIN` internally, and `Client` and `Server` no longer retry `receive()`
   after it.
+
+`NetworkTransport.connect()` and `send(_:options:)` throw `MCPError.transportError`
+wrapping the original `NWError`, instead of a raw `NWError` or an `internalError`
+send-error string. `CancellationError` and existing `MCPError` values pass through
+unchanged.
 
 Before:
 

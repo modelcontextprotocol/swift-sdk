@@ -13,15 +13,6 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 
 ### Breaking changes
 
-- Consolidate `HTTPClientTransport` into one initializer, with `maximumMessageLength:`
-  after `configuration:` and optional `requestModifier:`. `protocolVersion` defaults to
-  `nil`; the standalone GET task starts only when a handshake revision is known.
-  Direct callers must pass a handshake revision or report negotiation themselves.
-  Negative `sessionIDWaitTimeout` values clamp to zero. NetworkTransport connect/send
-  network failures now throw `MCPError.transportError` wrapping the original `NWError`,
-  preserving cancellation and existing MCP errors. HTTP URLSession `URLError` values
-  remain unwrapped.
-
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
@@ -163,9 +154,14 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   keyed by canonical resource `URL`, with `async throws` `load(for:)`, `save(_:for:)`, and
   `clear(for:)`) and `InMemoryOAuthTokenStorage` ([details](docs/migration.md#oauthtokenstorage)).
 - `OAuthScopeSelecting` refines `Sendable`.
-- `HTTPClientTransport`'s `requestModifier` is `@Sendable (inout URLRequest) async throws -> Void`
-  instead of `(URLRequest) -> URLRequest`
-  ([details](docs/migration.md#httpclienttransport-requestmodifier)).
+- `HTTPClientTransport` has one initializer, with `maximumMessageLength:` after `configuration:`;
+  its `requestModifier` is an optional `@Sendable (inout URLRequest) async throws -> Void`
+  (`nil` by default) instead of `(URLRequest) -> URLRequest`
+  ([details](docs/migration.md#httpclienttransport-requestmodifier)). `protocolVersion` defaults
+  to `nil`, and the standalone GET opens only once a handshake revision is known; direct
+  callers pass one or call `didNegotiate(protocolVersion:)`. A negative `sessionIDWaitTimeout`
+  clamps to zero. URLSession `URLError` values stay unwrapped
+  ([details](docs/migration.md#http-client-initialization-and-negotiation)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
   `send(_:)` as the requirement; `receive()` is `async`; seven defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
@@ -182,7 +178,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; reconnection is
   off by default (`.default` → `.enabled`, `enabled` → `isEnabled`, `maxAttempts` →
   `maximumAttempts`, `backoffDelay(for:)` → `backoffDelay(forAttempt:) -> Duration`) and heartbeats
-  are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
+  are no longer sent. `connect()` and `send(_:options:)` failures throw `MCPError.transportError`
+  wrapping the `NWError`. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
   ([details](docs/migration.md#networktransport-and-mcperrorisresourcetemporarilyunavailable)).
 - `Server.waitUntilCompleted()` is renamed `Server.waitUntilFinished()` and is now `async throws`
   (add `try`); `Server.start` throws `MCPError.alreadyConnected` on overlapping starts and

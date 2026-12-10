@@ -905,6 +905,16 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test("Every send path wraps a failure the same way", arguments: [
+            NWError.posix(.ECONNRESET), NWError.posix(.EPIPE), NWError.posix(.ENETDOWN),
+        ])
+        func sendFailureWrapping(error: NWError) {
+            // The batched path for messages of 1024 bytes or more runs only on a real
+            // NWConnection; it builds its error with the same helper as the mock-tested path.
+            let wrapped = NetworkTransport.sendFailure(error, logger: Logger(label: "test"))
+            #expect(Self.isTransportError(wrapped, wrapping: error))
+        }
+
         @Test("Receive failure with reconnection disabled cancels the connection")
         func testReceiveFailureWithReconnectionDisabledCancelsConnection() async throws {
             let mockConnection = MockNetworkConnection()
