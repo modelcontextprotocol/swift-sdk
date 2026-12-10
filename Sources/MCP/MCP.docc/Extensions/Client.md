@@ -103,3 +103,18 @@ Once connected, use `Client`'s typed helpers for every MCP feature:
 - **Discovery & raw requests**: ``discoverServer(meta:)``, ``perform(_:)``, ``send(_:)``
 
 For complete end-to-end walkthroughs, see <doc:StdioServerAndClient>, <doc:HTTPPromptsAndSkills>, <doc:MCPApps>, <doc:LongRunningTasks>, and <doc:LiveResourcesAndSubscriptions>.
+
+Saved configurations preserve the 0.12 `strict` key and use `maximum*` names for the
+prerelease count and context fields. Missing fields take defaults; invalid counts or
+negative/non-finite milliseconds throw `DecodingError.dataCorrupted`.
+`RequestTimeout.durationMs` remains required.
+
+`maximumInputRequests` preserves zero as none allowed; round and concurrency counts require at least one.
+
+With ``HTTPClientTransport``, the default initial revision is `nil`. The client
+reports the negotiated revision; only handshake negotiation starts a standalone GET.
+Direct transport users pass `protocolVersion:` or call `didNegotiate(protocolVersion:)`.
+HTTP status, authorizer and modifier failures are wrapped in ``MCPError/transportError(_:)``;
+URLSession network failures remain unwrapped `URLError` values. NetworkTransport wraps
+connect/send network failures in `MCPError.transportError`, preserving cancellation and
+existing MCP errors.

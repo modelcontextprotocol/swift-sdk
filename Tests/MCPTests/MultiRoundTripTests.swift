@@ -1030,6 +1030,26 @@ struct MultiRoundTripTests {
         #expect(await calls.value == 1)
     }
 
+    @Test("Zero input-request limit refuses before any handler runs", arguments: [0, -1])
+    func zeroInputRequests(limit: Int) async throws {
+        let calls = Counter()
+        let inputs = Counter()
+        let server = await makeRoundTripServer(calls: calls)
+        let client = try await connect(server, multiRoundTrip: .init(maximumInputRequests: limit)) { client in
+            await client.setElicitationHandler { _, _ in
+                await inputs.increment()
+                return .init(action: .accept)
+            }
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        await #expect(throws: MCPError.internalError(
+            "tools/call: the server asked for 1 inputs at once, more than 0")) {
+            _ = try await client.callTool(name: "confirm")
+        }
+        #expect(await calls.value == 1)
+        #expect(await inputs.value == 0)
+    }
+
     @Test("The client gives up after the configured rounds")
     func testMaxRounds() async throws {
         let calls = Counter()

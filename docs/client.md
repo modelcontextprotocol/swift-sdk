@@ -50,6 +50,15 @@ if result.capabilities.tools != nil {
 | `retryPolicy` | `.none` | Automatic `RetryPolicy` applied by `perform(_:)` and typed convenience methods (idempotent methods only by default). See [Timeouts and retries](#timeouts-and-retries). |
 | `multiRoundTrip` | `.enabled` (10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
+Saved configurations keep the 0.12 `strict` JSON key. Prerelease count and context keys use
+`maximumConcurrentServerRequests`, `maximumContextInclusion`, `maximumRounds`, and
+`maximumInputRequests`. Zero input requests means none allowed; negative input limits clamp to zero
+when constructed or mutated and throw on decode. Round and concurrency limits require at least one.
+Missing keys take their Swift defaults; invalid present counts or negative
+or non-finite millisecond durations throw `DecodingError.dataCorrupted`. The required
+`RequestTimeout.durationMs` has no default and throws `keyNotFound` when absent. Value
+configurations clamp invalid values when created or mutated; optional timeout `nil` means no limit.
+
 `Client.Configuration.default`, `.strict`, and `.handshake` are presets for common configurations.
 
 ### Protocol modes
@@ -992,6 +1001,11 @@ let content = try await client.callTool(
 `ProgressToken` is a string or an integer; `ProgressToken.random` makes a UUID string. Each notification carries `progress`, an optional `total` and an optional `message`. The handler receives the notifications of every request, so compare the token. Progress works the same at both eras; at 2026-07-28 over HTTP the notifications arrive on the request's response stream.
 
 ## Timeouts and retries
+
+`NetworkTransport.connect()` and `send(_:options:)` wrap network failures in
+`MCPError.transportError`, while `HTTPClientTransport` wraps HTTP status, endpoint validation,
+authorizer and request-modifier failures but leaves URLSession's `URLError` unwrapped;
+`CancellationError` and existing NetworkTransport `MCPError` values pass through unchanged.
 
 Timeouts and retries are opt-in: `Client.Configuration.connectTimeout` and `requestTimeout` default to `nil`, and `retryPolicy` defaults to `.none`.
 

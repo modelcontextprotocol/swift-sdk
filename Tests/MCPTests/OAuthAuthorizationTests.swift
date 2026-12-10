@@ -992,9 +992,9 @@ struct OAuthAuthorizationTests {
         #expect(!token.isExpired(at: now, skew: .zero))
     }
 
-    @Test("RetryPolicy clamps non-positive maximumAuthorizationAttempts to 1")
-    func testRetryPolicyClampsMaximumAuthorizationAttempts() {
-        let policy = OAuthConfiguration.RetryPolicy(maximumAuthorizationAttempts: 0)
+    @Test("AuthorizationLimits clamps non-positive maximumAuthorizationAttempts to 1")
+    func testAuthorizationLimitsClampsMaximumAuthorizationAttempts() {
+        let policy = OAuthConfiguration.AuthorizationLimits(maximumAuthorizationAttempts: 0)
         #expect(policy.maximumAuthorizationAttempts == 1)
     }
 

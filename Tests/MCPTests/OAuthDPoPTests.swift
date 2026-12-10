@@ -528,7 +528,7 @@ private func vendorNonceAuthorizer(
     maximumAuthorizationAttempts: Int = 3, tokenClient: MockTokenClient
 ) -> OAuthAuthorizer {
     var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
-    config.retryPolicy = .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts)
+    config.authorizationLimits = .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts)
     config.dpop = .ephemeral()
     return OAuthAuthorizer(
         configuration: config,
@@ -1348,7 +1348,8 @@ struct DPoPAuthorizerTests {
             let authorizer = NonceAuthorizer(maximumAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(10), authorizer: authorizer)
+                sessionIDWaitTimeout: .milliseconds(10),
+                protocolVersion: Version.latestHandshake, authorizer: authorizer)
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.
@@ -1380,7 +1381,8 @@ struct DPoPAuthorizerTests {
             }
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(10), authorizer: ClassifyingAuthorizer(nonceRetry: true))
+                sessionIDWaitTimeout: .milliseconds(10),
+                protocolVersion: Version.latestHandshake, authorizer: ClassifyingAuthorizer(nonceRetry: true))
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.

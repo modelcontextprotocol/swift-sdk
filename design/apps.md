@@ -41,7 +41,8 @@ or only unknown values, makes both `false`.
 
 ## Server
 
-`Server.serveAppResources(_:listsInResources:)` (`Server/Apps.swift`) serves `UIResource`s:
+`Server.serveAppResources(_:listsInResources:)` (`Server/Apps.swift`) must run before startup
+and always advertises the UI extension, even with explicit capabilities. It serves `UIResource`s:
 validated `ui://` URIs (in lowercase, as the extension writes them: a view is found by its exact
 URI), HTML as text or bytes, and one
 `UIResourceMetadata`, which goes on both the listing entry and the content item. The specification

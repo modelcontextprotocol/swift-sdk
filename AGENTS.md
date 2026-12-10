@@ -54,7 +54,7 @@ stop and tell the user it needs discussion first (see
 swift-sdk/
 ├── .agents/                         # Shared agent development skills (see .agents/README.md)
 ├── .github/workflows/               # GitHub Actions CI; the jobs call scripts/ci/run-jobs.sh
-├── Package.swift                    # The manifest (Swift 6.2 tools): library, fixtures, examples
+├── Package.swift                    # The manifest (Swift 6.2.3 tools): library, fixtures, examples
 ├── Sources/MCP/                     # The `MCP` library product
 │   ├── Base/                          # JSON-RPC types, lifecycle, versioning, errors, `Transport`,
 │   │   │                              # wire types of tasks, skills, apps and server cards
@@ -84,8 +84,8 @@ implements them. The server-side methods (tools, resources, prompts, completion,
 ## Environment & Tooling
 
 - **Language**: Swift 6 with Swift Concurrency. The `MCP` target enables `StrictConcurrency`.
-- **Toolchains**: Swift 6.2 or later. CI builds with Swift 6.2 on Linux (RHEL UBI 9 and Ubuntu
-  24.04), Xcode 26.0 (Swift 6.2) on `macos-15`, and the default Xcode on `macos-latest`, which
+- **Toolchains**: Swift 6.2.3 or later. CI builds with Swift 6.2 (6.2.4) on Linux (RHEL UBI 9 and Ubuntu
+  24.04), Xcode 26.2 (Swift 6.2.3) on `macos-15`, and the default Xcode on `macos-latest`, which
   also runs the tests on an iOS simulator. On macOS, use the toolchain bundled with Xcode.
 - **Platforms**: macOS 15+, iOS / Mac Catalyst / tvOS 18+, watchOS 11+, visionOS 2+, and Linux
   (glibc and the static musl SDK). On Linux, install `libcurl4-openssl-dev`. The minimums follow
