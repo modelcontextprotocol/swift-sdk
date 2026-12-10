@@ -3589,7 +3589,7 @@ struct HTTPResponseAndProtocolTests {
             .methodNotFound("missing"),
             id: .number(7),
             sessionID: "sess-1",
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: "Bearer"])
+            headers: [HTTPHeaderName.wwwAuthenticate: "Bearer"])
         #expect(full.statusCode == 401)
         #expect(
             full.headers == [
@@ -3614,7 +3614,7 @@ struct HTTPResponseAndProtocolTests {
             statusCode: 404,
             .invalidRequest("gone"),
             id: .string("req-1"),
-            extraHeaders: [HTTPHeaderName.contentType: "application/problem+json"])
+            headers: [HTTPHeaderName.contentType: "application/problem+json"])
         #expect(overridden.headers == [HTTPHeaderName.contentType: "application/problem+json"])
         let overriddenBody = try #require(overridden.bodyData)
         let overriddenObject = try #require(
@@ -3623,7 +3623,7 @@ struct HTTPResponseAndProtocolTests {
 
         // withRequestID fills in a missing id and preserves status, headers, and error.
         let withSession = HTTPResponse.error(
-            statusCode: 400, .invalidRequest("bad"), sessionID: "s-9", extraHeaders: ["X-Custom": "v"])
+            statusCode: 400, .invalidRequest("bad"), sessionID: "s-9", headers: ["X-Custom": "v"])
         let stamped = withSession.withRequestID(.string("req-9"))
         #expect(stamped.statusCode == 400)
         #expect(stamped.headers == withSession.headers)
@@ -3692,6 +3692,8 @@ struct HTTPResponseAndProtocolTests {
 
 @Suite("StatefulHTTPServerTransport SSE Backpressure", .serialized, .timeLimit(.minutes(2)))
 struct StatefulHTTPServerTransportBackpressureTests {
+    // Every transport here turns keep-alives off: these tests assert exact chunk counts
+    // and order, which a keep-alive comment on a stalled runner would shift.
     private func initializeSession(
         transport: StatefulHTTPServerTransport
     ) async throws -> String {
@@ -3731,14 +3733,15 @@ struct StatefulHTTPServerTransportBackpressureTests {
         return String(idLine.dropFirst("id: ".count))
     }
 
-    @Test("Standalone GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    @Test("Standalone GET SSE stream bounds buffer to maximumBufferedSSEEvents, finishes cleanly, and resumes gap-free")
     func testStandaloneGETSSEStreamBoundedBuffering() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let total = limit + extra
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: total + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -3816,12 +3819,13 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Request POST SSE stream preserves server-to-client requests and resumes remaining events plus final response")
     func testRequestPOSTSSEStreamBoundedBufferingPreservesRequestsAndFinalResponse() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let totalNotifications = limit + extra
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: totalNotifications + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -3915,14 +3919,15 @@ struct StatefulHTTPServerTransportBackpressureTests {
         await transport.disconnect()
     }
 
-    @Test("Resumed GET SSE stream bounds buffer to maxBufferedSSEEvents, finishes cleanly, and resumes gap-free")
+    @Test("Resumed GET SSE stream bounds buffer to maximumBufferedSSEEvents, finishes cleanly, and resumes gap-free")
     func testResumedGETSSEStreamBoundedBuffering() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let extra = 500
         let total = limit + extra
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: total + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4016,7 +4021,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Resuming an open stream with >1024 replayed events still caps subsequent live traffic at 1024")
     func testResumedOpenStreamLargeReplayStillCapsLiveTraffic() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let replayCount = 1150
         let liveTotal = limit + 200
         let storeCapacity = replayCount + liveTotal + 100
@@ -4024,6 +4029,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: storeCapacity
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4175,7 +4181,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("ReplayStreamPump streams live events in order after >1024 replay and still enforces 1024 live cap")
     func testReplayStreamPumpLiveStreamingAfterLargeReplayEnforcesLiveCap() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let replayCount = limit + 126
         let liveStreamedCount = 5
         let liveOverflowTotal = limit + 100
@@ -4183,6 +4189,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: storeCapacity
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4295,6 +4302,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
     func testReplayStreamPumpConsumerTaskCancellationUnregistersLiveStream() async throws {
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: 500
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4486,10 +4494,11 @@ struct StatefulHTTPServerTransportBackpressureTests {
     @Test("Resuming a closed POST request stream with >1024 stored events delivers all events including final response")
     func testResumedClosedPOSTStreamReplaysOver1024EventsIncludingFinalResponse() async throws {
         let notificationCount = 1150
-        #expect(notificationCount > StatefulHTTPServerTransport.maxBufferedSSEEvents)
+        #expect(notificationCount > StatefulHTTPServerTransport.maximumBufferedSSEEvents)
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: notificationCount + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4571,13 +4580,14 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Overflowing an open POST stream clears httpRequest(for:) and resumes live traffic through final response")
     func testOpenPOSTStreamOverflowClearsHTTPRequestAndResumesLiveThroughFinalResponse() async throws {
-        let limit = StatefulHTTPServerTransport.maxBufferedSSEEvents
+        let limit = StatefulHTTPServerTransport.maximumBufferedSSEEvents
         let preOverflowNotifications = limit + 200
         let liveNotifications = 5
         let requestID: ID = .number(88)
 
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: preOverflowNotifications + liveNotifications + 100
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4704,6 +4714,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
     func testSupersededResumedStreamCancellationDoesNotUnregisterReplacementStream() async throws {
         let transport = StatefulHTTPServerTransport(
             validators: [],
+            keepAliveInterval: nil,
             eventStoreCapacity: 500
         )
         let sessionID = try await initializeSession(transport: transport)
@@ -4872,7 +4883,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
 
     @Test("Cancelling consumer task on ReplayStreamPump during live wait unregisters stream even while stream reference is retained")
     func testReplayStreamPumpCancellationWhileRetainedUnregistersLiveStream() async throws {
-        let transport = StatefulHTTPServerTransport(validators: [])
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: nil)
         let sessionID = try await initializeSession(transport: transport)
 
         let initialGet = await transport.handleRequest(

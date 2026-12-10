@@ -67,3 +67,10 @@ await server.serveAppResources([dashboardView])
 The HTTP server transports are framework-neutral: convert your framework's request to ``HTTPRequest``, pass it to ``StatelessHTTPServerTransport/handleRequest(_:)`` (one shared `Server` for `2026-07-28`) or a per-session ``StatefulHTTPServerTransport`` (for `initialize` clients), and write the returned ``HTTPResponse``.
 
 For complete end-to-end walkthroughs, see <doc:StdioServerAndClient>, <doc:HTTPPromptsAndSkills>, <doc:MCPApps>, <doc:LongRunningTasks>, and <doc:LiveResourcesAndSubscriptions>.
+
+Stateful HTTP GET and POST SSE streams send keep-alive comments every 15 seconds by
+default; `keepAliveInterval: nil` disables them. Preparing a stateful transport filters
+configured versions to handshake revisions. After disconnect, both HTTP transports
+still run validators and responders first; serve public card and OAuth
+metadata responders in the router first. Metadata supports GET, HEAD and OPTIONS, with sorted JSON and empty HEAD
+and OPTIONS bodies; encoding failures return HTTP 500.

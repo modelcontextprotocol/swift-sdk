@@ -27,6 +27,15 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   registration before startup, matching `serveTasks` and `serveSkills`. Reconnection
   delays clamp independently, like `RetryPolicy`, and `maximumDelay` caps every wait.
   `CacheHint` clamps a negative `timeToLive` to zero, and a saved negative `ttlMs` throws.
+- Align HTTP server APIs: rename `HTTPResponse.error(extraHeaders:)` to `headers:`
+  with a 0.12 unavailable tombstone; make the prerelease stateless buffer constant internal.
+  Stateful streams default to 15-second SSE keep-alives (disable with `keepAliveInterval: nil`),
+  filter prepared versions to handshake revisions (SSE priming follows them), and echo the
+  POST request ID in every error response, also after `disconnect()`.
+  After `disconnect()`, both transports still run validators and responders first (the
+  stateless transport now matches the stateful one). Server-card no-body
+  responses use `.empty`; protected resource metadata adds HEAD/OPTIONS/405 routing,
+  sorted JSON and explicit encoding-failure responses.
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
@@ -472,7 +481,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `methodNotFound` reply.
 - HTTP server transports now return header validation errors before malformed-body errors.
   On unsupported methods, validator responses with status 2xx, 304, Bearer challenge 400,
-  401, 403, 405, 421 or 503 take precedence over the transport's 405.
+  401, 403, 405, 421, 500 or 503 take precedence over the transport's 405.
   The stateful transport omits the session ID from validator responses, echoes it in
   transport-owned errors only when the request carried the exact ID, and no longer logs raw IDs.
 - A refused `initialize` on the stateful transport closes the dropped session's streams and
