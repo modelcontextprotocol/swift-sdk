@@ -6,10 +6,12 @@ import Testing
 
 @Suite("Protocol snippets", .timeLimit(.minutes(2)))
 struct ProtocolSnippetTests {
-    @Test func configurableTransportLimits() {
-        _ = httpWithLargeMessages(endpoint: URL(string: "https://example.com/mcp")!)
+    @Test func configurableTransportLimits() async {
+        let http = httpWithLargeMessages(endpoint: URL(string: "https://example.com/mcp")!)
+        #expect(await http.maximumMessageLength == 64 << 20)
         #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
-        _ = stdioWithLargeMessages()
+        let stdio = stdioWithLargeMessages()
+        #expect(await stdio.maximumMessageLength == 64 << 20)
         #endif
     }
 

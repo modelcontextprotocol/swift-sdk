@@ -46,7 +46,7 @@ import Synchronization
     ///
     /// A received message longer than `maximumMessageLength` (16 MiB by default) ends
     /// the receive stream with `internalError`,
-    /// so a peer that never ends its line cannot grow the read buffer without bound.
+    /// so a finite limit bounds the read buffer even when a peer never ends its line.
     /// Pass `maximumMessageLength` to raise the limit, or `Int.max` for no limit.
     ///
     /// The end of the input finishes the receive stream normally. A read that fails, for

@@ -25,6 +25,33 @@ struct ServerSentEventParserTests {
         #expect(throws: ServerSentEventParser.LineTooLong.self) { try feed("123456789") }
     }
 
+    @Test("UTF-8 repair enforces the repaired boundary", arguments: [2, 3])
+    func repairedCustomBoundary(limit: Int) throws {
+        var parser = ServerSentEventParser(maximumLineLength: 32, maximumEventLength: limit)
+        let bytes = Data([0x64, 0x61, 0x74, 0x61, 0x3A, 0x20, 0xFF, 0x0A, 0x0A])
+        if limit == 2 {
+            #expect(throws: ServerSentEventParser.EventTooLong.self) {
+                try parser.consume(bytes) { _ in }
+            }
+        } else {
+            var events: [ServerSentEvent] = []
+            try parser.consume(bytes) { events.append($0) }
+            #expect(events.map(\.data) == ["�"])
+        }
+    }
+
+    @Test("Terminated oversized lines fail in one or two chunks", arguments: [true, false])
+    func terminatedCustomLine(split: Bool) throws {
+        var parser = ServerSentEventParser(maximumLineLength: 8, maximumEventLength: 32)
+        if split {
+            try parser.consume(Data("1234".utf8)) { _ in }
+        }
+        let rest = split ? "56789\n" : "123456789\n"
+        #expect(throws: ServerSentEventParser.LineTooLong.self) {
+            try parser.consume(Data(rest.utf8)) { _ in }
+        }
+    }
+
     /// Parses `text` and returns the events, then checks that `finish()` returns none.
     func events(_ text: String) throws -> [ServerSentEvent] {
         try events(Array(text.utf8))

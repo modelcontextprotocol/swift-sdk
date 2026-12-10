@@ -570,12 +570,12 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   to its batch (#270).
 - `StdioTransport` and `NetworkTransport` search each received byte for a newline once. Before,
   each read searched the whole unfinished message again, so an 8 MiB message read in 4 KiB pieces
-  was searched about 8 GiB in all. A received message longer than 16 MiB, the limit of an SSE line
-  on `HTTPClientTransport`, now ends the receive stream with `internalError` instead of being
+  was searched about 8 GiB in all. A received message longer than `maximumMessageLength` (16 MiB by default)
+  on `StdioTransport` or `NetworkTransport` now ends the receive stream with `internalError` instead of being
   buffered however long it grows. That closes the connection: a `Client` fails its pending
-  requests with the error, and `NetworkTransport` also cancels its `NWConnection`. On
-  `NetworkTransport`, pass `maximumMessageLength:` to raise the limit (`Int.max` removes it).
-  `StdioTransport` has no setting that raises or removes the limit.
+  requests with the error, and `NetworkTransport` also cancels its `NWConnection`. Pass
+  `maximumMessageLength:` on `NetworkTransport`, `StdioTransport`, or
+  `HTTPClientTransport` to raise the default 16 MiB limit or remove it with `Int.max`.
 - Concurrent `StdioTransport.send(_:)` calls write their messages one at a time, in the order
   they were called. A send that waited for room in a full pipe let another send write into the
   middle of its message (#263).

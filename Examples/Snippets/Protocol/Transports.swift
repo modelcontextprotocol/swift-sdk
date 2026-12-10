@@ -264,6 +264,8 @@ func stdioWithLargeMessages() -> StdioTransport {
 
 // snippet: transport-http-limit
 func httpWithLargeMessages(endpoint: URL) -> HTTPClientTransport {
-    HTTPClientTransport(endpoint: endpoint, maximumMessageLength: 64 << 20)
+    HTTPClientTransport(endpoint: endpoint, maximumMessageLength: 64 << 20) { request in
+        request.setValue("example", forHTTPHeaderField: "X-Client")
+    }
 }
 // endsnippet

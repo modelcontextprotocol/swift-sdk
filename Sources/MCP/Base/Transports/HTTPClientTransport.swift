@@ -66,8 +66,10 @@ import Synchronization
 /// stream with `internalError`. On a POST's stream the request fails and the
 /// stream is not resumed; the GET stream reconnects after its backoff,
 /// without `Last-Event-ID`, since a replay would repeat the event, which is
-/// lost. An `application/json` response body over the same limit fails its
-/// request with `internalError`, and is not read further.
+/// lost. A successful `application/json` response body over the same limit fails its
+/// request with `internalError`, and is not read further. Peer-error bodies on
+/// eligible 4xx responses must fit both this limit and a 1 MiB ceiling; larger
+/// bodies fall back to the HTTP status error.
 ///
 /// ## Example Usage
 ///
@@ -269,7 +271,7 @@ public actor HTTPClientTransport: Transport {
     ///     idle timeout of at least 3600 seconds—preserving larger finite
     ///     `timeoutIntervalForRequest` values, and falling back to 3600 seconds for
     ///     non-finite values—and can be overridden per request via `requestModifier` using
-    ///     ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:maximumMessageLength:logger:)``.
+    ///     ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:)``.
     ///   - opensStandaloneStream: Whether to open a standalone SSE GET stream for server-initiated messages (default: true)
     ///   - sessionIDWaitTimeout: Maximum time to wait for a session ID before opening the standalone SSE stream (default: 10 seconds)
     ///   - protocolVersion: The MCP protocol version to use (default: "2025-11-25")
@@ -350,6 +352,10 @@ public actor HTTPClientTransport: Transport {
     ///     call, that time counts against ``Client/Configuration/discoveryTimeout``,
     ///     ``Client/Configuration/connectTimeout``, ``Client/Configuration/requestTimeout``,
     ///     and `RequestHandle.value(timeout:)`.
+    ///   - maximumMessageLength: The most bytes an application/json response body, one SSE
+    ///     line, or the data of one SSE event may hold. Defaults to 16 MiB. Pass `Int.max`
+    ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
+    ///     on the wire after base64 encoding. An oversized body or event fails with `internalError`.
     ///   - requestModifier: Changes each request before it is sent, for example to add a
     ///     header or override `URLRequest.timeoutInterval` (including the 3600-second
     ///     minimum idle timeout applied to long-lived `subscriptions/listen` POSTs and
@@ -365,10 +371,6 @@ public actor HTTPClientTransport: Transport {
     ///     another origin. With an authorizer, a redirect to the same origin has the
     ///     authorizer's `Authorization` for its URL, or none, instead of one the modifier
     ///     set.
-    ///   - maximumMessageLength: The most bytes an application/json response body, one SSE
-    ///     line, or the data of one SSE event may hold. Defaults to 16 MiB. Pass `Int.max`
-    ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
-    ///     on the wire after base64 encoding. An oversized body or event fails with `internalError`.
     ///   - logger: Optional logger instance for transport events
     public init(
         endpoint: URL,
@@ -377,8 +379,8 @@ public actor HTTPClientTransport: Transport {
         sessionIDWaitTimeout: Duration = .seconds(10),
         protocolVersion: String = Version.latestHandshake,
         authorizer: (any HTTPClientAuthorizer)? = nil,
-        requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void,
         maximumMessageLength: Int = 16 << 20,
+        requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void,
         logger: Logger? = nil
     ) {
         if configuration.httpMaximumConnectionsPerHost <= Self.platformDefaultMaximumConnectionsPerHost {
@@ -401,10 +403,10 @@ public actor HTTPClientTransport: Transport {
         )
     }
 
-    /// Replaced by ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:maximumMessageLength:logger:)``.
+    /// Replaced by ``init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:)``.
     @available(
         *, unavailable,
-        message: "Use init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
+        message: "Use init(endpoint:configuration:opensStandaloneStream:sessionIDWaitTimeout:protocolVersion:authorizer:maximumMessageLength:requestModifier:logger:); sessionIDWaitTimeout is a Duration, and requestModifier changes an inout URLRequest"
     )
     public init(
         endpoint: URL,
@@ -1124,13 +1126,19 @@ public actor HTTPClientTransport: Transport {
         }
 
         if Self.mayCarryPeerError(httpResponse.statusCode), contentType.contains(ContentType.json) {
-            let errorBody = try await body.collect(limit: (1 << 20) + 1)
-            if deliverErrorResponse(
-                errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
-                sentSessionID: sentSessionID)
-            {
-                return
+            let errorLimit = min(maximumMessageLength, 1 << 20)
+            // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
+            if httpResponse.expectedContentLength <= Int64(errorLimit) {
+                let errorBody = try await body.collect(limit: errorLimit + 1)
+                if errorBody.count <= errorLimit,
+                    deliverErrorResponse(
+                        errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
+                        sentSessionID: sentSessionID)
+                {
+                    return
+                }
             }
+            body.cancel()
         }
         try processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
         guard case 200..<300 = httpResponse.statusCode else { return }
@@ -1161,12 +1169,12 @@ public actor HTTPClientTransport: Transport {
             // download is cancelled.
             guard httpResponse.expectedContentLength <= Int64(maximumMessageLength) else {
                 body.cancel()
-                throw MCPError.internalError(Self.sizeError("JSON response body", limit: maximumMessageLength))
+                throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             let buffer = try await body.collect(limit: maximumMessageLength == .max ? .max : maximumMessageLength + 1)
             guard buffer.count <= maximumMessageLength else {
                 body.cancel()
-                throw MCPError.internalError(Self.sizeError("JSON response body", limit: maximumMessageLength))
+                throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             logger.trace("Received JSON response", metadata: ["size": "\(buffer.count)"])
             messageContinuation.yield(buffer)
@@ -1528,10 +1536,10 @@ public actor HTTPClientTransport: Transport {
             // A resumption would replay the same event: the next connection
             // opens a fresh stream instead, and the event is lost.
             await reference.transport?.dropStandaloneResumePoint()
-            throw MCPError.internalError(Self.sizeError("SSE line", limit: maximumMessageLength))
+            throw MCPError.internalError(Self.sizeError(.sseLine, limit: maximumMessageLength))
         } catch is ServerSentEventParser.EventTooLong {
             await reference.transport?.dropStandaloneResumePoint()
-            throw MCPError.internalError(Self.sizeError("SSE event data", limit: maximumMessageLength))
+            throw MCPError.internalError(Self.sizeError(.sseEventData, limit: maximumMessageLength))
         }
 
         logger.debug("✓ SSE event stream completed", metadata: ["eventsProcessed": "\(eventCount)"])
@@ -2086,17 +2094,23 @@ public actor HTTPClientTransport: Transport {
         messageContinuation.yield(data)
     }
 
-    /// Formats a receive-limit error, preserving the default diagnostic.
-    static func sizeError(_ subject: String, limit: Int) -> String {
-        limit == ServerSentEventParser.maxEventLength
-            ? "\(subject) longer than 16 MiB" : "\(subject) longer than \(limit) bytes"
+    private enum SizeLimitSubject: String {
+        case sseLine = "SSE line"
+        case sseEventData = "SSE event data"
+        case jsonResponseBody = "JSON response body"
+
+        var prefix: String { rawValue + " longer than " }
     }
 
-    /// Whether `error` is an SSE line or event over the parser's limits: a
-    /// resumed stream would replay it and fail the same way.
+    /// Formats a receive-limit error, preserving the default diagnostic.
+    private static func sizeError(_ subject: SizeLimitSubject, limit: Int) -> String {
+        subject.prefix + (limit == ServerSentEventParser.maxEventLength ? "16 MiB" : "\(limit) bytes")
+    }
+
+    /// A replay would repeat an oversized SSE event and fail again.
     static func isOversizedEvent(_ error: Swift.Error) -> Bool {
         guard case .internalError(let detail?) = error as? MCPError else { return false }
-        return detail.hasPrefix("SSE line longer than ") || detail.hasPrefix("SSE event data longer than ")
+        return [SizeLimitSubject.sseLine, .sseEventData].contains { detail.hasPrefix($0.prefix) }
     }
 
     /// The ID of the request a server message answers: a response, or one
@@ -2190,9 +2204,9 @@ public actor HTTPClientTransport: Transport {
                 }
             }
         } catch is ServerSentEventParser.LineTooLong {
-            throw MCPError.internalError(Self.sizeError("SSE line", limit: maximumMessageLength))
+            throw MCPError.internalError(Self.sizeError(.sseLine, limit: maximumMessageLength))
         } catch is ServerSentEventParser.EventTooLong {
-            throw MCPError.internalError(Self.sizeError("SSE event data", limit: maximumMessageLength))
+            throw MCPError.internalError(Self.sizeError(.sseEventData, limit: maximumMessageLength))
         }
 
         logger.debug("✓ SSE event stream completed", metadata: ["eventsProcessed": "\(eventCount)", "hadData": "\(hadDataEvent)"])

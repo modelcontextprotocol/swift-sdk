@@ -191,7 +191,9 @@ The SDK has no process-launching transport. A client starts the server itself an
 The client's `maximumMessageLength` bounds an `application/json` response body,
 one SSE line, and the data of one SSE event, including joined line feeds. It defaults
 to 16 MiB. Pass a larger positive value, or `Int.max` for no limit. Base64 encoding
-expands about 12 MiB of binary content to 16 MiB on the wire.
+expands about 12 MiB of binary content to 16 MiB on the wire. JSON-RPC peer-error
+bodies on 4xx responses have an additional 1 MiB ceiling; oversized error bodies
+fall back to the HTTP status error.
 
 %include Examples/Snippets/Protocol/Transports.swift transport-http-limit
 

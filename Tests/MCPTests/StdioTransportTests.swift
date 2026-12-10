@@ -693,6 +693,30 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
+    @Test("A terminated custom oversize frame discards following messages")
+    func terminatedCustomOversizeDiscardsFollowing() async throws {
+        let (input, writer) = try FileDescriptor.pipe()
+        let (reader, output) = try FileDescriptor.pipe()
+        defer {
+            try? input.close()
+            try? writer.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let transport = StdioTransport(input: input, output: output, maximumMessageLength: 1024)
+        try await transport.connect()
+        let stream = await transport.receive()
+        let bytes = Data((String(repeating: "a", count: 1025) + "\n"
+            + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8)
+        try await Self.write(bytes, to: writer)
+        var delivered = 0
+        await #expect(throws: MCPError.internalError(StdioTransport.messageTooLong(limit: 1024))) {
+            for try await _ in stream { delivered += 1 }
+        }
+        #expect(delivered == 0)
+        await transport.disconnect()
+    }
+
     @Test("A message of exactly 16 MiB is delivered")
     func testMessageAtLimitIsDelivered() async throws {
         let (input, writer) = try FileDescriptor.pipe()
@@ -717,7 +741,7 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Custom and raised limits deliver exact-boundary messages", arguments: [1024, 20 << 20])
+    @Test("Custom and raised limits deliver exact-boundary messages", arguments: [1024, 20 << 20, Int.max])
     func customMessageAtLimit(limit: Int) async throws {
         let (input, writer) = try FileDescriptor.pipe()
         let (reader, output) = try FileDescriptor.pipe()
@@ -732,7 +756,7 @@ struct StdioTransportTests {
         let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
         var iterator = stream.makeAsyncIterator()
 
-        let message = Data(repeating: UInt8(ascii: "a"), count: limit)
+        let message = Data(repeating: UInt8(ascii: "a"), count: limit == .max ? 17 << 20 : limit)
         let writing = Task { try await Self.write(message + Data("\n".utf8), to: writer) }
 
         let received = try await iterator.next()

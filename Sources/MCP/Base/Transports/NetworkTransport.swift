@@ -346,7 +346,7 @@ import Logging
         ///     reconnection is for outbound connections only.
         ///   - maximumMessageLength: The most bytes a received message may hold; a longer one
         ///     ends the receive stream with `internalError` and cancels the connection. Defaults
-        ///     to 16 MiB, the limit of an SSE line in ``HTTPClientTransport``. Pass `Int.max` for
+        ///     to 16 MiB, also the default SSE line limit in ``HTTPClientTransport``. Pass `Int.max` for
         ///     no limit. Must be positive.
         ///   - connectionTimeout: How long ``connect()`` may take in all, across every attempt,
         ///     wait and backoff; a reconnect after a lost connection gets the same limit.
