@@ -776,14 +776,14 @@ reordered so required parameters come first and defaulted parameters come last:
 - `Tool.init(name:description:inputSchema:title:annotations:outputSchema:icons:execution:meta:)` (unavailable tombstone for `title:` before `description:`; `execution:` moved before `meta:`)
 - `GetPrompt.Result.init(messages:description:meta:)` (unavailable tombstone for `description:` before `messages:`)
 - `Initialize.Parameters.init(capabilities:clientInfo:protocolVersion:)` (unavailable tombstone for `protocolVersion:` first)
-- `CreateSamplingMessage.Parameters.init(messages:maxTokens:modelPreferences:systemPrompt:includeContext:temperature:stopSequences:metadata:tools:toolChoice:task:meta:)` (unavailable tombstone for `maxTokens:` after defaulted parameters)
+- `CreateSamplingMessage.Parameters.init(messages:maxTokens:modelPreferences:systemPrompt:includeContext:temperature:stopSequences:tools:toolChoice:metadata:meta:)` (unavailable tombstone for `maxTokens:` after defaulted parameters)
 - `CreateSamplingMessage.Result.init(model:role:content:stopReason:meta:)` (unavailable tombstone for `stopReason:` before `role:` and `content:`)
 - `Resource.Content.init(uri:body:mimeType:meta:)`
 - `UIResource.init(uri:name:body:title:description:ui:)` and `init(uri:name:html:title:description:ui:)`
 - `AppResourceContents.init(uri:html:content:ui:)`
 - `TaskSnapshot.init(taskID:status:createdAt:statusMessage:...)`
 - `TaskRecord.init(id:protocolVersion:method:createdAt:owner:timeToLive:pollInterval:status:...)`
-- `CreateElicitation.Parameters.URLMode.mode` is now a read-only constant (`let mode: Elicitation.Mode = .url`), matching `Form.mode`.
+- `CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`, always `.url`) and `CreateElicitation.Parameters.Form.mode` (`let mode: Elicitation.Mode?`, `.form` or `nil`) are now read-only constants validated on decode; `Form.init` and `Parameters.form` take `includesMode: Bool = false` instead of `mode: Elicitation.Mode?` (unavailable tombstone for `Form.init(..., mode: ...)`).
 
 ### API that is now internal
 

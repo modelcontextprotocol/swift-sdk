@@ -180,18 +180,35 @@ import Foundation
         /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not
         ///   match `type`, contain an ``Value/int(_:)`` outside exact `Double`
         ///   precision, or contain a non-finite number, so that the call is
-        ///   answered with -32602. Any ``MCPError`` thrown by `T.init(_:)` is
-        ///   rethrown unchanged.
+        ///   answered with -32602. Any ``MCPError`` or `CancellationError`
+        ///   thrown by `T.init(_:)` is rethrown unchanged.
         public func arguments<T: ConvertibleFromGeneratedContent>(as type: T.Type = T.self) throws -> T {
             let root = Value.object(arguments ?? [:])
-            try Self.validateRepresentableNumbers(in: root, toolName: name)
+            if let failure = Self.firstUnrepresentableNumber(in: root) {
+                switch failure {
+                case .integerExceedsDoublePrecision(let integer):
+                    throw MCPError.invalidParams(
+                        "Invalid arguments for tool \(name): integer \(integer) exceeds exact Double precision")
+                case .nonFiniteNumber:
+                    throw MCPError.invalidParams(
+                        "Invalid arguments for tool \(name): non-finite number is not valid JSON")
+                }
+            }
             do {
                 return try T(GeneratedContent(root))
             } catch let error as MCPError {
                 throw error
+            } catch let error as CancellationError {
+                throw error
             } catch {
                 throw MCPError.invalidParams("Invalid arguments for tool \(name): \(error)")
             }
+        }
+
+        /// Reason a numeric value cannot be represented losslessly in `GeneratedContent`.
+        enum RepresentableNumberFailure {
+            case integerExceedsDoublePrecision(Int)
+            case nonFiniteNumber
         }
 
         /// Whether `integer` converts losslessly to an IEEE-754 `Double`.
@@ -200,30 +217,34 @@ import Foundation
             return (-maxExact...maxExact).contains(integer)
         }
 
-        /// Ensures every number in `value` converts losslessly to a finite `Double`
-        /// in `GeneratedContent`.
-        private static func validateRepresentableNumbers(in value: Value, toolName: String) throws {
+        /// Returns the first number in `value` that cannot convert losslessly
+        /// to a finite `Double` in `GeneratedContent`, or `nil` if all numbers
+        /// are representable.
+        static func firstUnrepresentableNumber(in value: Value) -> RepresentableNumberFailure? {
             switch value {
             case .int(let integer):
                 guard Self.isExactInDouble(Int64(integer)) else {
-                    throw MCPError.invalidParams(
-                        "Invalid arguments for tool \(toolName): integer \(integer) exceeds exact Double precision")
+                    return .integerExceedsDoublePrecision(integer)
                 }
+                return nil
             case .double(let number):
-                guard number.isFinite else {
-                    throw MCPError.invalidParams(
-                        "Invalid arguments for tool \(toolName): non-finite number is not valid JSON")
-                }
+                return number.isFinite ? nil : .nonFiniteNumber
             case .array(let elements):
                 for element in elements {
-                    try validateRepresentableNumbers(in: element, toolName: toolName)
+                    if let failure = firstUnrepresentableNumber(in: element) {
+                        return failure
+                    }
                 }
+                return nil
             case .object(let properties):
                 for element in properties.values {
-                    try validateRepresentableNumbers(in: element, toolName: toolName)
+                    if let failure = firstUnrepresentableNumber(in: element) {
+                        return failure
+                    }
                 }
+                return nil
             case .null, .bool, .string:
-                break
+                return nil
             }
         }
     }

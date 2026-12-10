@@ -130,17 +130,17 @@ public enum CreateElicitation: Method {
         ///
         /// - Parameters:
         ///   - message: The message displayed to the user describing the request.
-        ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+        ///   - includesMode: Whether to include `"mode": "form"` on the wire. Defaults to `false` (omits `mode` for 2025-06-18 compatibility).
         ///   - requestedSchema: The schema describing the expected response content.
         ///   - meta: Optional request metadata.
         /// - Returns: Form-mode ``CreateElicitation/Parameters``.
         public static func form(
             message: String,
-            mode: Elicitation.Mode? = nil,
+            includesMode: Bool = false,
             requestedSchema: Elicitation.RequestedSchema = .init(),
             meta: Metadata? = nil
         ) -> Parameters {
-            .form(Form(message: message, mode: mode, requestedSchema: requestedSchema, meta: meta))
+            .form(Form(message: message, includesMode: includesMode, requestedSchema: requestedSchema, meta: meta))
         }
 
         /// Creates URL-based elicitation parameters.
@@ -203,8 +203,8 @@ public enum CreateElicitation: Method {
         public struct Form: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
-            /// Elicitation mode (optional for backward compatibility, defaults to form)
-            public var mode: Elicitation.Mode?
+            /// Elicitation mode: `.form`, or `nil` when omitted on the wire (defaults to form).
+            public let mode: Elicitation.Mode?
             /// Schema describing the expected response content (required per spec)
             public var requestedSchema: Elicitation.RequestedSchema
             /// Optional metadata
@@ -219,23 +219,60 @@ public enum CreateElicitation: Method {
 
             /// Creates form elicitation parameters.
             ///
-            /// A `nil` mode omits `mode` from the wire, which receivers read as `form`.
+            /// By default `mode` is `nil`, omitting `"mode"` from the wire for
+            /// 2025-06-18 compatibility (receivers read an omitted `mode` as `form`).
+            /// Pass `includesMode: true` to emit `"mode": "form"`.
             ///
             /// - Parameters:
             ///   - message: The message displayed to the user describing the request.
-            ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+            ///   - includesMode: Whether to emit `"mode": "form"` on the wire.
             ///   - requestedSchema: The schema describing the expected response content.
             ///   - meta: Optional request metadata.
             public init(
                 message: String,
-                mode: Elicitation.Mode? = nil,
+                includesMode: Bool = false,
                 requestedSchema: Elicitation.RequestedSchema = .init(),
                 meta: Metadata? = nil
             ) {
                 self.message = message
-                self.mode = mode
+                self.mode = includesMode ? .form : nil
                 self.requestedSchema = requestedSchema
                 self.meta = meta
+            }
+
+            /// Unavailable; ``Form/mode`` is always `.form` or omitted (`nil`).
+            @available(
+                *, unavailable,
+                message: "Form mode is always 'form' or omitted; pass includesMode: true to emit \"mode\": \"form\"."
+            )
+            public init(
+                message: String,
+                mode: Elicitation.Mode?,
+                requestedSchema: Elicitation.RequestedSchema = .init(),
+                meta: Metadata? = nil
+            ) {
+                fatalError()
+            }
+
+            /// Decodes form elicitation parameters, rejecting any `mode` other than `"form"`.
+            ///
+            /// - Parameter decoder: The decoder to read data from.
+            /// - Throws: `DecodingError` if required fields are missing or `mode` is present and not `"form"`.
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let decodedMode = try container.decodeIfPresent(Elicitation.Mode.self, forKey: .mode)
+                if let decodedMode, decodedMode != .form {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .mode,
+                        in: container,
+                        debugDescription: "Expected elicitation mode 'form' or omitted, got '\(decodedMode.rawValue)'"
+                    )
+                }
+                self.mode = decodedMode
+                self.message = try container.decode(String.self, forKey: .message)
+                self.requestedSchema = try container.decode(
+                    Elicitation.RequestedSchema.self, forKey: .requestedSchema)
+                self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             }
 
             private enum CodingKeys: String, CodingKey {
@@ -473,7 +510,7 @@ extension CreateElicitation.Parameters: Codable {
             let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             self = .form(Form(
                 message: message,
-                mode: mode,
+                includesMode: mode == .form,
                 requestedSchema: requestedSchema,
                 meta: meta))
         }

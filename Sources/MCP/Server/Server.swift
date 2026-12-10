@@ -3953,7 +3953,6 @@ public actor Server {
             .form(
                 .init(
                     message: message,
-                    mode: nil,
                     requestedSchema: requestedSchema,
                     meta: meta
                 )

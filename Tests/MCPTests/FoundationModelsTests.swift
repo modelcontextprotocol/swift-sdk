@@ -1667,6 +1667,71 @@ import Testing
                 _ = try GenerationSchema(jsonSchema: deep, name: "t")
             }
             #expect(tooDeepErr?.reason == .tooDeep)
+
+            // Boolean root schemas and boolean false subschemas classify accurately (F4, F5).
+            let boolTrueRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .bool(true), name: "t")
+            }
+            #expect(boolTrueRootErr?.reason == .invalidRoot)
+
+            let boolFalseRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .bool(false), name: "t")
+            }
+            #expect(boolFalseRootErr?.reason == .unsupportedKeyword)
+
+            let nonSchemaRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .int(42), name: "t")
+            }
+            #expect(nonSchemaRootErr?.reason == .invalidSchema)
+
+            let boolFalseSubschemaErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["x": .bool(false)]], name: "t")
+            }
+            #expect(boolFalseSubschemaErr?.reason == .unsupportedKeyword)
+        }
+
+        @Test("Tool.call(_:) and arguments(as:) rethrow MCPError.invalidParams and CancellationError from custom init")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func customInitRethrowsMCPErrorAndCancellation() async throws {
+            struct ThrowingArguments: Generable {
+                static var generationSchema: GenerationSchema {
+                    try! GenerationSchema(root: DynamicGenerationSchema(name: "ThrowingArguments", properties: []), dependencies: [])
+                }
+                var generatedContent: GeneratedContent { GeneratedContent(properties: [:]) }
+                init(_ content: GeneratedContent) throws {
+                    let mode: String? = try content.value(forProperty: "mode")
+                    if mode == "cancel" {
+                        throw CancellationError()
+                    }
+                    throw MCPError.invalidParams("Custom invalidParams detail")
+                }
+            }
+            struct ThrowingArgsTool: FoundationModels.Tool {
+                let name = "throwing_args"
+                let description = "Tool with custom throwing Arguments init"
+                func call(arguments: ThrowingArguments) async throws -> String { "unreachable" }
+            }
+
+            let invalidParamsCall = CallTool.Parameters(name: "throwing_args", arguments: ["mode": "invalid"])
+            let cancelCall = CallTool.Parameters(name: "throwing_args", arguments: ["mode": "cancel"])
+
+            let directInvalid = #expect(throws: MCPError.self) {
+                _ = try invalidParamsCall.arguments(as: ThrowingArguments.self)
+            }
+            #expect(directInvalid == .invalidParams("Custom invalidParams detail"))
+            #expect(throws: CancellationError.self) {
+                _ = try cancelCall.arguments(as: ThrowingArguments.self)
+            }
+
+            let tool = ThrowingArgsTool()
+            let toolInvalid = await #expect(throws: MCPError.self) {
+                _ = try await tool.call(invalidParamsCall)
+            }
+            #expect(toolInvalid == .invalidParams("Custom invalidParams detail"))
+            await #expect(throws: CancellationError.self) {
+                _ = try await tool.call(cancelCall)
+            }
         }
     }
 #endif

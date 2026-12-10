@@ -279,21 +279,26 @@ import Foundation
             toolName: String
         ) throws -> DecodedToolArguments<Arguments> {
             let safeName = MCPRequestHeaders.sanitized(toolName)
-            do {
-                return .success(try params.arguments(as: type))
-            } catch MCPError.invalidParams(let detail) {
-                if let detail {
-                    if detail.hasSuffix("exceeds exact Double precision") {
-                        return .failure(
-                            .error("Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
-                        )
-                    }
-                    if detail.hasSuffix("non-finite number is not valid JSON") {
-                        return .failure(
-                            .error("Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
-                        )
-                    }
+            let root = Value.object(params.arguments ?? [:])
+            if let failure = CallTool.Parameters.firstUnrepresentableNumber(in: root) {
+                switch failure {
+                case .integerExceedsDoublePrecision:
+                    return .failure(
+                        .error("Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
+                    )
+                case .nonFiniteNumber:
+                    return .failure(
+                        .error("Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
+                    )
                 }
+            }
+            do {
+                return .success(try type.init(GeneratedContent(root)))
+            } catch let error as MCPError {
+                throw error
+            } catch let error as CancellationError {
+                throw error
+            } catch {
                 return .failure(.error("Invalid arguments for tool '\(safeName)'."))
             }
         }

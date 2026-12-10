@@ -197,33 +197,8 @@ public struct RetryPolicy: Hashable, Codable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let rawAttempts = try container.decodeIfPresent(Int.self, forKey: .maximumAttempts) ?? 1
 
-        let decodedInitial: Duration
-        if container.contains(.initialDelayMs), !(try container.decodeNil(forKey: .initialDelayMs)) {
-            guard let value = container.decodeDuration(forKey: .initialDelayMs) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .initialDelayMs,
-                    in: container,
-                    debugDescription: "Expected a non-negative finite millisecond value for 'initialDelayMs'"
-                )
-            }
-            decodedInitial = value
-        } else {
-            decodedInitial = .milliseconds(250)
-        }
-
-        let decodedMax: Duration
-        if container.contains(.maximumDelayMs), !(try container.decodeNil(forKey: .maximumDelayMs)) {
-            guard let value = container.decodeDuration(forKey: .maximumDelayMs) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .maximumDelayMs,
-                    in: container,
-                    debugDescription: "Expected a non-negative finite millisecond value for 'maximumDelayMs'"
-                )
-            }
-            decodedMax = value
-        } else {
-            decodedMax = .seconds(10)
-        }
+        let decodedInitial = try container.decodeStrictDuration(forKey: .initialDelayMs, default: .milliseconds(250))
+        let decodedMax = try container.decodeStrictDuration(forKey: .maximumDelayMs, default: .seconds(10))
 
         let rawMultiplier = try container.decodeIfPresent(Double.self, forKey: .multiplier) ?? 2.0
         let decodedJitter = try container.decodeIfPresent(Bool.self, forKey: .usesJitter) ?? true

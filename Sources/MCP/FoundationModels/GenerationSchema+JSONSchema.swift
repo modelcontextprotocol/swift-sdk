@@ -316,8 +316,13 @@ import Foundation
                         message: "The schema is nested deeper than \(Self.maxDepth) levels")
                 }
                 guard let keywords = current.objectValue else {
+                    let reason: JSONSchemaError.Reason = switch current {
+                    case .bool(true): .invalidRoot
+                    case .bool(false): .unsupportedKeyword
+                    default: .invalidSchema
+                    }
                     throw JSONSchemaError(
-                        pointer: pointer, reason: .invalidSchema,
+                        pointer: pointer, reason: reason,
                         message: "The schema must be an object")
                 }
                 if let ref = keywords["$ref"] {
@@ -398,7 +403,7 @@ import Foundation
                 return Converted(schema: Self.anyJSON)
             case .bool(false):
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .invalidSchema,
+                    pointer: pointer, reason: .unsupportedKeyword,
                     message: "The schema false accepts no value")
             case .object(let keywords):
                 return try convert(keywords, at: pointer, name: name, reserved: reserved, depth: depth)

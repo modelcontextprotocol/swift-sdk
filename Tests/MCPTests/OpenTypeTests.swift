@@ -1103,6 +1103,9 @@ struct CapabilityPresetAndDescriptorTests {
         let decodedEmptyObject = try JSONDecoder().decode(
             TaskManager.Configuration.self, from: Data("{}".utf8))
         #expect(decodedEmptyObject == .default)
+        let decodedNullPoll = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: Data(#"{"pollIntervalMs": null}"#.utf8))
+        #expect(decodedNullPoll == .default)
 
         // Present non-null invalid millisecond durations fail decoding rather than silently dropping.
         for badJSON in [

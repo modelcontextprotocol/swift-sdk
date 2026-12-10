@@ -818,6 +818,62 @@ struct ElicitationIntegrationTests {
         #expect(unknownMeta2?["extra"] == .string("injected"))
         #expect(unknownMeta2?["k"] == nil)
 
+        // Defensive branches: non-object .unknown payload and non-object _meta field.
+        var unknownRaw: CreateElicitation.Parameters = .unknown(
+            mode: Elicitation.Mode(rawValue: "biometric"), .string("raw"))
+        #expect(unknownRaw.meta == nil)
+        unknownRaw.meta = nil
+        #expect(unknownRaw == .unknown(mode: Elicitation.Mode(rawValue: "biometric"), .string("raw")))
+        let unknownRawReq = CreateElicitation.request(
+            unknownRaw, id: 5, meta: Metadata(fields: ["extra": "from-outer"]))
+        let unknownRawJSON = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(unknownRawReq))
+        let unknownRawParams = unknownRawJSON.objectValue?["params"]?.objectValue
+        #expect(unknownRawParams?["mode"] == .string("biometric"))
+        #expect(unknownRawParams?["_meta"]?.objectValue?["extra"] == .string("from-outer"))
+        unknownRaw.meta = Metadata(fields: ["k": "set-on-raw"])
+        #expect(unknownRaw.meta?["k"] == .string("set-on-raw"))
+
+        var unknownNonObjectMeta: CreateElicitation.Parameters = .unknown(
+            mode: Elicitation.Mode(rawValue: "biometric"),
+            ["mode": "biometric", "_meta": "not-an-object"])
+        #expect(unknownNonObjectMeta.meta == nil)
+        let unknownNonObjReq = CreateElicitation.request(
+            unknownNonObjectMeta, id: 6, meta: Metadata(fields: ["extra": "merged"]))
+        let unknownNonObjJSON = try JSONDecoder().decode(
+            Value.self, from: MCPJSON.makeEncoder().encode(unknownNonObjReq))
+        let unknownNonObjMeta = unknownNonObjJSON.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(unknownNonObjMeta?["extra"] == .string("merged"))
+        unknownNonObjectMeta.meta = nil
+        if case .unknown(_, .object(let fields)) = unknownNonObjectMeta {
+            #expect(fields["_meta"] == nil)
+        } else {
+            Issue.record("Expected object payload after clearing non-object _meta")
+        }
+
+        // Form.mode is read-only (.form or nil), includesMode controls wire presence, and decode rejects non-form.
+        let omittedModeForm = CreateElicitation.Parameters.Form(message: "Enter")
+        #expect(omittedModeForm.mode == nil)
+        let omittedWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(omittedModeForm)).objectValue
+        #expect(omittedWire?["mode"] == nil)
+
+        let explicitModeForm = CreateElicitation.Parameters.Form(message: "Enter", includesMode: true)
+        #expect(explicitModeForm.mode == .form)
+        let explicitWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(explicitModeForm)).objectValue
+        #expect(explicitWire?["mode"] == .string("form"))
+        let decodedExplicitForm = try JSONDecoder().decode(
+            CreateElicitation.Parameters.Form.self,
+            from: Data(#"{"mode":"form","message":"Enter","requestedSchema":{"type":"object","properties":{}}}"#.utf8))
+        #expect(decodedExplicitForm.mode == .form)
+        let decodedOmittedForm = try JSONDecoder().decode(
+            CreateElicitation.Parameters.Form.self,
+            from: Data(#"{"message":"Enter","requestedSchema":{"type":"object","properties":{}}}"#.utf8))
+        #expect(decodedOmittedForm.mode == nil)
+        #expect(throws: DecodingError.self) {
+            _ = try JSONDecoder().decode(
+                CreateElicitation.Parameters.Form.self,
+                from: Data(#"{"mode":"url","message":"Enter","requestedSchema":{"type":"object","properties":{}}}"#.utf8))
+        }
+
         // Direct URLMode decoding rejects a mismatched mode value.
         let mismatchedMode = Data(
             #"{"mode":"form","message":"Sign in","url":"https://example.com","elicitationId":"e1"}"#.utf8)

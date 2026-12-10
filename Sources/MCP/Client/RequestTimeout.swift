@@ -135,28 +135,11 @@ public struct RequestTimeout: Hashable, Codable, Sendable {
                 )
             )
         }
-        guard let decodedDuration = container.decodeDuration(forKey: .durationMs) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: .durationMs,
-                in: container,
-                debugDescription: "Expected a non-negative finite millisecond value for 'durationMs'"
-            )
-        }
+        let decodedDuration = try container.decodeStrictDuration(forKey: .durationMs)
         self.duration = max(decodedDuration, .zero)
         self.resetsOnProgress = try container.decodeIfPresent(Bool.self, forKey: .resetsOnProgress) ?? false
-        if container.contains(.maximumTotalDurationMs), !(try container.decodeNil(forKey: .maximumTotalDurationMs)) {
-            guard let decodedMaxTotal = container.decodeDuration(forKey: .maximumTotalDurationMs) else {
-                throw DecodingError.dataCorruptedError(
-                    forKey: .maximumTotalDurationMs,
-                    in: container,
-                    debugDescription:
-                        "Expected a non-negative finite millisecond value for 'maximumTotalDurationMs'"
-                )
-            }
-            self.maximumTotalDuration = max(decodedMaxTotal, .zero)
-        } else {
-            self.maximumTotalDuration = nil
-        }
+        self.maximumTotalDuration = try container.decodeStrictOptionalDuration(forKey: .maximumTotalDurationMs)
+            .map { max($0, .zero) }
     }
 
     /// Encodes the request timeout with whole-millisecond durations.

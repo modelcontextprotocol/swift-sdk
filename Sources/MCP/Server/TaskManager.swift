@@ -534,50 +534,12 @@ public actor TaskManager {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
-            if container.contains(.defaultTimeToLiveMs) {
-                if try container.decodeNil(forKey: .defaultTimeToLiveMs) {
-                    defaultTimeToLive = nil
-                } else {
-                    guard let value = container.decodeDuration(forKey: .defaultTimeToLiveMs) else {
-                        throw DecodingError.dataCorruptedError(
-                            forKey: .defaultTimeToLiveMs,
-                            in: container,
-                            debugDescription: "Expected a non-negative finite millisecond value for 'defaultTimeToLiveMs'"
-                        )
-                    }
-                    defaultTimeToLive = value
-                }
-            } else {
-                defaultTimeToLive = defaults.defaultTimeToLive
-            }
-            if container.contains(.maximumTimeToLiveMs) {
-                if try container.decodeNil(forKey: .maximumTimeToLiveMs) {
-                    maximumTimeToLive = nil
-                } else {
-                    guard let value = container.decodeDuration(forKey: .maximumTimeToLiveMs) else {
-                        throw DecodingError.dataCorruptedError(
-                            forKey: .maximumTimeToLiveMs,
-                            in: container,
-                            debugDescription: "Expected a non-negative finite millisecond value for 'maximumTimeToLiveMs'"
-                        )
-                    }
-                    maximumTimeToLive = value
-                }
-            } else {
-                maximumTimeToLive = defaults.maximumTimeToLive
-            }
-            if container.contains(.pollIntervalMs), !(try container.decodeNil(forKey: .pollIntervalMs)) {
-                guard let value = container.decodeDuration(forKey: .pollIntervalMs) else {
-                    throw DecodingError.dataCorruptedError(
-                        forKey: .pollIntervalMs,
-                        in: container,
-                        debugDescription: "Expected a non-negative finite millisecond value for 'pollIntervalMs'"
-                    )
-                }
-                pollInterval = value
-            } else {
-                pollInterval = defaults.pollInterval
-            }
+            defaultTimeToLive = try container.decodeStrictOptionalDuration(
+                forKey: .defaultTimeToLiveMs, default: defaults.defaultTimeToLive)
+            maximumTimeToLive = try container.decodeStrictOptionalDuration(
+                forKey: .maximumTimeToLiveMs, default: defaults.maximumTimeToLive)
+            pollInterval = try container.decodeStrictDuration(
+                forKey: .pollIntervalMs, default: defaults.pollInterval)
             maximumActiveTasks = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasks) ?? defaults.maximumActiveTasks
             maximumActiveTasksPerPrincipal = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasksPerPrincipal) ?? defaults.maximumActiveTasksPerPrincipal
             sendsStatusNotifications = try container.decodeIfPresent(Bool.self, forKey: .sendsStatusNotifications) ?? defaults.sendsStatusNotifications

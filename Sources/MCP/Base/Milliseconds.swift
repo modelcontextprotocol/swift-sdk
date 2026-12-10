@@ -75,6 +75,46 @@ extension KeyedDecodingContainer {
         if contains(key) { return decodeDuration(forKey: key) }
         return try decodeIfPresent(Duration.self, forKey: legacyKey)
     }
+
+    /// Decodes a required non-negative finite millisecond duration at `key`.
+    ///
+    /// - Throws: `DecodingError.dataCorruptedError` if the value is `null`,
+    ///   negative, non-finite, or non-numeric.
+    func decodeStrictDuration(forKey key: Key) throws -> Duration {
+        guard let value = decodeDuration(forKey: key) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key,
+                in: self,
+                debugDescription: "Expected a non-negative finite millisecond value for '\(key.stringValue)'"
+            )
+        }
+        return value
+    }
+
+    /// Decodes a non-negative finite millisecond duration at `key`, falling back
+    /// to `defaultValue` when the key is absent or `null`.
+    ///
+    /// - Throws: `DecodingError.dataCorruptedError` if the key is present and
+    ///   non-`null` but not a valid non-negative finite millisecond count.
+    func decodeStrictDuration(forKey key: Key, default defaultValue: Duration) throws -> Duration {
+        guard contains(key), !(try decodeNil(forKey: key)) else { return defaultValue }
+        return try decodeStrictDuration(forKey: key)
+    }
+
+    /// Decodes an optional non-negative finite millisecond duration at `key`,
+    /// distinguishing an explicit `null` (which returns `nil`) from an absent
+    /// key (which returns `defaultValue`).
+    ///
+    /// - Throws: `DecodingError.dataCorruptedError` if the key is present and
+    ///   non-`null` but not a valid non-negative finite millisecond count.
+    func decodeStrictOptionalDuration(
+        forKey key: Key,
+        default defaultValue: Duration? = nil
+    ) throws -> Duration? {
+        guard contains(key) else { return defaultValue }
+        if try decodeNil(forKey: key) { return nil }
+        return try decodeStrictDuration(forKey: key)
+    }
 }
 
 extension KeyedEncodingContainer {
