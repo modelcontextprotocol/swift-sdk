@@ -103,7 +103,7 @@ struct RequestHeadersTests {
         #expect(HTTPHeaderName.mcpParameterPrefix == "Mcp-Param-")
     }
 
-    @Test("Tool.HeaderParameter properties, open ParameterType, and InvalidAnnotation")
+    @Test("Tool.HeaderParameter properties, open ParameterType, and AnnotationError")
     func testToolHeaderParameterTypes() throws {
         let stringParam = Tool.HeaderParameter(nameSuffix: "Region", path: ["region"], type: .string)
         let intParam = Tool.HeaderParameter(nameSuffix: "Count", path: ["opts", "count"], type: .integer)
@@ -131,9 +131,12 @@ struct RequestHeadersTests {
         let encodedType = try JSONEncoder().encode(customParam.type)
         #expect(try JSONDecoder().decode(Tool.HeaderParameter.ParameterType.self, from: encodedType) == customType)
 
-        let annotationError = Tool.HeaderParameter.InvalidAnnotation(description: "region: bad annotation")
+        let annotationError = Tool.HeaderParameter.AnnotationError("region: bad annotation")
+        #expect(annotationError.message == "region: bad annotation")
         #expect(annotationError.description == "region: bad annotation")
+        #expect(annotationError.localizedDescription == "region: bad annotation")
         #expect("\(annotationError)" == "region: bad annotation")
+        #expect(annotationError == Tool.HeaderParameter.AnnotationError("region: bad annotation"))
     }
 
     @Test("Invalid x-mcp-header annotations are rejected", arguments: [
@@ -152,7 +155,7 @@ struct RequestHeadersTests {
     ] as [[String: Value]])
     func testInvalidAnnotations(properties: [String: Value]) {
         let tool = Tool(name: "t", description: nil, inputSchema: ["type": "object", "properties": .object(properties)])
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try tool.headerParameters() }
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try tool.headerParameters() }
     }
 
     @Test("An annotation off the properties chain is rejected", arguments: [
@@ -167,7 +170,7 @@ struct RequestHeadersTests {
     ] as [Value])
     func testUnreachableAnnotations(property: Value) {
         let schema: Value = ["type": "object", "properties": ["value": property]]
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: schema) }
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try MCPRequestHeaders.parameters(in: schema) }
     }
 
     @Test("An annotation in $defs, or on the root, is rejected")
@@ -177,9 +180,9 @@ struct RequestHeadersTests {
             "properties": ["region": ["$ref": "#/$defs/region"]],
             "$defs": ["region": ["type": "string", "x-mcp-header": "Region"]],
         ]
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: defs) }
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try MCPRequestHeaders.parameters(in: defs) }
         let root: Value = ["type": "string", "x-mcp-header": "Root"]
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try MCPRequestHeaders.parameters(in: root) }
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try MCPRequestHeaders.parameters(in: root) }
     }
 
     @Test("Values and names that are not subschemas are not read for annotations")
@@ -210,7 +213,7 @@ struct RequestHeadersTests {
             return ["type": "object", "properties": .object(properties)]
         }
         #expect(try MCPRequestHeaders.parameters(in: schema(MCPRequestHeaders.maxAnnotations)).count == 64)
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
             try MCPRequestHeaders.parameters(in: schema(MCPRequestHeaders.maxAnnotations + 1))
         }
     }
@@ -225,7 +228,7 @@ struct RequestHeadersTests {
             return schema
         }
         #expect(try MCPRequestHeaders.parameters(in: schema(depth: 30)).count == 1)
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
             try MCPRequestHeaders.parameters(in: schema(depth: 40))
         }
     }
@@ -239,7 +242,7 @@ struct RequestHeadersTests {
             }
             return schema
         }
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) {
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
             try MCPRequestHeaders.parameters(in: schema(depth: MCPRequestHeaders.maxSchemaDepth))
         }
         // Not inspected, so neither rejected nor mirrored.

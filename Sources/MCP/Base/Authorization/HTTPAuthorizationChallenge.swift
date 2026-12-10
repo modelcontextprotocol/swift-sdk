@@ -68,29 +68,29 @@ public struct HTTPAuthorizationChallenge: Hashable, Sendable {
 extension HTTPAuthorizationChallenge {
     /// The `Bearer` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
     ///
-    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
-    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
-    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// Its ``OAuthChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthChallenge/scopes``,
+    /// ``OAuthChallenge/error``, and ``OAuthChallenge/resourceMetadataURL`` read
     /// the common ones.
     ///
     /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
     ///   header is parsed on each access.
     /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc6750.html#section-3
-    public var bearerChallenge: OAuthBearerChallenge? {
+    public var bearerChallenge: OAuthChallenge? {
         WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
     }
 
     /// The `DPoP` challenge of the `WWW-Authenticate` header, or `nil` when the response has none.
     ///
-    /// Its ``OAuthBearerChallenge/parameters`` hold the auth-params, with quoted values
-    /// unescaped and names lowercased; ``OAuthBearerChallenge/scopes``,
-    /// ``OAuthBearerChallenge/error``, and ``OAuthBearerChallenge/resourceMetadataURL`` read
+    /// Its ``OAuthChallenge/parameters`` hold the auth-params, with quoted values
+    /// unescaped and names lowercased; ``OAuthChallenge/scopes``,
+    /// ``OAuthChallenge/error``, and ``OAuthChallenge/resourceMetadataURL`` read
     /// the common ones.
     ///
     /// - Complexity: O(*n*), where *n* is the length of the `WWW-Authenticate` header; the
     ///   header is parsed on each access.
     /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-7.1
-    public var dpopChallenge: OAuthBearerChallenge? {
+    public var dpopChallenge: OAuthChallenge? {
         WWWAuthenticateParser().parseChallenge(scheme: OAuthTokenType.dpop, from: headers)
     }
 }

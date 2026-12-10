@@ -13,8 +13,8 @@ protocol WWWAuthenticateParsing: Sendable {
     /// Parses the `WWW-Authenticate` header from a response header dictionary.
     ///
     /// - Parameter headers: The full set of HTTP response headers (case-insensitive lookup is expected).
-    /// - Returns: An ``OAuthBearerChallenge`` if a `Bearer` scheme is found, or `nil` otherwise.
-    func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge?
+    /// - Returns: An ``OAuthChallenge`` if a `Bearer` scheme is found, or `nil` otherwise.
+    func parseBearer(from headers: [String: String]) -> OAuthChallenge?
 
     /// Parses the challenge of an authentication scheme, such as `DPoP`
     /// (RFC 9449 §7.1), from the `WWW-Authenticate` header.
@@ -23,13 +23,13 @@ protocol WWWAuthenticateParsing: Sendable {
     ///   - scheme: The scheme name, matched case-insensitively.
     ///   - headers: The full set of HTTP response headers.
     /// - Returns: The challenge parameters, or `nil` if the scheme is absent.
-    func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthBearerChallenge?
+    func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthChallenge?
 }
 
 extension WWWAuthenticateParsing {
     /// Parses the challenge with ``WWWAuthenticateParser``.
     func parseChallenge(scheme: String, from headers: [String: String])
-        -> OAuthBearerChallenge?
+        -> OAuthChallenge?
     {
         WWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
     }
@@ -51,14 +51,14 @@ struct WWWAuthenticateParser: WWWAuthenticateParsing {
     )
 
     /// Parses the `Bearer` challenge.
-    func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge? {
+    func parseBearer(from headers: [String: String]) -> OAuthChallenge? {
         parseChallenge(scheme: OAuthTokenType.bearer, from: headers)
     }
 
     /// Parses the challenge of `scheme` from the `WWW-Authenticate` header,
     /// looked up case-insensitively.
     func parseChallenge(scheme: String, from headers: [String: String])
-        -> OAuthBearerChallenge?
+        -> OAuthChallenge?
     {
         guard let value = headers.first(where: {
             $0.key.caseInsensitiveCompare(HTTPHeaderName.wwwAuthenticate) == .orderedSame
@@ -68,7 +68,7 @@ struct WWWAuthenticateParser: WWWAuthenticateParsing {
         return parseHeader(value, scheme: scheme)
     }
 
-    private func parseHeader(_ header: String, scheme: String) -> OAuthBearerChallenge? {
+    private func parseHeader(_ header: String, scheme: String) -> OAuthChallenge? {
         let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         guard let parametersPart = extractParameters(from: trimmed, scheme: scheme) else {
@@ -76,7 +76,7 @@ struct WWWAuthenticateParser: WWWAuthenticateParsing {
         }
 
         if parametersPart.isEmpty {
-            return OAuthBearerChallenge(parameters: [:])
+            return OAuthChallenge(parameters: [:])
         }
 
         let components = splitParameters(parametersPart)
@@ -108,7 +108,7 @@ struct WWWAuthenticateParser: WWWAuthenticateParsing {
             parameters[key] = value
         }
 
-        return OAuthBearerChallenge(parameters: parameters)
+        return OAuthChallenge(parameters: parameters)
     }
 
     private func extractParameters(from header: String, scheme: String) -> String? {

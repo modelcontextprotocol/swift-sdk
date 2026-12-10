@@ -16,7 +16,7 @@ import Crypto
 /// ``authorizationCode(authentication:redirectURI:delegate:)``,
 /// ``clientCredentials(authentication:)``,
 /// ``jwtBearer(assertionProvider:authentication:)``, or
-/// ``enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:authorizationLimits:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// ``enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:allowsDiscoveredAuthorizationServer:)``
 /// — then adjust any optional properties.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
@@ -71,11 +71,13 @@ public struct OAuthConfiguration: Sendable {
             case clientSecretPost(clientSecret: String)
             case publicClient
             case dynamicRegistration
+            case unauthenticated
             case clientIDMetadataDocument(URL)
             case privateKeyJWT(ClientAssertionProvider)
         }
 
-        /// The client ID, or `""` for ``dynamicRegistration`` before registration completes.
+        /// The client ID, or `""` for ``dynamicRegistration`` before registration completes
+        /// or ``unauthenticated``.
         public let clientID: String
 
         let method: Method
@@ -120,6 +122,15 @@ public struct OAuthConfiguration: Sendable {
             Self(clientID: "", method: .dynamicRegistration)
         }
 
+        /// No client authentication at the token endpoint.
+        ///
+        /// Sends no client credentials and performs no dynamic client registration.
+        /// Used by default for ``OAuthConfiguration/jwtBearer(assertionProvider:authentication:)``,
+        /// where the JWT assertion identifies the client.
+        public static var unauthenticated: Self {
+            Self(clientID: "", method: .unauthenticated)
+        }
+
         /// Creates public client authentication identified by a Client ID Metadata Document URL (SEP-991).
         ///
         /// - Parameter url: The HTTPS URL of the client's metadata document.
@@ -150,19 +161,19 @@ public struct OAuthConfiguration: Sendable {
         ///
         /// - Parameters:
         ///   - clientID: The OAuth client identifier.
-        ///   - privateKey: A P-256 signing key (for example `P256.Signing.PrivateKey` or
+        ///   - key: A P-256 signing key (for example `P256.Signing.PrivateKey` or
         ///     `SecureEnclave.P256.Signing.PrivateKey` on Apple platforms).
         ///   - lifetime: Lifetime of each signed assertion. Defaults to 300 seconds; must be greater than `.zero`.
-        /// - Returns: A `private_key_jwt` token endpoint authentication backed by `privateKey`.
+        /// - Returns: A `private_key_jwt` token endpoint authentication backed by `key`.
         public static func privateKeyJWT(
             clientID: String,
-            privateKey: some OAuthSigningKey,
+            key: some OAuthSigningKey,
             lifetime: Duration = .seconds(300)
         ) -> Self {
             precondition(lifetime > .zero, "private_key_jwt assertion lifetime must be greater than zero")
             let lifetimeSeconds = max(Int64(1), lifetime.components.seconds)
             let signingQueue = SecureEnclaveSigningQueue(
-                for: privateKey,
+                for: key,
                 label: "com.modelcontextprotocol.mcp.secure-enclave.jwt"
             )
             return Self(
@@ -195,7 +206,7 @@ public struct OAuthConfiguration: Sendable {
                         JWTClaimName.jwtID: UUID().uuidString,
                     ])
                     let signingInput = "\(header.base64URLEncodedString()).\(payload.base64URLEncodedString())"
-                    let signature = try await privateKey.signOffCooperativePoolIfNeeded(
+                    let signature = try await key.signOffCooperativePoolIfNeeded(
                         Data(signingInput.utf8),
                         queue: signingQueue
                     ).rawRepresentation
@@ -208,11 +219,11 @@ public struct OAuthConfiguration: Sendable {
         @available(*, unavailable, message: "Use .publicClient(clientID:), or .dynamicRegistration for an empty client ID")
         public static func none(clientID: String) -> Self { fatalError() }
 
-        /// Replaced by ``privateKeyJWT(clientID:privateKey:lifetime:)`` and ``privateKeyJWT(clientID:assertionProvider:)``.
+        /// Replaced by ``privateKeyJWT(clientID:key:lifetime:)`` and ``privateKeyJWT(clientID:assertionProvider:)``.
         @available(
             *, unavailable,
             message:
-                "Use .privateKeyJWT(clientID:privateKey:lifetime:), or .privateKeyJWT(clientID:assertionProvider:) with a ClientAssertionProvider"
+                "Use .privateKeyJWT(clientID:key:lifetime:), or .privateKeyJWT(clientID:assertionProvider:) with a ClientAssertionProvider"
         )
         public static func privateKeyJWT(clientID: String, assertionFactory: @escaping JWTAssertionFactory) -> Self {
             fatalError()
@@ -223,7 +234,7 @@ public struct OAuthConfiguration: Sendable {
             switch method {
             case .clientSecretBasic: return OAuthTokenEndpointAuthMethod.clientSecretBasic
             case .clientSecretPost: return OAuthTokenEndpointAuthMethod.clientSecretPost
-            case .publicClient, .dynamicRegistration, .clientIDMetadataDocument:
+            case .publicClient, .dynamicRegistration, .unauthenticated, .clientIDMetadataDocument:
                 return OAuthTokenEndpointAuthMethod.none
             case .privateKeyJWT: return OAuthTokenEndpointAuthMethod.privateKeyJWT
             }
@@ -238,6 +249,8 @@ public struct OAuthConfiguration: Sendable {
                 return .clientSecretPost(clientID: clientID, clientSecret: clientSecret ?? current)
             case .publicClient, .dynamicRegistration, .clientIDMetadataDocument:
                 return .publicClient(clientID: clientID)
+            case .unauthenticated:
+                return self
             case .privateKeyJWT:
                 return Self(clientID: clientID, method: method, signingQueue: signingQueue)
             }
@@ -264,8 +277,8 @@ public struct OAuthConfiguration: Sendable {
                 if !clientID.isEmpty {
                     bodyParameters[OAuthParameterName.clientID] = clientID
                 }
-            case .dynamicRegistration:
-                // Not yet registered: do not send an empty client_id.
+            case .dynamicRegistration, .unauthenticated:
+                // Not yet registered or unauthenticated: do not send client credentials.
                 break
             case .clientIDMetadataDocument(let url):
                 bodyParameters[OAuthParameterName.clientID] = url.absoluteString
@@ -300,6 +313,7 @@ public struct OAuthConfiguration: Sendable {
                 return l == r
             case (.publicClient, .publicClient),
                 (.dynamicRegistration, .dynamicRegistration),
+                (.unauthenticated, .unauthenticated),
                 (.privateKeyJWT, .privateKeyJWT):
                 return true
             case (.clientIDMetadataDocument(let l), .clientIDMetadataDocument(let r)):
@@ -345,14 +359,14 @@ public struct OAuthConfiguration: Sendable {
     )
     public typealias JWTAssertionFactory = @Sendable (_ tokenEndpoint: URL, _ clientID: String) async throws -> String
 
-    /// Removed: the P-256 key passed to ``TokenEndpointAuthentication/privateKeyJWT(clientID:privateKey:lifetime:)`` implies ES256.
+    /// Removed: the P-256 key passed to ``TokenEndpointAuthentication/privateKeyJWT(clientID:key:lifetime:)`` implies ES256.
     @available(*, unavailable, message: "Removed: the P-256 key implies ES256")
     public struct PrivateKeyJWTSigningAlgorithm: Hashable, Sendable {}
 
-    /// Removed: ``TokenEndpointAuthentication/privateKeyJWT(clientID:privateKey:lifetime:)`` checks its lifetime with a precondition.
+    /// Removed: ``TokenEndpointAuthentication/privateKeyJWT(clientID:key:lifetime:)`` checks its lifetime with a precondition.
     @available(
         *, unavailable,
-        message: "Removed: privateKeyJWT(clientID:privateKey:lifetime:) checks its lifetime with a precondition"
+        message: "Removed: privateKeyJWT(clientID:key:lifetime:) checks its lifetime with a precondition"
     )
     public enum PrivateKeyJWTAssertionError: Error, Sendable {
         /// Removed along with ``PrivateKeyJWTAssertionError``.
@@ -361,8 +375,8 @@ public struct OAuthConfiguration: Sendable {
         case cryptographyUnavailable
     }
 
-    /// Replaced by ``TokenEndpointAuthentication/privateKeyJWT(clientID:privateKey:lifetime:)``.
-    @available(*, unavailable, message: "Use TokenEndpointAuthentication.privateKeyJWT(clientID:privateKey:lifetime:)")
+    /// Replaced by ``TokenEndpointAuthentication/privateKeyJWT(clientID:key:lifetime:)``.
+    @available(*, unavailable, message: "Use TokenEndpointAuthentication.privateKeyJWT(clientID:key:lifetime:)")
     public static func makePrivateKeyJWTAssertion(
         clientID: String,
         tokenEndpoint: URL,
@@ -430,9 +444,9 @@ public struct OAuthConfiguration: Sendable {
     // MARK: - Endpoint Overrides
 
     /// Optional endpoint overrides for discovery.
-    public struct EndpointOverrides: Sendable {
+    public struct EndpointOverrides: Hashable, Sendable {
         /// Optional override for the protected resource metadata URL.
-        public let protectedResourceMetadataURL: URL?
+        public var protectedResourceMetadataURL: URL?
 
         /// Optional override for the authorization server issuer URL.
         ///
@@ -441,7 +455,7 @@ public struct OAuthConfiguration: Sendable {
         /// assertion, so it must be this URL (RFC 8414 §3.3), or the grant
         /// fails with
         /// ``OAuthAuthorizationError/authorizationServerIssuerMismatch``.
-        public let authorizationServer: URL?
+        public var authorizationServer: URL?
 
         /// Optional override for the token endpoint.
         ///
@@ -452,7 +466,7 @@ public struct OAuthConfiguration: Sendable {
         /// set, and its issuer is the
         /// ``AssertionContext/audience`` the assertion provider is asked for;
         /// set ``authorizationServer`` too to fix both.
-        public let tokenEndpoint: URL?
+        public var tokenEndpoint: URL?
 
         /// Optional override for the resource indicator used in token requests (RFC 8707 §2).
         ///
@@ -461,7 +475,7 @@ public struct OAuthConfiguration: Sendable {
         /// authorizer has read the protected resource metadata, and the metadata's `resource`
         /// after. For a storage that keeps tokens across launches, set it to the server's
         /// resource, so the first request after a launch finds its token.
-        public let resource: URL?
+        public var resource: URL?
 
         /// Creates endpoint overrides for OAuth discovery.
         ///
@@ -493,7 +507,10 @@ public struct OAuthConfiguration: Sendable {
 
         /// Renamed to ``authorizationServer``.
         @available(*, unavailable, renamed: "authorizationServer")
-        public var authorizationServerURL: URL? { fatalError() }
+        public var authorizationServerURL: URL? {
+            get { fatalError() }
+            set { fatalError() }
+        }
 
         /// Renamed to ``init(protectedResourceMetadataURL:authorizationServer:tokenEndpoint:resource:)``.
         @available(*, unavailable, renamed: "init(protectedResourceMetadataURL:authorizationServer:tokenEndpoint:resource:)")
@@ -653,7 +670,7 @@ public struct OAuthConfiguration: Sendable {
     // MARK: - Properties
 
     /// The grant type used for token acquisition.
-    public var grantType: GrantType
+    public private(set) var grantType: GrantType
 
     /// The configured token endpoint authentication method.
     public var authentication: TokenEndpointAuthentication
@@ -799,11 +816,11 @@ public struct OAuthConfiguration: Sendable {
     ///
     /// - Parameters:
     ///   - assertionProvider: Returns a fresh JWT assertion for each token request.
-    ///   - authentication: How the client authenticates to the token endpoint. Defaults to ``TokenEndpointAuthentication/dynamicRegistration`` (no client credentials sent; the jwt-bearer grant performs no dynamic registration).
+    ///   - authentication: How the client authenticates to the token endpoint. Defaults to ``TokenEndpointAuthentication/unauthenticated`` (no client credentials sent and no dynamic registration).
     /// - Returns: An ``OAuthConfiguration`` configured for the JWT bearer grant.
     public static func jwtBearer(
         assertionProvider: @escaping AssertionProvider,
-        authentication: TokenEndpointAuthentication = .dynamicRegistration
+        authentication: TokenEndpointAuthentication = .unauthenticated
     ) -> Self {
         OAuthConfiguration(
             grantType: .jwtBearer,

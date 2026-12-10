@@ -32,12 +32,19 @@ public struct UIResource: Hashable, Sendable {
     public typealias Body = Resource.Content.Body
 
     /// A view that is not valid.
-    public struct ValidationError: Error, Hashable, CustomStringConvertible {
+    public struct ValidationError: Error, LocalizedError, Hashable, Sendable, CustomStringConvertible {
         /// What is wrong.
-        public let description: String
+        public let message: String
+        /// A textual description of the error.
+        public var description: String { message }
+        /// The message, for `localizedDescription`.
+        public var errorDescription: String? { message }
 
-        init(_ description: String) {
-            self.description = description
+        /// Creates a UI resource validation error.
+        ///
+        /// - Parameter message: A human-readable description of what is wrong.
+        public init(_ message: String) {
+            self.message = message
         }
     }
 

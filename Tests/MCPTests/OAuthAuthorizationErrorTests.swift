@@ -146,4 +146,36 @@ struct OAuthAuthorizationErrorTests {
         }
         #expect(matched)
     }
+
+    @Test("OAuthAuthorizationError supports metadataUnavailable pattern matching, Code Codable, and CustomStringConvertible")
+    func metadataUnavailableAndCodeCodable() throws {
+        let error = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: URL(string: "https://user:pass@auth.example.com/.well-known/oauth?secret=1")!,
+            reason: "HTTP 503")
+        #expect(error.code == .metadataUnavailable)
+        #expect(error.code.rawValue == "metadataUnavailable")
+        #expect(error.url == "https://auth.example.com/.well-known/oauth")
+        #expect(error.detail == "HTTP 503")
+        #expect(error.description == "Authorization metadata at https://auth.example.com/.well-known/oauth is unavailable: HTTP 503")
+        #expect(error.localizedDescription == error.description)
+
+        // Match via OAuthAuthorizationError.~=
+        #expect(OAuthAuthorizationError.metadataUnavailable ~= error)
+        #expect(!(OAuthAuthorizationError.dpopRequired ~= error))
+        var matchedByCode = false
+        do {
+            try throwing(error)
+        } catch OAuthAuthorizationError.metadataUnavailable {
+            matchedByCode = true
+        } catch {
+            Issue.record("Unexpected error \(error)")
+        }
+        #expect(matchedByCode)
+
+        // Codable wire format is a single JSON string.
+        let encoded = try JSONEncoder().encode(OAuthAuthorizationError.Code.metadataUnavailable)
+        #expect(String(data: encoded, encoding: .utf8) == #""metadataUnavailable""#)
+        let decoded = try JSONDecoder().decode(OAuthAuthorizationError.Code.self, from: encoded)
+        #expect(decoded == .metadataUnavailable)
+    }
 }

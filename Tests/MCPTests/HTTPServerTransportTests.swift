@@ -3496,6 +3496,36 @@ struct SynchronousValidationTests {
         #expect(suspended == false)
         await transport.disconnect()
     }
+    @Test("BearerTokenValidator supports async requiresAuthentication and challengeScopeProvider closures")
+    func bearerTokenValidatorAsyncClosures() async {
+        actor PolicyStore {
+            func requiresAuth(path: String) -> Bool { path != "/health" }
+            func scopes(for path: String) -> Set<String> { ["read:\(path)"] }
+        }
+        let policy = PolicyStore()
+        let validator = BearerTokenValidator(
+            resourceMetadataURL: authResourceMetadataURL,
+            resourceIdentifier: authResourceIdentifier,
+            tokenVerifier: { _, _, _ in .invalidToken(errorDescription: "bad") },
+            challengeScopeProvider: { request, _ in
+                await policy.scopes(for: request.path ?? "")
+            },
+            requiresAuthentication: { request, _ in
+                await policy.requiresAuth(path: request.path ?? "")
+            }
+        )
+        let getContext = HTTPValidationContext(method: "GET")
+        let postContext = HTTPValidationContext(method: "POST")
+
+        let healthRequest = HTTPRequest(method: "GET", headers: [:], path: "/health")
+        #expect(await validator.validate(healthRequest, context: getContext) == nil)
+
+        let mcpRequest = HTTPRequest(method: "POST", headers: [:], path: "/mcp")
+        let response = await validator.validate(mcpRequest, context: postContext)
+        #expect(response?.statusCode == 401)
+        let wwwAuth = response?.headers[HTTPHeaderName.wwwAuthenticate]
+        #expect(wwwAuth?.contains("read:/mcp") == true)
+    }
 }
 
 // MARK: - HTTPResponse & HTTPServerTransport Tests

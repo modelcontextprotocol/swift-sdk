@@ -43,9 +43,9 @@ Notes:
   `StdioTransport.init(input:output:logger:)`, and swift-crypto's P-256 signing types in OAuth
   (`OAuthSigningKey` requires `P256.Signing.PublicKey` and returns `P256.Signing.ECDSASignature`,
   `P256.Signing.PrivateKey` and on Apple platforms `SecureEnclave.P256.Signing.PrivateKey` conform
-  to `OAuthSigningKey`, `OAuthConfiguration.DPoP.init(privateKey:)` and `.ephemeral()` use
-  `P256.Signing.PrivateKey`, and
-  `OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(clientID:privateKey:lifetime:)`
+  to `OAuthSigningKey`, `OAuthConfiguration.DPoP.init(key:)` and `.ephemeral()` use
+  `OAuthSigningKey` / `P256.Signing.PrivateKey`, and
+  `OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(clientID:key:lifetime:)`
   accepts any `OAuthSigningKey`). A major version of swift-log or swift-system, or a swift-crypto
   major outside `3.0.0..<5.0.0` that changes those types, is therefore a breaking change for the
   SDK.

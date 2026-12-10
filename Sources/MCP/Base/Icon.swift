@@ -9,18 +9,35 @@ import Foundation
 public struct Icon: Hashable, Codable, Sendable {
     /// The theme this icon is designed for.
     ///
-    /// Frozen in 1.x: no case is added in a 1.x release, so switches over
-    /// `Theme` stay exhaustive (the 2025-11-25 schema defines `"light"` and
-    /// `"dark"`, matching CSS `prefers-color-scheme`). If a peer sends another
-    /// string, ``Icon/init(from:)`` decodes ``Icon/theme`` as `nil` instead of
-    /// failing the enclosing listing; the icon then reads as usable with any
-    /// theme, compares equal to one with no theme, and omits `theme` if encoded
-    /// again.
-    public enum Theme: String, Hashable, Codable, Sendable {
+    /// Open to new themes in minor releases; a `switch` needs a `default`. A theme
+    /// the SDK does not know decodes as itself and round-trips losslessly.
+    public struct Theme: RawRepresentable, Hashable, Codable, Sendable,
+        CustomStringConvertible, ExpressibleByStringLiteral
+    {
+        /// The wire theme string.
+        public let rawValue: String
+
+        /// Creates a theme from its wire string.
+        ///
+        /// - Parameter rawValue: The wire theme string.
+        public init(rawValue: String) {
+            self.rawValue = rawValue
+        }
+
+        /// Creates a theme from a string literal.
+        ///
+        /// - Parameter value: The wire theme string.
+        public init(stringLiteral value: String) {
+            self.rawValue = value
+        }
+
+        /// The wire theme string.
+        public var description: String { rawValue }
+
         /// An icon designed for light backgrounds.
-        case light
+        public static let light: Theme = "light"
         /// An icon designed for dark backgrounds.
-        case dark
+        public static let dark: Theme = "dark"
     }
 
     /// A standard URI pointing to an icon resource.
@@ -48,15 +65,12 @@ public struct Icon: Hashable, Codable, Sendable {
 
     /// Optional specifier for the theme this icon is designed for.
     ///
-    /// - `light`: Icon is designed to be used with a light background
-    /// - `dark`: Icon is designed to be used with a dark background
+    /// - ``Theme/light``: Icon is designed to be used with a light background.
+    /// - ``Theme/dark``: Icon is designed to be used with a dark background.
     ///
-    /// `nil` means either that the icon omitted `theme` or that the peer sent a
-    /// string outside ``Theme`` (for example from a newer protocol revision or
-    /// a custom value). Either way, treat the icon as usable with any theme, as
-    /// the specification says for an icon without a theme. Because unrecognized
-    /// strings decode to `nil`, such an icon compares equal to one with no
-    /// theme and omits `theme` if encoded again.
+    /// `nil` means the icon omitted `theme` and is usable with any theme. Unrecognized
+    /// string values decode into ``Theme`` with their original ``Theme/rawValue`` and
+    /// round-trip losslessly.
     public var theme: Theme?
 
     /// Creates a new icon.
@@ -87,7 +101,6 @@ public struct Icon: Hashable, Codable, Sendable {
         src = try container.decode(String.self, forKey: .src)
         mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         sizes = try container.decodeIfPresent([String].self, forKey: .sizes)
-        // A theme from a later revision reads as no theme, so one icon can't fail a listing.
-        theme = try container.decodeIfPresent(String.self, forKey: .theme).flatMap(Theme.init(rawValue:))
+        theme = try container.decodeIfPresent(Theme.self, forKey: .theme)
     }
 }

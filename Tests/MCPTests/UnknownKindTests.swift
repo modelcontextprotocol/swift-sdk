@@ -109,11 +109,22 @@ struct UnknownKindTests {
 
     @Test("An input response that shares a key with a known kind but not its schema is kept")
     func inputResponseSharedKey() throws {
-        for json in [#"{"action":3}"#, #"{"content":"x","other":1}"#, #"{"model":true}"#, #"{"roots":"all"}"#] {
+        for json in [
+            #"{"action":3}"#,
+            #"{"action":"approve","approvedBy":"alice","ticketId":42}"#,
+            #"{"content":"x","other":1}"#,
+            #"{"model":true}"#,
+            #"{"roots":"all"}"#,
+        ] {
             let (response, encoded) = try roundTrip(InputResponse.self, json)
             #expect(response == .unknown(try value(json)), "\(json)")
             #expect(encoded == (try value(json)))
         }
+        // A future elicitation action with only elicitation keys still decodes as .elicitation.
+        let (futureElicitation, futureEncoded) = try roundTrip(
+            InputResponse.self, #"{"action":"defer","content":{"note":"later"}}"#)
+        #expect(futureElicitation.elicitation?.action == "defer")
+        #expect(futureEncoded == ["action": "defer", "content": ["note": "later"]])
         // One such response does not fail the parameters that carry it.
         let params = try CallTool.Parameters(
             decoding: ["name": "t", "inputResponses": ["a": ["action": 3], "b": ["action": "accept"]]])

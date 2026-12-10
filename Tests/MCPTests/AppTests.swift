@@ -716,7 +716,45 @@ struct AppClientTests {
         } catch let error as AppResourceError {
             #expect(error.reason == .invalidContent)
             #expect(error.message == "ui://v has a blob that is not UTF-8")
+            #expect(error.description == error.message)
+            #expect(error.localizedDescription == error.message)
         }
+    }
+
+    @Test("App, skill, task, timeout, and HTTP error types conform to LocalizedError and CustomStringConvertible")
+    func errorTypeConformances() {
+        let appErr = AppResourceError(.notUIResource, uri: "https://x", message: "bad scheme")
+        #expect(appErr.description == "bad scheme")
+        #expect(appErr.localizedDescription == "bad scheme")
+
+        let uiValidation = UIResource.ValidationError("not ui://")
+        #expect(uiValidation.message == "not ui://")
+        #expect(uiValidation.description == "not ui://")
+        #expect(uiValidation.localizedDescription == "not ui://")
+
+        let skillValidation = SkillPackage.ValidationError("missing SKILL.md")
+        #expect(skillValidation.message == "missing SKILL.md")
+        #expect(skillValidation.description == "missing SKILL.md")
+        #expect(skillValidation.localizedDescription == "missing SKILL.md")
+
+        let skillVerify = SkillVerificationError(.digestMismatch, uri: "skill://a/SKILL.md", message: "bad hash")
+        #expect(skillVerify.description == "bad hash")
+        #expect(skillVerify.localizedDescription == "bad hash")
+
+        let cancelled = TaskCancelledError(taskID: "t-1", statusMessage: "user stopped")
+        #expect(cancelled.description == "Task t-1 was cancelled: user stopped")
+        #expect(cancelled.localizedDescription == "Task t-1 was cancelled: user stopped")
+
+        let timeout = RequestTimeoutError(method: "tools/call", requestID: 7, timeout: .seconds(5))
+        #expect(timeout.description == timeout.errorDescription)
+        #expect(timeout.localizedDescription == timeout.description)
+
+        let httpStatus = HTTPStatusError(statusCode: 429, headers: ["Set-Cookie": "secret=123"])
+        #expect(httpStatus.description == httpStatus.debugDescription)
+        #expect(httpStatus.description.contains("429"))
+        #expect(httpStatus.description.contains("Set-Cookie"))
+        #expect(httpStatus.localizedDescription == "Too many requests")
+        #expect(!httpStatus.description.contains("secret=123"))
     }
 
     @Test("The view MIME type: case, whitespace, quotes and other parameters")

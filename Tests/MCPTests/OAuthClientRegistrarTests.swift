@@ -419,6 +419,34 @@ import Testing
                 #expect(body.isEmpty)
             }
 
+            // unauthenticated (sends no credentials, never registers, and ignores registered(...))
+            do {
+                var request = URLRequest(url: tokenEndpoint)
+                var body: [String: String] = [:]
+                let unauth = OAuthConfiguration.TokenEndpointAuthentication.unauthenticated
+                try await unauth
+                    .apply(to: &request, bodyParameters: &body, tokenEndpoint: tokenEndpoint, issuer: issuer)
+                #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                #expect(body.isEmpty)
+                #expect(unauth.registered(clientID: "assigned", clientSecret: "sec") == .unauthenticated)
+
+                let registrar = OAuthClientRegistrar(urlValidator: OAuthURLPolicy())
+                let metadata = OAuthAuthorizationServerMetadata(
+                    issuer: URL(string: "https://auth.example.com"),
+                    authorizationEndpoint: URL(string: "https://auth.example.com/authorize"),
+                    tokenEndpoint: tokenEndpoint,
+                    registrationEndpoint: URL(string: "https://auth.example.com/register"),
+                    codeChallengeMethodsSupported: ["S256"],
+                    tokenEndpointAuthMethodsSupported: nil,
+                    clientIDMetadataDocumentSupported: nil)
+                let regResult = try await registrar.register(
+                    configuration: .clientCredentials(authentication: .unauthenticated),
+                    asMetadata: metadata,
+                    allowingLoopback: false,
+                    session: .shared)
+                #expect(regResult == nil)
+            }
+
             // clientIDMetadataDocument
             do {
                 let cimdURL = URL(string: "https://client.example.com/metadata.json")!
@@ -459,13 +487,13 @@ import Testing
                 #expect(context.issuer == issuer)
             }
 
-            // privateKeyJWT(clientID:privateKey:lifetime:)
+            // privateKeyJWT(clientID:key:lifetime:)
             do {
                 var request = URLRequest(url: tokenEndpoint)
                 var body: [String: String] = [:]
                 let key = P256.Signing.PrivateKey()
                 try await OAuthConfiguration.TokenEndpointAuthentication
-                    .privateKeyJWT(clientID: "key-client", privateKey: key)
+                    .privateKeyJWT(clientID: "key-client", key: key)
                     .apply(to: &request, bodyParameters: &body, tokenEndpoint: tokenEndpoint, issuer: issuer)
                 #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
                 #expect(body["client_id"] == "key-client")

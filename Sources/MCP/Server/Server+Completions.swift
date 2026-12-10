@@ -6,6 +6,7 @@ struct CompletionRegistry: Sendable {
     enum ReferenceKey: Hashable, Sendable {
         case prompt(ExactString)
         case resource(ExactString)
+        case unknown(ExactString, Value)
 
         init(_ reference: CompletionReference) {
             switch reference {
@@ -13,6 +14,10 @@ struct CompletionRegistry: Sendable {
                 self = .prompt(ExactString(ref.name))
             case .resource(let ref):
                 self = .resource(ExactString(ref.uri))
+            case .unknown(let type, let value):
+                var object = value.objectValue ?? [:]
+                object["type"] = .string(type)
+                self = .unknown(ExactString(type), .object(object))
             }
         }
     }
@@ -243,6 +248,8 @@ extension Server {
             return "prompt(\"\(MCPRequestHeaders.sanitized(ref.name))\")"
         case .resource(let ref):
             return "resource(\"\(MCPRequestHeaders.sanitized(ref.uri))\")"
+        case .unknown(let type, _):
+            return "unknown(\"\(MCPRequestHeaders.sanitized(type))\")"
         }
     }
 }

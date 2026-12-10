@@ -440,12 +440,13 @@ import Testing
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data())
             }
-            await #expect(throws: OAuthMetadataUnavailable.self) {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
                 try await makeClient().fetchAuthorizationServerMetadata(
                     candidates: [URL(string: "https://auth.example.com")!],
                     session: session
                 )
             }
+            #expect(error?.code == .metadataUnavailable)
         }
 
         @Test("Protected resource metadata falls back only when every candidate answers 404 or 410")
@@ -475,10 +476,35 @@ import Testing
         func testProtectedResourceNetworkError() async throws {
             let (session, key) = makeIsolatedSession()
             await IsolatedMockURLProtocol.setHandler(key: key) { _ in throw URLError(.notConnectedToInternet) }
-            await #expect(throws: OAuthMetadataUnavailable.self) {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
                 try await makeClient().fetchProtectedResourceMetadata(
                     candidates: [URL(string: "https://mcp.example.com/.well-known/oauth-protected-resource")!],
                     fallbackIssuer: URL(string: "https://mcp.example.com")!, session: session)
+            }
+            #expect(error?.code == .metadataUnavailable)
+        }
+
+        @Test("metadataUnavailable redacts userinfo and query from the failed URL")
+        func testMetadataUnavailableRedactsURL() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                (HTTPURLResponse(url: request.url!, statusCode: 503, httpVersion: nil, headerFields: nil)!, Data())
+            }
+            let sensitiveURL = URL(
+                string: "https://user:secret-pass@mcp.example.com/.well-known/oauth-protected-resource?token=secret-tok"
+            )!
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await makeClient().fetchProtectedResourceMetadata(
+                    candidates: [sensitiveURL],
+                    fallbackIssuer: nil,
+                    session: session)
+            }
+            #expect(error?.code == .metadataUnavailable)
+            #expect(error?.url == "https://mcp.example.com/.well-known/oauth-protected-resource")
+            #expect(error?.detail == "HTTP 503")
+            for text in [error?.url ?? "", error?.description ?? "", error?.errorDescription ?? ""] {
+                #expect(!text.contains("secret-pass"))
+                #expect(!text.contains("secret-tok"))
             }
         }
 

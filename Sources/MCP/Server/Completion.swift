@@ -48,14 +48,21 @@ public struct ResourceReference: Hashable, Codable, Sendable {
     }
 }
 
-/// A reference type for completion requests (either prompt or resource)
+/// A reference type for completion requests (either prompt or resource).
 ///
-/// Frozen: no case is added in 1.x (`ref/prompt` and `ref/resource` in every revision).
+/// No other case is added in 1.x: a reference type from a later revision is ``unknown(type:_:)``.
 public enum CompletionReference: Hashable, Codable, Sendable {
     /// References a prompt by name
     case prompt(PromptReference)
     /// References a resource URI
     case resource(ResourceReference)
+    /// A reference type the SDK does not know, from a later revision: the `type` string
+    /// and the whole reference object as received.
+    /// It encodes back to the same JSON value, except that a number is read
+    /// as an `Int` or a `Double`, so one outside their range or precision is
+    /// rounded. The bytes can differ: key order, whitespace, string escapes
+    /// and number formatting may change.
+    case unknown(type: String, Value)
 
     private enum CodingKeys: String, CodingKey {
         case type
@@ -71,11 +78,7 @@ public enum CompletionReference: Hashable, Codable, Sendable {
         case "ref/resource":
             self = .resource(try ResourceReference(from: decoder))
         default:
-            throw DecodingError.dataCorruptedError(
-                forKey: .type,
-                in: container,
-                debugDescription: "Unknown reference type: \(type)"
-            )
+            self = .unknown(type: type, try UnknownBlock.decode(from: decoder))
         }
     }
 
@@ -85,6 +88,8 @@ public enum CompletionReference: Hashable, Codable, Sendable {
             try ref.encode(to: encoder)
         case .resource(let ref):
             try ref.encode(to: encoder)
+        case .unknown(let type, let value):
+            try UnknownBlock.encode(value, kind: type, to: encoder)
         }
     }
 }

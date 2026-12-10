@@ -401,6 +401,8 @@ extension ServerCard {
 /// A Server Card that cannot be fetched or does not follow the format.
 public struct ServerCardError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// Why the card was refused.
+    ///
+    /// Open to new reasons in minor releases; a `switch` needs a `default`.
     public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
         ExpressibleByStringLiteral
     {
@@ -716,6 +718,8 @@ extension ServerCard {
     /// A value of the card that the live server contradicts.
     public struct Mismatch: Hashable, Sendable, CustomStringConvertible {
         /// The field of a mismatch.
+        ///
+        /// Open to new fields in minor releases; a `switch` needs a `default`.
         public struct Field: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
             ExpressibleByStringLiteral
         {

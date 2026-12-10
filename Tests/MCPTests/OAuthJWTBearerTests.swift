@@ -262,7 +262,30 @@ struct OAuthJWTBearerGrantTests {
                 session: session)
             #expect(response.accessToken == "id-jag")
             #expect(response.tokenType == "N_A")
-            #expect(response.expiresIn == 300)
+            #expect(response.expiresIn == .seconds(300))
+
+            // Verify Response public init and Codable wire format (integer seconds).
+            let constructed = OAuthTokenExchange.Response(
+                accessToken: "id-jag",
+                issuedTokenType: .idJAG,
+                tokenType: "N_A",
+                expiresIn: .seconds(300),
+                scopes: ["read", "write"],
+                refreshToken: "rt-1")
+            let encodedData = try JSONEncoder().encode(constructed)
+            let wireObject = try JSONDecoder().decode(Value.self, from: encodedData).objectValue
+            #expect(wireObject?["expires_in"] == .int(300))
+            #expect(wireObject?["scope"] == .string("read write"))
+            #expect(wireObject?["refresh_token"] == .string("rt-1"))
+            let roundTripped = try JSONDecoder().decode(OAuthTokenExchange.Response.self, from: encodedData)
+            #expect(roundTripped == constructed)
+
+            // Verify jwtBearer defaults to .unauthenticated (distinct from .dynamicRegistration).
+            let jwtConfig = OAuthConfiguration.jwtBearer(assertionProvider: { _, _ in "jwt" })
+            #expect(jwtConfig.authentication == .unauthenticated)
+            #expect(jwtConfig.authentication != .dynamicRegistration)
+            #expect(jwtConfig.authentication.clientID.isEmpty)
+            #expect(jwtConfig.authentication.methodName == "none")
 
             let sent = try #require(await requests.values.first)
             #expect(sent.httpMethod == "POST")

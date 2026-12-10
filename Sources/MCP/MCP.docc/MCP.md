@@ -263,7 +263,7 @@ with `KeychainOAuthTokenStorage`.
 - ``OAuthSigningKey``
 - ``HTTPClientAuthorizer``
 - ``HTTPAuthorizationChallenge``
-- ``OAuthBearerChallenge``
+- ``OAuthChallenge``
 - ``HTTPChallengeResult``
 - ``OAuthScopeSelecting``
 - ``DefaultOAuthScopeSelector``

@@ -783,22 +783,22 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// `resource_metadata` of `other` fills in a missing one: it names the
     /// resource's metadata (RFC 9728 §5.1), whichever the scheme.
     private static func challenge(
-        preferring preferred: OAuthBearerChallenge?, other: OAuthBearerChallenge?
-    ) -> OAuthBearerChallenge? {
+        preferring preferred: OAuthChallenge?, other: OAuthChallenge?
+    ) -> OAuthChallenge? {
         guard let preferred else { return other }
         guard preferred.parameters["resource_metadata"] == nil,
             let resourceMetadata = other?.parameters["resource_metadata"]
         else { return preferred }
         var parameters = preferred.parameters
         parameters["resource_metadata"] = resourceMetadata
-        return OAuthBearerChallenge(parameters: parameters)
+        return OAuthChallenge(parameters: parameters)
     }
 
     /// Answers a challenge that a DPoP nonce alone does not: returns whether
     /// to retry with a new or refreshed token.
     private func answerChallenge(
         statusCode: Int,
-        challenge: OAuthBearerChallenge?,
+        challenge: OAuthChallenge?,
         endpoint: URL,
         operationKey: String?,
         sentToken: String?,
@@ -825,8 +825,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 triedRefresh = (rejected.value, keyBefore)
                 // Refresh first, at the server that issued the token; read the
                 // resource metadata again only when that does not help.
-                let requestedScopes = scopeSelector.selectScopes(
-                    challengeScope: challenge?.parameters["scope"],
+                let requestedScopes = selectScopes(
+                    for: challenge,
                     scopesSupported: protectedResourceMetadata?.scopesSupported
                 )
                 if try await refreshAccessToken(
@@ -888,7 +888,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 do {
                     asMetadata = try await resolveAuthorizationServerMetadata(
                         metadata: current, endpoint: endpoint, session: session)
-                } catch let error where error is OAuthMetadataUnavailable || error is CancellationError {
+                } catch let error
+                    where (error as? OAuthAuthorizationError)?.code == .metadataUnavailable
+                        || error is CancellationError
+                {
                     // Says nothing about the server: keep the token.
                     throw error
                 } catch {
@@ -897,8 +900,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 if let asMetadata,
                     try await refreshAccessToken(
                         rejected, refreshToken: refreshToken, resource: resource,
-                        requestedScopes: scopeSelector.selectScopes(
-                            challengeScope: challenge?.parameters["scope"], scopesSupported: current.scopesSupported),
+                        requestedScopes: selectScopes(for: challenge, scopesSupported: current.scopesSupported),
                         asMetadata: asMetadata, session: session)
                 {
                     await clearSuperseded(superseded, for: supersededKey)
@@ -913,8 +915,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 challenge: challenge,
                 session: session
             )
-            let requestedScopes = scopeSelector.selectScopes(
-                challengeScope: challenge?.parameters["scope"],
+            let requestedScopes = selectScopes(
+                for: challenge,
                 scopesSupported: metadata.scopesSupported
             )
 
@@ -957,8 +959,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 session: session
             )
             let requiredScopes =
-                scopeSelector.selectScopes(
-                    challengeScope: challenge?.parameters["scope"],
+                selectScopes(
+                    for: challenge,
                     scopesSupported: metadata.scopesSupported
                 ) ?? []
 
@@ -1186,7 +1188,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// `endpointOverrides.authorizationServer` configures the server.
     private func discoverProtectedResourceMetadata(
         endpoint: URL,
-        challenge: OAuthBearerChallenge?,
+        challenge: OAuthChallenge?,
         refresh: Bool = false,
         session: URLSession
     ) async throws -> DiscoveredProtectedResourceMetadata {
@@ -1525,6 +1527,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         let challenge = try OAuthPKCE.makeChallenge(from: verifier)
         let state = UUID().uuidString
 
+        guard !configuration.authentication.clientID.isEmpty else {
+            throw OAuthAuthorizationError.registrationInformationRequired
+        }
+
         let authorizationURL = try authCodeFlow.buildURL(
             authorizationEndpoint: authorizationEndpoint,
             resource: resource,
@@ -1694,7 +1700,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard !state.clientRegistrationAttempted else { return false }
             switch state.configuration.authentication.method {
             case .publicClient, .dynamicRegistration, .clientIDMetadataDocument: break
-            case .clientSecretBasic, .clientSecretPost, .privateKeyJWT: return false
+            case .clientSecretBasic, .clientSecretPost, .privateKeyJWT, .unauthenticated: return false
             }
             // The assertion identifies the client: nothing to register.
             guard state.configuration.grantType != .jwtBearer else { return false }
@@ -1943,7 +1949,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     private func makeAccessTokenProviderContext(
         statusCode: Int,
         endpoint: URL,
-        challenge: OAuthBearerChallenge?,
+        challenge: OAuthChallenge?,
         metadata: DiscoveredProtectedResourceMetadata,
         requestedScopes: Set<String>?,
         session: URLSession
@@ -1973,6 +1979,19 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             challengedScopes: challenge?.scopes,
             scopesSupported: metadata.scopesSupported,
             requestedScopes: requestedScopes
+        )
+    }
+
+    /// Selects scopes from `challenge` (preserving an explicit empty `scope`
+    /// parameter so it does not fall back to `scopesSupported`) and honors custom
+    /// ``OAuthScopeSelecting/parseScopeString(_:)`` implementations.
+    private func selectScopes(
+        for challenge: OAuthChallenge?,
+        scopesSupported: [String]?
+    ) -> Set<String>? {
+        scopeSelector.selectScopes(
+            challengeScopes: challenge?.parameters["scope"].map(scopeSelector.parseScopeString),
+            scopesSupported: scopesSupported
         )
     }
 

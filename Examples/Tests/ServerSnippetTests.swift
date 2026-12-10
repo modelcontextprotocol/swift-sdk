@@ -115,7 +115,7 @@ struct ServerSnippetTests {
         let invalid = Tool(
             name: "bad", description: nil,
             inputSchema: ["type": "object", "properties": ["x": ["type": "object", "x-mcp-header": "X"]]])
-        #expect(throws: Tool.HeaderParameter.InvalidAnnotation.self) { try headerFields(of: [invalid]) }
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try headerFields(of: [invalid]) }
 
         // Stateless tools/list leaves the invalid tool out; handshake lists it.
         for (mode, count) in [(Client.ProtocolMode.handshake, 2), (.automatic, 1)] {

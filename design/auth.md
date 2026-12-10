@@ -76,14 +76,14 @@ does.
 | Setting | Default |
 |---|---|
 | `grantType` | set by the factory: `.clientCredentials(...)`, `.authorizationCode(...)`, `.jwtBearer(...)` |
-| `authentication` | `.clientSecretBasic`, `.clientSecretPost`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)`, `.privateKeyJWT` |
+| `authentication` | `.clientSecretBasic`, `.clientSecretPost`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.unauthenticated`, `.clientIDMetadataDocument(_:)`, `.privateKeyJWT` |
 | `authorizationLimits` | 3 authorization attempts, 2 scope step-ups |
 | `endpointOverrides` | `.discovered`; PRM URL, AS issuer, token endpoint, resource |
 | `authorizationRedirectURI` | none (`URL?`); required by `.authorizationCode(...)` |
 | `clientName`, `applicationType` | `"mcp-swift-sdk"`, inferred |
 | `accessTokenProvider` | none; supplies an external token after discovery |
 | `assertionProvider` | none; the JWT of the `.jwtBearer` grant |
-| `dpop` | none (Bearer); `DPoP.ephemeral()`, `DPoP(privateKey:)` or `DPoP(key:)` (any `OAuthSigningKey`, e.g. Secure Enclave) binds tokens to a P-256 key |
+| `dpop` | none (Bearer); `DPoP.ephemeral()` or `DPoP(key:)` (any `OAuthSigningKey`, e.g. `P256.Signing.PrivateKey` or Secure Enclave) binds tokens to a P-256 key |
 | `authorizationDelegate` | none; presents the authorization URL |
 | `proactiveRefreshWindow` | `.seconds(60)` |
 
@@ -211,7 +211,7 @@ cancelled. A cancelled challenge is not counted.
    1, refresh at the selected AS, also when it is the token the last refresh returned; after a
    key change, the new key's token, or the old key's when the new key's has no refresh token.
    Success → retry. AS
-   metadata that is unavailable (`OAuthMetadataUnavailable`: a network error, an unexpected
+   metadata that is unavailable (`OAuthAuthorizationError.metadataUnavailable`: a network error, an unexpected
    status) or a cancelled read fails the challenge and keeps the stored tokens.
 4. Clear the token. Select scopes (challenge `scope`, else `scopes_supported`).
 5. If `accessTokenProvider` returns a token, store it and retry.
@@ -246,7 +246,7 @@ PRM candidates, first 2xx response with non-empty `authorization_servers` wins:
 4. `/.well-known/oauth-protected-resource`.
 
 A candidate that answers 404 or 410 is absent. Any other outcome (network error, timeout, other
-status, invalid body) makes the fetch unavailable: `OAuthMetadataUnavailable` is thrown if no
+status, invalid body) makes the fetch unavailable: `OAuthAuthorizationError.metadataUnavailable` is thrown if no
 candidate succeeds, and cancellation is rethrown. Only when every candidate is absent, and only on
 first discovery, a synthetic PRM names the endpoint's origin as the AS and is marked `isFallback`
 (2025-03-26 servers). A PRM `resource` must match the endpoint's canonical resource

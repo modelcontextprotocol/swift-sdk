@@ -28,9 +28,11 @@ import Foundation
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#error-handling
 /// - SeeAlso: [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2)
-public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
+public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, Hashable, Sendable {
     /// What failed.
-    public struct Code: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+    ///
+    /// Open to new codes in minor releases; a `switch` needs a `default`.
+    public struct Code: RawRepresentable, Hashable, Codable, Sendable, CustomStringConvertible,
         ExpressibleByStringLiteral
     {
         /// The error code identifier.
@@ -165,6 +167,12 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
         /// The authorization server does not accept ES256 DPoP proofs: ``actual`` lists its
         /// `dpop_signing_alg_values_supported`.
         public static let dpopAlgorithmUnsupported = Code(rawValue: "dpopAlgorithmUnsupported")
+        /// Metadata could not be fetched from a candidate URL (a network error, an HTTP status
+        /// other than 404 or 410, or a body that is not valid metadata): ``url`` (redacted),
+        /// ``detail``. Unlike ``protectedResourceMetadataDiscoveryFailed`` and
+        /// ``authorizationServerMetadataDiscoveryFailed``, this says nothing about whether the
+        /// server publishes metadata, so the SDK does not fall back to default endpoints.
+        public static let metadataUnavailable = Code(rawValue: "metadataUnavailable")
     }
 
     /// What failed.
@@ -188,8 +196,8 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// The client ID that failed.
     public let clientID: String?
 
-    /// Why the value failed, for ``Code/invalidResourceURI`` and optionally
-    /// ``Code/protectedResourceMismatch``.
+    /// Why the value or request failed, for ``Code/invalidResourceURI``,
+    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``.
     public let detail: String?
 
     /// What the SDK required: one value for most codes, several for
@@ -257,6 +265,11 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
     /// - Returns: `true` if `error.code == pattern.code`.
     public static func ~= (pattern: OAuthAuthorizationError, error: OAuthAuthorizationError) -> Bool {
         error.code == pattern.code
+    }
+
+    /// A human-readable description of the authorization failure.
+    public var description: String {
+        errorDescription ?? "OAuth authorization failed: \(code)"
     }
 
     /// A localized human-readable description of the authorization failure.
@@ -352,6 +365,15 @@ public struct OAuthAuthorizationError: LocalizedError, Hashable, Sendable {
                 "The protected resource requires DPoP-bound tokens; set OAuthConfiguration.dpop and use an authorization server that issues them"
         case .dpopAlgorithmUnsupported:
             return "The authorization server does not accept ES256 DPoP proofs (supported: \(actual))"
+        case .metadataUnavailable:
+            let base =
+                url.isEmpty
+                ? "Authorization metadata is unavailable"
+                : "Authorization metadata at \(url) is unavailable"
+            if let detail, !detail.isEmpty {
+                return "\(base): \(detail)"
+            }
+            return base
         default:
             return "OAuth authorization failed: \(code)"
         }
@@ -440,6 +462,8 @@ extension OAuthAuthorizationError {
     public static let assertionAudienceMismatch = Self(code: .assertionAudienceMismatch)
     /// Every error with code ``Code/dpopAlgorithmUnsupported``, for `catch` and `case` patterns.
     public static let dpopAlgorithmUnsupported = Self(code: .dpopAlgorithmUnsupported)
+    /// Every error with code ``Code/metadataUnavailable``, for `catch` and `case` patterns.
+    public static let metadataUnavailable = Self(code: .metadataUnavailable)
 
     /// Renamed to ``protectedResourceMetadataDiscoveryFailed``.
     @available(*, unavailable, renamed: "protectedResourceMetadataDiscoveryFailed")
@@ -651,5 +675,9 @@ extension OAuthAuthorizationError {
 
     static func makeDPoPAlgorithmUnsupported(supported: [String]) -> Self {
         Self(code: .dpopAlgorithmUnsupported, expected: ["ES256"], actual: supported)
+    }
+
+    static func makeMetadataUnavailable(url: URL, reason: String) -> Self {
+        Self(code: .metadataUnavailable, url: OAuthURLPolicy.redacted(url), detail: reason)
     }
 }

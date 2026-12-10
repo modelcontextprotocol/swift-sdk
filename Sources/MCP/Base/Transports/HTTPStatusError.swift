@@ -14,7 +14,7 @@ import Foundation
 ///
 /// A reply whose body is the JSON-RPC error of the request is delivered as that
 /// error instead.
-public struct HTTPStatusError: LocalizedError, Hashable, Sendable {
+public struct HTTPStatusError: LocalizedError, CustomStringConvertible, Hashable, Sendable {
     /// The HTTP status code.
     public let statusCode: Int
 
@@ -45,6 +45,9 @@ public struct HTTPStatusError: LocalizedError, Hashable, Sendable {
     public func value(forHeader name: String) -> String? {
         headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
     }
+
+    /// A human-readable description of the HTTP status failure, naming header fields without their values.
+    public var description: String { debugDescription }
 
     public var errorDescription: String? {
         switch statusCode {

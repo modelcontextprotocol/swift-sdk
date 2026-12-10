@@ -240,13 +240,28 @@ extension InputResponse: Codable {
         case roots, action, content, model
     }
 
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    private static let elicitationResultKeys: Set<String> = ["action", "content", "_meta"]
+    private static let knownElicitationActions: Set<CreateElicitation.Result.Action> = [.accept, .decline, .cancel]
+
     public init(from decoder: Decoder) throws {
         let shape = try decoder.container(keyedBy: ShapeKeys.self)
         // A result of a later kind may share a key with a known one: it is
         // unknown when it does not decode as the kind its shape suggests.
         if shape.contains(.roots), let result = try? ListRoots.Result(from: decoder) {
             self = .roots(result)
-        } else if shape.contains(.action), let result = try? CreateElicitation.Result(from: decoder) {
+        } else if shape.contains(.action), !shape.contains(.model),
+            let result = try? CreateElicitation.Result(from: decoder),
+            try Self.knownElicitationActions.contains(result.action)
+                || Set(decoder.container(keyedBy: AnyKey.self).allKeys.map(\.stringValue))
+                    .isSubset(of: Self.elicitationResultKeys)
+        {
             self = .elicitation(result)
         } else if shape.contains(.content) || shape.contains(.model),
             let result = try? CreateSamplingMessage.Result(from: decoder)

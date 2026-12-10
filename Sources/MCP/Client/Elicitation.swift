@@ -7,12 +7,35 @@ import Foundation
 public enum Elicitation {
     /// Schema describing the expected response content.
     public struct RequestedSchema: Hashable, Codable, Sendable {
-        /// Supported top-level types. Currently limited to objects.
+        /// Supported top-level schema types. Currently `"object"`.
         ///
-        /// Frozen: no case is added in 1.x (the root of a requested schema is an object).
-        public enum SchemaType: String, Hashable, Codable, Sendable {
+        /// Open to new types in minor releases; a `switch` needs a `default`. A type
+        /// the SDK does not know decodes as itself.
+        public struct SchemaType: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
+            /// The JSON Schema type string.
+            public let rawValue: String
+
+            /// Creates a schema type from its raw JSON Schema string.
+            ///
+            /// - Parameter rawValue: The JSON Schema type string.
+            public init(rawValue: String) {
+                self.rawValue = rawValue
+            }
+
+            /// Creates a schema type from a string literal.
+            ///
+            /// - Parameter value: The JSON Schema type string.
+            public init(stringLiteral value: String) {
+                self.rawValue = value
+            }
+
+            /// The JSON Schema type string.
+            public var description: String { rawValue }
+
             /// A JSON object whose properties are the requested fields.
-            case object
+            public static let object: SchemaType = "object"
         }
 
         /// Schema title presented to users.
@@ -284,14 +307,37 @@ public enum CreateElicitation: Method {
     public struct Result: Hashable, Codable, Sendable {
         /// Indicates how the user responded to the request.
         ///
-        /// Frozen: no case is added in 1.x (unchanged since 2025-06-18).
-        public enum Action: String, Hashable, Codable, Sendable {
+        /// Open to new actions in minor releases; a `switch` needs a `default`. An action
+        /// the SDK does not know decodes as itself.
+        public struct Action: RawRepresentable, Hashable, Codable, Sendable,
+            CustomStringConvertible, ExpressibleByStringLiteral
+        {
+            /// The wire action string.
+            public let rawValue: String
+
+            /// Creates an action from its wire string.
+            ///
+            /// - Parameter rawValue: The wire action string.
+            public init(rawValue: String) {
+                self.rawValue = rawValue
+            }
+
+            /// Creates an action from a string literal.
+            ///
+            /// - Parameter value: The wire action string.
+            public init(stringLiteral value: String) {
+                self.rawValue = value
+            }
+
+            /// The wire action string.
+            public var description: String { rawValue }
+
             /// The user accepted the request: for a form, with the requested content.
-            case accept
+            public static let accept: Action = "accept"
             /// The user explicitly declined the request.
-            case decline
+            public static let decline: Action = "decline"
             /// The user dismissed the request without choosing.
-            case cancel
+            public static let cancel: Action = "cancel"
         }
 
         /// Selected action.

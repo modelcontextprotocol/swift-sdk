@@ -11,8 +11,10 @@ import Foundation
 /// mismatch can also mean the skill changed after the entry was fetched:
 /// get the current entry with ``Client/getSkill(uri:)`` and load it again,
 /// which also revokes any approval bound to the old entry.
-public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
+public struct SkillVerificationError: Swift.Error, LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// Why verification failed.
+    ///
+    /// Open to new reasons in minor releases; a `switch` needs a `default`.
     public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
         ExpressibleByStringLiteral
     {
@@ -75,6 +77,9 @@ public struct SkillVerificationError: Swift.Error, Hashable, Sendable, CustomStr
     }
 
     public var description: String { message }
+
+    /// The message, for `localizedDescription`.
+    public var errorDescription: String? { message }
 }
 
 extension Skill {

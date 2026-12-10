@@ -478,36 +478,65 @@ struct RequestStateTests {
         #expect(throws: InvalidRequestStateError.self) { try retired.unseal(token) }
         #expect(try old.unseal(try AESGCMRequestStateCodec(keys: [key, other]).seal(Data("y".utf8))) == Data("y".utf8))
 
-        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) { try AESGCMRequestStateCodec(keys: []) }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 0, byteCount: 16)) {
+        let emptyErr = #expect(throws: AESGCMRequestStateCodec.KeyError.self) { try AESGCMRequestStateCodec(keys: []) }
+        #expect(emptyErr?.reason == .noKeys)
+        let shortErr = #expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             try AESGCMRequestStateCodec(keys: [Data(count: 16)])
         }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
+        #expect(shortErr?.reason == .keyTooShort)
+        #expect(shortErr?.index == 0)
+        #expect(shortErr?.byteCount == 16)
+        let dupErr = #expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             try AESGCMRequestStateCodec(keys: [key, key])
         }
+        #expect(dupErr?.reason == .duplicateKey)
+        #expect(dupErr?.index == 1)
     }
 
-    @Test("Invalid key lists throw exact AESGCMRequestStateCodec.KeyError cases")
-    func testKeyErrors() {
-        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) {
+    @Test("Invalid key lists throw AESGCMRequestStateCodec.KeyError with structured Reason and LocalizedError")
+    func testKeyErrors() throws {
+        let noKeys = try #require(#expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             _ = try AESGCMRequestStateCodec(keys: [])
-        }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 1, byteCount: 16)) {
-            _ = try AESGCMRequestStateCodec(keys: [key, Data(count: 16)])
-        }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
-            _ = try AESGCMRequestStateCodec(keys: [key, key])
-        }
+        })
+        #expect(noKeys.reason == .noKeys)
+        #expect(AESGCMRequestStateCodec.KeyError.Reason.noKeys ~= noKeys)
+        #expect(noKeys.localizedDescription == noKeys.message)
+        #expect(noKeys.description == noKeys.message)
 
-        #expect(throws: AESGCMRequestStateCodec.KeyError.noKeys) {
+        let tooShort = try #require(#expect(throws: AESGCMRequestStateCodec.KeyError.self) {
+            _ = try AESGCMRequestStateCodec(keys: [key, Data(count: 16)])
+        })
+        #expect(tooShort.reason == .keyTooShort)
+        #expect(tooShort.index == 1)
+        #expect(tooShort.byteCount == 16)
+        #expect(AESGCMRequestStateCodec.KeyError.Reason.keyTooShort ~= tooShort)
+
+        let dup = try #require(#expect(throws: AESGCMRequestStateCodec.KeyError.self) {
+            _ = try AESGCMRequestStateCodec(keys: [key, key])
+        })
+        #expect(dup.reason == .duplicateKey)
+        #expect(dup.index == 1)
+        #expect(AESGCMRequestStateCodec.KeyError.Reason.duplicateKey ~= dup)
+
+        let protNoKeys = #expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             _ = try RequestStateProtection(keys: [])
         }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.keyTooShort(index: 1, byteCount: 16)) {
+        #expect(protNoKeys?.reason == .noKeys)
+        let protTooShort = #expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             _ = try RequestStateProtection(keys: [key, Data(count: 16)])
         }
-        #expect(throws: AESGCMRequestStateCodec.KeyError.duplicateKey(index: 1)) {
+        #expect(protTooShort?.reason == .keyTooShort)
+        #expect(protTooShort?.index == 1)
+        #expect(protTooShort?.byteCount == 16)
+        let protDup = #expect(throws: AESGCMRequestStateCodec.KeyError.self) {
             _ = try RequestStateProtection(keys: [key, key])
         }
+        #expect(protDup?.reason == .duplicateKey)
+        #expect(protDup?.index == 1)
+
+        let invalidState = InvalidRequestStateError("tampered token")
+        #expect(invalidState.description == "tampered token")
+        #expect(invalidState.localizedDescription == "tampered token")
     }
 
     @Test("Sealed state is bound to the request, the time window, the audience and the principal")

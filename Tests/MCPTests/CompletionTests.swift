@@ -111,6 +111,26 @@ struct CompletionTests {
         }
     }
 
+    @Test("CompletionReference decodes and round-trips unknown reference types")
+    func testCompletionReferenceUnknownRoundTrip() throws {
+        let json = #"{"type":"ref/tool","name":"weather","version":2}"#
+        let ref = try JSONDecoder().decode(CompletionReference.self, from: Data(json.utf8))
+        guard case .unknown(let type, let raw) = ref else {
+            Issue.record("Expected unknown completion reference, got \(ref)")
+            return
+        }
+        #expect(type == "ref/tool")
+        #expect(raw == ["type": "ref/tool", "name": "weather", "version": 2])
+
+        let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(ref))
+        #expect(encoded == ["type": "ref/tool", "name": "weather", "version": 2])
+
+        // Constructed unknown value also emits its type field.
+        let constructed = CompletionReference.unknown(type: "ref/custom", ["id": "abc"])
+        let constructedWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(constructed))
+        #expect(constructedWire == ["type": "ref/custom", "id": "abc"])
+    }
+
     // MARK: - Complete Request Tests
 
     @Test("Complete request initialization")

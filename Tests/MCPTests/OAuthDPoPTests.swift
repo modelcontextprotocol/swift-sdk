@@ -507,11 +507,11 @@ struct HTTPAuthorizationChallengeTests {
 /// Reads a vendor `vendor_nonce` error as `use_dpop_nonce`, and `use_dpop_nonce`
 /// as `invalid_token`.
 private struct VendorNonceParser: WWWAuthenticateParsing {
-    func parseBearer(from headers: [String: String]) -> OAuthBearerChallenge? {
+    func parseBearer(from headers: [String: String]) -> OAuthChallenge? {
         WWWAuthenticateParser().parseBearer(from: headers)
     }
 
-    func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthBearerChallenge? {
+    func parseChallenge(scheme: String, from headers: [String: String]) -> OAuthChallenge? {
         guard let challenge = WWWAuthenticateParser().parseChallenge(scheme: scheme, from: headers)
         else { return nil }
         var parameters = challenge.parameters
@@ -520,7 +520,7 @@ private struct VendorNonceParser: WWWAuthenticateParsing {
         case OAuthErrorCode.useDPoPNonce: parameters["error"] = "invalid_token"
         default: break
         }
-        return OAuthBearerChallenge(parameters: parameters)
+        return OAuthChallenge(parameters: parameters)
     }
 }
 

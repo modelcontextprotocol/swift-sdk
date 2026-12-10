@@ -8,7 +8,7 @@ import Foundation
 /// - SeeAlso: https://www.rfc-editor.org/rfc/rfc9449.html#section-9
 public struct HTTPChallengeResult: Hashable, Sendable {
     /// Whether to send the challenged request again, with the authorizer's new headers.
-    public var shouldRetry: Bool
+    public let shouldRetry: Bool
 
     /// Whether the retry only answers a resource server's DPoP `use_dpop_nonce`
     /// challenge with the nonce it sent, keeping the token (RFC 9449 §9).
@@ -17,7 +17,7 @@ public struct HTTPChallengeResult: Hashable, Sendable {
     /// counting it against ``HTTPClientAuthorizer/maximumAuthorizationAttempts``;
     /// a second one fails the request. The transport ignores this value when
     /// ``shouldRetry`` is `false`.
-    public var isDPoPNonceRetry: Bool
+    public let isDPoPNonceRetry: Bool
 
     /// Creates a challenge result.
     ///

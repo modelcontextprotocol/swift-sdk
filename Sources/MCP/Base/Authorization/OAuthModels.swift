@@ -23,8 +23,8 @@ struct HTTPAuthenticationChallengeError: Error {
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#runtime-insufficient-scope-errors
 /// - SeeAlso: [RFC 6750 §3](https://www.rfc-editor.org/rfc/rfc6750.html#section-3)
 /// - SeeAlso: [RFC 9110 §11.6.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-11.6.1)
-public struct OAuthBearerChallenge: Sendable {
-    /// Raw key-value parameters extracted from the `Bearer` challenge.
+public struct OAuthChallenge: Hashable, Sendable {
+    /// Raw key-value parameters extracted from the challenge.
     public let parameters: [String: String]
 
     /// Creates a challenge from raw parsed parameters.
@@ -61,16 +61,20 @@ public struct OAuthBearerChallenge: Sendable {
     @available(*, unavailable, message: "Use scopes, a Set<String>")
     public var scope: String? { fatalError() }
 
-    /// The `error` parameter from the Bearer challenge (e.g., `"invalid_token"`, `"insufficient_scope"`).
+    /// The `error` parameter from the challenge (e.g., `"invalid_token"`, `"insufficient_scope"`).
     public var error: String? {
         parameters["error"]
     }
 
-    /// The `error_description` parameter from the Bearer challenge.
+    /// The `error_description` parameter from the challenge.
     public var errorDescription: String? {
         parameters["error_description"]
     }
 }
+
+/// Renamed to ``OAuthChallenge``.
+@available(*, unavailable, renamed: "OAuthChallenge")
+public typealias OAuthBearerChallenge = OAuthChallenge
 
 /// Client-side wrapper for discovered RFC 9728 Protected Resource Metadata,
 /// preserving missing-`resource` handling and synthetic fallback tracking.

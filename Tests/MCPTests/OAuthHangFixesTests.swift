@@ -438,14 +438,14 @@ struct OAuthHangFixesTests {
                 Issue.record("Expected slowloris PRM discovery to fail")
                 return
             case .failure(let error):
-                #expect(error is OAuthMetadataUnavailable)
+                #expect((error as? OAuthAuthorizationError)?.code == .metadataUnavailable)
             }
             switch result2 {
             case .success:
                 Issue.record("Expected concurrent waiter behind failed slowloris discovery to fail promptly")
                 return
             case .failure(let error):
-                #expect(error is OAuthMetadataUnavailable)
+                #expect((error as? OAuthAuthorizationError)?.code == .metadataUnavailable)
             }
 
             // Confirm one caller queued on `authorizer.gate` behind the other and the active
@@ -573,14 +573,15 @@ struct OAuthHangFixesTests {
             urlValidator: OAuthURLPolicy()
         )
         let prmURL = URL(string: "\(server.baseURL)/huge-prm")!
-        let error = await #expect(throws: OAuthMetadataUnavailable.self) {
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
             _ = try await discovery.fetchProtectedResourceMetadata(
                 candidates: [prmURL],
                 fallbackIssuer: nil,
                 session: session
             )
         }
-        #expect(error?.reason.contains("\(limit)") == true)
+        #expect(error?.code == .metadataUnavailable)
+        #expect(error?.detail?.contains("\(limit)") == true)
     }
 
     @Test("Multi-candidate slowloris PRM discovery stops within shared discovery timeout", .timeLimit(.minutes(2)))
@@ -606,7 +607,7 @@ struct OAuthHangFixesTests {
 
             let error = await OAuthFetchLimits.$timeout.withValue(perRequestTimeout) {
                 await OAuthFetchLimits.$discoveryTimeout.withValue(discoveryTimeout) {
-                    await #expect(throws: OAuthMetadataUnavailable.self) {
+                    await #expect(throws: OAuthAuthorizationError.self) {
                         _ = try await discovery.fetchProtectedResourceMetadata(
                             candidates: candidates,
                             fallbackIssuer: nil,
@@ -616,8 +617,9 @@ struct OAuthHangFixesTests {
                 }
             }
             // Verifies `fetchTimeout = min(OAuthFetchLimits.timeout, remaining)` clamped below `$timeout`.
-            #expect(error?.reason.contains("timed out") == true)
-            #expect(error?.reason.contains("\(perRequestTimeout)") == false)
+            #expect(error?.code == .metadataUnavailable)
+            #expect(error?.detail?.contains("timed out") == true)
+            #expect(error?.detail?.contains("\(perRequestTimeout)") == false)
 
             let accepted = await eventually(within: isLast ? .seconds(30) : .milliseconds(500)) {
                 server.acceptedCount >= 1
@@ -657,7 +659,7 @@ struct OAuthHangFixesTests {
 
             let error = await OAuthFetchLimits.$timeout.withValue(perRequestTimeout) {
                 await OAuthFetchLimits.$discoveryTimeout.withValue(discoveryTimeout) {
-                    await #expect(throws: OAuthMetadataUnavailable.self) {
+                    await #expect(throws: OAuthAuthorizationError.self) {
                         _ = try await discovery.fetchAuthorizationServerMetadata(
                             candidates: issuers,
                             trustedIssuer: nil,
@@ -669,8 +671,9 @@ struct OAuthHangFixesTests {
                 }
             }
             // Verifies `fetchTimeout = min(OAuthFetchLimits.timeout, remaining)` clamped below `$timeout`.
-            #expect(error?.reason.contains("timed out") == true)
-            #expect(error?.reason.contains("\(perRequestTimeout)") == false)
+            #expect(error?.code == .metadataUnavailable)
+            #expect(error?.detail?.contains("timed out") == true)
+            #expect(error?.detail?.contains("\(perRequestTimeout)") == false)
 
             let accepted = await eventually(within: isLast ? .seconds(30) : .milliseconds(500)) {
                 server.acceptedCount >= 1
@@ -685,7 +688,7 @@ struct OAuthHangFixesTests {
         }
     }
 
-    @Test("Zero discovery timeout throws OAuthMetadataUnavailable instead of synthesizing fallback metadata", .timeLimit(.minutes(2)))
+    @Test("Zero discovery timeout throws metadataUnavailable instead of synthesizing fallback metadata", .timeLimit(.minutes(2)))
     func zeroDiscoveryTimeoutThrowsUnavailableInsteadOfFallback() async throws {
         let server = try SlowlorisHTTPServer()
         defer { server.stop() }
@@ -701,7 +704,7 @@ struct OAuthHangFixesTests {
         let prmURL = URL(string: "\(server.baseURL)/prm-zero")!
         let fallbackIssuer = URL(string: "https://fallback.example.com")!
 
-        let prmError = await #expect(throws: OAuthMetadataUnavailable.self) {
+        let prmError = await #expect(throws: OAuthAuthorizationError.self) {
             _ = try await discovery.fetchProtectedResourceMetadata(
                 candidates: [prmURL],
                 fallbackIssuer: fallbackIssuer,
@@ -709,11 +712,12 @@ struct OAuthHangFixesTests {
                 discoveryTimeout: .zero
             )
         }
-        #expect(prmError?.url == prmURL)
-        #expect(prmError?.reason.contains("timed out") == true)
+        #expect(prmError?.code == .metadataUnavailable)
+        #expect(prmError?.url == prmURL.absoluteString)
+        #expect(prmError?.detail?.contains("timed out") == true)
 
         let issuer = URL(string: "\(server.baseURL)/as-zero")!
-        let asError = await #expect(throws: OAuthMetadataUnavailable.self) {
+        let asError = await #expect(throws: OAuthAuthorizationError.self) {
             _ = try await discovery.fetchAuthorizationServerMetadata(
                 candidates: [issuer],
                 trustedIssuer: nil,
@@ -723,7 +727,8 @@ struct OAuthHangFixesTests {
                 discoveryTimeout: .zero
             )
         }
-        #expect(asError?.reason.contains("timed out") == true)
+        #expect(asError?.code == .metadataUnavailable)
+        #expect(asError?.detail?.contains("timed out") == true)
         #expect(server.acceptedCount == 0)
     }
 
@@ -2191,7 +2196,7 @@ struct OAuthHangFixesTests {
 
             let softwareJWT = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "client-software",
-                privateKey: P256.Signing.PrivateKey()
+                key: P256.Signing.PrivateKey()
             )
             #expect(softwareJWT.signingQueue?.dispatchQueue == nil)
 
@@ -2205,11 +2210,11 @@ struct OAuthHangFixesTests {
 
             let jwt1 = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "client-1",
-                privateKey: MockOffPoolSigningKey()
+                key: MockOffPoolSigningKey()
             )
             let jwt2 = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "client-2",
-                privateKey: MockOffPoolSigningKey()
+                key: MockOffPoolSigningKey()
             )
             let jwtQueue1 = try #require(jwt1.signingQueue?.dispatchQueue)
             let jwtQueue2 = try #require(jwt2.signingQueue?.dispatchQueue)
@@ -2272,11 +2277,11 @@ struct OAuthHangFixesTests {
             }
             let jwtAuth1 = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "client-1",
-                privateKey: jwtKey1
+                key: jwtKey1
             )
             let jwtAuth2 = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "client-2",
-                privateKey: jwtKey2
+                key: jwtKey2
             )
             let tokenEndpoint = URL(string: "https://auth.example.com/token")!
 

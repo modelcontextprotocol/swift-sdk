@@ -193,7 +193,7 @@ debug builds never overflow a cooperative thread stack) and `1,024` converted su
 (`maxNodes`, counting inlined expansions so DAGs cannot blow up exponentially).
 
 What cannot be safely loosened throws `GenerationSchema.JSONSchemaError`, a struct with the JSON
-pointer of the offending subschema and a readable reason, like `Tool.HeaderParameter.InvalidAnnotation`:
+pointer of the offending subschema and a readable reason, like `Tool.HeaderParameter.AnnotationError`:
 
 - A root, or a choice of a root `anyOf`/`oneOf` (nested choices included), that does not
   resolve to an object, is a schema-valued map, or requires `minProperties > 0` without

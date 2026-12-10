@@ -15,11 +15,39 @@ private func decode<T: Decodable>(_ type: T.Type, _ object: [String: Any]) throw
 @Suite("MCPError Wire Format Tests")
 struct MCPErrorWireTests {
     @Test("New protocol error codes")
-    func testCodes() {
+    func testCodes() throws {
         #expect(MCPError.headerMismatch(nil).code == -32020)
         #expect(MCPError.missingRequiredClientCapabilities(.init()).code == -32021)
         #expect(MCPError.unsupportedProtocolVersion(supported: []).code == -32022)
         #expect(MCPError.resourceNotFound(uri: "x://y").code == -32602)
+
+        // MCPError.Code Codable encodes as a single JSON integer.
+        let encoded = try JSONEncoder().encode(MCPError.Code.invalidParams)
+        #expect(String(data: encoded, encoding: .utf8) == "-32602")
+        #expect(try JSONDecoder().decode(MCPError.Code.self, from: encoded) == .invalidParams)
+
+        // MCPError CustomStringConvertible formats code and errorDescription without leaking secrets or duplicating messages.
+        let error = MCPError.invalidParams("missing name")
+        #expect(error.description == "[-32602] Invalid params: missing name")
+        #expect("\(error)" == "[-32602] Invalid params: missing name")
+
+        let httpWrapped = MCPError.transportError(
+            HTTPStatusError(statusCode: 429, headers: ["Set-Cookie": "session=secret-val"]))
+        #expect(httpWrapped.description.hasPrefix("[-32001] Transport error: Too many requests"))
+        #expect(httpWrapped.description.contains("Set-Cookie"))
+        #expect(!httpWrapped.description.contains("secret-val"))
+
+        let oauthWrapped = MCPError.transportError(OAuthAuthorizationError.dpopRequired)
+        #expect(oauthWrapped.description == "[-32001] Transport error: \(OAuthAuthorizationError.dpopRequired.description)")
+
+        let urlError = URLError(
+            .cannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLStringErrorKey: "https://user:secret-pass@mcp.example.com/mcp?token=secret-tok"
+            ])
+        let urlWrapped = MCPError.transportError(urlError)
+        #expect(!urlWrapped.description.contains("secret-pass"))
+        #expect(!urlWrapped.description.contains("secret-tok"))
     }
 
     @Test("Resource not found carries data.uri")
@@ -717,16 +745,18 @@ private struct DurationProbe: Codable {
 
 @Suite("Icon Tests")
 struct IconTests {
-    @Test("An icon with an unknown theme decodes with no theme")
+    @Test("An icon with an unknown theme preserves it and round-trips losslessly")
     func unknownTheme() throws {
         let icon = try decode(
             Icon.self, ["src": "https://example.com/i.png", "sizes": ["48x48"], "theme": "high-contrast"])
-        #expect(icon == Icon(src: "https://example.com/i.png", sizes: ["48x48"]))
+        #expect(icon == Icon(src: "https://example.com/i.png", sizes: ["48x48"], theme: "high-contrast"))
+        #expect(icon.theme?.rawValue == "high-contrast")
+        #expect(icon.theme?.description == "high-contrast")
         let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(icon))
-        #expect(encoded == ["src": "https://example.com/i.png", "sizes": ["48x48"]])
+        #expect(encoded == ["src": "https://example.com/i.png", "sizes": ["48x48"], "theme": "high-contrast"])
     }
 
-    @Test("tools/list with an unknown icon theme decodes every tool")
+    @Test("tools/list with an unknown icon theme decodes every tool and preserves unknown themes")
     func listWithUnknownTheme() throws {
         let data = Data(
             #"""
@@ -739,7 +769,7 @@ struct IconTests {
             """#.utf8)
         let result = try JSONDecoder().decode(ListTools.Result.self, from: data)
         #expect(result.tools.map(\.name) == ["a", "b"])
-        #expect(result.tools.first?.icons == [Icon(src: "https://example.com/a.png")])
+        #expect(result.tools.first?.icons == [Icon(src: "https://example.com/a.png", theme: "high-contrast")])
         #expect(result.tools.last?.icons == [Icon(src: "https://example.com/b.png", theme: .dark)])
     }
 

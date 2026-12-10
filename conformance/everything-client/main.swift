@@ -155,7 +155,7 @@ private func makeOAuthConfiguration(
         configuration = .clientCredentials(
             authentication: .privateKeyJWT(
                 clientID: clientID,
-                privateKey: privateKey
+                key: privateKey
             )
         )
 

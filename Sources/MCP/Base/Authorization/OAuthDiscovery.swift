@@ -24,15 +24,15 @@ public protocol OAuthScopeSelecting: Sendable {
     /// Selects the scope set to request for a token.
     ///
     /// Priority order (highest first):
-    /// 1. `challengeScope` — the `scope` parameter from the `WWW-Authenticate` header.
+    /// 1. `challengeScopes` — the `scope` parameter from the `WWW-Authenticate` header.
     /// 2. `scopesSupported` — the `scopes_supported` array from Protected Resource Metadata.
     /// 3. `nil` — no scope restriction.
     ///
     /// - Parameters:
-    ///   - challengeScope: Space-separated scope string from the Bearer challenge, or `nil`.
+    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` challenge, or `nil`.
     ///   - scopesSupported: Array of supported scopes from the resource metadata, or `nil`.
     /// - Returns: The set of scopes to request, or `nil` to omit the `scope` parameter entirely.
-    func selectScopes(challengeScope: String?, scopesSupported: [String]?) -> Set<String>?
+    func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>?
 
     /// Parses a space-separated OAuth scope string into individual scope tokens.
     /// - Parameter scope: A scope string such as `"read write"`.
@@ -43,6 +43,14 @@ public protocol OAuthScopeSelecting: Sendable {
     /// - Parameter scopes: The scope set to serialize.
     /// - Returns: A sorted, space-separated string, or `nil` if the set is empty.
     func serialize(_ scopes: Set<String>) -> String?
+}
+
+extension OAuthScopeSelecting {
+    /// Replaced by ``selectScopes(challengeScopes:scopesSupported:)``.
+    @available(*, unavailable, message: "Use selectScopes(challengeScopes:scopesSupported:) with Set<String>?")
+    public func selectScopes(challengeScope: String?, scopesSupported: [String]?) -> Set<String>? {
+        fatalError()
+    }
 }
 
 // MARK: - Default Scope Selector
@@ -57,15 +65,15 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
     /// Creates the default scope selector.
     public init() {}
 
-    /// Returns the challenge scope when the challenge has one, otherwise `scopes_supported`.
+    /// Returns the challenge scopes when the challenge has them, otherwise `scopes_supported`.
     ///
     /// - Parameters:
-    ///   - challengeScope: Space-separated scope string from the `WWW-Authenticate` header, or `nil`.
+    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` header, or `nil`.
     ///   - scopesSupported: Array of supported scopes from Protected Resource Metadata, or `nil`.
     /// - Returns: The set of scopes to request, or `nil` when the chosen source has no scopes.
-    public func selectScopes(challengeScope: String?, scopesSupported: [String]?) -> Set<String>? {
-        if let challengeScope {
-            let parsed = parseScopeString(challengeScope)
+    public func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>? {
+        if let challengeScopes {
+            let parsed = Set(challengeScopes.flatMap(parseScopeString))
             return parsed.isEmpty ? nil : parsed
         }
 

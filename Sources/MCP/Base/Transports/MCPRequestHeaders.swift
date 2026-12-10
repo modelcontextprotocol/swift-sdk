@@ -116,8 +116,8 @@ enum MCPRequestHeaders {
         func walk(_ schema: Value, path: [String]) throws {
             guard let properties = schema.objectValue?["properties"]?.objectValue else { return }
             guard path.count < maxSchemaDepth else {
-                throw Tool.HeaderParameter.InvalidAnnotation(
-                    description: "\(describe(path)): properties nested deeper than \(maxSchemaDepth)")
+                throw Tool.HeaderParameter.AnnotationError(
+                    "\(describe(path)): properties nested deeper than \(maxSchemaDepth)")
             }
             for key in properties.keys.sorted() {
                 guard let property = properties[key]?.objectValue else { continue }
@@ -125,25 +125,25 @@ enum MCPRequestHeaders {
                 if let annotation = property[schemaKeyword] {
                     let location = describe(propertyPath)
                     guard let name = annotation.stringValue, !name.isEmpty else {
-                        throw Tool.HeaderParameter.InvalidAnnotation(
-                            description: "\(location): empty or non-string \(schemaKeyword)")
+                        throw Tool.HeaderParameter.AnnotationError(
+                            "\(location): empty or non-string \(schemaKeyword)")
                     }
                     guard name.unicodeScalars.allSatisfy(isTokenCharacter) else {
-                        throw Tool.HeaderParameter.InvalidAnnotation(
-                            description: "\(location): \(schemaKeyword) is not a valid HTTP header name")
+                        throw Tool.HeaderParameter.AnnotationError(
+                            "\(location): \(schemaKeyword) is not a valid HTTP header name")
                     }
                     let typeString = property["type"]?.stringValue ?? ""
                     guard ["string", "integer", "boolean"].contains(typeString) else {
-                        throw Tool.HeaderParameter.InvalidAnnotation(
-                            description: "\(location): this type cannot be mirrored")
+                        throw Tool.HeaderParameter.AnnotationError(
+                            "\(location): this type cannot be mirrored")
                     }
                     guard names.insert(name.lowercased()).inserted else {
-                        throw Tool.HeaderParameter.InvalidAnnotation(
-                            description: "\(location): duplicate header name")
+                        throw Tool.HeaderParameter.AnnotationError(
+                            "\(location): duplicate header name")
                     }
                     guard names.count <= maxAnnotations else {
-                        throw Tool.HeaderParameter.InvalidAnnotation(
-                            description: "more than \(maxAnnotations) \(schemaKeyword) annotations")
+                        throw Tool.HeaderParameter.AnnotationError(
+                            "more than \(maxAnnotations) \(schemaKeyword) annotations")
                     }
                     found.append(
                         Tool.HeaderParameter(
@@ -181,8 +181,8 @@ enum MCPRequestHeaders {
         func visit(_ schema: Value, path: [String], depth: Int, onChain: Bool) throws {
             guard let object = schema.objectValue else { return }
             if object[schemaKeyword] != nil, !onChain || path.isEmpty {
-                throw Tool.HeaderParameter.InvalidAnnotation(
-                    description: "\(describe(path)): \(schemaKeyword) is not statically reachable through properties")
+                throw Tool.HeaderParameter.AnnotationError(
+                    "\(describe(path)): \(schemaKeyword) is not statically reachable through properties")
             }
             guard depth < maxSchemaDepth else { return }
             for key in object.keys.sorted() {
@@ -347,15 +347,21 @@ extension Tool {
         }
 
         /// Why a schema's `x-mcp-header` annotation is invalid.
-        public struct InvalidAnnotation: Error, CustomStringConvertible, Sendable {
+        public struct AnnotationError: Error, LocalizedError, Hashable, CustomStringConvertible, Sendable {
             /// A readable reason, prefixed with the property path when one applies.
-            public let description: String
+            public let message: String
 
-            /// Creates an invalid-annotation error with a readable description.
+            /// A textual description of the error.
+            public var description: String { message }
+
+            /// The message, for `localizedDescription`.
+            public var errorDescription: String? { message }
+
+            /// Creates an annotation error with a readable message.
             ///
-            /// - Parameter description: A human-readable explanation of why the annotation is invalid.
-            public init(description: String) {
-                self.description = description
+            /// - Parameter message: A human-readable explanation of why the annotation is invalid.
+            public init(_ message: String) {
+                self.message = message
             }
         }
 
@@ -384,7 +390,7 @@ extension Tool {
     /// Extracts the arguments this tool mirrors into `Mcp-Param-*` headers (SEP-2243).
     ///
     /// - Returns: The header parameter descriptors declared by `x-mcp-header` annotations in ``inputSchema``.
-    /// - Throws: ``HeaderParameter/InvalidAnnotation`` for an invalid `x-mcp-header` annotation.
+    /// - Throws: ``HeaderParameter/AnnotationError`` for an invalid `x-mcp-header` annotation.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#schema-extension
     public func headerParameters() throws -> [HeaderParameter] {
         try MCPRequestHeaders.parameters(in: inputSchema)
