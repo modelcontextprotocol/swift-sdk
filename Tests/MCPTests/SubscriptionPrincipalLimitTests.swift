@@ -317,7 +317,7 @@ struct SubscriptionPrincipalLimitTests {
     func configurationCoding() throws {
         let configuration = Server.Configuration(maximumSubscriptionStreamsPerPrincipal: 7)
         let data = try JSONEncoder().encode(configuration)
-        #expect(String(decoding: data, as: UTF8.self).contains(#""maxSubscriptionStreamsPerPrincipal":7"#))
+        #expect(String(decoding: data, as: UTF8.self).contains(#""maximumSubscriptionStreamsPerPrincipal":7"#))
         #expect(try JSONDecoder().decode(Server.Configuration.self, from: data) == configuration)
 
         let saved = try JSONDecoder().decode(Server.Configuration.self, from: Data(#"{"strict":false}"#.utf8))

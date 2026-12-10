@@ -528,7 +528,7 @@ private func vendorNonceAuthorizer(
     maximumAuthorizationAttempts: Int = 3, tokenClient: MockTokenClient
 ) -> OAuthAuthorizer {
     var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "client"))
-    config.retryPolicy = .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts)
+    config.authorizationLimits = .init(maximumAuthorizationAttempts: maximumAuthorizationAttempts)
     config.dpop = .ephemeral()
     return OAuthAuthorizer(
         configuration: config,

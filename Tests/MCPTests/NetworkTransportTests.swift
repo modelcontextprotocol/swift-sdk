@@ -326,12 +326,12 @@ import Testing
             let config = NetworkTransport.ReconnectionConfiguration(
                 isEnabled: true,
                 maximumAttempts: 3,
-                backoffMultiplier: 2.0
+                multiplier: 2.0
             )
 
             #expect(config.isEnabled == true)
             #expect(config.maximumAttempts == 3)
-            #expect(config.backoffMultiplier == 2.0)
+            #expect(config.multiplier == 2.0)
 
             // Test backoff delay calculation
             let firstDelay = config.backoffDelay(forAttempt: 1)
@@ -354,9 +354,68 @@ import Testing
             let transport = NetworkTransport(
                 connection: NWConnection(host: "127.0.0.1", port: 9, using: .tcp))
             #expect(await transport.reconnection == .disabled)
-            #expect(await transport.connectionTimeout == .seconds(30))
+            #expect(await transport.connectTimeout == .seconds(30))
             #expect(await transport.maximumMessageLength == 16 << 20)
             #expect(await transport.maximumMessageLength == NetworkTransport.maxMessageLength)
+        }
+
+        @Test("Reconnection configuration clamps mutations and caps custom backoff")
+        func reconnectionValueClamps() {
+            var config = NetworkTransport.ReconnectionConfiguration(maximumAttempts: 0,
+                initialDelay: .seconds(-1), maximumDelay: .seconds(-2), multiplier: .nan)
+            #expect(config.maximumAttempts == 1 && config.initialDelay == .zero)
+            #expect(config.maximumDelay == .zero && config.multiplier == 1)
+            config.maximumAttempts = -1
+            config.initialDelay = .seconds(2)
+            #expect(config.initialDelay == .seconds(2) && config.maximumDelay == .zero)
+            config.maximumDelay = .seconds(-1)
+            #expect(config.maximumDelay == .zero)
+            // An initial delay above the cap waits only the cap.
+            config.maximumDelay = .seconds(1)
+            #expect(config.backoffDelay(forAttempt: 1) == .seconds(1))
+            #expect(config.backoffDelay(forAttempt: 2) == .seconds(1))
+            config.multiplier = .infinity
+            #expect(config.maximumAttempts == 1 && config.multiplier == 1)
+            config.initialDelay = .seconds(-1)
+            #expect(config.initialDelay == .zero)
+            config = .init(initialDelay: .milliseconds(20), maximumDelay: .milliseconds(50), multiplier: 2)
+            #expect(config.backoffDelay(forAttempt: 1) == .milliseconds(20))
+            #expect(config.backoffDelay(forAttempt: 2) == .milliseconds(40))
+            #expect(config.backoffDelay(forAttempt: 3) == .milliseconds(50))
+            #expect(config.backoffDelay(forAttempt: Int.max) == .milliseconds(50))
+            #expect(config.backoffDelay(forAttempt: Int.min) == .milliseconds(20))
+        }
+
+        @Test("Reconnection delays clamp independently, so mutation order does not matter")
+        func reconnectionDelayOrder() {
+            var maximumFirst = NetworkTransport.ReconnectionConfiguration.enabled
+            maximumFirst.maximumDelay = .milliseconds(100)
+            maximumFirst.initialDelay = .milliseconds(50)
+            var initialFirst = NetworkTransport.ReconnectionConfiguration.enabled
+            initialFirst.initialDelay = .milliseconds(50)
+            initialFirst.maximumDelay = .milliseconds(100)
+            #expect(maximumFirst == initialFirst)
+            #expect(maximumFirst.initialDelay == .milliseconds(50))
+            #expect(maximumFirst.maximumDelay == .milliseconds(100))
+
+            // Raising the initial delay for a while leaves the cap untouched.
+            var raised = NetworkTransport.ReconnectionConfiguration.enabled
+            raised.initialDelay = .seconds(60)
+            raised.initialDelay = .milliseconds(500)
+            #expect(raised == .enabled)
+        }
+
+        @Test("maximumAttempts counts the initial dial, including a one-attempt budget", arguments: [1, 3])
+        func totalDialAttemptBudget(attempts: Int) async throws {
+            let (transport, made) = Self.dialing(
+                { _ in [.failed(.posix(.ECONNREFUSED))] },
+                reconnection: .init(maximumAttempts: attempts, initialDelay: .zero))
+            let result = await outcome(within: .seconds(30)) { try await transport.connect() }
+            #expect(!result.didTimeOut)
+            #expect(Self.isTransportError(result.error, wrapping: .posix(.ECONNREFUSED)))
+            #expect(made.count == attempts)
+            #expect(made.all.allSatisfy { $0.isCancelRequested })
+            await transport.disconnect()
         }
 
         @Test("ReconnectionConfiguration.enabled.backoffDelay(forAttempt:) returns Durations and clamps non-finite/huge multipliers")
@@ -367,20 +426,20 @@ import Testing
             #expect(enabled.backoffDelay(forAttempt: 3) == .milliseconds(1125))
 
             let nanConfig = NetworkTransport.ReconnectionConfiguration(
-                isEnabled: true, maximumAttempts: 5, backoffMultiplier: .nan)
-            #expect(nanConfig.backoffDelay(forAttempt: 2) == .zero)
+                isEnabled: true, maximumAttempts: 5, multiplier: .nan)
+            #expect(nanConfig.backoffDelay(forAttempt: 2) == .milliseconds(500))
 
             let negInfConfig = NetworkTransport.ReconnectionConfiguration(
-                isEnabled: true, maximumAttempts: 5, backoffMultiplier: -.infinity)
-            #expect(negInfConfig.backoffDelay(forAttempt: 2) == .zero)
+                isEnabled: true, maximumAttempts: 5, multiplier: -.infinity)
+            #expect(negInfConfig.backoffDelay(forAttempt: 2) == .milliseconds(500))
 
             let infConfig = NetworkTransport.ReconnectionConfiguration(
-                isEnabled: true, maximumAttempts: 5, backoffMultiplier: .infinity)
-            #expect(infConfig.backoffDelay(forAttempt: 2) > .zero)
+                isEnabled: true, maximumAttempts: 5, multiplier: .infinity)
+            #expect(infConfig.backoffDelay(forAttempt: 2) == .milliseconds(500))
 
             let hugeConfig = NetworkTransport.ReconnectionConfiguration(
-                isEnabled: true, maximumAttempts: 5, backoffMultiplier: 1e300)
-            #expect(hugeConfig.backoffDelay(forAttempt: 2) > .zero)
+                isEnabled: true, maximumAttempts: 5, multiplier: 1e300)
+            #expect(hugeConfig.backoffDelay(forAttempt: 2) == .seconds(30))
         }
 
         @Test("Connect Success")
@@ -834,7 +893,7 @@ import Testing
         private static func dialing(
             _ states: @escaping @Sendable (_ index: Int) -> [NWConnection.State],
             defersCancellation: Bool = false,
-            connectionTimeout: Duration = .seconds(30),
+            connectTimeout: Duration = .seconds(30),
             reconnection: NetworkTransport.ReconnectionConfiguration = .disabled
         ) -> (NetworkTransport, MadeConnections) {
             let made = MadeConnections()
@@ -847,7 +906,7 @@ import Testing
             let transport = NetworkTransport(
                 first: make(),
                 makeConnection: make,
-                connectionTimeout: connectionTimeout,
+                connectTimeout: connectTimeout,
                 reconnection: reconnection
             )
             return (transport, made)
@@ -874,7 +933,7 @@ import Testing
         func testNetworkTransportReconnection() async throws {
             let (transport, made) = Self.dialing(
                 { _ in [.ready] },
-                reconnection: .init(isEnabled: true, maximumAttempts: 2, backoffMultiplier: 1.0))
+                reconnection: .init(isEnabled: true, maximumAttempts: 2, multiplier: 1.0))
             try await transport.connect()
             let first = try #require(made.latest)
             let stream = await transport.receive()
@@ -913,6 +972,24 @@ import Testing
             // NWConnection; it builds its error with the same helper as the mock-tested path.
             let wrapped = NetworkTransport.sendFailure(error, logger: Logger(label: "test"))
             #expect(Self.isTransportError(wrapped, wrapping: error))
+        }
+
+        @Test("A reconnect after a lost connection dials at most maximumAttempts times", arguments: [1, 2])
+        func reconnectAttemptBudget(attempts: Int) async throws {
+            // The first connection is ready; every reconnect dial is refused.
+            let (transport, made) = Self.dialing(
+                { index in index == 0 ? [.ready] : [.failed(.posix(.ECONNREFUSED))] },
+                reconnection: .init(maximumAttempts: attempts, initialDelay: .zero))
+            try await transport.connect()
+            let stream = await transport.receive()
+            try #require(made.latest).simulateFailure(error: NWError.posix(.ECONNRESET))
+
+            let finished = await outcome(within: .seconds(30)) { for try await _ in stream {} }
+            #expect(!finished.didTimeOut, "the stream stayed open")
+            #expect(finished.error != nil, "a failed reconnect must finish the stream with an error")
+            #expect(made.count == 1 + attempts)
+            #expect(made.all.allSatisfy { $0.isCancelRequested })
+            await transport.disconnect()
         }
 
         @Test("Receive failure with reconnection disabled cancels the connection")
@@ -1044,7 +1121,7 @@ import Testing
             // makes it ready.
             let (transport, made) = Self.dialing(
                 { index in index == 0 ? [.ready] : [.waiting(.posix(.ENETDOWN))] },
-                reconnection: .init(isEnabled: true, maximumAttempts: 5, backoffMultiplier: 1.0))
+                reconnection: .init(isEnabled: true, maximumAttempts: 5, multiplier: 1.0))
             try await transport.connect()
             let first = try #require(made.latest)
             first.simulateFailure(error: NWError.posix(.ECONNRESET))
@@ -1250,7 +1327,7 @@ import Testing
             // Two refused connections, then one that connects
             let (transport, made) = Self.dialing(
                 { index in index < 2 ? [.failed(.posix(.ECONNREFUSED))] : [.ready] },
-                reconnection: .init(isEnabled: true, maximumAttempts: 3, backoffMultiplier: 2.0))
+                reconnection: .init(isEnabled: true, maximumAttempts: 3, multiplier: 2.0))
 
             let start = ContinuousClock.now
             let result = await outcome(within: .seconds(20)) { try await transport.connect() }
@@ -1281,7 +1358,7 @@ import Testing
                     made.add(connection)
                     return connection
                 },
-                reconnection: .init(isEnabled: true, maximumAttempts: 2, backoffMultiplier: 1.0)
+                reconnection: .init(isEnabled: true, maximumAttempts: 2, multiplier: 1.0)
             )
 
             // Restarting the cancelled first connection would report no state, so connect()
@@ -1308,7 +1385,7 @@ import Testing
                     index == 0
                         ? [waiting, waiting, waiting, .failed(.posix(.ECONNREFUSED))] : [waiting, .ready]
                 },
-                reconnection: .init(isEnabled: true, maximumAttempts: 1, backoffMultiplier: 1.0))
+                reconnection: .init(isEnabled: true, maximumAttempts: 2, multiplier: 1.0))
 
             let result = await outcome(within: .seconds(10)) { try await transport.connect() }
             #expect(!result.didTimeOut, "connect() hung")
@@ -1342,11 +1419,11 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("A huge connectionTimeout such as .seconds(Int64.max) does not trap and connects")
+        @Test("A huge connectTimeout such as .seconds(Int64.max) does not trap and connects")
         func testHugeConnectionTimeoutDoesNotTrap() async throws {
             let (transport, made) = Self.dialing(
                 { _ in [.waiting(.posix(.ENETDOWN))] },
-                connectionTimeout: .seconds(Int64.max))
+                connectTimeout: .seconds(Int64.max))
             let first = try #require(made.latest)
 
             let connecting = Task {
@@ -1361,19 +1438,21 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("Non-finite or huge backoffMultiplier does not trap in Duration.seconds")
+        @Test("Non-finite or huge multiplier does not trap in Duration.seconds")
         func testNonFiniteOrHugeBackoffMultiplierDoesNotTrap() async throws {
-            // Attempt 1 fails (backoff = 0.5 * multiplier^0 = 0.5s), attempt 2 fails
-            // (backoff = 0.5 * multiplier^1 = .infinity / 1e300 / NaN), bounded by connectionTimeout.
+            // Non-finite multipliers clamp to one, so every retry waits the 0.5 s initial
+            // delay and the third dial connects. 1e300 caps the second wait at maximumDelay
+            // (30 s), so connectTimeout ends connect() first. The outer bound stays above
+            // connectTimeout so a hang fails here, not in a generic test timeout.
             for multiplier in [Double.infinity, 1e300, Double.nan] {
                 let (transport, made) = Self.dialing(
                     { attempt in attempt < 2 ? [.failed(.posix(.ECONNREFUSED))] : [.ready] },
-                    connectionTimeout: multiplier.isNaN ? .seconds(5) : .milliseconds(1200),
-                    reconnection: .init(isEnabled: true, maximumAttempts: 3, backoffMultiplier: multiplier))
-                let result = await outcome(within: .seconds(10)) { try await transport.connect() }
+                    connectTimeout: !multiplier.isFinite ? .seconds(10) : .milliseconds(1200),
+                    reconnection: .init(isEnabled: true, maximumAttempts: 3, multiplier: multiplier))
+                let result = await outcome(within: .seconds(30)) { try await transport.connect() }
                 #expect(!result.didTimeOut, "connect() hung for multiplier \(multiplier)")
-                if multiplier.isNaN {
-                    #expect(result.error == nil, "NaN backoff should clamp to zero and connect: \(result)")
+                if !multiplier.isFinite {
+                    #expect(result.error == nil, "Non-finite multiplier should clamp to one and connect: \(result)")
                     #expect(made.count == 3)
                 } else {
                     #expect(Self.networkError(in: result.error) != nil, "Huge backoff should time out cleanly: \(result)")
@@ -1402,14 +1481,14 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("connect() to a peer it can't reach throws once connectionTimeout passes")
+        @Test("connect() to a peer it can't reach throws once connectTimeout passes")
         func testNetworkTransportConnectUnreachable() async throws {
             // Nothing listens on the discard port, so the connection never reaches .ready: it
             // waits, or fails at once.
             let connection = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
             let transport = NetworkTransport(
                 connection: connection,
-                connectionTimeout: .milliseconds(200)
+                connectTimeout: .milliseconds(200)
             )
 
             let result = await outcome(within: .seconds(20)) {
@@ -1425,7 +1504,7 @@ import Testing
         func testTimeoutThrowsLastError() async throws {
             let (waited, _) = Self.dialing(
                 { _ in [.waiting(.posix(.ECONNREFUSED)), .waiting(.posix(.ENETDOWN))] },
-                connectionTimeout: .milliseconds(300))
+                connectTimeout: .milliseconds(300))
             let waitedResult = await outcome(within: .seconds(10)) { try await waited.connect() }
             #expect(!waitedResult.didTimeOut, "connect() hung")
             #expect(Self.isTransportError(waitedResult.error, wrapping: .posix(.ENETDOWN)))
@@ -1433,7 +1512,7 @@ import Testing
 
             // With no error seen, ETIMEDOUT
             let (preparing, preparingMade) = Self.dialing(
-                { _ in [.preparing] }, connectionTimeout: .milliseconds(300))
+                { _ in [.preparing] }, connectTimeout: .milliseconds(300))
             let preparingResult = await outcome(within: .seconds(10)) { try await preparing.connect() }
             #expect(!preparingResult.didTimeOut, "connect() hung")
             #expect(Self.isTransportError(preparingResult.error, wrapping: .posix(.ETIMEDOUT)))
@@ -1441,7 +1520,7 @@ import Testing
             await preparing.disconnect()
         }
 
-        @Test("connectionTimeout caps connect() across attempts, waits and backoff")
+        @Test("connectTimeout caps connect() across attempts, waits and backoff")
         func testConnectionTimeoutCapsConnect() async throws {
             // Two refused connections with a 0.5 s backoff after each, then one that waits for
             // good, under a budget of 50 attempts that alone would take far longer.
@@ -1452,8 +1531,8 @@ import Testing
                         ? [.waiting(.posix(.ENETUNREACH)), .failed(.posix(.ECONNREFUSED))]
                         : [.waiting(.posix(.ENETDOWN))]
                 },
-                connectionTimeout: timeout,
-                reconnection: .init(isEnabled: true, maximumAttempts: 50, backoffMultiplier: 1.0))
+                connectTimeout: timeout,
+                reconnection: .init(isEnabled: true, maximumAttempts: 50, multiplier: 1.0))
 
             let start = ContinuousClock.now
             let result = await outcome(within: .seconds(20)) { try await transport.connect() }
@@ -1469,14 +1548,14 @@ import Testing
             await transport.disconnect()
         }
 
-        @Test("connectionTimeout caps a reconnect from the receive loop, which then finishes the stream")
+        @Test("connectTimeout caps a reconnect from the receive loop, which then finishes the stream")
         func testConnectionTimeoutCapsReconnect() async throws {
             // The first connection is lost; every later one waits for good.
             let timeout = Duration.seconds(1.5)
             let (transport, made) = Self.dialing(
                 { index in index == 0 ? [.ready] : [.waiting(.posix(.ENETDOWN))] },
-                connectionTimeout: timeout,
-                reconnection: .init(isEnabled: true, maximumAttempts: 5, backoffMultiplier: 1.0))
+                connectTimeout: timeout,
+                reconnection: .init(isEnabled: true, maximumAttempts: 5, multiplier: 1.0))
             try await transport.connect()
             let first = try #require(made.latest)
             let stream = await transport.receive()
@@ -1610,7 +1689,7 @@ import Testing
                     made.add(connection)
                     return connection
                 },
-                reconnection: .init(isEnabled: true, maximumAttempts: 50, backoffMultiplier: 2.0)
+                reconnection: .init(isEnabled: true, maximumAttempts: 50, multiplier: 2.0)
             )
 
             let connected = Task {
@@ -2108,7 +2187,7 @@ import Testing
             #expect(mock.state == .cancelled)
 
             // Use a long timeout to prove we fail from state inspection rather than waiting for ETIMEDOUT.
-            let transport = NetworkTransport(mock, connectionTimeout: .seconds(60))
+            let transport = NetworkTransport(mock, connectTimeout: .seconds(60))
             let result = await outcome(within: .seconds(30)) { try await transport.connect() }
             #expect(!result.didTimeOut)
             #expect(result.mcpError == .connectionClosed)
@@ -2121,7 +2200,7 @@ import Testing
             mock.simulateReady()
             #expect(mock.state == .ready)
 
-            let transport = NetworkTransport(mock, connectionTimeout: .seconds(60))
+            let transport = NetworkTransport(mock, connectTimeout: .seconds(60))
             let result = await outcome(within: .seconds(30)) { try await transport.connect() }
             #expect(!result.didTimeOut)
             #expect(result.error == nil)
@@ -2137,8 +2216,8 @@ import Testing
             let transport = NetworkTransport(
                 first: first,
                 makeConnection: { second },
-                connectionTimeout: .seconds(30),
-                reconnection: .init(isEnabled: true, maximumAttempts: 2, backoffMultiplier: 1.0)
+                connectTimeout: .seconds(30),
+                reconnection: .init(isEnabled: true, maximumAttempts: 2, multiplier: 1.0)
             )
             let result = await outcome(within: .seconds(30)) { try await transport.connect() }
             #expect(!result.didTimeOut)
@@ -2152,7 +2231,7 @@ import Testing
         func testNetworkConnectAlreadyPreparingOrWaitingDoesNotRestart() async throws {
             // 1. Already `.preparing`: wait for `.ready` without calling `start(queue:)`.
             let preparing = InspectableNetworkConnection(initialState: .preparing)
-            let preparingTransport = NetworkTransport(preparing, connectionTimeout: .seconds(60))
+            let preparingTransport = NetworkTransport(preparing, connectTimeout: .seconds(60))
             let preparingTask = Task { try await preparingTransport.connect() }
             #expect(await eventually { await preparingTransport.wakeOnStop != nil })
             #expect(preparing.startCallCount == 0)
@@ -2165,7 +2244,7 @@ import Testing
 
             // 2. Already `.waiting`: wait for `.ready` without calling `start(queue:)`.
             let waiting = InspectableNetworkConnection(initialState: .waiting(.posix(.ENETDOWN)))
-            let waitingTransport = NetworkTransport(waiting, connectionTimeout: .seconds(60))
+            let waitingTransport = NetworkTransport(waiting, connectTimeout: .seconds(60))
             let waitingTask = Task { try await waitingTransport.connect() }
             #expect(await eventually { await waitingTransport.wakeOnStop != nil })
             #expect(waiting.startCallCount == 0)
@@ -2178,7 +2257,7 @@ import Testing
 
             // 3. Already `.waiting` that times out preserves the initial waiting error without restarting.
             let waitingTimeout = InspectableNetworkConnection(initialState: .waiting(.posix(.ENETDOWN)))
-            let timeoutTransport = NetworkTransport(waitingTimeout, connectionTimeout: .milliseconds(50))
+            let timeoutTransport = NetworkTransport(waitingTimeout, connectTimeout: .milliseconds(50))
             let timeoutResult = await outcome(within: .seconds(30)) { try await timeoutTransport.connect() }
             #expect(!timeoutResult.didTimeOut)
             #expect(Self.isTransportError(timeoutResult.error, wrapping: .posix(.ENETDOWN)))
@@ -2205,7 +2284,7 @@ import Testing
             for await _ in cancelled.stream {}
             #expect(connection.state == .cancelled)
 
-            let transport = NetworkTransport(connection: connection, connectionTimeout: .seconds(60))
+            let transport = NetworkTransport(connection: connection, connectTimeout: .seconds(60))
             let result = await outcome(within: .seconds(30)) { try await transport.connect() }
             #expect(!result.didTimeOut)
             #expect(result.mcpError == .connectionClosed)
@@ -2216,7 +2295,7 @@ import Testing
         func testNetworkDisconnectRacingFailedInAttemptThrowsConnectionClosed() async throws {
             let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
             let transport = NetworkTransport(
-                mock, connectionTimeout: .seconds(60), reconnection: .disabled)
+                mock, connectTimeout: .seconds(60), reconnection: .disabled)
 
             let connectTask = Task { try await transport.connect() }
             #expect(await eventually { await transport.wakeOnStop != nil && mock.state == .preparing })
@@ -2234,7 +2313,7 @@ import Testing
         func testNetworkDisconnectRacingDeadlineInAttemptThrowsConnectionClosed() async throws {
             let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
             let transport = NetworkTransport(
-                mock, connectionTimeout: .seconds(60), reconnection: .disabled)
+                mock, connectTimeout: .seconds(60), reconnection: .disabled)
 
             let connectTask = Task { try await transport.connect() }
             #expect(await eventually { await transport.wakeOnStop != nil && mock.state == .preparing })
@@ -2252,7 +2331,7 @@ import Testing
         func testNetworkDisconnectRacingDeadlineInBackOffThrowsConnectionClosed() async throws {
             let mock = MockNetworkConnection(startState: .preparing, defersCancellation: true)
             let transport = NetworkTransport(
-                mock, connectionTimeout: .seconds(60), reconnection: .enabled)
+                mock, connectTimeout: .seconds(60), reconnection: .enabled)
 
             let backOffTask = Task {
                 try await transport.backOff(.seconds(60), until: .now + .seconds(60))
@@ -2274,7 +2353,7 @@ import Testing
             let mock = MockNetworkConnection(startState: .preparing)
             #expect(mock.state == .setup)
             let transport = NetworkTransport(
-                mock, connectionTimeout: .seconds(30), reconnection: .disabled)
+                mock, connectTimeout: .seconds(30), reconnection: .disabled)
 
             let cancelledConnect = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
@@ -2291,7 +2370,7 @@ import Testing
             let mock = MockNetworkConnection(startState: .failed(NWError.posix(.ECONNREFUSED)))
             mock.start(queue: DispatchQueue(label: "test.prefailed"))
             let transport = NetworkTransport(
-                mock, connectionTimeout: .seconds(30), reconnection: .disabled)
+                mock, connectTimeout: .seconds(30), reconnection: .disabled)
 
             let cancelledConnect = Task {
                 withUnsafeCurrentTask { $0?.cancel() }

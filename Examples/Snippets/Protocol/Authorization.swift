@@ -238,3 +238,13 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
     // endsnippet
     return server
 }
+
+func authorizationLimitedConfiguration() -> OAuthConfiguration {
+    // snippet: auth-authorization-limits
+    var configuration = OAuthConfiguration.clientCredentials(
+        authentication: .publicClient(clientID: "example-client"))
+    configuration.authorizationLimits = .init(
+        maximumAuthorizationAttempts: 4, maximumScopeUpgradeAttempts: 2)
+    // endsnippet
+    return configuration
+}

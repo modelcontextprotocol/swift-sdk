@@ -77,7 +77,7 @@ does.
 |---|---|
 | `grantType` | set by the factory: `.clientCredentials(...)`, `.authorizationCode(...)`, `.jwtBearer(...)` |
 | `authentication` | `.clientSecretBasic`, `.clientSecretPost`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.clientIDMetadataDocument(_:)`, `.privateKeyJWT` |
-| `retryPolicy` | 3 authorization attempts, 2 scope step-ups |
+| `authorizationLimits` | 3 authorization attempts, 2 scope step-ups |
 | `endpointOverrides` | `.discovered`; PRM URL, AS issuer, token endpoint, resource |
 | `authorizationRedirectURI` | none (`URL?`); required by `.authorizationCode(...)` |
 | `clientName`, `applicationType` | `"mcp-swift-sdk"`, inferred |

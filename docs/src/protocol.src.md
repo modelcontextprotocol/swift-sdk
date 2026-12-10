@@ -438,7 +438,7 @@ By default any caller may listen to any list change and resource URI. To restric
 
 %include Examples/Snippets/Protocol/Streams.swift listen-authorizer
 
-`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumResourceSubscriptions` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement. Behind a transport that many callers share, such as `StatelessHTTPServerTransport`, one caller could hold every stream: call `setSubscriptionPrincipal(_:)` with a `PrincipalResolver` that returns the authenticated principal, and `maximumSubscriptionStreamsPerPrincipal` (100) caps each principal's open streams. Callers it returns `nil` for share one allowance. A limit of 1 can reject a replacement stream until the previous stream closes; allow at least 2 if clients overlap streams while reconnecting.
+`Server.Configuration.maximumSubscriptionStreams` (1000) caps the open streams and `maximumSubscriptionsPerStream` (256) the URIs, and the task ids, of one stream; duplicates are dropped before the acknowledgement. Behind a transport that many callers share, such as `StatelessHTTPServerTransport`, one caller could hold every stream: call `setSubscriptionPrincipal(_:)` with a `PrincipalResolver` that returns the authenticated principal, and `maximumSubscriptionStreamsPerPrincipal` (100) caps each principal's open streams. Callers it returns `nil` for share one allowance. A limit of 1 can reject a replacement stream until the previous stream closes; allow at least 2 if clients overlap streams while reconnecting.
 
 ### Listening from the client
 
@@ -475,7 +475,7 @@ Errors:
 | -32603 "ended before it was acknowledged" | The server answered the listen request without an acknowledgement. |
 | -32600 "Too many open subscriptions/listen streams" | The server has `maximumSubscriptionStreams` streams open. |
 | -32600 "Too many open subscriptions/listen streams for this caller" | The caller's principal has `maximumSubscriptionStreamsPerPrincipal` streams open (only with `setSubscriptionPrincipal(_:)`). |
-| -32602 from the server | The filter names more than `maximumResourceSubscriptions` URIs, or a URI longer than 4096 bytes. |
+| -32602 from the server | The filter names more than `maximumSubscriptionsPerStream` resource URIs or task IDs, or a URI longer than 4096 bytes. |
 | HTTP 406 | A listen POST whose `Accept` lacks `text/event-stream`. |
 
 ## Authorization
@@ -492,11 +492,11 @@ What happens on a request:
 
 1. Before every request, and before each GET of an SSE stream, the transport requires the MCP endpoint to be `https`, or `http` on a loopback host, and fails the request with `insecureEndpoint` otherwise; it runs this check itself, whatever the authorizer is. Then it calls the authorizer's `prepare(for:session:)`, whose error fails the request too. `OAuthAuthorizer` refreshes a token that expires within `proactiveRefreshWindow` (60 s). A token issued for less than the window is refreshed halfway through the time it is sent (until 30 s before it expires), so it is not refreshed on every request. Each token is tried once; a failed refresh is ignored, and the next 401 recovers.
 2. The transport builds the request, runs `requestModifier`, checks the final URL as in step 1 (a modifier that points a request at cleartext `http` gets no token, and the request fails unsent), then sets the headers of `authorizationHeaders(for:method:)` for the final URL and method: `Authorization: Bearer <token>`, or for a [DPoP](#dpop) token `Authorization: DPoP <token>` and a proof. `OAuthAuthorizer` attaches a token only to a URL its resource covers; once it has read the protected resource metadata, a URL outside the resource fails with `protectedResourceMismatch`. When neither `endpointOverrides.resource` nor the metadata names a resource, the resource is the MCP endpoint: a URL on its origin (for example one `requestModifier` gives another path) uses the endpoint's token, and a URL on another origin fails with `protectedResourceMismatch`.
-3. On 401 or 403 the transport calls `handleChallenge(_:session:)` with an `HTTPAuthorizationChallenge`: the status, the response headers, the endpoint, the JSON-RPC method and the `Authorization` header the request carried; `bearerChallenge` and `dpopChallenge` give the parsed `WWW-Authenticate` challenges, for a custom authorizer. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries while the `HTTPChallengeResult` says so (`.retry`, `.retryWithDPoPNonce`; `.unhandled` fails the request). It sends one request at most `RetryPolicy.maximumAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maximumScopeUpgradeAttempts` (2) times per resource, method and scope set.
+3. On 401 or 403 the transport calls `handleChallenge(_:session:)` with an `HTTPAuthorizationChallenge`: the status, the response headers, the endpoint, the JSON-RPC method and the `Authorization` header the request carried; `bearerChallenge` and `dpopChallenge` give the parsed `WWW-Authenticate` challenges, for a custom authorizer. The authorizer parses `WWW-Authenticate`, discovers metadata and gets a token, and the transport retries while the `HTTPChallengeResult` says so (`.retry`, `.retryWithDPoPNonce`; `.unhandled` fails the request). It sends one request at most `AuthorizationLimits.maximumAuthorizationAttempts` (3) times. A 403 with `error="insufficient_scope"` requests the union of the current and the challenged scopes, up to `maximumScopeUpgradeAttempts` (2) times per resource, method and scope set.
 
 Discovery follows the MCP authorization spec: protected resource metadata (RFC 9728) from the challenge's `resource_metadata` or the well-known URLs, then authorization server metadata (RFC 8414, then OpenID Connect discovery). Tokens are bound to the resource with the RFC 8707 `resource` parameter. `EndpointOverrides` skips parts of discovery.
 
-Build an `OAuthConfiguration` with a grant factory, then adjust optional properties on it (`endpointOverrides`, `retryPolicy`, `dpop`, `clientName`, `applicationType`, `proactiveRefreshWindow`, `allowsDiscoveredAuthorizationServer`):
+Build an `OAuthConfiguration` with a grant factory, then adjust optional properties on it (`endpointOverrides`, `authorizationLimits`, `dpop`, `clientName`, `applicationType`, `proactiveRefreshWindow`, `allowsDiscoveredAuthorizationServer`):
 
 | Factory (`GrantType`) | Use | Notes |
 |---|---|---|
@@ -538,6 +538,13 @@ On other platforms, implement the protocol with a secure credential store. Its m
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-authorizer-storage
 
+`OAuthConfiguration.authorizationLimits` uses `OAuthConfiguration.AuthorizationLimits` to bound
+authorization and scope-upgrade attempts. Its mutable `maximumAuthorizationAttempts` and
+`maximumScopeUpgradeAttempts` clamp to at least one. It replaces the 0.12 `retryPolicy` and
+`RetryPolicy` names; the separate client request `RetryPolicy` is unchanged.
+
+%include Examples/Snippets/Protocol/Authorization.swift auth-authorization-limits
+
 Until the authorizer has read the protected resource metadata, the key is the MCP endpoint (or `endpointOverrides.resource`); after it, the metadata's `resource`, for example `https://mcp.example.com` for the endpoint `https://mcp.example.com/mcp`. So after a relaunch the first request goes out without a stored token; its 401 reads the metadata and finds the token under the resource, without a new sign-in. To send the token on the first request, set `endpointOverrides.resource` to the server's resource. Finish a `save` even when the calling task is cancelled: the authorization server may have rotated the refresh token, and a token that is not saved can cost the user another sign-in.
 
 Use one `OAuthAuthorizer` per MCP server, and the same one for every transport to that server: two authorizers for one server don't coordinate their sign-ins, even with one storage. Requests run concurrently: the authorizer handles one challenge or proactive refresh at a time, and a request whose 401, or 403 for the same scopes, arrives while another is handled retries with the token that one obtained, so concurrent challenges cause one refresh or sign-in. The authorizer compares a challenge with the token the challenged request carried, so a late 401 for a token another request already replaced retries with the new one instead of starting over. When the challenge being handled fails and leaves no usable token other than the one the waiting requests carried (the user cancelled the authorization, the grant was refused), the requests that waited for it fail with its error instead of each starting the flow again; a later request starts a new flow. A request cancelled while it waits stops waiting.
@@ -562,7 +569,7 @@ In an enterprise that manages access to MCP servers (SEP-990), the user signs in
 2. The client exchanges it at the identity provider for an identity assertion (ID-JAG) with an RFC 8693 token exchange: `subject_token_type` `urn:ietf:params:oauth:token-type:id_token`, `requested_token_type` `urn:ietf:params:oauth:token-type:id-jag`, the MCP authorization server's issuer as `audience`, the MCP server as `resource`, and the requested scopes.
 3. The client presents the ID-JAG to the MCP authorization server with the jwt-bearer grant and its own credentials there.
 
-`OAuthConfiguration.enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)` configures all three:
+`OAuthConfiguration.enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:authorizationLimits:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)` configures all three:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-enterprise
 

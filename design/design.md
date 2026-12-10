@@ -26,6 +26,14 @@ User-facing guides: [docs/README.md](../docs/README.md) (index), [docs/protocol.
 [docs/server.md](../docs/server.md), [docs/client.md](../docs/client.md),
 [docs/migration.md](../docs/migration.md).
 
+Value configuration structs clamp invalid values at construction and mutation; count limits clamp
+to their smallest meaningful value: 0 where 0 means none allowed, 1 where at least one is required.
+Saved configurations instead reject invalid present values when decoding. For optional durations,
+`nil` disables the local limit or leaves it unlimited. Preconditions are reserved for programming
+errors, such as registering server extensions after startup. `Int.max` means unlimited for byte limits. This rule
+is applied here to the client, server, request timeout, retry, reconnection, and OAuth authorization
+limit configurations.
+
 Defaults:
 
 - `Client.Configuration.protocolMode` is `.automatic`: `server/discover` at 2026-07-28, with a
@@ -72,7 +80,7 @@ Non-goals:
 | `SnippetTests` | tests | `Examples/Tests` | none |
 | `HelloServer`, `HelloClient`, `HTTPServerExample`, `FoundationModelsExample` | executables | `Examples/hello-server`, `Examples/hello-client`, `Examples/http-server`, `Examples/foundation-models` | none |
 
-`Package.swift` uses swift-tools-version 6.2, the minimum Swift for 1.x.
+`Package.swift` uses swift-tools-version 6.2.3, the minimum Swift for 1.x.
 
 The fixtures and examples build with the package, so `swift build` compiles every snippet that
 `scripts/weave.swift` copies into `docs/`. None of them is a library product, so consumers of
@@ -512,8 +520,9 @@ let registration = await server.addNotificationHandler(for: RootsListChangedNoti
 - `addNotificationHandler(for:_:)` appends and returns a `NotificationHandlerRegistration` whose
   `remove()` unregisters the handler. Every handler for a method runs, in order. Errors are logged.
 - Built-in feature registration uses `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
-  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks` and
-  `serveSkills` are called before `start`; `serveAppResources` can be called again to replace views.
+  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks`,
+  `serveSkills` and `serveAppResources` are called before `start`; a second `serveAppResources` call
+  before `start` replaces the views.
 - `start(transport:)` registers the built-in default handlers for
   `initialize`, `ping`, `logging/setLevel`, `subscriptions/listen`, and `server/discover` only when
   no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.
@@ -565,7 +574,7 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
 | `ContentBlock` (`Tool.Content` typealias) cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
 | `Server.start(transport:)` keeps handlers registered before it; built-in `logging/setLevel` | `start` replaced the application's handlers, and a server with `logging` answered -32601. |
-| Swift 6.2 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
+| Swift 6.2.3 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
 
 Layout changes that do not affect the API: fixtures moved from `Sources/MCPConformance` to
 `conformance/everything-*`, and baselines from `conformance-baseline*.yml` to

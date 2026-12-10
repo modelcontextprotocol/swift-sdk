@@ -1150,7 +1150,7 @@ struct SamplingContextInclusionCapTests {
         let configuration = Client.Configuration(maximumContextInclusion: thisServer)
         let json = try #require(
             JSONSerialization.jsonObject(with: JSONEncoder().encode(configuration)) as? [String: Any])
-        #expect(json["maxContextInclusion"] as? String == "thisServer")
+        #expect(json["maximumContextInclusion"] as? String == "thisServer")
         #expect(try JSONDecoder().decode(Client.Configuration.self, from: JSONEncoder().encode(configuration)) == configuration)
 
         let saved = try JSONDecoder().decode(Client.Configuration.self, from: Data(#"{"strict":true}"#.utf8))

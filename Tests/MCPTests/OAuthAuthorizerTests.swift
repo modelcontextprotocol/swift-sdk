@@ -289,9 +289,9 @@ struct OAuthAuthorizerTests {
             scopeSelector: DefaultOAuthScopeSelector(),
             metadataDiscovery: DefaultOAuthMetadataDiscovery()
         )
-        #expect(defaultAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
-        #expect(storageAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
-        #expect(customAuthorizer.maximumAuthorizationAttempts == config.retryPolicy.maximumAuthorizationAttempts)
+        #expect(defaultAuthorizer.maximumAuthorizationAttempts == config.authorizationLimits.maximumAuthorizationAttempts)
+        #expect(storageAuthorizer.maximumAuthorizationAttempts == config.authorizationLimits.maximumAuthorizationAttempts)
+        #expect(customAuthorizer.maximumAuthorizationAttempts == config.authorizationLimits.maximumAuthorizationAttempts)
     }
 
     // MARK: - prepare(for:session:)

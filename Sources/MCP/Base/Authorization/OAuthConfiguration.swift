@@ -16,7 +16,7 @@ import Crypto
 /// ``authorizationCode(authentication:redirectURI:delegate:)``,
 /// ``clientCredentials(authentication:)``,
 /// ``jwtBearer(assertionProvider:authentication:)``, or
-/// ``enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// ``enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:authorizationLimits:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// — then adjust any optional properties.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#authorization-flow-steps
@@ -373,19 +373,23 @@ public struct OAuthConfiguration: Sendable {
         expiresIn: TimeInterval = 300
     ) throws -> String { fatalError() }
 
-    // MARK: - Retry Policy
+    // MARK: - Authorization Limits
 
     /// Controls retry behavior for authorization challenges.
-    public struct RetryPolicy: Sendable {
+    public struct AuthorizationLimits: Hashable, Sendable {
         /// Maximum number of total attempts for a single MCP request, including
         /// the initial attempt (`1` allows no non-nonce retry; the default `3`
         /// allows up to `2` retries).
-        public let maximumAuthorizationAttempts: Int
+        public var maximumAuthorizationAttempts: Int {
+            didSet { maximumAuthorizationAttempts = max(1, maximumAuthorizationAttempts) }
+        }
 
         /// Maximum number of scope step-up attempts for a resource and operation.
-        public let maximumScopeUpgradeAttempts: Int
+        public var maximumScopeUpgradeAttempts: Int {
+            didSet { maximumScopeUpgradeAttempts = max(1, maximumScopeUpgradeAttempts) }
+        }
 
-        /// Creates a retry policy.
+        /// Creates authorization attempt limits.
         ///
         /// Both values are clamped to a minimum of `1`.
         ///
@@ -400,8 +404,8 @@ public struct OAuthConfiguration: Sendable {
             self.maximumScopeUpgradeAttempts = max(1, maximumScopeUpgradeAttempts)
         }
 
-        /// The default policy: 3 authorization attempts and 2 scope step-up attempts.
-        public static let `default` = RetryPolicy()
+        /// The default limits: 3 authorization attempts and 2 scope step-up attempts.
+        public static let `default` = AuthorizationLimits()
 
         /// Renamed to ``maximumAuthorizationAttempts``.
         @available(*, unavailable, renamed: "maximumAuthorizationAttempts")
@@ -418,6 +422,10 @@ public struct OAuthConfiguration: Sendable {
             maxScopeUpgradeAttempts: Int = 2
         ) { fatalError() }
     }
+
+    /// Renamed to ``AuthorizationLimits``.
+    @available(*, unavailable, renamed: "AuthorizationLimits")
+    public typealias RetryPolicy = AuthorizationLimits
 
     // MARK: - Endpoint Overrides
 
@@ -651,7 +659,14 @@ public struct OAuthConfiguration: Sendable {
     public var authentication: TokenEndpointAuthentication
 
     /// Controls retry behavior for authorization challenges.
-    public var retryPolicy: RetryPolicy
+    public var authorizationLimits: AuthorizationLimits
+
+    /// Renamed to ``authorizationLimits``.
+    @available(*, unavailable, renamed: "authorizationLimits")
+    public var retryPolicy: AuthorizationLimits {
+        get { fatalError() }
+        set { fatalError() }
+    }
 
     /// Optional endpoint overrides for discovery.
     public var endpointOverrides: EndpointOverrides
@@ -727,14 +742,17 @@ public struct OAuthConfiguration: Sendable {
     /// How long before token expiry ``OAuthAuthorizer`` proactively refreshes a token
     /// when ``OAuthAuthorizer/prepare(for:session:)`` is called.
     ///
-    /// Set to `.zero` to disable proactive refresh. Defaults to 60 seconds. A token
+    /// Negative values clamp to zero. Set to `.zero` to disable proactive refresh.
+    /// Defaults to 60 seconds. A token
     /// issued with a shorter lifetime is refreshed halfway between its issue
     /// and the default 30-second expiry skew of ``OAuthAccessToken/isExpired(at:skew:)``,
     /// and one that lives no longer than that skew is not refreshed proactively. Each
     /// token is tried once: when the refresh fails, the next 401 recovers.
     /// Must be greater than 30 seconds to have any effect, since tokens within the
     /// default skew window are already treated as expired.
-    public var proactiveRefreshWindow: Duration
+    public var proactiveRefreshWindow: Duration {
+        didSet { proactiveRefreshWindow = max(.zero, proactiveRefreshWindow) }
+    }
 
     /// Replaced by ``proactiveRefreshWindow``.
     @available(*, unavailable, message: "Use proactiveRefreshWindow, a Duration")
@@ -797,7 +815,7 @@ public struct OAuthConfiguration: Sendable {
     init(
         grantType: GrantType,
         authentication: TokenEndpointAuthentication,
-        retryPolicy: RetryPolicy = .default,
+        authorizationLimits: AuthorizationLimits = .default,
         endpointOverrides: EndpointOverrides = .discovered,
         authorizationRedirectURI: URL? = nil,
         clientName: String = "mcp-swift-sdk",
@@ -812,7 +830,7 @@ public struct OAuthConfiguration: Sendable {
     ) {
         self.grantType = grantType
         self.authentication = authentication
-        self.retryPolicy = retryPolicy
+        self.authorizationLimits = authorizationLimits
         self.endpointOverrides = endpointOverrides
         self.allowLoopbackHTTPAuthorizationServerEndpoints = false
         self.authorizationRedirectURI = authorizationRedirectURI
@@ -823,7 +841,7 @@ public struct OAuthConfiguration: Sendable {
         self.assertionProvider = assertionProvider
         self.dpop = dpop
         self.authorizationDelegate = authorizationDelegate
-        self.proactiveRefreshWindow = proactiveRefreshWindow
+        self.proactiveRefreshWindow = max(.zero, proactiveRefreshWindow)
         self.allowsDiscoveredAuthorizationServer = allowsDiscoveredAuthorizationServer
     }
 
@@ -836,7 +854,7 @@ public struct OAuthConfiguration: Sendable {
     public init(
         grantType: GrantType = .clientCredentials,
         authentication: TokenEndpointAuthentication,
-        retryPolicy: RetryPolicy = .default,
+        retryPolicy: AuthorizationLimits = .default,
         endpointOverrides: EndpointOverrides = .discovered,
         authorizationRedirectURI: URL? = nil,
         clientName: String = "mcp-swift-sdk",

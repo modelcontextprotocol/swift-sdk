@@ -962,11 +962,11 @@ struct OAuthAuthorizerStateTests {
         // of the compare-then-clear, is held.
         await storage.holdLoad(2)
         let headers = Task { try await authorizer.authorizationHeaders(for: endpoint, method: "POST") }
-        #expect(await eventually(within: .seconds(10)) { await storage.isHoldingLoad })
+        #expect(await eventually { await storage.isHoldingLoad })
         let stepUp = Task { [self] in
             try await challenge(authorizer, sent: "Bearer foreign", status: 403, headers: insufficientScope)
         }
-        #expect(await eventually(within: .seconds(10)) { authorizer.tokens.writes.waiterCount == 1 })
+        #expect(await eventually { authorizer.tokens.writes.waiterCount == 1 })
         return (headers, stepUp)
     }
 
@@ -2082,13 +2082,13 @@ struct OAuthAuthorizerStateTests {
         await storage.holdNextClear()
 
         let switching = Task { try await challenge(authorizer, sent: "Bearer token-1") }
-        #expect(await eventually(within: .seconds(10)) { await storage.isHoldingClear })
+        #expect(await eventually { await storage.isHoldingClear })
         // A token from a third server lands meanwhile. It is not attached: it
         // is from another server than the selected one, so its clear waits
         // behind the held one.
         try await storage.save(storedToken("c-token", server: serverC), for: endpoint)
         let headers = Task { try await authorizer.authorizationHeaders(for: endpoint, method: "POST") }
-        #expect(await eventually(within: .seconds(10)) { authorizer.tokens.writes.waiterCount == 1 })
+        #expect(await eventually { authorizer.tokens.writes.waiterCount == 1 })
         await storage.releaseClear()
 
         #expect(try await headers.value.isEmpty)
@@ -2144,7 +2144,7 @@ struct OAuthAuthorizerStateTests {
         let tokens = RecordingTokenClient()
         var config = OAuthConfiguration.clientCredentials(
             authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
-        config.retryPolicy = .init(maximumAuthorizationAttempts: 6, maximumScopeUpgradeAttempts: 1)
+        config.authorizationLimits = .init(maximumAuthorizationAttempts: 6, maximumScopeUpgradeAttempts: 1)
         let authorizer = OAuthAuthorizer(
             configuration: config,
             tokenStorage: storage,

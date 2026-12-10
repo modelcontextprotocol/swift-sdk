@@ -292,18 +292,20 @@ enum ServerCapabilityFeature: CaseIterable, Sendable {
 
 /// Default caching hints for results of cacheable methods (SEP-2549).
 public struct CacheHint: Hashable, Codable, Sendable {
-    /// How long the result may be reused.
-    public var timeToLive: Duration
+    /// How long the result may be reused. Negative values clamp to zero.
+    public var timeToLive: Duration {
+        didSet { timeToLive = max(.zero, timeToLive) }
+    }
     /// Who may reuse the result.
     public var scope: CacheScope
 
     /// Creates a cache hint.
     ///
     /// - Parameters:
-    ///   - timeToLive: See ``timeToLive``.
+    ///   - timeToLive: See ``timeToLive``; negative values clamp to zero.
     ///   - scope: See ``scope``.
     public init(timeToLive: Duration, scope: CacheScope) {
-        self.timeToLive = timeToLive
+        self.timeToLive = max(.zero, timeToLive)
         self.scope = scope
     }
 
@@ -317,9 +319,14 @@ public struct CacheHint: Hashable, Codable, Sendable {
         case scope
     }
 
+    /// Decodes a saved hint. A negative `ttlMs` throws `DecodingError.dataCorrupted`.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let ms = try container.decode(Int.self, forKey: .timeToLive)
+        guard ms >= 0 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .timeToLive, in: container, debugDescription: "ttlMs must not be negative")
+        }
         timeToLive = Duration(wireMilliseconds: ms)
         scope = try container.decode(CacheScope.self, forKey: .scope)
     }

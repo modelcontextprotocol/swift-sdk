@@ -24,7 +24,7 @@ Both sides read and write the **same JSON file**, so tasks created locally with 
 
 ## Requirements
 
-- macOS 26 or later (with Xcode 26+ to build).
+- macOS 26 or later (with Xcode 26.2+ to build).
 - Apple Intelligence enabled in System Settings to run `--prompt` with the on-device `SystemLanguageModel`. (The `--mcp` server mode and the walkthrough fallback work even without on-device model assets.)
 
 ---
