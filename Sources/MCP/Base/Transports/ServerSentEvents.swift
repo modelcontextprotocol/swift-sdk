@@ -75,6 +75,17 @@ struct ServerSentEventParser {
     /// included; a larger event fails the stream.
     static let maxEventLength = maxLineLength
 
+    let maximumLineLength: Int
+    let maximumEventLength: Int
+
+    init(maximumLineLength: Int = Self.maxLineLength, maximumEventLength: Int = Self.maxEventLength) {
+        precondition(
+            maximumLineLength > 0 && maximumEventLength > 0,
+            "maximumLineLength and maximumEventLength must be positive")
+        self.maximumLineLength = maximumLineLength
+        self.maximumEventLength = maximumEventLength
+    }
+
     struct LineTooLong: Swift.Error {}
     struct EventTooLong: Swift.Error {}
 
@@ -92,7 +103,7 @@ struct ServerSentEventParser {
             return try endLine()
         default:
             afterCR = false
-            guard line.count < Self.maxLineLength else { throw LineTooLong() }
+            guard line.count < maximumLineLength else { throw LineTooLong() }
             line.append(byte)
             return nil
         }
@@ -148,13 +159,15 @@ struct ServerSentEventParser {
                     let isCR = (base[lineEnd] == 0x0D)
                     afterCR = isCR
                     if line.isEmpty {
-                        guard segLen <= Self.maxLineLength else { throw LineTooLong() }
+                        guard segLen <= maximumLineLength else { throw LineTooLong() }
                         let slice = UnsafeBufferPointer(start: base.advanced(by: i), count: segLen)
                         if let event = try processLine(slice) {
                             onEvent(event)
                         }
                     } else {
-                        guard line.count + segLen <= Self.maxLineLength else { throw LineTooLong() }
+                        guard line.count <= maximumLineLength,
+                            segLen <= maximumLineLength - line.count
+                        else { throw LineTooLong() }
                         if segLen > 0 {
                             line.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: segLen))
                         }
@@ -169,7 +182,9 @@ struct ServerSentEventParser {
                     }
                 } else {
                     let segLen = count - i
-                    guard line.count + segLen <= Self.maxLineLength else { throw LineTooLong() }
+                    guard line.count <= maximumLineLength,
+                        segLen <= maximumLineLength - line.count
+                    else { throw LineTooLong() }
                     afterCR = false
                     line.append(contentsOf: UnsafeBufferPointer(start: base.advanced(by: i), count: segLen))
                     break
@@ -252,8 +267,13 @@ struct ServerSentEventParser {
         switch colonOffset {
         case 4 where ptr[0] == 0x64 && ptr[1] == 0x61 && ptr[2] == 0x74 && ptr[3] == 0x61: // "data"
             // Appended in place: each line costs its own length.
-            let prefixLen = data.map { $0.count + 1 } ?? 0
-            guard prefixLen + valueLen <= Self.maxEventLength else { throw EventTooLong() }
+            let dataCount = data?.count ?? 0
+            let separatorLength = data == nil ? 0 : 1
+            guard dataCount <= maximumEventLength,
+                separatorLength <= maximumEventLength - dataCount
+            else { throw EventTooLong() }
+            let remaining = maximumEventLength - dataCount - separatorLength
+            guard valueLen <= remaining else { throw EventTooLong() }
             if valueLen == 0 {
                 if data == nil {
                     data = Data()
@@ -273,7 +293,7 @@ struct ServerSentEventParser {
                     // Replace ill-formed UTF-8 bytes with U+FFFD while enforcing maxEventLength
                     // incrementally so oversized invalid lines fail without a 3x temporary String.
                     let repaired = try Self.repairUTF8(
-                        valuePtr, count: valueLen, maxBytes: Self.maxEventLength - prefixLen)
+                        valuePtr, count: valueLen, maxBytes: remaining)
                     if data == nil {
                         data = repaired
                     } else {
@@ -338,7 +358,7 @@ struct ServerSentEventParser {
     private static func isValidUTF8(_ ptr: UnsafePointer<UInt8>, count: Int) -> Bool {
         var i = 0
         while i < count {
-            while i + 8 <= count {
+            while count - i >= 8 {
                 var word: UInt64 = 0
                 withUnsafeMutableBytes(of: &word) { dest in
                     dest.copyMemory(from: UnsafeRawBufferPointer(start: ptr.advanced(by: i), count: 8))
@@ -391,7 +411,7 @@ struct ServerSentEventParser {
         var i = 0
         while i < count {
             let asciiStart = i
-            while i + 8 <= count {
+            while count - i >= 8 {
                 var word: UInt64 = 0
                 withUnsafeMutableBytes(of: &word) { dest in
                     dest.copyMemory(from: UnsafeRawBufferPointer(start: ptr.advanced(by: i), count: 8))
@@ -402,7 +422,7 @@ struct ServerSentEventParser {
             while i < count && ptr[i] < 0x80 { i += 1 }
             if i > asciiStart {
                 let runLen = i - asciiStart
-                guard out.count + runLen <= maxBytes else { throw EventTooLong() }
+                guard out.count <= maxBytes, runLen <= maxBytes - out.count else { throw EventTooLong() }
                 out.append(ptr.advanced(by: asciiStart), count: runLen)
             }
             if i >= count { break }
@@ -417,12 +437,12 @@ struct ServerSentEventParser {
                 switch codec.decode(&iter) {
                 case .scalarValue(let scalar):
                     let utf8 = scalar.utf8
-                    guard out.count + utf8.count <= maxBytes else { throw EventTooLong() }
+                    guard out.count <= maxBytes, utf8.count <= maxBytes - out.count else { throw EventTooLong() }
                     for b in utf8 { out.append(b) }
                 case .emptyInput:
                     break decodeLoop
                 case .error:
-                    guard out.count + 3 <= maxBytes else { throw EventTooLong() }
+                    guard out.count <= maxBytes, 3 <= maxBytes - out.count else { throw EventTooLong() }
                     out.append(0xEF)
                     out.append(0xBF)
                     out.append(0xBD)
@@ -488,6 +508,7 @@ struct ChunkedServerSentEvents: AsyncSequence {
     typealias Element = ServerSentEvent
 
     let body: ResponseBody
+    var maximumMessageLength: Int = ServerSentEventParser.maxLineLength
 
     struct AsyncIterator: AsyncIteratorProtocol {
         var base: ResponseBody.AsyncIterator
@@ -535,7 +556,8 @@ struct ChunkedServerSentEvents: AsyncSequence {
     }
 
     func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(base: body.makeAsyncIterator())
+        AsyncIterator(base: body.makeAsyncIterator(), parser: ServerSentEventParser(
+            maximumLineLength: maximumMessageLength, maximumEventLength: maximumMessageLength))
     }
 }
 

@@ -13,10 +13,9 @@ vulnerabilities as described in [SECURITY.md](../SECURITY.md).
 | OAuth client | the MCP server, its metadata, and every URL it names | the configured authorization server, endpoints and credentials |
 | stdio, in-memory, `NetworkTransport` | none: the peer owns the connection | |
 
-Even so, one message is bounded: stdio and `NetworkTransport` end the receive stream once a message
-passes 16 MiB (on `NetworkTransport`, its `maximumMessageLength`), plus at most one read (unless
-`NetworkTransport` has `maximumMessageLength: Int.max`), so a peer whose line never ends cannot grow
-memory without bound. Complete messages are still queued for the reader without a limit.
+Even so, stdio and `NetworkTransport` bound one unfinished message to their
+`maximumMessageLength` (16 MiB by default), plus at most one read. Passing `Int.max`
+removes this bound. Complete messages are still queued for the reader without a limit.
 
 The SDK assumes that the host's HTTP framework terminates TLS, and that a server's adapter
 cancels the request task when its client disconnects (`docs/server.md`).
@@ -101,8 +100,10 @@ are queued; the rest, a duplicate in-flight id, and any such request at 2026-07-
 **Multi round-trip.** At most `maximumRounds` (10) rounds and `maximumInputRequests` (16) input requests per
 round. Cancelling the call cancels the round in progress.
 
-**HTTP responses.** An SSE line longer than 16 MiB fails the stream, and an `application/json`
-response body longer than 16 MiB fails its request. A server's `retry:` is clamped to 10 ms ... 60 s
+**HTTP responses.** An SSE line or event data over `maximumMessageLength` fails the stream,
+and an `application/json` response body over it fails its request. The default is 16 MiB;
+callers can raise it or pass `Int.max` for no limit. Peer-error bodies on 4xx responses
+have an additional 1 MiB ceiling. A server's `retry:` is clamped to 10 ms ... 60 s
 and reconnects back off to 60 s. A handshake POST stream is resumed at most 10 consecutive times
 without progress (tracked over a 2,048-event-ID digest window) and 1,000 times total. Standalone SSE
 GETs, resumption GETs, and `subscriptions/listen` POSTs use an idle timeout of at least 3,600 s

@@ -41,7 +41,7 @@ being created holds the invalidation until it exists, later ones throw, and so d
 a transport serves one connection. On Apple platforms the task exists only once `bytes(for:)`
 returns, so `disconnect()` cancels every POST in flight, a notification's too. The parser
 discards an event the body ends before its blank line (a server or proxy that cuts the stream),
-so its `id` never becomes the `Last-Event-ID`; a line, or the data of one event, over 16 MiB
+so its `id` never becomes the `Last-Event-ID`; a line, or the data of one event, over `maximumMessageLength` (16 MiB by default)
 fails the request without a resumption, and makes the GET stream reconnect without
 `Last-Event-ID`.
 

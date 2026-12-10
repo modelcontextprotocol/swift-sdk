@@ -67,7 +67,7 @@ each change that breaks source code.
 | Client handlers & lifecycle | Run off receive loop (max 4 concurrent server requests); server `ping` answered; stream end fails pending requests with `connectionClosed`; `connect()` on connected client disconnects prior transport; unsupported handshake version throws `internalError`; strict `subscribe` requires `resources.subscribe == true` | Handle `connectionClosed` and declare `[.resources(subscribe: true)]` for strict clients |
 | Sampling with tools | `Client.Configuration.maximumContextInclusion` defaults to `.none`; tool-use/result rules and `sampling.tools` checked with -32602 / -32601 | Declare `sampling.tools`; raise `maximumContextInclusion` only if needed |
 | OAuth & HTTP redirects | Loopback URLs restricted to loopback peers; canonical RFC 3986 §6 resource URIs; same-origin credentials and redirect security; step-up key includes tool name for `tools/call` | Set `endpointOverrides` for local AS with remote MCP endpoint |
-| HTTP & stream transports | Terminated stateful session returns 400/404; 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on `NetworkTransport` if needed |
+| HTTP & stream transports | Terminated stateful session returns 400/404; Default 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on stdio, network, or HTTP client transports if needed |
 | Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, `Mcp-Session-Id`, method names, SEP-2243 headers/keys, subscription URIs and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings |
 | Package & platforms | Swift 6.2 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 26.0+, resolve packages, raise deployment targets (or stay on 0.12) |
 
@@ -2046,8 +2046,9 @@ counter `0` is rejected with HTTP 400.
   Apple platforms. The previous release read each response only once the
   server ended it, dropped SSE bodies and opened no GET stream, so streamed
   results, server-to-client requests and notifications did not arrive.
-- An SSE line, the data of one event, or an `application/json` response body
-  longer than 16 MiB fails the request with `internalError`. An event that the
+- An SSE line, the data of one event, or a successful `application/json` response body
+  longer than `maximumMessageLength` (16 MiB by default) fails the request with
+  `internalError`. Pass a larger positive limit or `Int.max` for no limit. An event that the
   body ends before its closing blank line is discarded.
 - A 404 to the GET stream of a session stops the stream, which is not
   reopened; the previous release kept reopening it with the expired session
@@ -2104,15 +2105,14 @@ counter `0` is rejected with HTTP 400.
 
 ### Stdio, network, and in-memory transports
 
-- A received message longer than 16 MiB, the limit of an SSE line on the HTTP
-  client transport, ends the receive stream of `StdioTransport` and
+- A received message longer than `maximumMessageLength` (16 MiB by default)
+  ends the receive stream of `StdioTransport` and
   `NetworkTransport` with `internalError`. That closes the connection: a
   `Client` fails its pending requests with the error, and `NetworkTransport`
   cancels its `NWConnection`. The previous release buffered the message however
-  long it grew. On `NetworkTransport`, pass `maximumMessageLength:` to raise
-  the limit (`Int.max` removes it). `StdioTransport` has no setting that raises
-  or removes the limit, so a peer that sends a longer message over stdio, such
-  as a large resource or image as base64, ends the connection.
+  long it grew. Pass `maximumMessageLength:` to raise the limit on
+  `NetworkTransport`, `StdioTransport`, or `HTTPClientTransport`
+  (`Int.max` removes it).
 - `StdioTransport` no longer changes `O_NONBLOCK` on its descriptors and uses
   dispatch-source readiness instead of polling. Read errors (such as `EIO` or
   `ECONNRESET`) finish its receive stream with `MCPError.transportError`

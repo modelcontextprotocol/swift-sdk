@@ -193,6 +193,149 @@ import Testing
     struct HTTPClientTransportTests {
         let testEndpoint = URL(string: "https://localhost:8080/test")!
 
+        private func sendSSE(_ payload: Data, limit: Int) async throws -> [Data] {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [MockURLProtocol.self]
+            await MockURLProtocol.requestHandlerStorage.setHandler { [testEndpoint] _ in
+                let response = HTTPURLResponse(url: testEndpoint, statusCode: 200,
+                    httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!
+                return (response, payload)
+            }
+            let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: configuration,
+                opensStandaloneStream: false, maximumMessageLength: limit)
+            try await transport.connect()
+            do {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8))
+            } catch {
+                await transport.disconnect()
+                throw error
+            }
+            await transport.disconnect()
+            var messages: [Data] = []
+            for try await message in await transport.receive() { messages.append(message) }
+            return messages
+        }
+
+        @Test("A custom SSE line limit fails with its exact error", .httpClientTransportSetup)
+        func customSSELineLimit() async {
+            let bytes = Data(repeating: 0x61, count: 1025)
+            await #expect(throws: MCPError.internalError("SSE line longer than 1024 bytes")) {
+                _ = try await sendSSE(bytes, limit: 1024)
+            }
+        }
+
+        @Test("A custom SSE event limit includes joined line feeds", .httpClientTransportSetup)
+        func customSSEEventLimit() async {
+            let line = "data: " + String(repeating: "a", count: 512) + "\n"
+            await #expect(throws: MCPError.internalError("SSE event data longer than 1024 bytes")) {
+                _ = try await sendSSE(Data((line + line + "\n").utf8), limit: 1024)
+            }
+        }
+
+        @Test("Raised and unlimited SSE limits accept more than 16 MiB", .httpClientTransportSetup,
+              arguments: [20 << 20, Int.max])
+        func raisedSSELimit(limit: Int) async throws {
+            var data = Data(#"{"jsonrpc":"2.0","result":{},"id":1}"#.utf8)
+            data.append(Data(repeating: 0x20, count: (16 << 20) + 1))
+            var payload = Data("data: ".utf8)
+            payload.append(data)
+            payload.append(Data("\n\n".utf8))
+            #expect(try await sendSSE(payload, limit: limit) == [data])
+        }
+
+        @Test("Custom oversize markers prevent resumption without classifying unrelated errors")
+        func customOversizeMarker() {
+            for subject in ["SSE line", "SSE event data"] {
+                let error = MCPError.internalError("\(subject) longer than 1024 bytes")
+                #expect(HTTPClientTransport.isOversizedEvent(error))
+            }
+            #expect(!HTTPClientTransport.isOversizedEvent(MCPError.internalError("unrelated")))
+            #expect(!HTTPClientTransport.isOversizedEvent(
+                MCPError.internalError("JSON response body longer than 1024 bytes")))
+        }
+
+        @Test("SSE event data at the joined LF boundary is delivered", .httpClientTransportSetup)
+        func joinedEventBoundary() async throws {
+            let json = #"{"jsonrpc":"2.0","result":{},"id":1}"#
+            let first = json + String(repeating: " ", count: 511 - json.utf8.count)
+            let second = String(repeating: " ", count: 512)
+            let payload = Data(("data: " + first + "\ndata: " + second + "\n\n").utf8)
+            #expect(try await sendSSE(payload, limit: 1024) == [Data((first + "\n" + second).utf8)])
+        }
+
+        @Test("Peer error bodies respect the configured limit", .httpClientTransportSetup,
+              arguments: [500, 600, (1 << 20) + 1], [true, false])
+        func peerErrorLimit(length: Int, hasContentLength: Bool) async throws {
+            var body = Data(#"{"jsonrpc":"2.0","error":{"code":-32602,"message":"peer"},"id":1}"#.utf8)
+            body.append(Data(repeating: 0x20, count: length - body.count))
+            let expected = body
+            await MockURLProtocol.requestHandlerStorage.setHandler { [testEndpoint] _ in
+                var headers = ["Content-Type": "application/json"]
+                if hasContentLength { headers["Content-Length"] = String(length) }
+                return (HTTPURLResponse(url: testEndpoint, statusCode: 400, httpVersion: "HTTP/1.1",
+                                        headerFields: headers)!, expected)
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MockURLProtocol.self]
+            let limit = length > 1 << 20 ? 16 << 20 : 512
+            let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: config,
+                opensStandaloneStream: false, maximumMessageLength: limit)
+            try await transport.connect()
+            let request = Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8)
+            if length <= 512 {
+                try await transport.send(request)
+                await transport.disconnect()
+                var messages: [Data] = []
+                for try await data in await transport.receive() { messages.append(data) }
+                #expect(messages == [expected])
+            } else {
+                await #expect {
+                    try await transport.send(request)
+                } throws: { error in
+                    guard case .transportError(let underlying) = error as? MCPError else { return false }
+                    return (underlying as? HTTPStatusError)?.statusCode == 400
+                }
+                await transport.disconnect()
+                var messages: [Data] = []
+                for try await data in await transport.receive() { messages.append(data) }
+                #expect(messages.isEmpty)
+            }
+        }
+
+        @Test("The request modifier trailing closure forwards the limit")
+        func modifierForwardsLimit() async {
+            let transport = HTTPClientTransport(endpoint: testEndpoint, maximumMessageLength: 512) { request in
+                request.setValue("test", forHTTPHeaderField: "X-Test")
+            }
+            #expect(await transport.maximumMessageLength == 512)
+        }
+
+        @Test("A primed POST over a custom limit never resumes", .httpClientTransportSetup,
+              arguments: [true, false])
+        func primedCustomLimitDoesNotResume(eventData: Bool) async throws {
+            let gets = Mutex<Int>(0)
+            await MockURLProtocol.requestHandlerStorage.setHandler { [testEndpoint] request in
+                if request.httpMethod == "GET" { gets.withLock { $0 += 1 } }
+                let oversized = eventData
+                    ? String(repeating: "data: " + String(repeating: "a", count: 512) + "\n", count: 2) + "\n"
+                    : String(repeating: "a", count: 1025)
+                let text = "id: priming\nretry: 10\ndata: \n\n" + oversized
+                return (HTTPURLResponse(url: testEndpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/event-stream"])!, Data(text.utf8))
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MockURLProtocol.self]
+            let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: config,
+                opensStandaloneStream: false, maximumMessageLength: 1024)
+            try await transport.connect()
+            let detail = eventData ? "SSE event data longer than 1024 bytes" : "SSE line longer than 1024 bytes"
+            await #expect(throws: MCPError.internalError(detail)) {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8))
+            }
+            #expect(gets.withLock { $0 } == 0)
+            await transport.disconnect()
+        }
+
         @Test("Connect and Disconnect", .httpClientTransportSetup)
         func testConnectAndDisconnect() async throws {
             let configuration = URLSessionConfiguration.ephemeral
@@ -4439,6 +4582,26 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test("A custom Content-Length limit cancels before reading", .timeLimit(.minutes(2)))
+        func configuredJSONContentLength() async throws {
+            let chunk = LongJSONBodyURLProtocol.chunk
+            // The body waits before its first chunk until the client stops it.
+            let (configuration, log) = LongJSONBodyURLProtocol.configuration(
+                .init(length: 2 * chunk, contentLength: 2 * chunk, pauseAfter: -1))
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                maximumMessageLength: 1024)
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                (error as? MCPError) == .internalError("JSON response body longer than 1024 bytes")
+            }
+            let delivered = try await log.deliveredWhenStopped()
+            #expect(delivered == 0, "\(delivered) bytes were delivered")
+            await transport.disconnect()
+        }
+
         @Test("A JSON response body one byte over 16 MiB fails the request", .timeLimit(.minutes(2)))
         func jsonBodyOneByteOverLimit() async throws {
             let limit = ServerSentEventParser.maxEventLength
@@ -4450,6 +4613,29 @@ import Testing
                 try await transport.send(request)
             } throws: { error in
                 (error as? MCPError) == .internalError("JSON response body longer than 16 MiB")
+            }
+            let delivered = try await log.deliveredWhenStopped()
+            #expect(delivered == limit + 1, "\(delivered) bytes were delivered")
+            await transport.disconnect()
+            var messages = 0
+            for try await _ in await transport.receive() { messages += 1 }
+            #expect(messages == 0)
+        }
+
+        @Test("A JSON body one byte over a custom limit fails", .timeLimit(.minutes(2)))
+        func configuredJSONBodyOneByteOver() async throws {
+            let limit = 1024
+            // The body stays open after its last byte until the client stops it.
+            let (configuration, log) = LongJSONBodyURLProtocol.configuration(
+                .init(length: limit + 1, pauseAfter: limit))
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                maximumMessageLength: 1024)
+            try await transport.connect()
+            await #expect {
+                try await transport.send(request)
+            } throws: { error in
+                (error as? MCPError) == .internalError("JSON response body longer than 1024 bytes")
             }
             let delivered = try await log.deliveredWhenStopped()
             #expect(delivered == limit + 1, "\(delivered) bytes were delivered")
@@ -4472,6 +4658,25 @@ import Testing
                 break
             }
             #expect(delivered == [Data(repeating: 0x20, count: limit)])
+            await transport.disconnect()
+        }
+
+        @Test("Custom, raised and unlimited JSON body limits accept complete bodies",
+              .timeLimit(.minutes(2)), arguments: [1024, 20 << 20, Int.max])
+        func configuredJSONBodyLimit(limit: Int) async throws {
+            let length = limit == .max ? 17 << 20 : limit
+            let (configuration, _) = LongJSONBodyURLProtocol.configuration(.init(length: length, contentLength: length))
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                maximumMessageLength: limit)
+            try await transport.connect()
+            try await transport.send(request)
+            var delivered: [Data] = []
+            for try await data in await transport.receive() {
+                delivered.append(data)
+                break
+            }
+            #expect(delivered == [Data(repeating: 0x20, count: length)])
             await transport.disconnect()
         }
 
@@ -4536,6 +4741,8 @@ import Testing
         private let getReply: @Sendable (Int) -> Reply
         private let lock = NSLock()
         private var gets = 0
+        private var eventIDs: [String?] = []
+        var requestedEventIDs: [String?] { lock.withLock { eventIDs } }
         private var streams: [ObjectIdentifier: ReleaseTestProtocol] = [:]
         private var closed = 0
 
@@ -4550,7 +4757,10 @@ import Testing
         /// The open streams the client has closed.
         var closedStreamCount: Int { lock.withLock { closed } }
 
-        func makeTransport(opensStandaloneStream: Bool, sessionIDWaitTimeout: Duration = .seconds(10)) -> HTTPClientTransport {
+        func makeTransport(
+            opensStandaloneStream: Bool, sessionIDWaitTimeout: Duration = .seconds(10),
+            maximumMessageLength: Int = 16 << 20
+        ) -> HTTPClientTransport {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [ReleaseTestProtocol.self]
             configuration.httpAdditionalHeaders = [ReleaseTestProtocol.keyHeader: key]
@@ -4558,7 +4768,7 @@ import Testing
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!,
                 session: URLSession(configuration: configuration),
                 opensStandaloneStream: opensStandaloneStream,
-                sessionIDWaitTimeout: sessionIDWaitTimeout)
+                sessionIDWaitTimeout: sessionIDWaitTimeout, maximumMessageLength: maximumMessageLength)
         }
 
         /// Writes `text` on every open stream.
@@ -4574,6 +4784,7 @@ import Testing
             }
             let reply = lock.withLock { () -> Reply in
                 gets += 1
+                eventIDs.append(loading.request.value(forHTTPHeaderField: "Last-Event-ID"))
                 return getReply(gets)
             }
             switch reply {
@@ -4660,6 +4871,46 @@ import Testing
 
     @Suite("HTTP client transport release")
     struct HTTPClientTransportReleaseTests {
+        @Test("An oversized custom GET event resets the resume ID", arguments: [true, false])
+        func customStandaloneLimitResetsResumeID(eventData: Bool) async throws {
+            let oversized = eventData
+                ? String(repeating: "data: " + String(repeating: "a", count: 512) + "\n", count: 2) + "\n"
+                : String(repeating: "a", count: 1025)
+            let server = ReleaseTestServer { count in
+                count == 1 ? .events("id: first\nretry: 10\ndata: {}\n\n" + oversized) : .status(405)
+            }
+            let transport = server.makeTransport(opensStandaloneStream: true,
+                sessionIDWaitTimeout: .milliseconds(1), maximumMessageLength: 1024)
+            try await transport.connect()
+            #expect(await eventually(within: .seconds(10)) { server.getCount == 2 })
+            #expect(server.requestedEventIDs == [nil, nil])
+            await transport.disconnect()
+        }
+
+        @Test("A raised standalone GET limit delivers more than 16 MiB")
+        func raisedStandaloneLimit() async throws {
+            let message = #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
+                + String(repeating: " ", count: 17 << 20)
+            let server = ReleaseTestServer { count in
+                count == 1 ? .events("retry: 10\ndata: " + message + "\n\n") : .status(405)
+            }
+            let transport = server.makeTransport(opensStandaloneStream: true,
+                sessionIDWaitTimeout: .milliseconds(1), maximumMessageLength: 20 << 20)
+            try await transport.connect()
+            let stream = await transport.receive()
+            let result = await outcome(within: .seconds(30)) { () -> Data? in
+                var iterator = stream.makeAsyncIterator()
+                return try await iterator.next()
+            }
+            guard case .returned(let data) = result else {
+                Issue.record("Expected a large standalone event")
+                await transport.disconnect()
+                return
+            }
+            #expect(data == Data(message.utf8))
+            await transport.disconnect()
+        }
+
         @Test("A connected transport dropped without disconnect() is released and ends its message stream")
         func releasedWithoutStreaming() async throws {
             let server = ReleaseTestServer { _ in .status(405) }

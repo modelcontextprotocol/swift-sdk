@@ -6,6 +6,12 @@ This guide shows how to see what the SDK does, and lists common failures with
 their causes and fixes. Most failures are JSON-RPC errors: find the code in
 [Common failures](#common-failures).
 
+If a transport reports `Message longer than 16 MiB`, `SSE line longer than 16 MiB`,
+`SSE event data longer than 16 MiB`, or `JSON response body longer than 16 MiB`,
+raise `maximumMessageLength` when creating `StdioTransport`, `NetworkTransport`,
+or `HTTPClientTransport`. Pass `Int.max` for no limit. Base64 adds about one third
+to binary sizes. HTTP server request-body limits belong to the host framework.
+
 ## Logging
 
 ### Transport loggers
