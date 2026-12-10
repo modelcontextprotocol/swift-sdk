@@ -207,6 +207,12 @@ struct ProtocolSnippetTests {
         await transport.disconnect()
     }
 
+    @Test func authorizationLimitsConfiguration() {
+        let configuration = authorizationLimitedConfiguration()
+        #expect(configuration.authorizationLimits.maximumAuthorizationAttempts == 4)
+        #expect(configuration.authorizationLimits.maximumScopeUpgradeAttempts == 2)
+    }
+
     @Test func enterpriseAndWorkloadConfigurations() {
         let enterprise = enterpriseConfiguration { "id-token" }
         #expect(enterprise.grantType == .jwtBearer)

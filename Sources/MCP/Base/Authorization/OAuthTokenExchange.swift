@@ -11,7 +11,7 @@ import Synchronization
 /// identity provider: the client exchanges the user's ID token for an
 /// identity assertion (ID-JAG), then presents the ID-JAG to the MCP
 /// authorization server with the ``OAuthConfiguration/GrantType/jwtBearer``
-/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:retryPolicy:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:authorizationLimits:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
@@ -357,7 +357,7 @@ extension OAuthConfiguration {
     ///     `allowsDiscoveredAuthorizationServer`.
     ///   - identityProvider: The identity provider and the client's credentials there.
     ///   - idTokenProvider: Returns the user's ID token.
-    ///   - retryPolicy: Controls retries for authorization challenges.
+    ///   - authorizationLimits: Controls retries for authorization challenges.
     ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
     ///     MCP server's metadata choose the authorization server. Off by default.
@@ -371,7 +371,7 @@ extension OAuthConfiguration {
         authorizationServer: URL?,
         identityProvider: EnterpriseIdentityProvider,
         idTokenProvider: @escaping IDTokenProvider,
-        retryPolicy: RetryPolicy = .default,
+        authorizationLimits: AuthorizationLimits = .default,
         additionalTokenRequestParameters: [String: String] = [:],
         allowsDiscoveredAuthorizationServer: Bool = false
     ) -> OAuthConfiguration {
@@ -382,7 +382,7 @@ extension OAuthConfiguration {
         return OAuthConfiguration(
             grantType: .jwtBearer,
             authentication: authentication,
-            retryPolicy: retryPolicy,
+            authorizationLimits: authorizationLimits,
             endpointOverrides: EndpointOverrides(authorizationServer: authorizationServer),
             additionalTokenRequestParameters: additionalTokenRequestParameters,
             assertionProvider: { context, session in

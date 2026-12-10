@@ -187,7 +187,7 @@ Listen streams (SEP-2575): `Server.serveListen` is the built-in `subscriptions/l
 handler (`listeners` registry; ack first; events from `notify`, which sends list-changed and
 resource-updated notifications on the connection only for initialize sessions).
 `setSubscriptionAuthorizer` narrows or refuses filters; `notify(_:where:)` targets callers;
-`maximumSubscriptionStreams` / `maximumResourceSubscriptions` cap streams and URIs.
+`maximumSubscriptionStreams` / `maximumSubscriptionsPerStream` cap streams and, separately, resource URIs and task IDs per stream.
 `StatelessHTTPServerTransport` restores the client id in `subscriptionId`, cancels a request
 whose SSE consumer goes away, refuses listen without SSE (406) and sends `: keep-alive`
 comments. `Client.listen(for:)` returns a `Subscription`; the client keeps one background

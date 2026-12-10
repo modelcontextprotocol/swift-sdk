@@ -55,7 +55,7 @@ each change that breaks source code.
 | `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
 | `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
-| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
+| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilFinished()` | Renamed from `waitUntilCompleted()` and now `async throws`; `Server.start` throws `alreadyConnected` / `connectionClosed` | Rename and add `try` |
 | `Client.withBatch` and `Client.Batch` | `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `add(_:)` returns `RequestHandle` and throws `requestFinished` after return | Trailing-closure calls compile; rename `addRequest(_:)` to `add(_:)` and avoid escaping `Batch` |
@@ -115,7 +115,13 @@ internalized initializers — the table notes the reason.
 | `InMemoryTokenStorage` | `InMemoryOAuthTokenStorage` | fix-it |
 | `InMemoryTransport.createConnectedPair(logger:)` | `InMemoryTransport.makePair(logger:)` (synchronous) | fix-it |
 | `Metadata.init(progressToken:additionalFields:)` | `init(progressToken:fields:)` | fix-it |
-| `NetworkTransport.ReconnectionConfiguration.default` / `maxAttempts` / `init(enabled:...)` | `.enabled` / `maximumAttempts` / `init(isEnabled:...)` | fix-it |
+| `NetworkTransport.ReconnectionConfiguration.default` | `.enabled` | fix-it (0.12) |
+| `NetworkTransport.ReconnectionConfiguration.maxAttempts` / `init(enabled:maxAttempts:backoffMultiplier:)` | `maximumAttempts` (total dial attempts) / `init(isEnabled:maximumAttempts:initialDelay:maximumDelay:multiplier:)` | message (0.12): pass the old retry count plus one |
+| `NetworkTransport.ReconnectionConfiguration.backoffMultiplier` | `multiplier` | fix-it (0.12) |
+| `NetworkTransport.init(…connectionTimeout:…)` | `connectTimeout:` | none: prerelease only |
+| `OAuthConfiguration.RetryPolicy` / `retryPolicy` | `AuthorizationLimits` / `authorizationLimits` | fix-it (0.12) |
+| `OAuthConfiguration.enterpriseManaged(...retryPolicy:)` | `enterpriseManaged(...authorizationLimits:)` | none: prerelease only |
+| `Server.Configuration.maximumResourceSubscriptions` / `.Option.maximumResourceSubscriptions(_:)` | `maximumSubscriptionsPerStream` / `.Option.maximumSubscriptionsPerStream(_:)` | none: prerelease only |
 | `NetworkTransport.ReconnectionConfiguration.enabled` | `isEnabled` | none: shares name with `static .enabled` |
 | `NetworkTransport.ReconnectionConfiguration.backoffDelay(for:)` | `backoffDelay(forAttempt:) -> Duration` | message |
 | `OAuthAccessToken.isExpired(now:skewSeconds:)` | `isExpired(at:skew: Duration)` | message |
@@ -125,7 +131,7 @@ internalized initializers — the table notes the reason.
 | `OAuthBearerChallenge.scope` | `scopes: Set<String>?` | message |
 | `OAuthConfiguration.AccessTokenProviderContext.challengedScope` | `challengedScopes: Set<String>?` | message |
 | `OAuthConfiguration.EndpointOverrides.none` / `.authorizationServerURL` | `.discovered` / `.authorizationServer` | fix-it |
-| `OAuthConfiguration.RetryPolicy.maxAuthorizationAttempts` / `maxScopeUpgradeAttempts` | `maximumAuthorizationAttempts` / `maximumScopeUpgradeAttempts` | fix-it |
+| `OAuthConfiguration.AuthorizationLimits.maxAuthorizationAttempts` / `maxScopeUpgradeAttempts` | `maximumAuthorizationAttempts` / `maximumScopeUpgradeAttempts` | fix-it |
 | `OAuthConfiguration.proactiveRefreshWindowSeconds` | `proactiveRefreshWindow: Duration` | message |
 | `OAuthProtectedResourceServerMetadata` | `OAuthProtectedResourceMetadata` (`authorizationServers: [String]?`) | fix-it + message |
 | `ProgressToken.integer(_:)` / `.unique()` | `.number(_:)` / `.random` | fix-it / message |
@@ -847,7 +853,8 @@ grant-specific factories and typed values:
   receives `redirectURI: URL`, and `OAuthBearerChallenge.scope` is replaced by
   `scopes: Set<String>?`.
 - **Renamed configuration members**: `EndpointOverrides.none` → `.discovered`,
-  `authorizationServerURL` → `authorizationServer`, `RetryPolicy`
+  `authorizationServerURL` → `authorizationServer`, `RetryPolicy` →
+  `AuthorizationLimits`, `retryPolicy` → `authorizationLimits`,
   `maxAuthorizationAttempts`/`maxScopeUpgradeAttempts` → `maximum...`, and
   `proactiveRefreshWindowSeconds` → `proactiveRefreshWindow: Duration`.
 
@@ -982,11 +989,11 @@ whole-millisecond `...Ms` JSON keys (`discoveryTimeoutMs`, `ttlMs`,
 - **`PrincipalResolver`**: Shared async struct
   (`PrincipalResolver { context in ... }`) used by both
   `RequestStateProtection` and `TaskManager`.
-- **Registration order**: Call `serveTasks(with:)` and
-  `serveSkills(from:listsInResources:)` before `Server.start(transport:)`
-  (calling either after start traps with a precondition).
-  `serveAppResources(_:listsInResources:)` stays callable at runtime to replace
-  views while the server is running.
+- **Registration order**: Call `serveTasks(with:)`,
+  `serveSkills(from:listsInResources:)`, and
+  `serveAppResources(_:listsInResources:)` before `Server.start(transport:)`.
+  Calling any of them while the server is running traps with a precondition.
+  They always advertise their extension, including with explicit capabilities.
 
 ### Parameter order
 
@@ -1305,7 +1312,7 @@ func describeFailure(_ error: any Error) -> String {
   allows one `isDPoPNonceRetry` per request without counting it against
   `maximumAuthorizationAttempts`. `maximumAuthorizationAttempts` (renamed from
   `maxAuthorizationAttempts` on `HTTPClientAuthorizer` and
-  `OAuthConfiguration.RetryPolicy`) counts total attempts for one request,
+  `OAuthConfiguration.AuthorizationLimits`) counts total attempts for one request,
   including the initial attempt (`1` allows no non-nonce retry; the default `3`
   allows up to `2` retries).
 - `didReceiveResponse(headers:for:)` is now `async` and receives the URL that
@@ -1494,14 +1501,20 @@ let defaults = StatefulHTTPServerTransport()
   `NetworkTransport.BufferConfiguration`, and
   `NetworkTransport.init(connection:logger:heartbeatConfig:reconnectionConfig:bufferConfig:)`
   are removed.
-- Use `NetworkTransport.init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`:
+- Use `NetworkTransport.init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`:
   - `maximumMessageLength` defaults to 16 MiB (`Int.max` removes the limit).
-  - `connectionTimeout` defaults to `.seconds(30)` (must be positive) and caps
+  - `connectTimeout` defaults to `.seconds(30)` (must be positive) and caps
     both `connect()` and reconnections.
   - `reconnection` defaults to `.disabled` (reconnection was on by default in
     0.12.1). Pass `.enabled` (renamed from `.default`, with a fix-it tombstone)
-    or `NetworkTransport.ReconnectionConfiguration(isEnabled:maximumAttempts:backoffMultiplier:)`
-    to opt back in. `backoffDelay(forAttempt:)` returns `Duration`.
+    or `NetworkTransport.ReconnectionConfiguration(isEnabled:maximumAttempts:initialDelay:maximumDelay:multiplier:)`
+    to opt back in. `maximumAttempts` now counts all dial attempts, including
+    the first, rather than retries: pass the old `maxAttempts + 1` to retain
+    the same budget (the new default is five total attempts). Each retry waits
+    `initialDelay * multiplier^(n - 1)`, capped at `maximumDelay`, with defaults
+    of 500 milliseconds, 1.5, and 30 seconds. `backoffDelay(forAttempt:)`
+    returns `Duration`. Invalid configuration values clamp at construction
+    and mutation.
   - `NetworkTransport` no longer sends heartbeats (it still skips heartbeats
     received from 0.12 peers).
 - `MCPError.isResourceTemporarilyUnavailable(_:)` is removed: transports handle
@@ -1525,7 +1538,7 @@ After:
 let transport = NetworkTransport(
     connection: connection,
     maximumMessageLength: .max,
-    connectionTimeout: .seconds(30),
+    connectTimeout: .seconds(30),
     reconnection: .enabled
 )
 ```
@@ -1669,11 +1682,28 @@ After (1.0.0):
 
 `Server.Configuration` gained `protocolVersions`, `cacheHints`,
 `defaultCacheHint`, `maximumSubscriptionStreams` and
-`maximumResourceSubscriptions`; `Client.Configuration` gained `protocolMode`,
+`maximumSubscriptionsPerStream`; `Client.Configuration` gained `protocolMode`,
 `logLevel`, `discoveryTimeout`, `multiRoundTrip`,
 `maximumConcurrentServerRequests`, `tasks` and `maximumContextInclusion`. A
 missing key decodes to the default of its initializer parameter, so JSON
 encoded by the previous release, `{"strict":true}`, still decodes.
+The `strict` JSON key remains unchanged for both client and server, even though
+its Swift property is `isStrict`. No `max*` saved keys existed in 0.12.
+Prerelease-only keys now use the full names `maximumConcurrentServerRequests`,
+`maximumContextInclusion`, `maximumRounds`, `maximumInputRequests`,
+`maximumSubscriptionStreams`, `maximumSubscriptionStreamsPerPrincipal`, and
+`maximumSubscriptionsPerStream` (formerly `maxResourceSubscriptions`).
+Counts below their smallest meaningful value and negative or non-finite millisecond
+durations throw `DecodingError.dataCorrupted`; missing fields with defaults
+use those defaults. `RequestTimeout.durationMs` has no default and remains
+required, throwing `DecodingError.keyNotFound` when absent.
+Subscription count limits and `maximumInputRequests` preserve zero as none allowed;
+negative values clamp to zero when constructed or mutated and throw when decoded.
+Attempt, enabled round, and concurrency counts require at least one.
+`maximumSubscriptionsPerStream` separately caps resource URIs and task IDs.
+`serveAppResources`, like `serveTasks` and `serveSkills`, must be called before
+starting the server; all three advertise their extension even when automatic
+capability derivation is disabled.
 
 `Client.Configuration` and `Client.Configuration.TaskOptions` encode their
 durations as whole-millisecond JSON keys (`discoveryTimeoutMs`,
@@ -2094,7 +2124,7 @@ counter `0` is rejected with HTTP 400.
   dispatch-source readiness instead of polling. Read errors (such as `EIO` or
   `ECONNRESET`) finish its receive stream with `MCPError.transportError`
   instead of ending the stream like end of input.
-- `NetworkTransport` reconnection is off by default; `connectionTimeout`
+- `NetworkTransport` reconnection is off by default; `connectTimeout`
   (30 seconds by default) bounds `connect()` and reconnects, and `.waiting`
   states do not consume retry attempts. A graceful peer close (final content
   context) finishes the stream with `MCPError.connectionClosed`, while a
@@ -2279,7 +2309,7 @@ These commits on `main` (`a0ae212..234e412`) are part of 1.0.0:
   dialing a fresh connection to the same endpoint instead of restarting the
   cancelled `NWConnection`, which the platform does not allow, so a retry now
   completes. `connect()` no longer blocks indefinitely on an unreachable peer:
-  `connectionTimeout` (30 seconds by default) bounds the dial while `.waiting`
+  `connectTimeout` (30 seconds by default) bounds the dial while `.waiting`
   states wait without consuming retry attempts. `disconnect()` stops a
   `connect()` in progress, and `connect()` after `disconnect()` throws
   `connectionClosed` (create a new transport to reconnect). A second `connect()`

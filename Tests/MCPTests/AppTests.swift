@@ -319,6 +319,22 @@ struct AppServerTests {
         #expect(try view("ui://Upper").uri == "ui://Upper")
     }
 
+    @Test("serve APIs advertise extensions with explicit capabilities")
+    func serveExtensionsWithExplicitCapabilities() async throws {
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init())
+        await server.serveTasks()
+        await server.serveSkills([SkillPackage]())
+        await server.serveAppResources([try view()])
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+        let capabilities = try await result(wire, DiscoverServer.name).objectValue?["capabilities"]
+        let extensions = try #require(capabilities?.objectValue?["extensions"]?.objectValue)
+        #expect(extensions[ExtensionID.tasks] != nil)
+        #expect(extensions[ExtensionID.skills] != nil)
+        #expect(extensions[ExtensionID.ui] != nil)
+    }
+
     @Test("server/discover declares the extension and resources")
     func discover() async throws {
         let wire = try await server(views: [try view()])

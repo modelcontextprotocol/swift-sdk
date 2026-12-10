@@ -261,7 +261,7 @@ struct ClientConfigurationCodingTests {
     func savesMilliseconds() throws {
         #expect(
             try wireString(Client.Configuration())
-                == #"{"discoveryTimeoutMs":10000,"maxConcurrentServerRequests":4,"maxContextInclusion":"none","multiRoundTrip":{"isEnabled":true,"maxInputRequests":16,"maxRounds":10},"protocolMode":{"automatic":{}},"strict":false}"#
+                == #"{"discoveryTimeoutMs":10000,"maximumConcurrentServerRequests":4,"maximumContextInclusion":"none","multiRoundTrip":{"isEnabled":true,"maximumInputRequests":16,"maximumRounds":10},"protocolMode":{"automatic":{}},"strict":false}"#
         )
         let withTasks = try wireString(Client.Configuration(tasks: .init()))
         #expect(
@@ -286,7 +286,9 @@ struct ClientConfigurationCodingTests {
         #expect(try load(#"{"strict":false,"discoveryTimeoutMs":2500.9}"#) == .milliseconds(2500))
         #expect(try load(#"{"strict":false,"discoveryTimeoutMs":0}"#) == .zero)
         for invalid in ["-1", #""soon""#, "1e300", "{}"] {
-            #expect(try load(#"{"strict":false,"discoveryTimeoutMs":\#(invalid)}"#) == .seconds(10), "\(invalid)")
+            #expect(throws: DecodingError.self) {
+                try load(#"{"strict":false,"discoveryTimeoutMs":\#(invalid)}"#)
+            }
         }
         #expect(try wireString(Client.Configuration(discoveryTimeout: nil)).contains(#""discoveryTimeoutMs":null"#))
     }

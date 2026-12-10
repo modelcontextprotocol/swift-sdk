@@ -29,6 +29,34 @@ extension Duration {
 }
 
 extension KeyedDecodingContainer {
+    /// Reads a saved configuration duration, rejecting invalid present values.
+    func decodeConfigurationDuration(forKey key: Key, legacyKey: Key? = nil) throws -> Duration? {
+        if !contains(key), let legacyKey {
+            let value = try decodeIfPresent(Duration.self, forKey: legacyKey)
+            if let value, value < .zero {
+                throw DecodingError.dataCorruptedError(
+                    forKey: legacyKey, in: self, debugDescription: "Duration must be non-negative")
+            }
+            return value
+        }
+        guard contains(key), !(try decodeNil(forKey: key)) else { return nil }
+        guard let value = decodeDuration(forKey: key) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: self, debugDescription: "Expected non-negative finite milliseconds")
+        }
+        return value
+    }
+
+    /// Reads a saved configuration count, enforcing its smallest meaningful value.
+    func decodeConfigurationCount(forKey key: Key, defaultValue: Int, minimumValue: Int = 1) throws -> Int {
+        let value = try decodeIfPresent(Int.self, forKey: key) ?? defaultValue
+        guard value >= minimumValue else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: self, debugDescription: "Count must be at least \(minimumValue)")
+        }
+        return value
+    }
+
     /// The milliseconds at `key`, read leniently: a fractional value is
     /// rounded down, and on 32-bit platforms a value past `Int.max` is
     /// `Int.max`, as encoding clamps; a negative, non-numeric or non-finite
@@ -62,18 +90,6 @@ extension KeyedDecodingContainer {
     /// `0.4` is zero.
     func decodeDuration(forKey key: Key) -> Duration? {
         decodeMilliseconds(forKey: key).map(Duration.init(wireMilliseconds:))
-    }
-
-    /// The milliseconds at `key` as a duration or, when `key` is absent, the
-    /// duration at `legacyKey` in `Duration`'s own `Codable` form
-    /// (`[high, low]` attoseconds), which configurations saved by
-    /// prereleases of 1.0 use.
-    ///
-    /// - Throws: The errors of `decodeIfPresent(Duration.self, forKey:)`
-    ///   for `legacyKey`.
-    func decodeDuration(forKey key: Key, legacyKey: Key) throws -> Duration? {
-        if contains(key) { return decodeDuration(forKey: key) }
-        return try decodeIfPresent(Duration.self, forKey: legacyKey)
     }
 
     /// Decodes a required non-negative finite millisecond duration at `key`.

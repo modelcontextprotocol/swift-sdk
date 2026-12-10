@@ -192,15 +192,21 @@ public struct RetryPolicy: Hashable, Codable, Sendable {
     /// - Parameter decoder: The decoder to read data from.
     /// - Throws: `DecodingError` if a present field has an incompatible type,
     ///   or if `initialDelayMs` or `maximumDelayMs` is present and neither
-    ///   `null` nor a non-negative finite number.
+    ///   `null` nor a non-negative finite number, if `maximumAttempts` is below
+    ///   one, or if `multiplier` is non-finite or below one.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        let rawAttempts = try container.decodeIfPresent(Int.self, forKey: .maximumAttempts) ?? 1
+        let rawAttempts = try container.decodeConfigurationCount(forKey: .maximumAttempts, defaultValue: 1)
 
         let decodedInitial = try container.decodeStrictDuration(forKey: .initialDelayMs, default: .milliseconds(250))
         let decodedMax = try container.decodeStrictDuration(forKey: .maximumDelayMs, default: .seconds(10))
 
         let rawMultiplier = try container.decodeIfPresent(Double.self, forKey: .multiplier) ?? 2.0
+        guard rawMultiplier.isFinite, rawMultiplier >= 1 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .multiplier, in: container,
+                debugDescription: "Multiplier must be finite and at least one")
+        }
         let decodedJitter = try container.decodeIfPresent(Bool.self, forKey: .usesJitter) ?? true
         let decodedRetryAfter = try container.decodeIfPresent(Bool.self, forKey: .respectsRetryAfter) ?? true
         let decodedNonIdempotent =
