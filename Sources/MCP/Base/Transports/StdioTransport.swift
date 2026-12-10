@@ -44,10 +44,10 @@ import Synchronization
     /// This transport is the recommended option for most MCP applications due to its
     /// simplicity and broad platform support.
     ///
-    /// A received message longer than 16 MiB ends the receive stream with `internalError`,
-    /// so a peer that never ends its line cannot grow the read buffer without bound.
-    /// The limit is fixed, as it is for an SSE line on `HTTPClientTransport`: no setting
-    /// raises or removes it.
+    /// A received message longer than `maximumMessageLength` (16 MiB by default) ends
+    /// the receive stream with `internalError`,
+    /// so a finite limit bounds the read buffer even when a peer never ends its line.
+    /// Pass `maximumMessageLength` to raise the limit, or `Int.max` for no limit.
     ///
     /// The end of the input finishes the receive stream normally. A read that fails, for
     /// example with `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the
@@ -70,6 +70,7 @@ import Synchronization
     /// try await client.connect(transport: transport)
     /// ```
     public actor StdioTransport: Transport {
+        let maximumMessageLength: Int
         private let input: FileDescriptor
         private let output: FileDescriptor
         /// Logger instance for transport-related events
@@ -118,6 +119,10 @@ import Synchronization
         /// The error of a received message longer than `maxMessageLength`.
         static let messageTooLong = "Message longer than 16 MiB"
 
+        static func messageTooLong(limit: Int) -> String {
+            limit == maxMessageLength ? messageTooLong : "Message longer than \(limit) bytes"
+        }
+
         /// The most bytes one `write` to a blocking descriptor sends. A pipe reported writable
         /// has room for `PIPE_BUF` bytes (POSIX `write`; kqueue and epoll report a pipe writable
         /// at that mark), and a socket reported writable has at least its send low-water mark
@@ -136,12 +141,19 @@ import Synchronization
         /// - Parameters:
         ///   - input: File descriptor for reading (defaults to standard input).
         ///   - output: File descriptor for writing (defaults to standard output).
+        ///   - maximumMessageLength: The most bytes a received message may hold; a longer one
+        ///     ends the receive stream with `internalError`. Defaults to 16 MiB. Pass `Int.max`
+        ///     for no limit. Must be positive. About 12 MiB of binary content reaches 16 MiB
+        ///     on the wire after base64 encoding.
         ///   - logger: Optional logger instance for transport events.
         public init(
             input: FileDescriptor = FileDescriptor.standardInput,
             output: FileDescriptor = FileDescriptor.standardOutput,
+            maximumMessageLength: Int = 16 << 20,
             logger: Logger? = nil
         ) {
+            precondition(maximumMessageLength > 0, "maximumMessageLength must be positive")
+            self.maximumMessageLength = maximumMessageLength
             self.input = input
             self.output = output
             self.logger =
@@ -203,7 +215,7 @@ import Synchronization
         /// This method runs in the background while the transport is connected,
         /// parsing complete messages delimited by newlines and yielding them
         /// to the message stream. Before each read it waits until the input is
-        /// readable. A message longer than `maxMessageLength` ends the stream
+        /// readable. A message longer than `maximumMessageLength` ends the stream
         /// with `internalError`, and a failed read with `transportError`.
         private func readLoop(_ readable: DescriptorReadiness) async {
             let bufferSize = 65536
@@ -262,7 +274,7 @@ import Synchronization
                         searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
                         let messageLength = newlineIndex - pendingData.startIndex
 
-                        guard messageLength <= Self.maxMessageLength else {
+                        guard messageLength <= maximumMessageLength else {
                             pendingData = pendingData[(newlineIndex + 1)...]
                             searched = 0
                             tooLong = true
@@ -295,11 +307,11 @@ import Synchronization
                     }
                     // A message over the limit, or the start of one, ends the stream instead of
                     // growing the buffer without bound.
-                    if tooLong || pendingData.count > Self.maxMessageLength {
+                    if tooLong || pendingData.count > maximumMessageLength {
                         logger.error(
                             "Received a message longer than the limit",
-                            metadata: ["limit": "\(Self.maxMessageLength)"])
-                        failure = .internalError(Self.messageTooLong)
+                            metadata: ["limit": "\(maximumMessageLength)"])
+                        failure = .internalError(Self.messageTooLong(limit: maximumMessageLength))
                         break
                     }
                     // Slicing only moves startIndex, and the next append grows the same
