@@ -453,6 +453,7 @@ struct ResponseBodyTests {
 
         private static let probes = Mutex<[String: Probe]>([:])
         private let activeKey = Mutex<String?>(nil)
+        private let stop = URLProtocolStop()
 
         static func url(_ probe: Probe) -> (url: URL, key: String) {
             let key = UUID().uuidString
@@ -475,15 +476,18 @@ struct ResponseBodyTests {
             let response = HTTPURLResponse(
                 url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "text/event-stream"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            probe?.onStart?()
-            if probe?.completeImmediately == true {
-                client?.urlProtocol(self, didLoad: Data("ok".utf8))
-                client?.urlProtocolDidFinishLoading(self)
+            stop.ifLoading(self) { [self] in
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                probe?.onStart?()
+                if probe?.completeImmediately == true {
+                    client?.urlProtocol(self, didLoad: Data("ok".utf8))
+                    client?.urlProtocolDidFinishLoading(self)
+                }
             }
         }
 
         override func stopLoading() {
+            stop.stop()
             guard let key = activeKey.withLock({ $0 }) else { return }
             let onStop = Self.probes.withLock { $0[key]?.onStop }
             onStop?()

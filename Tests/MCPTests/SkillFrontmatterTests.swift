@@ -321,7 +321,7 @@ struct SkillFrontmatterTests {
     }
 }
 
-@Suite("SkillFrontmatter Worker Pool", .timeLimit(.minutes(2)))
+@Suite("SkillFrontmatter Worker Pool", .serialized, .timeLimit(.minutes(2)))
 struct SkillFrontmatterWorkerPoolTests {
     @Test("Lazy zero-thread start and bounded worker cap under concurrent burst")
     func testConcurrentBurstCapsWorkerThreads() async throws {
