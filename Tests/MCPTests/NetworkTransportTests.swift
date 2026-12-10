@@ -412,7 +412,7 @@ import Testing
                 reconnection: .init(maximumAttempts: attempts, initialDelay: .zero))
             let result = await outcome(within: .seconds(30)) { try await transport.connect() }
             #expect(!result.didTimeOut)
-            #expect(result.error is NWError)
+            #expect(Self.isTransportError(result.error, wrapping: .posix(.ECONNREFUSED)))
             #expect(made.count == attempts)
             #expect(made.all.allSatisfy { $0.isCancelRequested })
             await transport.disconnect()
@@ -469,14 +469,8 @@ import Testing
             do {
                 try await transport.connect()
                 Issue.record("Expected connect to throw an error")
-            } catch let error as MCPError {
-                // Expected failure
-                #expect(error.localizedDescription.contains("Connection failed"))
-            } catch let error as NWError {
-                // Also accept NWError since it's the underlying error
-                #expect((error as NSError).code == POSIXErrorCode.ECONNRESET.rawValue)
             } catch {
-                Issue.record("Unexpected error type: \(type(of: error))")
+                #expect(Self.isTransportError(error, wrapping: .posix(.ECONNRESET)))
             }
 
             await transport.disconnect()
@@ -527,7 +521,7 @@ import Testing
 
             let result = await sent.value
             #expect(!result.didTimeOut, "send never finished")
-            #expect(result.mcpError == .internalError("Send error: \(error)"))
+            #expect(Self.isTransportError(result.error, wrapping: error))
 
             await transport.disconnect()
         }
@@ -547,7 +541,7 @@ import Testing
             #expect(await eventually { first.heldSendCount == 1 })
             first.completeHeldSends(error: .posix(.ECONNRESET))
             let result = await sent.value
-            #expect(result.mcpError == .internalError("Send error: \(NWError.posix(.ECONNRESET))"))
+            #expect(Self.isTransportError(result.error, wrapping: .posix(.ECONNRESET)))
 
             // A send failure used to reconnect after 500 ms; only the receive loop does now.
             #expect(!(await eventually(within: .seconds(1.5)) { made.count > 1 }))
@@ -588,7 +582,7 @@ import Testing
 
             let result = await sent.value
             #expect(!result.didTimeOut, "send never finished")
-            #expect(result.mcpError == .internalError("Send error: \(error)"))
+            #expect(Self.isTransportError(result.error, wrapping: error))
 
             // Once the send has returned, nothing keeps the transport alive.
             let deadline = ContinuousClock.now + .seconds(30)
@@ -924,6 +918,11 @@ import Testing
             func append(_ data: Data) { values.append(String(decoding: data, as: UTF8.self)) }
         }
 
+        private static func networkError(in error: (any Error)?) -> NWError? {
+            guard case .transportError(let underlying)? = error as? MCPError else { return nil }
+            return underlying as? NWError
+        }
+
         /// Whether `error` is `MCPError.transportError` wrapping `expected`.
         private static func isTransportError(_ error: (any Error)?, wrapping expected: NWError) -> Bool {
             guard case .transportError(let wrapped)? = error as? MCPError else { return false }
@@ -963,6 +962,16 @@ import Testing
             #expect(first.getSentData().isEmpty)
 
             await transport.disconnect()
+        }
+
+        @Test("Every send path wraps a failure the same way", arguments: [
+            NWError.posix(.ECONNRESET), NWError.posix(.EPIPE), NWError.posix(.ENETDOWN),
+        ])
+        func sendFailureWrapping(error: NWError) {
+            // The batched path for messages of 1024 bytes or more runs only on a real
+            // NWConnection; it builds its error with the same helper as the mock-tested path.
+            let wrapped = NetworkTransport.sendFailure(error, logger: Logger(label: "test"))
+            #expect(Self.isTransportError(wrapped, wrapping: error))
         }
 
         @Test("A reconnect after a lost connection dials at most maximumAttempts times", arguments: [1, 2])
@@ -1033,7 +1042,7 @@ import Testing
             let (refused, refusedMade) = Self.dialing { _ in [.failed(.posix(.ECONNREFUSED))] }
             let result = await outcome(within: .seconds(10)) { try await refused.connect() }
             #expect(!result.didTimeOut, "connect() hung")
-            #expect(result.error as? NWError == .posix(.ECONNREFUSED))
+            #expect(Self.isTransportError(result.error, wrapping: .posix(.ECONNREFUSED)))
             #expect(refusedMade.count == 1)
             #expect(refusedMade.latest?.isCancelRequested == true)
             await refused.disconnect()
@@ -1446,7 +1455,7 @@ import Testing
                     #expect(result.error == nil, "Non-finite multiplier should clamp to one and connect: \(result)")
                     #expect(made.count == 3)
                 } else {
-                    #expect(result.error is NWError, "Huge backoff should time out cleanly: \(result)")
+                    #expect(Self.networkError(in: result.error) != nil, "Huge backoff should time out cleanly: \(result)")
                     #expect(made.count == 2)
                 }
                 await transport.disconnect()
@@ -1486,7 +1495,7 @@ import Testing
                 try await transport.connect()
             }
             #expect(!result.didTimeOut, "connect() must not hang")
-            #expect(result.error is NWError, "connect() should throw an NWError: \(String(describing: result.error))")
+            #expect(Self.networkError(in: result.error) != nil, "connect() should wrap its NWError: \(String(describing: result.error))")
 
             await transport.disconnect()
         }
@@ -1498,7 +1507,7 @@ import Testing
                 connectTimeout: .milliseconds(300))
             let waitedResult = await outcome(within: .seconds(10)) { try await waited.connect() }
             #expect(!waitedResult.didTimeOut, "connect() hung")
-            #expect(waitedResult.error as? NWError == .posix(.ENETDOWN))
+            #expect(Self.isTransportError(waitedResult.error, wrapping: .posix(.ENETDOWN)))
             await waited.disconnect()
 
             // With no error seen, ETIMEDOUT
@@ -1506,7 +1515,7 @@ import Testing
                 { _ in [.preparing] }, connectTimeout: .milliseconds(300))
             let preparingResult = await outcome(within: .seconds(10)) { try await preparing.connect() }
             #expect(!preparingResult.didTimeOut, "connect() hung")
-            #expect(preparingResult.error as? NWError == .posix(.ETIMEDOUT))
+            #expect(Self.isTransportError(preparingResult.error, wrapping: .posix(.ETIMEDOUT)))
             #expect(preparingMade.latest?.isCancelRequested == true)
             await preparing.disconnect()
         }
@@ -1530,7 +1539,7 @@ import Testing
             let elapsed = ContinuousClock.now - start
 
             #expect(!result.didTimeOut, "connect() hung")
-            #expect(result.error as? NWError == .posix(.ENETDOWN))
+            #expect(Self.isTransportError(result.error, wrapping: .posix(.ENETDOWN)))
             #expect(elapsed >= timeout)
             #expect(elapsed < timeout + .seconds(5), "connect() ran past its timeout: \(elapsed)")
             #expect(made.count == 3)
@@ -2251,7 +2260,7 @@ import Testing
             let timeoutTransport = NetworkTransport(waitingTimeout, connectTimeout: .milliseconds(50))
             let timeoutResult = await outcome(within: .seconds(30)) { try await timeoutTransport.connect() }
             #expect(!timeoutResult.didTimeOut)
-            #expect(timeoutResult.error as? NWError == .posix(.ENETDOWN))
+            #expect(Self.isTransportError(timeoutResult.error, wrapping: .posix(.ENETDOWN)))
             #expect(waitingTimeout.startCallCount == 0)
             await timeoutTransport.disconnect()
         }

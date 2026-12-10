@@ -462,7 +462,11 @@ Other causes of requests that do not complete:
   (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
   and SSE GET streams, preserving larger finite values), and
   `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
-  wait for a session ID before the GET stream opens.
+  wait for a session ID after a handshake revision is known. Its default is 10 seconds;
+  negative values clamp to zero. With the default `protocolVersion: nil`, no
+  standalone GET task exists during discovery. A raw initialize response does not
+  negotiate the transport: direct callers must pass a handshake `protocolVersion:`
+  or call `didNegotiate(protocolVersion:)` themselves.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls
   that each wait for a sampling, elicitation or roots reply hold every

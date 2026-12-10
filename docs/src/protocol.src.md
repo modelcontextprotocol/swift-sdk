@@ -202,6 +202,21 @@ request-body limits in that framework.
 
 `HTTPClientTransport` implements Streamable HTTP for the client. Every message is a POST. The reply is JSON or an SSE stream; the transport yields every JSON-RPC message from either.
 
+One initializer accepts an optional `requestModifier`, including a trailing closure or an optional
+closure variable. `maximumMessageLength:` comes immediately after `configuration:`.
+`protocolVersion` defaults to `nil`: no standalone GET task starts until `Client` reports a
+handshake revision through `didNegotiate(protocolVersion:)`. Slow discovery at 2026-07-28 never
+opens a standalone GET. Before negotiation, POST headers still prefer the message's `_meta`
+version and otherwise use the configured version or `Version.latestHandshake`; raw `initialize`
+therefore keeps the latest-handshake header.
+
+Without `Client`, sending raw `initialize` does not invoke `didNegotiate`. Pass a handshake
+`protocolVersion:` to start the GET task in `connect()`, or call `didNegotiate(protocolVersion:)`
+after reading the initialize response:
+
+%include Examples/Snippets/Protocol/Transports.swift transport-http-direct
+
+
 %include Examples/Snippets/Protocol/Transports.swift transport-http-client
 
 What the transport sends depends on the era of each message:
@@ -211,12 +226,12 @@ What the transport sends depends on the era of each message:
 | `MCP-Protocol-Version` | negotiated version, after `initialize` | from the message's `_meta` |
 | `Mcp-Session-Id` | the ID the server returned on `initialize` | never; `didNegotiate(protocolVersion:)` drops it |
 | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` | not sent | sent (see [request headers](#request-headers-sep-2243)) |
-| GET stream | opened when `opensStandaloneStream` is `true` | closed and never opened |
+| GET stream | started when the handshake revision is known and `opensStandaloneStream` is `true` | never opened |
 | `Last-Event-ID` resumption | on the GET stream and on POST response streams | not used: a response stream that ends early fails its request |
 
-The client switches the transport when the connection opens: `Client` calls the transport's `didNegotiate(protocolVersion:)` after `initialize` and after `server/discover`. At 2026-07-28 the transport then drops the session ID and the GET stream.
+The client switches the transport when the connection opens: `Client` calls the transport's `didNegotiate(protocolVersion:)` after `initialize` and after `server/discover`. At 2026-07-28 the transport drops any session ID and never starts the standalone GET task.
 
-On handshake connections with `opensStandaloneStream: true`, the transport waits up to `sessionIDWaitTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over `maximumMessageLength` (16 MiB by default) ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost.
+On handshake connections with `opensStandaloneStream: true`, the GET task starts after negotiation (or in `connect()` for an explicit handshake revision), waits up to `sessionIDWaitTimeout` (10 s) for a session ID, then opens the GET stream for server-initiated messages. When the stream ends it reconnects after the server's SSE `retry:` interval (3000 ms by default) and sends `Last-Event-ID` with the last event ID it saw. A 405 on GET stops the stream, and so does a 404 on a GET that carried the session ID: the stream is not reopened, and the session ID is kept. The next request carries it, receives the server's 404, drops the session and reports `isSessionExpired`. A line, or the data of one event, over `maximumMessageLength` (16 MiB by default) ends the stream, and the next GET opens a fresh stream without `Last-Event-ID`, since a replay would repeat the event; that event is lost. Negative `sessionIDWaitTimeout` values clamp to zero; zero skips the wait for a session ID once the handshake revision is known.
 
 `disconnect()` ends the connection at once: it stops the GET stream, cancels the POSTs in flight and finishes the message stream. A transport dropped without `disconnect()` is still released, and then stops its GET stream and invalidates its URL sessions; a `send` still running keeps the transport alive until it finishes or its task is cancelled. A `Client` connected through it keeps it alive until `Client.disconnect()` or until the connection closes (see [Disconnecting](client.md#disconnecting)).
 

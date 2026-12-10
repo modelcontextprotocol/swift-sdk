@@ -110,3 +110,11 @@ negative/non-finite milliseconds throw `DecodingError.dataCorrupted`.
 `RequestTimeout.durationMs` remains required.
 
 `maximumInputRequests` preserves zero as none allowed; round and concurrency counts require at least one.
+
+With ``HTTPClientTransport``, the default initial revision is `nil`. The client
+reports the negotiated revision; only handshake negotiation starts a standalone GET.
+Direct transport users pass `protocolVersion:` or call `didNegotiate(protocolVersion:)`.
+HTTP status, authorizer and modifier failures are wrapped in ``MCPError/transportError(_:)``;
+URLSession network failures remain unwrapped `URLError` values. NetworkTransport wraps
+connect/send network failures in `MCPError.transportError`, preserving cancellation and
+existing MCP errors.

@@ -1348,7 +1348,8 @@ struct DPoPAuthorizerTests {
             let authorizer = NonceAuthorizer(maximumAuthorizationAttempts: 1)
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(10), authorizer: authorizer)
+                sessionIDWaitTimeout: .milliseconds(10),
+                protocolVersion: Version.latestHandshake, authorizer: authorizer)
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.
@@ -1380,7 +1381,8 @@ struct DPoPAuthorizerTests {
             }
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(10), authorizer: ClassifyingAuthorizer(nonceRetry: true))
+                sessionIDWaitTimeout: .milliseconds(10),
+                protocolVersion: Version.latestHandshake, authorizer: ClassifyingAuthorizer(nonceRetry: true))
             try await transport.connect()
             // Without the retry the stream would open only on the next
             // reconnection, after the default 3 s retry interval.

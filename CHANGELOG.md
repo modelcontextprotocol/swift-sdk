@@ -168,9 +168,14 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   keyed by canonical resource `URL`, with `async throws` `load(for:)`, `save(_:for:)`, and
   `clear(for:)`) and `InMemoryOAuthTokenStorage` ([details](docs/migration.md#oauthtokenstorage)).
 - `OAuthScopeSelecting` refines `Sendable`.
-- `HTTPClientTransport`'s `requestModifier` is `@Sendable (inout URLRequest) async throws -> Void`
-  instead of `(URLRequest) -> URLRequest`
-  ([details](docs/migration.md#httpclienttransport-requestmodifier)).
+- `HTTPClientTransport` has one initializer, with `maximumMessageLength:` after `configuration:`;
+  its `requestModifier` is an optional `@Sendable (inout URLRequest) async throws -> Void`
+  (`nil` by default) instead of `(URLRequest) -> URLRequest`
+  ([details](docs/migration.md#httpclienttransport-requestmodifier)). `protocolVersion` defaults
+  to `nil`, and the standalone GET opens only once a handshake revision is known; direct
+  callers pass one or call `didNegotiate(protocolVersion:)`. A negative `sessionIDWaitTimeout`
+  clamps to zero. URLSession `URLError` values stay unwrapped
+  ([details](docs/migration.md#http-client-initialization-and-negotiation)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
   `send(_:)` as the requirement; `receive()` is `async`; seven defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
@@ -187,7 +192,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; reconnection is
   off by default (`.default` → `.enabled`, `enabled` → `isEnabled`, `maxAttempts` →
   `maximumAttempts`, `backoffDelay(for:)` → `backoffDelay(forAttempt:) -> Duration`) and heartbeats
-  are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
+  are no longer sent. `connect()` and `send(_:options:)` failures throw `MCPError.transportError`
+  wrapping the `NWError`. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
   ([details](docs/migration.md#networktransport-and-mcperrorisresourcetemporarilyunavailable)).
 - `Server.waitUntilCompleted()` is renamed `Server.waitUntilFinished()` and is now `async throws`
   (add `try`); `Server.start` throws `MCPError.alreadyConnected` on overlapping starts and

@@ -51,10 +51,11 @@ import Logging
     /// ``connect()`` returns once the connection is ready. While the connection waits for a usable
     /// network path (`.waiting`), `connect()` keeps waiting: `NWConnection` tries again by itself
     /// when the path changes, and when the user grants Local Network access. A connection that
-    /// fails (`.failed`, for example refused or reset) ends `connect()` with its error, unless
-    /// reconnection is on. `connectTimeout`, 30 seconds by default, bounds the whole call: once
-    /// it passes, `connect()` cancels the connection, logs the path's `unsatisfiedReason`, and
-    /// throws the last `NWError` it saw, or `ETIMEDOUT`.
+    /// fails (`.failed`, for example refused or reset) ends `connect()` with
+    /// `MCPError.transportError` wrapping its `NWError`, unless reconnection is on.
+    /// `connectTimeout`, 30 seconds by default, bounds the whole call: once it passes,
+    /// `connect()` cancels the connection, logs the path's `unsatisfiedReason`, and throws
+    /// `MCPError.transportError` wrapping the last `NWError` it saw, or `ETIMEDOUT`.
     ///
     /// Reconnection is off by default; see ``ReconnectionConfiguration`` for when to turn it on.
     /// A graceful close by the peer finishes the receive stream with ``MCPError/connectionClosed``
@@ -487,8 +488,9 @@ import Logging
         /// keeps waiting; one that fails is retried only with reconnection on. The whole call
         /// takes at most `connectTimeout`.
         ///
-        /// - Throws: The connection's `NWError` when it fails and no attempt is left, or the last
-        ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectTimeout` passes;
+        /// - Throws: ``MCPError/transportError(_:)`` wrapping the connection's `NWError`
+        ///   when no attempt remains, or the last error (`ETIMEDOUT` when none was seen)
+        ///   once `connectTimeout` passes;
         ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile, after
         ///   ``disconnect()``, or once the connection ended; `CancellationError` when the task is
         ///   cancelled; or ``MCPError/alreadyConnected`` when the transport is already connected
@@ -509,7 +511,12 @@ import Logging
             isConnecting = true
             defer { isConnecting = false }
 
-            try await dial(until: Self.deadline(after: connectTimeout))
+            do {
+                try await dial(until: Self.deadline(after: connectTimeout))
+            } catch {
+                if error is CancellationError || error is MCPError { throw error }
+                throw MCPError.transportError(error)
+            }
             isConnected = true
             logger.debug("Network transport connected")
             receiveLoopTask = Task { await self.receiveLoop() }
@@ -830,6 +837,19 @@ import Logging
 
         // MARK: - Sending
 
+        /// The error a failed send throws, after logging it. Every send path (the batched
+        /// large-message path on `NWConnection` and the single-send path) uses it, so they
+        /// wrap the same way: `MCPError.transportError` around the `NWError`.
+        static func sendFailure(_ error: NWError, logger: Logger) -> MCPError {
+            logger.error(
+                "Send failed",
+                metadata: [
+                    "error": "\(error)",
+                    "connectionLost": "\(error.isConnectionLost)",
+                ])
+            return MCPError.transportError(error)
+        }
+
         private static let newlineData = Data([UInt8(ascii: "\n")])
 
         /// Sends data through the network connection.
@@ -844,7 +864,7 @@ import Logging
         /// - Throws: ``MCPError/connectionClosed`` after ``disconnect()`` or once the
         ///   connection ended; ``MCPError/notConnected`` before ``connect()`` returns, and
         ///   while the transport reconnects after a lost connection;
-        ///   ``MCPError/internalError(_:)`` with the `NWError` when the connection fails the send.
+        ///   ``MCPError/transportError(_:)`` wrapping the original `NWError` when sending fails.
         public func send(_ message: Data, options: TransportSendOptions) async throws {
             guard !isClosed else {
                 throw MCPError.connectionClosed
@@ -868,13 +888,7 @@ import Logging
                             isComplete: false,
                             completion: .contentProcessed { error in
                                 guard let error, resumed.claim() else { return }
-                                logger.error(
-                                    "Send failed",
-                                    metadata: [
-                                        "error": "\(error)",
-                                        "connectionLost": "\(error.isConnectionLost)",
-                                    ])
-                                continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                                continuation.resume(throwing: Self.sendFailure(error, logger: logger))
                             })
                         nwConnection.send(
                             content: Self.newlineData,
@@ -883,13 +897,7 @@ import Logging
                             completion: .contentProcessed { error in
                                 guard resumed.claim() else { return }
                                 if let error {
-                                    logger.error(
-                                        "Send failed",
-                                        metadata: [
-                                            "error": "\(error)",
-                                            "connectionLost": "\(error.isConnectionLost)",
-                                        ])
-                                    continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                                    continuation.resume(throwing: Self.sendFailure(error, logger: logger))
                                 } else {
                                     continuation.resume()
                                 }
@@ -911,13 +919,7 @@ import Logging
                     completion: .contentProcessed { error in
                         guard resumed.claim() else { return }
                         if let error {
-                            logger.error(
-                                "Send failed",
-                                metadata: [
-                                    "error": "\(error)",
-                                    "connectionLost": "\(error.isConnectionLost)",
-                                ])
-                            continuation.resume(throwing: MCPError.internalError("Send error: \(error)"))
+                            continuation.resume(throwing: Self.sendFailure(error, logger: logger))
                         } else {
                             continuation.resume()
                         }
