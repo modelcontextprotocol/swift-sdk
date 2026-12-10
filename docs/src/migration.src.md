@@ -1411,10 +1411,13 @@ Prerelease-only keys now use the full names `maximumConcurrentServerRequests`,
 `maximumContextInclusion`, `maximumRounds`, `maximumInputRequests`,
 `maximumSubscriptionStreams`, `maximumSubscriptionStreamsPerPrincipal`, and
 `maximumSubscriptionsPerStream` (formerly `maxResourceSubscriptions`).
-Invalid present counts (less than one) and negative or non-finite millisecond
+Counts below their smallest meaningful value and negative or non-finite millisecond
 durations throw `DecodingError.dataCorrupted`; missing fields with defaults
 use those defaults. `RequestTimeout.durationMs` has no default and remains
 required, throwing `DecodingError.keyNotFound` when absent.
+Subscription count limits and `maximumInputRequests` preserve zero as none allowed;
+negative values clamp to zero when constructed or mutated and throw when decoded.
+Attempt, enabled round, and concurrency counts require at least one.
 `maximumSubscriptionsPerStream` separately caps resource URIs and task IDs.
 `serveAppResources`, like `serveTasks` and `serveSkills`, must be called before
 starting the server; all three advertise their extension even when automatic

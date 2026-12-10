@@ -47,12 +47,12 @@ extension KeyedDecodingContainer {
         return value
     }
 
-    /// Reads a positive saved configuration count, using its default when absent.
-    func decodeConfigurationCount(forKey key: Key, defaultValue: Int) throws -> Int {
+    /// Reads a saved configuration count, enforcing its smallest meaningful value.
+    func decodeConfigurationCount(forKey key: Key, defaultValue: Int, minimumValue: Int = 1) throws -> Int {
         let value = try decodeIfPresent(Int.self, forKey: key) ?? defaultValue
-        guard value >= 1 else {
+        guard value >= minimumValue else {
             throw DecodingError.dataCorruptedError(
-                forKey: key, in: self, debugDescription: "Count must be at least one")
+                forKey: key, in: self, debugDescription: "Count must be at least \(minimumValue)")
         }
         return value
     }

@@ -42,8 +42,12 @@ The parameters of `Server.init`:
 
 Saved configurations keep `strict` as their JSON key, as in 0.12. The prerelease subscription keys
 are now `maximumSubscriptionStreams`, `maximumSubscriptionStreamsPerPrincipal`, and
-`maximumSubscriptionsPerStream`. Missing keys take defaults; present counts below one throw
-`DecodingError.dataCorrupted`. Constructing or mutating a configuration instead clamps counts to one.
+`maximumSubscriptionsPerStream`. Missing keys take defaults; negative counts throw
+`DecodingError.dataCorrupted`. Constructing or mutating a configuration instead clamps negative
+counts to zero. A zero `maximumSubscriptionStreams` refuses every listen stream. A zero
+`maximumSubscriptionStreamsPerPrincipal` does so only when a principal resolver is configured,
+before resolving the caller. A zero `maximumSubscriptionsPerStream` permits no resource URIs or
+task IDs, while still allowing list-change streams.
 The per-stream cap applies separately to resource URIs and task IDs in `subscriptions/listen`.
 
 `serveTasks`, `serveSkills`, and `serveAppResources` must be called before `start(transport:)`.

@@ -202,7 +202,8 @@ public actor Client {
         /// Missing keys take their Swift defaults. `discoveryTimeoutMs: null`
         /// waits indefinitely; absent means 10 seconds. `connectTimeoutMs` is
         /// `nil` when absent or null. Present durations must be non-negative,
-        /// finite milliseconds, and counts must be at least one; invalid values
+        /// finite milliseconds. Counts must satisfy their field's minimum: zero
+        /// for input requests, one for rounds and concurrency. Invalid values
         /// throw `DecodingError`. Prerelease `discoveryTimeout` values in
         /// `Duration`'s own `Codable` form still decode.
         public init(from decoder: Decoder) throws {
@@ -420,14 +421,16 @@ public actor Client {
             /// returns input-required results, and the convenience methods
             /// `callTool`, `getPrompt` and `readResource` throw for them.
             public var isEnabled: Bool
-            /// The most retries before the request fails.
+            /// The most retries before the request fails. Clamped to at least one.
+            /// Set ``isEnabled`` to false to disable automatic round trips.
             public var maximumRounds: Int {
                 didSet { maximumRounds = max(1, maximumRounds) }
             }
             /// The most input requests one result may carry. A result with
-            /// more fails the request before any handler runs.
+            /// more fails the request before any handler runs. Zero permits no
+            /// input requests; negative values clamp to zero.
             public var maximumInputRequests: Int {
-                didSet { maximumInputRequests = max(1, maximumInputRequests) }
+                didSet { maximumInputRequests = max(0, maximumInputRequests) }
             }
 
             /// Creates multi round-trip options.
@@ -442,7 +445,7 @@ public actor Client {
             public init(isEnabled: Bool = true, maximumRounds: Int = 10, maximumInputRequests: Int = 16) {
                 self.isEnabled = isEnabled
                 self.maximumRounds = max(1, maximumRounds)
-                self.maximumInputRequests = max(1, maximumInputRequests)
+                self.maximumInputRequests = max(0, maximumInputRequests)
             }
 
             private enum CodingKeys: String, CodingKey {
@@ -460,7 +463,7 @@ public actor Client {
                     try container.decodeConfigurationCount(forKey: .maximumRounds, defaultValue: defaults.maximumRounds)
                 maximumInputRequests =
                     try container.decodeConfigurationCount(
-                        forKey: .maximumInputRequests, defaultValue: defaults.maximumInputRequests)
+                        forKey: .maximumInputRequests, defaultValue: defaults.maximumInputRequests, minimumValue: 0)
             }
         }
     }

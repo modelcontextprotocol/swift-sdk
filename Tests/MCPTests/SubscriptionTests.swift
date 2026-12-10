@@ -1115,6 +1115,36 @@ struct SubscriptionTests {
         }
     }
 
+    @Test("Zero global stream limit refuses every listen", arguments: [0, -1])
+    func zeroGlobalStreamLimit(limit: Int) async throws {
+        let server = Server(info: .init(name: "listen", version: "1"),
+            capabilities: .init(tools: .init(listChanged: true)),
+            configuration: .init(maximumSubscriptionStreams: limit))
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        await #expect(throws: MCPError.invalidRequest("Too many open subscriptions/listen streams")) {
+            _ = try await client.listen(for: .init(toolsListChanged: true))
+        }
+        #expect(await server.openSubscriptionCount == 0)
+    }
+
+    @Test("Zero per-stream subscriptions permit list changes but no resource or task IDs", arguments: [0, -1])
+    func zeroSubscriptionsPerStream(limit: Int) async throws {
+        let server = Server(info: .init(name: "listen", version: "1"),
+            capabilities: .init(resources: .init(subscribe: true), tools: .init(listChanged: true)),
+            configuration: .init(maximumSubscriptionsPerStream: limit))
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        await #expect(throws: MCPError.invalidParams("A listen stream may name at most 0 resources")) {
+            _ = try await client.listen(for: .init(resourceSubscriptions: ["test://a"]))
+        }
+        await #expect(throws: MCPError.invalidParams("A listen stream may name at most 0 tasks")) {
+            _ = try await client.listen(for: .init(taskIDs: ["t1"]))
+        }
+        _ = try await client.listen(for: .init(toolsListChanged: true))
+        #expect(await server.openSubscriptionCount == 1)
+    }
+
     @Test("Server caps listen streams and resource URIs, and removes duplicates")
     func testServerLimits() async throws {
         let server = Server(

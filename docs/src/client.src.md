@@ -42,7 +42,9 @@ This guide covers the `Client` actor: connecting at either protocol era, calling
 
 Saved configurations keep the 0.12 `strict` JSON key. Prerelease count and context keys use
 `maximumConcurrentServerRequests`, `maximumContextInclusion`, `maximumRounds`, and
-`maximumInputRequests`. Missing keys take their Swift defaults; invalid present counts or negative
+`maximumInputRequests`. Zero input requests means none allowed; negative input limits clamp to zero
+when constructed or mutated and throw on decode. Round and concurrency limits require at least one.
+Missing keys take their Swift defaults; invalid present counts or negative
 or non-finite millisecond durations throw `DecodingError.dataCorrupted`. The required
 `RequestTimeout.durationMs` has no default and throws `keyNotFound` when absent. Value
 configurations clamp invalid values when created or mutated; optional timeout `nil` means no limit.

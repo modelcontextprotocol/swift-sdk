@@ -60,6 +60,23 @@ struct ConfigurationValidationTests {
         rejects(Options.self, "maximumInputRequests", "-1")
     }
 
+    @Test("Zero-capable saved limits preserve zero and reject negatives")
+    func zeroCapableCountsJSON() throws {
+        let server = try decode(Server.Configuration.self,
+            #"{"maximumSubscriptionStreams":0,"maximumSubscriptionStreamsPerPrincipal":0,"maximumSubscriptionsPerStream":0}"#)
+        #expect(server.maximumSubscriptionStreams == 0)
+        #expect(server.maximumSubscriptionStreamsPerPrincipal == 0)
+        #expect(server.maximumSubscriptionsPerStream == 0)
+        let wire = try wireString(server)
+        for key in ["maximumSubscriptionStreams", "maximumSubscriptionStreamsPerPrincipal", "maximumSubscriptionsPerStream"] {
+            #expect(wire.contains("\"\(key)\":0"))
+        }
+        #expect(try decode(Server.Configuration.self, wire) == server)
+        let options = try decode(Client.Configuration.MultiRoundTripOptions.self, #"{"maximumInputRequests":0}"#)
+        #expect(options.maximumInputRequests == 0)
+        #expect(try wireString(options) == #"{"isEnabled":true,"maximumInputRequests":0,"maximumRounds":10}"#)
+    }
+
     @Test("Task options default missing fields and reject invalid milliseconds")
     func taskOptionsJSON() throws {
         typealias Options = Client.Configuration.TaskOptions
@@ -110,10 +127,10 @@ struct ConfigurationValidationTests {
         #expect(client.discoveryTimeout == .zero && client.connectTimeout == .zero)
         #expect(client.maximumConcurrentServerRequests == 1)
         var rounds = Client.Configuration.MultiRoundTripOptions(maximumRounds: 0, maximumInputRequests: -1)
-        #expect(rounds.maximumRounds == 1 && rounds.maximumInputRequests == 1)
+        #expect(rounds.maximumRounds == 1 && rounds.maximumInputRequests == 0)
         rounds.maximumRounds = -1
-        rounds.maximumInputRequests = 0
-        #expect(rounds.maximumRounds == 1 && rounds.maximumInputRequests == 1)
+        rounds.maximumInputRequests = -2
+        #expect(rounds.maximumRounds == 1 && rounds.maximumInputRequests == 0)
         var tasks = Client.Configuration.TaskOptions(minimumPollInterval: .seconds(-1),
             maximumPollInterval: .seconds(-1), defaultPollInterval: .seconds(-1), requestedTimeToLive: .seconds(-1))
         #expect(tasks.minimumPollInterval == .zero && tasks.maximumPollInterval == .zero)
@@ -126,13 +143,13 @@ struct ConfigurationValidationTests {
         #expect(tasks.defaultPollInterval == .zero && tasks.requestedTimeToLive == .zero)
         var server = Server.Configuration(maximumSubscriptionStreams: 0,
             maximumSubscriptionStreamsPerPrincipal: -1, maximumSubscriptionsPerStream: 0)
-        #expect(server.maximumSubscriptionStreams == 1)
-        #expect(server.maximumSubscriptionStreamsPerPrincipal == 1 && server.maximumSubscriptionsPerStream == 1)
+        #expect(server.maximumSubscriptionStreams == 0)
+        #expect(server.maximumSubscriptionStreamsPerPrincipal == 0 && server.maximumSubscriptionsPerStream == 0)
         server.maximumSubscriptionStreams = -1
         server.maximumSubscriptionStreamsPerPrincipal = 0
         server.maximumSubscriptionsPerStream = -1
-        #expect(server.maximumSubscriptionStreams == 1)
-        #expect(server.maximumSubscriptionStreamsPerPrincipal == 1 && server.maximumSubscriptionsPerStream == 1)
+        #expect(server.maximumSubscriptionStreams == 0)
+        #expect(server.maximumSubscriptionStreamsPerPrincipal == 0 && server.maximumSubscriptionsPerStream == 0)
         var oauth = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "test"))
         oauth.proactiveRefreshWindow = .seconds(-1)
         #expect(oauth.proactiveRefreshWindow == .zero)

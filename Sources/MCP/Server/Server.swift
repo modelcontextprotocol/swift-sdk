@@ -48,24 +48,28 @@ public actor Server {
         public var defaultCacheHint: CacheHint
 
         /// The most `subscriptions/listen` streams open at once. Further
-        /// streams are refused with -32600.
+        /// streams are refused with -32600. Zero refuses every stream;
+        /// negative values clamp to zero.
         public var maximumSubscriptionStreams: Int {
-            didSet { maximumSubscriptionStreams = max(1, maximumSubscriptionStreams) }
+            didSet { maximumSubscriptionStreams = max(0, maximumSubscriptionStreams) }
         }
 
         /// The most `subscriptions/listen` streams one principal may have open
         /// at once; further streams of that principal are refused with -32600.
         /// Applies only when ``Server/setSubscriptionPrincipal(_:)`` sets a
         /// resolver; callers without a principal share a single allowance.
+        /// Zero refuses every stream when a resolver is configured, before
+        /// resolving the caller. Negative values clamp to zero.
         public var maximumSubscriptionStreamsPerPrincipal: Int {
-            didSet { maximumSubscriptionStreamsPerPrincipal = max(1, maximumSubscriptionStreamsPerPrincipal) }
+            didSet { maximumSubscriptionStreamsPerPrincipal = max(0, maximumSubscriptionStreamsPerPrincipal) }
         }
 
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
-        /// of either is refused with -32602.
+        /// of either is refused with -32602. Zero permits no resource URIs or task IDs;
+        /// negative values clamp to zero.
         public var maximumSubscriptionsPerStream: Int {
-            didSet { maximumSubscriptionsPerStream = max(1, maximumSubscriptionsPerStream) }
+            didSet { maximumSubscriptionsPerStream = max(0, maximumSubscriptionsPerStream) }
         }
 
         /// Creates a server configuration with default settings.
@@ -102,9 +106,9 @@ public actor Server {
             self.protocolVersions = protocolVersions
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
-            self.maximumSubscriptionStreams = max(1, maximumSubscriptionStreams)
-            self.maximumSubscriptionStreamsPerPrincipal = max(1, maximumSubscriptionStreamsPerPrincipal)
-            self.maximumSubscriptionsPerStream = max(1, maximumSubscriptionsPerStream)
+            self.maximumSubscriptionStreams = max(0, maximumSubscriptionStreams)
+            self.maximumSubscriptionStreamsPerPrincipal = max(0, maximumSubscriptionStreamsPerPrincipal)
+            self.maximumSubscriptionsPerStream = max(0, maximumSubscriptionsPerStream)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -116,7 +120,7 @@ public actor Server {
         }
 
         /// Decodes a configuration; keys added after `strict` take their
-        /// defaults when absent. Present subscription counts below one throw
+        /// defaults when absent. Negative subscription counts throw
         /// `DecodingError.dataCorrupted`.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -129,13 +133,16 @@ public actor Server {
                 try container.decodeIfPresent(CacheHint.self, forKey: .defaultCacheHint) ?? defaults.defaultCacheHint
             maximumSubscriptionStreams =
                 try container.decodeConfigurationCount(
-                    forKey: .maximumSubscriptionStreams, defaultValue: defaults.maximumSubscriptionStreams)
+                    forKey: .maximumSubscriptionStreams,
+                    defaultValue: defaults.maximumSubscriptionStreams, minimumValue: 0)
             maximumSubscriptionStreamsPerPrincipal =
                 try container.decodeConfigurationCount(
-                    forKey: .maximumSubscriptionStreamsPerPrincipal, defaultValue: defaults.maximumSubscriptionStreamsPerPrincipal)
+                    forKey: .maximumSubscriptionStreamsPerPrincipal,
+                    defaultValue: defaults.maximumSubscriptionStreamsPerPrincipal, minimumValue: 0)
             maximumSubscriptionsPerStream =
                 try container.decodeConfigurationCount(
-                    forKey: .maximumSubscriptionsPerStream, defaultValue: defaults.maximumSubscriptionsPerStream)
+                    forKey: .maximumSubscriptionsPerStream,
+                    defaultValue: defaults.maximumSubscriptionsPerStream, minimumValue: 0)
         }
     }
 

@@ -19,8 +19,10 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   (including the first), rather than five retries. The old 0.12 retry-count APIs have
   explanatory tombstones. Prerelease saved JSON `max*` keys become `maximum*`, while the
   0.12 `strict` key stays unchanged. Missing fields with defaults use those defaults;
-  invalid saved counts or negative/non-finite durations throw. Server configuration and
-  its option rename `maximumResourceSubscriptions` to `maximumSubscriptionsPerStream`,
+  saved counts below their meaningful minimum or negative/non-finite durations throw.
+  Subscription limits and input-request limits preserve zero as none allowed and clamp
+  negative values to zero; attempt, round, and concurrency counts require at least one.
+  Server configuration and its option rename `maximumResourceSubscriptions` to `maximumSubscriptionsPerStream`,
   covering resource URIs and task IDs separately. `serveAppResources` now requires
   registration before startup, matching `serveTasks` and `serveSkills`.
 

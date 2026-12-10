@@ -160,20 +160,19 @@ struct SubscriptionPrincipalLimitTests {
         #expect(await server.openSubscriptionCount == 3)
     }
 
-    @Test("Non-positive principal limits clamp to one and allow one stream")
+    @Test("Non-positive principal limits refuse before resolving")
     func nonPositiveLimit() async throws {
         for limit in [0, -1] {
             let server = makeServer(streams: 3, perPrincipal: limit)
-            let calls = ListenCallCount()
+            let gate = ValidationGate()
+            defer { Task { await gate.open() } }
             await server.setSubscriptionPrincipal(PrincipalResolver { _ in
-                await calls.increment()
+                await gate.wait()
                 return "alice"
             })
             let client = try await connect(server)
-            #expect(await server.configuration.maximumSubscriptionStreamsPerPrincipal == 1)
-            _ = try await client.listen(for: .init(toolsListChanged: true))
             await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
-            #expect(await calls.value == 2)
+            #expect(await gate.arrivals == 0)
             await client.disconnect()
             await server.stop()
         }
@@ -181,16 +180,16 @@ struct SubscriptionPrincipalLimitTests {
 
     @Test("Invalid filters and missing capabilities take precedence over stream limits")
     func validationPrecedesCapacity() async throws {
-        let server = makeServer(streams: 1, perPrincipal: 1)
-        let client = try await connect(server)
-        defer { Task { await client.disconnect(); await server.stop() } }
-        _ = try await client.listen(for: .init(toolsListChanged: true))
+        let server = makeServer(streams: 0, perPrincipal: 0)
         let gate = ValidationGate()
         defer { Task { await gate.open() } }
         await server.setSubscriptionPrincipal(PrincipalResolver { _ in
             await gate.wait()
             return "alice"
         })
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
         await #expect {
             _ = try await client.listen(for: .init(resourceSubscriptions: [String(repeating: "x", count: 4097)]))
         } throws: { error in
