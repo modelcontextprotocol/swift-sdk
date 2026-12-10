@@ -1678,6 +1678,7 @@ import Testing
                 _ = try GenerationSchema(jsonSchema: .bool(false), name: "t")
             }
             #expect(boolFalseRootErr?.reason == .unsupportedKeyword)
+            #expect(boolFalseRootErr?.message == "The schema false accepts no value")
 
             let nonSchemaRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
                 _ = try GenerationSchema(jsonSchema: .int(42), name: "t")

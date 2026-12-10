@@ -316,14 +316,14 @@ import Foundation
                         message: "The schema is nested deeper than \(Self.maxDepth) levels")
                 }
                 guard let keywords = current.objectValue else {
-                    let reason: JSONSchemaError.Reason = switch current {
-                    case .bool(true): .invalidRoot
-                    case .bool(false): .unsupportedKeyword
-                    default: .invalidSchema
+                    let (reason, message): (JSONSchemaError.Reason, String) = switch current {
+                    case .bool(true): (.invalidRoot, "The schema must be an object")
+                    case .bool(false): (.unsupportedKeyword, "The schema false accepts no value")
+                    default: (.invalidSchema, "The schema must be an object")
                     }
                     throw JSONSchemaError(
                         pointer: pointer, reason: reason,
-                        message: "The schema must be an object")
+                        message: message)
                 }
                 if let ref = keywords["$ref"] {
                     guard let refString = ref.stringValue else {
