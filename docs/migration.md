@@ -1003,7 +1003,6 @@ reordered so required parameters come first and defaulted parameters come last:
 - `AppResourceContents.init(uri:html:content:ui:)`
 - `TaskSnapshot.init(taskID:status:createdAt:statusMessage:...)`
 - `TaskRecord.init(id:protocolVersion:method:createdAt:owner:timeToLive:pollInterval:status:...)`
-- `CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`, always `.url`) and `CreateElicitation.Parameters.Form.mode` (`let mode: Elicitation.Mode?`, `.form` or `nil`) are now read-only constants validated on decode; `Form.init` and `Parameters.form` take `includesMode: Bool = false` instead of `mode: Elicitation.Mode?` (unavailable tombstone for `Form.init(..., mode: ...)`).
 
 ### API that is now internal
 
@@ -1071,6 +1070,12 @@ others are written as before, and `==` works as before. A `switch` needs a
 `BearerTokenInfo` of a `.valid(info)` result. `Elicitation.Mode(rawValue:)` and
 `ToolChoice.Mode(rawValue:)` are no longer optional, and the two `Mode` types
 decode a mode the SDK does not know instead of failing.
+`CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`,
+always `.url`) and `CreateElicitation.Parameters.Form.mode`
+(`let mode: Elicitation.Mode?`, `.form` or `nil`) are read-only constants
+validated on decode; `Form.init` and `Parameters.form` take
+`includesMode: Bool = false` instead of `mode: Elicitation.Mode?` (unavailable
+tombstone for `Form.init(..., mode: ...)`).
 
 ```swift
 /// A `switch` over an open struct needs a `default`.

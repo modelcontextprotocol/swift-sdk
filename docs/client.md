@@ -153,7 +153,7 @@ let http = HTTPClientTransport(endpoint: URL(string: "http://localhost:8080/mcp"
 
 ### Strict mode
 
-With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `connectionInfo?.capabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
+With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `listSkills`, `getSkill`, `readResourceDirectory`, `setLoggingLevel` and both `complete` methods check `connectionInfo?.capabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, for resource subscriptions when `resources.subscribe` isn't `true`, and for directory reads when `skills.directoryRead` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
 
 ```swift
 let client = Client(
@@ -764,7 +764,7 @@ func answerRefund(_ client: Client) async throws -> String? {
 |---|---|---|
 | `listSkills(cursor:)` | `skills/list` | Entries: the `SKILL.md` URI, the frontmatter, the files with digests and sizes. Page with `nextCursor`. The listing may be empty or partial |
 | `getSkill(uri:)` | `skills/get` | Returns `GetSkill.Result` (the `Skill` entry, cache hints, and metadata), listed or not; -32602 for a URI that is not a skill |
-| `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Only when the server declares `directoryRead` |
+| `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Lists directory entries; in strict mode, requires `directoryRead` |
 | `loadSkill(_:options:)`, `loadSkill(uri:options:)` | `resources/read` of `SKILL.md` | Verified; see below |
 
 In strict mode (`Configuration.isStrict`), each throws -32601 without sending a request when the server does not declare the extension (`connectionInfo?.capabilities.skills` is `nil`), or `directoryRead` for directory reads.

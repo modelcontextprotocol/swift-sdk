@@ -492,27 +492,9 @@ extension CreateElicitation.Parameters: Codable {
         if let mode, mode != .url, mode != .form {
             self = .unknown(mode: mode, try UnknownBlock.decode(from: decoder))
         } else if mode == .url {
-            // URL mode
-            let message = try container.decode(String.self, forKey: .message)
-            let url = try container.decode(String.self, forKey: .url)
-            let elicitationID = try container.decode(String.self, forKey: .elicitationID)
-            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .url(URLMode(
-                message: message,
-                url: url,
-                elicitationID: elicitationID,
-                meta: meta))
+            self = .url(try URLMode(from: decoder))
         } else {
-            // Form mode (default for backward compatibility)
-            let message = try container.decode(String.self, forKey: .message)
-            let requestedSchema = try container.decode(
-                Elicitation.RequestedSchema.self, forKey: .requestedSchema)
-            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .form(Form(
-                message: message,
-                includesMode: mode == .form,
-                requestedSchema: requestedSchema,
-                meta: meta))
+            self = .form(try Form(from: decoder))
         }
     }
 

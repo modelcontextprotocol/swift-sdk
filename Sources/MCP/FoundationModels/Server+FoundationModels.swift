@@ -278,9 +278,9 @@ import Foundation
             as type: Arguments.Type,
             toolName: String
         ) throws -> DecodedToolArguments<Arguments> {
-            let safeName = MCPRequestHeaders.sanitized(toolName)
             let root = Value.object(params.arguments ?? [:])
             if let failure = CallTool.Parameters.firstUnrepresentableNumber(in: root) {
+                let safeName = MCPRequestHeaders.sanitized(toolName)
                 switch failure {
                 case .integerExceedsDoublePrecision:
                     return .failure(
@@ -299,6 +299,7 @@ import Foundation
             } catch let error as CancellationError {
                 throw error
             } catch {
+                let safeName = MCPRequestHeaders.sanitized(toolName)
                 return .failure(.error("Invalid arguments for tool '\(safeName)'."))
             }
         }
