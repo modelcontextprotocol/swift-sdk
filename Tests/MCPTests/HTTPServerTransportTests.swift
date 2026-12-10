@@ -151,8 +151,10 @@ private let invalidMessageBodies: [(String, Int)] = [
     (#"{"jsonrpc":2.0,"id":1,"result":{}}"#, -32600),
     (#"{"id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
     (#"{"jsonrpc":"1.0","id":"r","error":{"code":-32603,"message":"failed"}}"#, -32600),
-    // Only an error may answer with `"id": null` (JSON-RPC 2.0 §5).
+    // Only an error without a `result` may answer with `"id": null` (JSON-RPC 2.0 §5).
     (#"{"jsonrpc":"2.0","id":null,"result":{}}"#, -32600),
+    (#"{"jsonrpc":"2.0","id":null,"result":{},"error":{"code":-32700,"message":"Parse error"}}"#, -32600),
+    (#"{"jsonrpc":"2.0","id":null,"result":1e400,"error":{"code":-32700,"message":"Parse error"}}"#, -32600),
     (#"{"jsonrpc":"1.0","id":null,"error":{"code":-32700,"message":"Parse error"}}"#, -32600),
     ("{}", -32600),
     ("[]", -32600),

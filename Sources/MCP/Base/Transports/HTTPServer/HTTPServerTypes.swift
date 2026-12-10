@@ -733,7 +733,7 @@ package enum JSONRPCMessageKind: Decodable {
                 self = .invalid(method: method, id: nil, reason: reason)
             }
         } else if container.contains(.result) || container.contains(.error),
-            id != nil || (isNull && container.contains(.error))
+            id != nil || (isNull && container.contains(.error) && !container.contains(.result))
         {
             // JSON-RPC 2.0 §5 requires the version on responses too.
             guard (try? container.decode(String.self, forKey: .jsonrpc)) == "2.0" else {

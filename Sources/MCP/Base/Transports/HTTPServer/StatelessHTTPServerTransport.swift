@@ -278,7 +278,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                     exchange.outgoing.yield(.response(response, errorCode: scanned.errorCode))
                     exchange.outgoing.finish()
                     return
-                } else if scanned.idIsNull && scanned.hasError {
+                } else if scanned.idIsNull && scanned.hasError && !scanned.hasResult {
                     logger.debug("Outgoing response without an id dropped")
                     return
                 }
@@ -460,7 +460,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                             metaProtocolVersion: scanned.metaProtocolVersion)
                     }
                 } else if scanned.jsonrpcIs2_0 && !scanned.hasMethod && (scanned.hasResult || scanned.hasError)
-                    && (scanned.id != nil || (scanned.idIsNull && scanned.hasError))
+                    && (scanned.id != nil || (scanned.idIsNull && scanned.hasError && !scanned.hasResult))
                 {
                     normalized = body
                     messageKind = .response(id: scanned.id)
