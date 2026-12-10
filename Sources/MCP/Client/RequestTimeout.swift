@@ -135,10 +135,10 @@ public struct RequestTimeout: Hashable, Codable, Sendable {
                 )
             )
         }
-        let decodedDuration = try container.decodeStrictDuration(forKey: .durationMs)
+        let decodedDuration = try container.decodeRequiredConfigurationDuration(forKey: .durationMs)
         self.duration = max(decodedDuration, .zero)
         self.resetsOnProgress = try container.decodeIfPresent(Bool.self, forKey: .resetsOnProgress) ?? false
-        self.maximumTotalDuration = try container.decodeStrictOptionalDuration(forKey: .maximumTotalDurationMs)
+        self.maximumTotalDuration = try container.decodeConfigurationDuration(forKey: .maximumTotalDurationMs)
             .map { max($0, .zero) }
     }
 

@@ -1107,7 +1107,42 @@ struct CapabilityPresetAndDescriptorTests {
             TaskManager.Configuration.self, from: Data(#"{"pollIntervalMs": null}"#.utf8))
         #expect(decodedNullPoll == .default)
 
-        // Present non-null invalid millisecond durations fail decoding rather than silently dropping.
+        // Negative durations and active-task counts clamp on init, option literals, and mutation,
+        // preserving Codable round-trip equality.
+        var clampedTaskConfig = TaskManager.Configuration(
+            defaultTimeToLive: .milliseconds(-50),
+            maximumTimeToLive: .seconds(-1),
+            pollInterval: .milliseconds(-10),
+            maximumActiveTasks: -5,
+            maximumActiveTasksPerPrincipal: -2
+        )
+        #expect(clampedTaskConfig.defaultTimeToLive == .zero)
+        #expect(clampedTaskConfig.maximumTimeToLive == .zero)
+        #expect(clampedTaskConfig.pollInterval == .zero)
+        #expect(clampedTaskConfig.maximumActiveTasks == 0)
+        #expect(clampedTaskConfig.maximumActiveTasksPerPrincipal == 0)
+        let roundTrippedClamped = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: try JSONEncoder().encode(clampedTaskConfig))
+        #expect(roundTrippedClamped == clampedTaskConfig)
+
+        clampedTaskConfig.defaultTimeToLive = .milliseconds(-1)
+        clampedTaskConfig.maximumTimeToLive = .milliseconds(-1)
+        clampedTaskConfig.pollInterval = .milliseconds(-1)
+        clampedTaskConfig.maximumActiveTasks = -10
+        clampedTaskConfig.maximumActiveTasksPerPrincipal = -3
+        #expect(clampedTaskConfig.defaultTimeToLive == .zero)
+        #expect(clampedTaskConfig.maximumTimeToLive == .zero)
+        #expect(clampedTaskConfig.pollInterval == .zero)
+        #expect(clampedTaskConfig.maximumActiveTasks == 0)
+        #expect(clampedTaskConfig.maximumActiveTasksPerPrincipal == 0)
+
+        let zeroCounts = try JSONDecoder().decode(
+            TaskManager.Configuration.self,
+            from: Data(#"{"maximumActiveTasks": 0, "maximumActiveTasksPerPrincipal": 0}"#.utf8))
+        #expect(zeroCounts.maximumActiveTasks == 0)
+        #expect(zeroCounts.maximumActiveTasksPerPrincipal == 0)
+
+        // Present non-null invalid millisecond durations and negative counts fail decoding.
         for badJSON in [
             #"{"defaultTimeToLiveMs": -1}"#,
             #"{"defaultTimeToLiveMs": "forever"}"#,
@@ -1115,6 +1150,8 @@ struct CapabilityPresetAndDescriptorTests {
             #"{"maximumTimeToLiveMs": true}"#,
             #"{"pollIntervalMs": -1}"#,
             #"{"pollIntervalMs": "fast"}"#,
+            #"{"maximumActiveTasks": -1}"#,
+            #"{"maximumActiveTasksPerPrincipal": -5}"#,
         ] {
             #expect(throws: DecodingError.self) {
                 _ = try JSONDecoder().decode(TaskManager.Configuration.self, from: Data(badJSON.utf8))

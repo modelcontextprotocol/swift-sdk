@@ -243,13 +243,13 @@ public enum CreateElicitation: Method {
             /// Unavailable; ``Form/mode`` is always `.form` or omitted (`nil`).
             @available(
                 *, unavailable,
-                message: "Form mode is always 'form' or omitted; pass includesMode: true to emit \"mode\": \"form\"."
+                message: "Form mode is always 'form' or omitted; pass includesMode: true to emit \"mode\": \"form\", and rename _meta: to meta:."
             )
             public init(
                 message: String,
                 mode: Elicitation.Mode?,
                 requestedSchema: Elicitation.RequestedSchema = .init(),
-                meta: Metadata? = nil
+                _meta: Metadata? = nil
             ) {
                 fatalError()
             }

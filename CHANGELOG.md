@@ -124,7 +124,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   ([details](docs/migration.md#api-that-is-now-internal)).
 - `Version.latest` (fix-it to `Version.latestHandshake`),
   `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`; `ToolChoice.mode` is now
-  non-optional `Mode`), and `CreateElicitation.Parameters.Form.init(message:mode:requestedSchema:meta:)`
+  non-optional `Mode`), and `CreateElicitation.Parameters.Form.init(message:mode:requestedSchema:_meta:)`
   (`Form.mode` and `URLMode.mode` are now read-only `let` constants validated on decode; `Form.init`
   takes `includesMode: Bool = false`) are now unavailable tombstones
   ([details](docs/migration.md#renamed-api)).

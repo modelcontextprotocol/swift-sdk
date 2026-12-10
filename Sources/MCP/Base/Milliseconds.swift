@@ -29,7 +29,18 @@ extension Duration {
 }
 
 extension KeyedDecodingContainer {
+    /// Reads a required non-negative finite millisecond configuration duration,
+    /// rejecting `null`, negative, non-finite, and non-numeric values.
+    func decodeRequiredConfigurationDuration(forKey key: Key) throws -> Duration {
+        guard let value = decodeDuration(forKey: key) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: self, debugDescription: "Expected non-negative finite milliseconds")
+        }
+        return value
+    }
+
     /// Reads a saved configuration duration, rejecting invalid present values.
+    /// Returns `nil` when `key` (and `legacyKey`, if supplied) is absent or `null`.
     func decodeConfigurationDuration(forKey key: Key, legacyKey: Key? = nil) throws -> Duration? {
         if !contains(key), let legacyKey {
             let value = try decodeIfPresent(Duration.self, forKey: legacyKey)
@@ -40,11 +51,17 @@ extension KeyedDecodingContainer {
             return value
         }
         guard contains(key), !(try decodeNil(forKey: key)) else { return nil }
-        guard let value = decodeDuration(forKey: key) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: key, in: self, debugDescription: "Expected non-negative finite milliseconds")
-        }
-        return value
+        return try decodeRequiredConfigurationDuration(forKey: key)
+    }
+
+    /// Reads a saved optional configuration duration, returning `defaultValue`
+    /// when `key` is absent and `nil` when `key` is explicitly `null`.
+    func decodeConfigurationDuration(
+        forKey key: Key,
+        defaultWhenAbsent defaultValue: Duration?
+    ) throws -> Duration? {
+        guard contains(key) else { return defaultValue }
+        return try decodeConfigurationDuration(forKey: key)
     }
 
     /// Reads a saved configuration count, enforcing its smallest meaningful value.
@@ -90,46 +107,6 @@ extension KeyedDecodingContainer {
     /// `0.4` is zero.
     func decodeDuration(forKey key: Key) -> Duration? {
         decodeMilliseconds(forKey: key).map(Duration.init(wireMilliseconds:))
-    }
-
-    /// Decodes a required non-negative finite millisecond duration at `key`.
-    ///
-    /// - Throws: `DecodingError.dataCorruptedError` if the value is `null`,
-    ///   negative, non-finite, or non-numeric.
-    func decodeStrictDuration(forKey key: Key) throws -> Duration {
-        guard let value = decodeDuration(forKey: key) else {
-            throw DecodingError.dataCorruptedError(
-                forKey: key,
-                in: self,
-                debugDescription: "Expected a non-negative finite millisecond value for '\(key.stringValue)'"
-            )
-        }
-        return value
-    }
-
-    /// Decodes a non-negative finite millisecond duration at `key`, falling back
-    /// to `defaultValue` when the key is absent or `null`.
-    ///
-    /// - Throws: `DecodingError.dataCorruptedError` if the key is present and
-    ///   non-`null` but not a valid non-negative finite millisecond count.
-    func decodeStrictDuration(forKey key: Key, default defaultValue: Duration) throws -> Duration {
-        guard contains(key), !(try decodeNil(forKey: key)) else { return defaultValue }
-        return try decodeStrictDuration(forKey: key)
-    }
-
-    /// Decodes an optional non-negative finite millisecond duration at `key`,
-    /// distinguishing an explicit `null` (which returns `nil`) from an absent
-    /// key (which returns `defaultValue`).
-    ///
-    /// - Throws: `DecodingError.dataCorruptedError` if the key is present and
-    ///   non-`null` but not a valid non-negative finite millisecond count.
-    func decodeStrictOptionalDuration(
-        forKey key: Key,
-        default defaultValue: Duration? = nil
-    ) throws -> Duration? {
-        guard contains(key) else { return defaultValue }
-        if try decodeNil(forKey: key) { return nil }
-        return try decodeStrictDuration(forKey: key)
     }
 }
 

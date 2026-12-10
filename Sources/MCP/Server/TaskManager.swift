@@ -456,23 +456,35 @@ public actor TaskManager {
     /// Limits and defaults of a ``TaskManager``.
     public struct Configuration: Hashable, Codable, Sendable {
         /// The lifetime of a task when the client asks for none; `nil` for
-        /// no limit.
-        public var defaultTimeToLive: Duration?
+        /// no limit. Negative values clamp to `.zero`.
+        public var defaultTimeToLive: Duration? {
+            didSet { defaultTimeToLive = defaultTimeToLive.map { max(.zero, $0) } }
+        }
         /// The longest lifetime a task may have; a longer one the client asks
-        /// for is shortened. `nil` for no limit.
-        public var maximumTimeToLive: Duration?
-        /// How long clients should wait between polls.
-        public var pollInterval: Duration
+        /// for is shortened. `nil` for no limit. Negative values clamp to `.zero`.
+        public var maximumTimeToLive: Duration? {
+            didSet { maximumTimeToLive = maximumTimeToLive.map { max(.zero, $0) } }
+        }
+        /// How long clients should wait between polls. Negative values clamp to `.zero`.
+        public var pollInterval: Duration {
+            didSet { pollInterval = max(.zero, pollInterval) }
+        }
         /// The most tasks running at once. When it is reached, a request that
         /// must run as a task fails with -32603 and any other runs inline.
+        /// Zero permits no active tasks; negative values clamp to zero.
         ///
         /// Finished tasks do not count: they stay in the store, with their
         /// results, until their lifetime ends, so ``maximumTimeToLive`` bounds how
         /// long ``InMemoryTaskStore`` keeps them.
-        public var maximumActiveTasks: Int
+        public var maximumActiveTasks: Int {
+            didSet { maximumActiveTasks = max(0, maximumActiveTasks) }
+        }
         /// The most tasks one principal may run at once; applies only when
-        /// tasks are bound to principals.
-        public var maximumActiveTasksPerPrincipal: Int
+        /// tasks are bound to principals. Zero permits no active tasks;
+        /// negative values clamp to zero.
+        public var maximumActiveTasksPerPrincipal: Int {
+            didSet { maximumActiveTasksPerPrincipal = max(0, maximumActiveTasksPerPrincipal) }
+        }
         /// Whether the server that created a 2025-11-25 task sends
         /// `notifications/tasks/status` when its status changes.
         public var sendsStatusNotifications: Bool
@@ -504,11 +516,11 @@ public actor TaskManager {
             maximumActiveTasksPerPrincipal: Int = 100,
             sendsStatusNotifications: Bool = true
         ) {
-            self.defaultTimeToLive = defaultTimeToLive
-            self.maximumTimeToLive = maximumTimeToLive
-            self.pollInterval = pollInterval
-            self.maximumActiveTasks = maximumActiveTasks
-            self.maximumActiveTasksPerPrincipal = maximumActiveTasksPerPrincipal
+            self.defaultTimeToLive = defaultTimeToLive.map { max(.zero, $0) }
+            self.maximumTimeToLive = maximumTimeToLive.map { max(.zero, $0) }
+            self.pollInterval = max(.zero, pollInterval)
+            self.maximumActiveTasks = max(0, maximumActiveTasks)
+            self.maximumActiveTasksPerPrincipal = max(0, maximumActiveTasksPerPrincipal)
             self.sendsStatusNotifications = sendsStatusNotifications
         }
 
@@ -531,18 +543,28 @@ public actor TaskManager {
             try container.encode(sendsStatusNotifications, forKey: .sendsStatusNotifications)
         }
 
+        /// Decodes a saved task manager configuration. Missing keys take their
+        /// Swift defaults, explicit `null` for `defaultTimeToLiveMs` or
+        /// `maximumTimeToLiveMs` disables the limit, and negative counts or
+        /// invalid durations throw `DecodingError.dataCorrupted`.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
-            defaultTimeToLive = try container.decodeStrictOptionalDuration(
-                forKey: .defaultTimeToLiveMs, default: defaults.defaultTimeToLive)
-            maximumTimeToLive = try container.decodeStrictOptionalDuration(
-                forKey: .maximumTimeToLiveMs, default: defaults.maximumTimeToLive)
-            pollInterval = try container.decodeStrictDuration(
-                forKey: .pollIntervalMs, default: defaults.pollInterval)
-            maximumActiveTasks = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasks) ?? defaults.maximumActiveTasks
-            maximumActiveTasksPerPrincipal = try container.decodeIfPresent(Int.self, forKey: .maximumActiveTasksPerPrincipal) ?? defaults.maximumActiveTasksPerPrincipal
-            sendsStatusNotifications = try container.decodeIfPresent(Bool.self, forKey: .sendsStatusNotifications) ?? defaults.sendsStatusNotifications
+            defaultTimeToLive = try container.decodeConfigurationDuration(
+                forKey: .defaultTimeToLiveMs, defaultWhenAbsent: defaults.defaultTimeToLive)
+            maximumTimeToLive = try container.decodeConfigurationDuration(
+                forKey: .maximumTimeToLiveMs, defaultWhenAbsent: defaults.maximumTimeToLive)
+            pollInterval =
+                try container.decodeConfigurationDuration(forKey: .pollIntervalMs) ?? defaults.pollInterval
+            maximumActiveTasks = try container.decodeConfigurationCount(
+                forKey: .maximumActiveTasks,
+                defaultValue: defaults.maximumActiveTasks, minimumValue: 0)
+            maximumActiveTasksPerPrincipal = try container.decodeConfigurationCount(
+                forKey: .maximumActiveTasksPerPrincipal,
+                defaultValue: defaults.maximumActiveTasksPerPrincipal, minimumValue: 0)
+            sendsStatusNotifications =
+                try container.decodeIfPresent(Bool.self, forKey: .sendsStatusNotifications)
+                ?? defaults.sendsStatusNotifications
         }
     }
 
