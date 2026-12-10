@@ -400,7 +400,9 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         /// Starts `task` and waits for its response. `resumed` runs once the
-        /// task is resumed, or has failed. When `maximumBytes` is non-nil,
+        /// task is resumed, or has failed. `beforeRegistration` is an internal
+        /// test hook invoked after recording `awaitingRegistration` and before
+        /// installing `pending`. When `maximumBytes` is non-nil,
         /// ``urlSession(_:dataTask:didReceive:)`` yields at most that many
         /// bytes before finishing `body` and cancelling `task` directly on the
         /// delegate queue so a fast sender cannot grow the stream unboundedly

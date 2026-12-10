@@ -1017,8 +1017,19 @@ struct ResponseBodyTests {
             #expect(delegate.completedEarlyCount == 0)
 
             // 3. A pre-cancelled start() short-circuits before resuming the task,
-            //    finishes the body stream with an error, claims completion,
-            //    still invokes `resumed`, and leaves completedEarly empty after unwinding.
+            //    finishes the body stream with CancellationError, claims completion,
+            //    still invokes `resumed`, and leaves completedEarly empty after draining.
+            let cancelQueue = OperationQueue()
+            cancelQueue.maxConcurrentOperationCount = 1
+            cancelQueue.isSuspended = true
+            let cancelDelegate = StreamingSessionDelegate()
+            let cancelSession = URLSession(
+                configuration: config, delegate: cancelDelegate, delegateQueue: cancelQueue)
+            defer {
+                cancelQueue.isSuspended = false
+                cancelSession.invalidateAndCancel()
+            }
+
             let startCount = Mutex(0)
             let resumedCount = Mutex(0)
             let (holdURL, holdKey) = CancelProbeURLProtocol.url(
@@ -1029,23 +1040,27 @@ struct ResponseBodyTests {
             defer { CancelProbeURLProtocol.removeProbe(forKey: holdKey) }
             let (cancelBodyStream, cancelBodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancelCompletion = ResponseBody.Completion()
-            let cancelledTask = session.dataTask(with: URLRequest(url: holdURL))
+            let cancelledTask = cancelSession.dataTask(with: URLRequest(url: holdURL))
             let cancelledStart = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
-                _ = try await delegate.start(
+                _ = try await cancelDelegate.start(
                     cancelledTask, body: cancelBodyContinuation, completion: cancelCompletion,
                     resumed: { resumedCount.withLock { $0 += 1 } })
             }
             let cancelledResult = await outcome(within: .seconds(30)) { try await cancelledStart.value }
             #expect(!cancelledResult.didTimeOut)
-            #expect(cancelledResult.error != nil)
+            #expect(cancelledResult.error is CancellationError)
             #expect(resumedCount.withLock { $0 } == 1)
             #expect(startCount.withLock { $0 } == 0)
             #expect(cancelCompletion.claim() == false)
-            await #expect(throws: (any Error).self) {
+            await #expect(throws: CancellationError.self) {
                 for try await _ in cancelBodyStream {}
             }
-            #expect(delegate.completedEarlyCount == 0)
+            cancelQueue.isSuspended = false
+            await withCheckedContinuation { continuation in
+                cancelQueue.addOperation { continuation.resume() }
+            }
+            #expect(cancelDelegate.completedEarlyCount == 0)
         }
 
         @Test("StreamingSessionDelegate handles completedEarly during awaitingRegistration for error and nil", .timeLimit(.minutes(2)))
@@ -1155,21 +1170,21 @@ struct ResponseBodyTests {
             // 3. maximumBytes == 0 (headers-only): ignores empty chunks and cancels
             //    immediately on the first non-empty chunk while buffering zero bytes.
             do {
-                let emptyOnlyStopCount = Mutex(0)
                 let (emptyURL, emptyKey) = CancelProbeURLProtocol.url(
                     .init(
-                        completeImmediately: true,
+                        completeImmediately: false,
                         chunks: [Data()],
-                        onStop: { emptyOnlyStopCount.withLock { $0 += 1 } }
+                        failAtEnd: true
                     ))
                 defer { CancelProbeURLProtocol.removeProbe(forKey: emptyKey) }
 
                 let (emptyBody, _) = try await session.responseBody(
                     for: URLRequest(url: emptyURL), streaming: streaming, maximumBytes: 0)
                 defer { emptyBody.cancel() }
-                let emptyCollected = try await emptyBody.collect()
-                #expect(emptyCollected.isEmpty)
-                #expect(emptyOnlyStopCount.withLock { $0 } == 0)
+                let emptyError = await #expect(throws: URLError.self) {
+                    _ = try await emptyBody.collect()
+                }
+                #expect(emptyError?.code == .networkConnectionLost)
 
                 let stopCount = Mutex(0)
                 let (url, key) = CancelProbeURLProtocol.url(

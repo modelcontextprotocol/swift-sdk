@@ -292,7 +292,10 @@ extension URLSession {
     /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
     /// When `maximumBytes` is non-nil, the Linux streaming delegate stops
     /// buffering and cancels the underlying task once that many body bytes
-    /// have been received.
+    /// have been received. Apple platforms ignore `maximumBytes` because
+    /// ``ResponseBody/Backpressure`` bounds buffering; `bodyHandler` must still
+    /// enforce body size limits when reading (for example via
+    /// ``ResponseBody/collect(limit:)``).
     func withStreamedResponse<T>(
         for request: URLRequest,
         redirects: any HTTPRedirectDeciding,
