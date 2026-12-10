@@ -3,11 +3,13 @@ name: CI
 # Every job is a line of scripts/ci/jobs, run through scripts/ci/run-jobs.sh, so a
 # job is added or changed in one place.
 
+# Release branches are release-X.Y (VERSIONING.md). rel/** covers rel/1.0.0 until
+# it is renamed release-1.0.
 on:
   push:
-    branches: ["main", "release-*"]
+    branches: ["main", "release-*", "rel/**"]
   pull_request:
-    branches: ["main", "release-*"]
+    branches: ["main", "release-*", "rel/**"]
 
 # Actions are pinned by commit; the comment names the release.
 permissions:
