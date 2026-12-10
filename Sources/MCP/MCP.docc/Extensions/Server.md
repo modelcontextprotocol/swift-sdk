@@ -56,7 +56,10 @@ await server.serveAppResources([dashboardView])
 ```
 
 - ``serveTasks(with:)``, ``serveSkills(_:listsInResources:)``, and ``serveSkills(from:listsInResources:)`` must be called **before** ``start(transport:)``.
-- ``serveAppResources(_:listsInResources:)`` can be called before or after ``start(transport:)`` to publish or update `ui://` views.
+- ``serveAppResources(_:listsInResources:)`` must also be called before ``start(transport:)``.
+- All three `serve*` APIs always advertise their extension, even when you pass explicit
+  `capabilities:` to the initializer.
+- ``Configuration/maximumSubscriptionsPerStream`` caps resource URIs and task IDs separately.
 - ``Server/AdmissionCheck`` runs for both handshake `initialize` requests and stateless `2026-07-28` requests.
 
 ### Serve Over Streamable HTTP

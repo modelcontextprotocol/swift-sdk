@@ -261,7 +261,7 @@ private actor SelectiveStallingTransport: Transport {
     }
 }
 
-@Suite("Server batch concurrency, non-blocking error replies, and context send isolation", .timeLimit(.minutes(2)))
+@Suite("Server batch concurrency, non-blocking error replies, and context send isolation", .serialized, .timeLimit(.minutes(2)))
 struct ServerBatchAndErrorTests {
     // MARK: - Concurrent JSON-RPC batch execution
 
@@ -963,6 +963,7 @@ struct ServerBatchAndErrorTests {
         await transport.finishInput()
 
         let server = Server(info: .init(name: "error-eof-flush", version: "1.0"))
+        await server.setErrorReplyDrainTimeout(.seconds(30))
         try await server.start(transport: transport)
         try await server.waitUntilFinished()
 
@@ -2180,6 +2181,7 @@ struct ServerBatchAndErrorTests {
             honorCancellation: false,
             releaseOnDisconnect: false
         ) { _, _ in true }
+        defer { Task { await transport1.releaseAll(throwing: MCPError.connectionClosed) } }
 
         try await server.start(transport: transport1)
         await transport1.deliver("not-json")
@@ -2200,6 +2202,7 @@ struct ServerBatchAndErrorTests {
                 return true
             }
         }
+        defer { Task { await transport2.releaseAll(throwing: MCPError.connectionClosed) } }
         try await server.start(transport: transport2)
         defer { Task { await server.stop() } }
 

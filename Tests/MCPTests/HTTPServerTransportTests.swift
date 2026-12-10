@@ -3690,7 +3690,7 @@ struct HTTPResponseAndProtocolTests {
     }
 }
 
-@Suite("StatefulHTTPServerTransport SSE Backpressure", .timeLimit(.minutes(2)))
+@Suite("StatefulHTTPServerTransport SSE Backpressure", .serialized, .timeLimit(.minutes(2)))
 struct StatefulHTTPServerTransportBackpressureTests {
     private func initializeSession(
         transport: StatefulHTTPServerTransport

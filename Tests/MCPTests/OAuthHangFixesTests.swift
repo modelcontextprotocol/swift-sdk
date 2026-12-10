@@ -70,6 +70,7 @@ private final class SlowlorisHTTPServer: Sendable {
         var requestedPaths: [String] = []
         var receivedHeadersByPath: [String: [String: String]] = [:]
         var routes: [String: Behavior] = [:]
+        var activeConnections: Set<Int32> = []
     }
 
     var acceptedCount: Int { state.withLock { $0.acceptedCount } }
@@ -93,8 +94,17 @@ private final class SlowlorisHTTPServer: Sendable {
     }
 
     func stop() {
-        state.withLock { $0.stopped = true }
-        LoopbackTCP.wakeListener(onPort: port)
+        let shouldWake = state.withLock { s -> Bool in
+            guard !s.stopped else { return false }
+            s.stopped = true
+            for fd in s.activeConnections {
+                _ = shutdown(fd, Int32(SHUT_RDWR))
+            }
+            return true
+        }
+        if shouldWake {
+            LoopbackTCP.wakeListener(onPort: port)
+        }
     }
 
     private func isStopped() -> Bool {
@@ -105,13 +115,22 @@ private final class SlowlorisHTTPServer: Sendable {
         defer { _ = close(listener) }
         while true {
             let connection = LoopbackTCP.acceptConnection(on: listener)
-            guard connection >= 0, !isStopped() else {
-                if connection >= 0 { _ = close(connection) }
+            guard connection >= 0 else { return }
+            let admitted = state.withLock { s -> Bool in
+                guard !s.stopped else { return false }
+                s.activeConnections.insert(connection)
+                return true
+            }
+            guard admitted else {
+                _ = close(connection)
                 return
             }
             let fd = connection
             let worker = Thread { [self] in
-                defer { _ = close(fd) }
+                defer {
+                    state.withLock { _ = $0.activeConnections.remove(fd) }
+                    _ = close(fd)
+                }
                 handleConnection(fd)
             }
             worker.start()
@@ -122,12 +141,12 @@ private final class SlowlorisHTTPServer: Sendable {
         var data = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
         let separator = Data("\r\n\r\n".utf8)
-        while data.range(of: separator) == nil {
+        while !isStopped(), data.range(of: separator) == nil {
             let count = LoopbackTCP.readOnce(fd, into: &buffer, count: buffer.count)
             guard count > 0 else { return }
             data.append(contentsOf: buffer[..<count])
         }
-        let headEnd = data.range(of: separator)!
+        guard let headEnd = data.range(of: separator) else { return }
         let headerLines = String(decoding: data[..<headEnd.lowerBound], as: UTF8.self)
             .components(separatedBy: "\r\n")
         let firstLine = headerLines.first ?? ""
@@ -170,6 +189,10 @@ private final class SlowlorisHTTPServer: Sendable {
             while !isStopped() {
                 var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
                 let ready = poll(&pfd, 1, 25)
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    return
+                }
                 if ready > 0 {
                     let n = recv(fd, &probe, 1, 0)
                     if n < 0 && errno == EINTR { continue }
@@ -286,6 +309,10 @@ private final class SlowlorisHTTPServer: Sendable {
                 let waitMillis = Int32(clamping: min(50, max(1, Int(remainingMillis.rounded(.up)))))
                 var pfd = pollfd(fd: fd, events: Int16(POLLIN | POLLHUP), revents: 0)
                 let ready = poll(&pfd, 1, waitMillis)
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    return
+                }
                 if ready > 0 {
                     let n = recv(fd, &probe, 1, 0)
                     if n < 0 && errno == EINTR { continue }
@@ -307,7 +334,7 @@ private final class UnknownExpectedLengthHTTPURLResponse: HTTPURLResponse, @unch
 
 // MARK: - H5: OAuth fetch timeout & response body size bounds
 
-@Suite("OAuth Hang Fixes")
+@Suite("OAuth Hang Fixes", .serialized)
 struct OAuthHangFixesTests {
     /// Escalating timeouts for slowloris timeout tests: keeps local runs fast while
     /// retrying with a wider timeout if a loaded CI runner times out before the

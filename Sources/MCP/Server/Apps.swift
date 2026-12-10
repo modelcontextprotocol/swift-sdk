@@ -155,11 +155,9 @@ extension Server {
     /// is the application handler's first page and the views' first page,
     /// and the cursors are the server's own. Without it, hosts find the views
     /// only through the tools' ``Tool/ui``. A later view with the URI of an
-    /// earlier one replaces it. A second call replaces the views; then send a
-    /// `ResourceListChangedNotification`, and declare
-    /// `[.resources(listChanged: true)]` when you create the server: this
-    /// method declares `resources` without it, and listen streams carry the
-    /// notification only when it is declared.
+    /// earlier one replaces it. Call before `start(transport:)`; a second call
+    /// before startup replaces the views. This always advertises the MCP Apps
+    /// extension, even when capability derivation is disabled.
     ///
     /// Give each tool that renders a view a ``Tool/ui`` with the view's URI,
     /// and results with meaningful `content` for hosts without views.
@@ -170,6 +168,7 @@ extension Server {
     ///   - listsInResources: Whether `resources/list` includes the views alongside
     ///     application resources. Defaults to `true`.
     public func serveAppResources(_ resources: [UIResource], listsInResources: Bool = true) {
+        precondition(!isRunning, "Register app resources before starting the server")
         installAppResources(AppResourceCatalog(resources), listInResources: listsInResources)
     }
 }

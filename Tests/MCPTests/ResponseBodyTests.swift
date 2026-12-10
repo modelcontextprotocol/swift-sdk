@@ -455,6 +455,7 @@ struct ResponseBodyTests {
 
         private static let probes = Mutex<[String: Probe]>([:])
         private let activeKey = Mutex<String?>(nil)
+        private let stop = URLProtocolStop()
 
         static func url(_ probe: Probe) -> (url: URL, key: String) {
             let key = UUID().uuidString
@@ -477,24 +478,37 @@ struct ResponseBodyTests {
             let response = HTTPURLResponse(
                 url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                 headerFields: ["Content-Type": "text/event-stream"])!
-            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            probe?.onStart?()
+            stop.ifLoading(self) { [self] in
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                probe?.onStart?()
+            }
             if let probe, !probe.chunks.isEmpty {
                 for chunk in probe.chunks {
-                    client?.urlProtocol(self, didLoad: chunk)
+                    stop.ifLoading(self) { [self] in
+                        client?.urlProtocol(self, didLoad: chunk)
+                    }
                 }
                 if probe.failAtEnd {
-                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                    stop.ifLoading(self) { [self] in
+                        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                    }
                 } else if probe.completeImmediately {
-                    client?.urlProtocolDidFinishLoading(self)
+                    stop.ifLoading(self) { [self] in
+                        client?.urlProtocolDidFinishLoading(self)
+                    }
                 }
             } else if probe?.completeImmediately == true {
-                client?.urlProtocol(self, didLoad: Data("ok".utf8))
-                client?.urlProtocolDidFinishLoading(self)
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocol(self, didLoad: Data("ok".utf8))
+                }
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocolDidFinishLoading(self)
+                }
             }
         }
 
         override func stopLoading() {
+            stop.stop()
             guard let key = activeKey.withLock({ $0 }) else { return }
             let onStop = Self.probes.withLock { $0[key]?.onStop }
             onStop?()
