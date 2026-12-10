@@ -34,7 +34,7 @@ swift scripts/doc-coverage.swift
 scripts/ci-linux.sh fuzz
 ```
 
-`Package.swift` requires Swift 6.1 tools, the minimum for 1.x; there is no second manifest.
+`Package.swift` requires Swift 6.2 tools, the minimum for 1.x; there is no second manifest.
 
 ## Architecture
 
@@ -357,7 +357,7 @@ run-conformance.sh), `interop`, `apple-platform`). `scripts/ci/run-jobs.sh
 summary. Add or change a job there, not in a runner.
 
 - **GitHub Actions** (`.github/workflows/ci.yml`): Linux jobs use
-  `swift:6.1-rhel-ubi9` and `swift:6.1-noble`.
+  `swift:6.2-rhel-ubi9` and `swift:6.2-noble`.
 - **Desk**: `scripts/ci/run-jobs.sh` on macOS; `scripts/ci-linux.sh <job>|all|--shell` on Linux
   through Apple's `container` (`brew install container && container system start`).
   `scripts/ci/deps-linux.sh` installs Node, Go, uv and ps (dnf or apt) into a derived image;
