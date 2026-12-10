@@ -1528,11 +1528,12 @@ struct ServerCompletionTests {
         let stopping2 = Task { await server.stop() }
         #expect(await eventually { await server.stopWaiterCount == 2 })
 
-        // Releasing the first stop() resumes starting first, which begins connecting second;
-        // stopping2 sees the new loopRun and stops second instead of returning while it starts.
+        // Releasing the first stop() resumes starting first, which begins preparing/connecting
+        // second; stopping2 sees the new loopRun and stops second instead of returning while it
+        // starts. Under load, stopping2 may run during second.prepare() before second.connect()
+        // is reached, in which case starting throws .connectionClosed without holding connect().
         await first.releaseHeldDisconnect()
         await stopping1.value
-        #expect(await eventually { await second.isConnectHeld })
         #expect(await eventually { await second.disconnectCount == 1 })
 
         await second.releaseHeldConnect()

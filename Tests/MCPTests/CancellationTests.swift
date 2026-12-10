@@ -1144,7 +1144,9 @@ struct CancellationTests {
         try await server.start(transport: serverEnd)
         defer { Task { await server.stop() } }
 
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .init(discoveryTimeout: nil))
         _ = try await client.connect(transport: transport)
         defer { Task { await client.disconnect() } }
 

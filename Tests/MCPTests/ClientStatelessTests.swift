@@ -30,7 +30,7 @@ private func connectClient(
     try await server.start(transport: serverTransport)
     let client = Client(
         info: .init(name: "probe", version: "1.0"),
-        configuration: .init(protocolMode: mode, logLevel: logLevel))
+        configuration: .init(protocolMode: mode, logLevel: logLevel, discoveryTimeout: nil))
     let result = try await client.connect(transport: clientTransport)
     return (client, result)
 }
