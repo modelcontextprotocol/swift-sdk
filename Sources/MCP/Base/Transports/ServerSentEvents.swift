@@ -79,7 +79,9 @@ struct ServerSentEventParser {
     let maximumEventLength: Int
 
     init(maximumLineLength: Int = Self.maxLineLength, maximumEventLength: Int = Self.maxEventLength) {
-        precondition(maximumLineLength > 0 && maximumEventLength > 0)
+        precondition(
+            maximumLineLength > 0 && maximumEventLength > 0,
+            "maximumLineLength and maximumEventLength must be positive")
         self.maximumLineLength = maximumLineLength
         self.maximumEventLength = maximumEventLength
     }

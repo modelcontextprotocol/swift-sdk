@@ -305,7 +305,6 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 - Configure received-message limits on `StdioTransport` and `HTTPClientTransport` with
   `maximumMessageLength` (16 MiB by default; `Int.max` removes the limit).
-
 - Signed Apple apps can persist OAuth access and refresh tokens with `KeychainOAuthTokenStorage`.
   Call `verifyAccess()` to check write and delete access for the configured group at launch.
 - High-level `Server` registration API: `addTool` (raw `[String: Value]`, typed `Decodable`,

@@ -44,7 +44,8 @@ import Synchronization
     /// This transport is the recommended option for most MCP applications due to its
     /// simplicity and broad platform support.
     ///
-    /// A received message longer than 16 MiB ends the receive stream with `internalError`,
+    /// A received message longer than `maximumMessageLength` (16 MiB by default) ends
+    /// the receive stream with `internalError`,
     /// so a peer that never ends its line cannot grow the read buffer without bound.
     /// Pass `maximumMessageLength` to raise the limit, or `Int.max` for no limit.
     ///

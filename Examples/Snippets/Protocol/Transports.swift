@@ -254,7 +254,6 @@ func registerDetachedWork(on server: Server) async {
     // endsnippet
 }
 
-
 // snippet: transport-stdio-limit
 #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
 func stdioWithLargeMessages() -> StdioTransport {

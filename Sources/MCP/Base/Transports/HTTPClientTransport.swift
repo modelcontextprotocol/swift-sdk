@@ -578,10 +578,12 @@ public actor HTTPClientTransport: Transport {
         let reference = WeakReference(self)
         let signal = sessionIDSignal
         let timeout = sessionIDWaitTimeout
+        let maximumMessageLength = maximumMessageLength
         let logger = logger
         streamingTask = Task {
             await HTTPClientTransport.listenForServerEvents(
-                reference, sessionIDSignal: signal, timeout: timeout, logger: logger)
+                reference, sessionIDSignal: signal, timeout: timeout,
+                maximumMessageLength: maximumMessageLength, logger: logger)
         }
     }
 
@@ -1407,7 +1409,8 @@ public actor HTTPClientTransport: Transport {
     /// next event, so a transport dropped without ``disconnect()`` is
     /// released; the loop then ends.
     private static func listenForServerEvents(
-        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: Duration, logger: Logger
+        _ reference: WeakReference, sessionIDSignal: SessionIDSignal, timeout: Duration,
+        maximumMessageLength: Int, logger: Logger
     ) async {
         guard let initial = await reference.transport?.listenState() else { return }
 
@@ -1455,7 +1458,8 @@ public actor HTTPClientTransport: Transport {
 
                 logger.debug("📡 Calling connectToEventStream (attempt #\(attemptCount))")
 
-                let receivedEvents = try await connectToEventStream(reference, logger: logger)
+                let receivedEvents = try await connectToEventStream(
+                    reference, maximumMessageLength: maximumMessageLength, logger: logger)
                 consecutiveFailures = receivedEvents ? 0 : consecutiveFailures + 1
 
                 // `nil` once the transport is released or disconnected.
@@ -1498,10 +1502,11 @@ public actor HTTPClientTransport: Transport {
 
     /// Opens the standalone GET stream and reads it until it ends, or until
     /// `reference`'s transport is released. Returns whether any event arrived.
-    private static func connectToEventStream(_ reference: WeakReference, logger: Logger) async throws -> Bool {
+    private static func connectToEventStream(
+        _ reference: WeakReference, maximumMessageLength: Int, logger: Logger
+    ) async throws -> Bool {
         guard let stream = try await openStandaloneStream(reference, logger: logger) else { return false }
 
-        guard let maximumMessageLength = reference.transport?.maximumMessageLength else { return false }
         logger.debug("📥 Starting SSE event processing")
         var eventCount = 0
         do {
