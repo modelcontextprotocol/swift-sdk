@@ -2156,23 +2156,24 @@ extension TaskManager.Configuration: ExpressibleByArrayLiteral {
     ///
     /// - Parameter options: The configuration options to apply.
     public init(_ options: [Option]) {
-        self.init()
+        var config = Self()
         for option in options {
             switch option.storage {
             case .defaultTimeToLive(let duration):
-                defaultTimeToLive = duration
+                config.defaultTimeToLive = duration
             case .maximumTimeToLive(let duration):
-                maximumTimeToLive = duration
+                config.maximumTimeToLive = duration
             case .pollInterval(let interval):
-                pollInterval = interval
+                config.pollInterval = interval
             case .maximumActiveTasks(let limit):
-                maximumActiveTasks = limit
+                config.maximumActiveTasks = limit
             case .maximumActiveTasksPerPrincipal(let limit):
-                maximumActiveTasksPerPrincipal = limit
+                config.maximumActiveTasksPerPrincipal = limit
             case .sendsStatusNotifications(let sends):
-                sendsStatusNotifications = sends
+                config.sendsStatusNotifications = sends
             }
         }
+        self = config
     }
 
     /// Creates a task manager configuration from an array literal of options.

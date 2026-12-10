@@ -1125,6 +1125,18 @@ struct CapabilityPresetAndDescriptorTests {
             TaskManager.Configuration.self, from: try JSONEncoder().encode(clampedTaskConfig))
         #expect(roundTrippedClamped == clampedTaskConfig)
 
+        let literalClamped: TaskManager.Configuration = [
+            .defaultTimeToLive(.milliseconds(-50)),
+            .maximumTimeToLive(.seconds(-1)),
+            .pollInterval(.milliseconds(-10)),
+            .maximumActiveTasks(-5),
+            .maximumActiveTasksPerPrincipal(-2),
+        ]
+        #expect(literalClamped == clampedTaskConfig)
+        let roundTrippedLiteral = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: try JSONEncoder().encode(literalClamped))
+        #expect(roundTrippedLiteral == literalClamped)
+
         clampedTaskConfig.defaultTimeToLive = .milliseconds(-1)
         clampedTaskConfig.maximumTimeToLive = .milliseconds(-1)
         clampedTaskConfig.pollInterval = .milliseconds(-1)
