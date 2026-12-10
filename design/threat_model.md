@@ -35,10 +35,10 @@ and side channels other than the `requestState` principal tag (compared in const
 ## Server side
 
 **Request validation.** For POST, the transports classify the body to identify `initialize`
-before running validators; the stateless transport also extracts the request ID for errors.
-Validator rejections take precedence over parse errors. For unsupported HTTP methods, validator
-responses with status 2xx, 304, 400 with an authentication challenge, 401, 403, 405, 421 or
-503 take precedence over a transport-generated 405. Validator responses never carry
+before running validators, and both extract the request ID, so error responses echo it, also
+after `disconnect()`. Validator rejections take precedence over parse errors. For unsupported
+HTTP methods, validator responses with status 2xx, 304, 400 with an authentication challenge,
+401, 403, 405, 421, 500 or 503 take precedence over a transport-generated 405. Validator responses never carry
 `Mcp-Session-Id`; transport-owned errors echo it only when the request carried the same ID.
 A request whose session is created, or dropped by a refused `initialize`, while its validators
 suspend is validated again, and none reaches a terminated session.
@@ -80,7 +80,7 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 | What | Bound |
 |---|---|
-| Messages buffered per stateless exchange | `StatelessHTTPServerTransport.maximumBufferedMessages` (1024) |
+| Messages buffered per stateless exchange | 1,024 (internal stateless exchange bound) |
 | Replay store per stateful session | 1000 events and 16 MiB (`eventStoreCapacity`, `eventStoreByteCapacity`) |
 | Listen streams per server, URIs/task IDs per stream | `maximumSubscriptionStreams` (1000), `maximumSubscriptionsPerStream` (256), 4096-byte URIs |
 | Listen streams per principal | `maximumSubscriptionStreamsPerPrincipal` (100), with `setSubscriptionPrincipal(_:)` |
@@ -90,6 +90,12 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 
 The transports do not bound request bodies, the number of sessions, or idle time: the HTTP
 framework does. `Examples/http-server` shows a body limit (4 MiB) and a session cap (100).
+
+After disconnect, both HTTP server transports still run validators and responders first,
+so an unauthenticated or cross-origin caller gets the same 401/403/421 from a stopped
+transport as from a live one; only a request they accept learns the transport stopped. Stateful keep-alive
+comments share each live stream's 1,024-chunk buffer and are not stored for replay; a slow
+consumer still causes stream detachment when that bound is reached.
 
 ## Client side
 

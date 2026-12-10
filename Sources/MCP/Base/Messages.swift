@@ -193,6 +193,27 @@ protocol MetaMergingParameters: Encodable {
     func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws
 }
 
+/// Parameters carrying a mutable `meta: Metadata?` property that encodes directly
+/// as `_meta`. Adopting this protocol provides `MetaMergingParameters` with own
+/// `_meta` keys taking precedence over outer request metadata.
+protocol MutableMetaParameters: MetaMergingParameters {
+    var meta: Metadata? { get set }
+}
+
+extension MutableMetaParameters {
+    func encode(to encoder: any Encoder, mergingMeta outerMeta: Metadata) throws {
+        var copy = self
+        if let own = copy.meta {
+            var merged = outerMeta.fields
+            merged.merge(own.fields) { _, own in own }
+            copy.meta = Metadata(fields: merged)
+        } else {
+            copy.meta = outerMeta
+        }
+        try copy.encode(to: encoder)
+    }
+}
+
 private struct MetaMergedBox: Encodable {
     let params: any MetaMergingParameters
     let meta: Metadata

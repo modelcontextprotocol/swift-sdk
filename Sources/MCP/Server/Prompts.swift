@@ -165,16 +165,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// - Parameters:
         ///   - role: See ``role``.
         ///   - content: See ``content``.
-        @available(
-            *, deprecated, message: "Use static factory methods .user(_:) or .assistant(_:) instead"
-        )
         public init(role: Role, content: Content) {
-            self.role = role
-            self.content = content
-        }
-
-        /// Private initializer for convenience methods to avoid deprecation warnings
-        private init(_role role: Role, _content content: Content) {
             self.role = role
             self.content = content
         }
@@ -184,7 +175,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// - Parameter content: The content of the message.
         /// - Returns: A prompt message with the ``MCP/Role/user`` role.
         public static func user(_ content: Content) -> Message {
-            return Message(_role: .user, _content: content)
+            return Message(role: .user, content: content)
         }
 
         /// Creates an assistant message with the specified content.
@@ -192,7 +183,7 @@ public struct Prompt: Hashable, Codable, Sendable {
         /// - Parameter content: The content of the message.
         /// - Returns: A prompt message with the ``MCP/Role/assistant`` role.
         public static func assistant(_ content: Content) -> Message {
-            return Message(_role: .assistant, _content: content)
+            return Message(role: .assistant, content: content)
         }
 
         /// Content types for messages.
@@ -229,7 +220,14 @@ public struct Prompt: Hashable, Codable, Sendable {
 
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            _ = try container.decode(String.self, forKey: .type)
+            let type = try container.decode(String.self, forKey: .type)
+            guard type == "ref/prompt" else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .type,
+                    in: container,
+                    debugDescription: "Expected type 'ref/prompt', got '\(type)'"
+                )
+            }
             name = try container.decode(String.self, forKey: .name)
             title = try container.decodeIfPresent(String.self, forKey: .title)
         }
@@ -256,7 +254,7 @@ public enum ListPrompts: Method {
         /// Creates the parameters of a request for the page at `cursor`.
         ///
         /// - Parameter cursor: See ``cursor``.
-        public init(cursor: String) {
+        public init(cursor: String?) {
             self.cursor = cursor
         }
     }

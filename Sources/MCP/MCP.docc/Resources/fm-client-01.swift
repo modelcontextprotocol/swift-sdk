@@ -27,7 +27,7 @@ import MCP
         //    for a client-side LanguageModelSession, with a host approval gate.
         //    Tool annotations are untrusted server hints, so enforce host policy explicitly.
         let hostAllowedTools: Set<String> = ["list_tasks"]
-        let bridgedTools = try await client.languageModelTools { tool, arguments in
+        let bridgedTools = try await client.listLanguageModelTools { tool, arguments in
             guard hostAllowedTools.contains(tool.name) else {
                 // In an interactive host, prompt the user before approving mutating tools.
                 print("Denying unapproved tool call \(tool.name)(\(arguments))")

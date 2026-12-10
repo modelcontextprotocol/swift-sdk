@@ -536,6 +536,24 @@ struct ToolTests {
 
         let emptyParams = ListTools.Parameters()
         #expect(emptyParams.cursor == nil)
+        #expect(ListTools.Parameters(cursor: nil) == emptyParams)
+    }
+
+    @Test("Tool.init defaults description to nil and places execution before meta")
+    func testToolInitDefaultsAndOrder() {
+        let minimal = Tool(name: "ping")
+        #expect(minimal.name == "ping")
+        #expect(minimal.description == nil)
+        #expect(minimal.inputSchema == ["type": "object"])
+
+        let meta = Metadata(fields: ["vendor.example/k": .string("v")])
+        let withTaskAndMeta = Tool(
+            name: "job",
+            execution: .taskOptional,
+            meta: meta
+        )
+        #expect(withTaskAndMeta.execution == .taskOptional)
+        #expect(withTaskAndMeta.meta == meta)
     }
 
     @Test("ListTools request decoding with omitted params")

@@ -1,4 +1,8 @@
 import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import Testing
 
 @testable import MCP
@@ -13,6 +17,14 @@ struct ProtocolSnippetTests {
         let stdio = stdioWithLargeMessages()
         #expect(await stdio.maximumMessageLength == 64 << 20)
         #endif
+    }
+
+    @Test func directHTTPConfiguresHandshakeRevision() async {
+        let modifier: (@Sendable (inout URLRequest) async throws -> Void)? = nil
+        let transport = directHTTPTransport(endpoint: URL(string: "https://example.com/mcp")!,
+            requestModifier: modifier)
+        #expect(await transport.protocolVersion == Version.v2025_11_25)
+        await transport.disconnect()
     }
 
     @Test func handshakeNegotiatesLatestHandshakeRevision() async throws {
@@ -59,7 +71,7 @@ struct ProtocolSnippetTests {
         #expect(meta?[MetaKey.protocolVersion] == "2026-07-28")
         #expect(meta?[MetaKey.logLevel] == "info")
         #expect(meta?[MetaKey.clientInfo]?.objectValue?["name"] == "raw-client")
-        #expect(await narrowedServer().configuration.protocolVersions == ["2026-07-28", "2025-11-25"])
+        #expect(narrowedServer().configuration.protocolVersions == ["2026-07-28", "2025-11-25"])
     }
 
     @Test func requestHeaderParameters() throws {

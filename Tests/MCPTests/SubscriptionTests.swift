@@ -548,7 +548,7 @@ struct SubscriptionTests {
         for id in [signTask, kelvinTask] {
             try await manager.store.insert(
                 TaskRecord(
-                    id: id, owner: nil, protocolVersion: Version.v2026_07_28, method: CallTool.name,
+                    id: id, protocolVersion: Version.v2026_07_28, method: CallTool.name,
                     createdAt: Date(), timeToLive: nil, pollInterval: .milliseconds(10), status: .working))
         }
         let server = makeListenServer()

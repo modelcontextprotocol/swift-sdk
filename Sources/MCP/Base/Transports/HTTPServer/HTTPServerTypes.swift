@@ -390,7 +390,7 @@ public struct HTTPResponse: Sendable {
     /// Creates an HTTP response carrying a JSON-RPC error body.
     ///
     /// Sets `Content-Type: application/json`, includes `MCP-Session-Id` when `sessionID`
-    /// is set, and merges `extraHeaders`.
+    /// is set, and merges `headers`.
     ///
     /// - Parameters:
     ///   - statusCode: The HTTP status code of the response.
@@ -398,22 +398,34 @@ public struct HTTPResponse: Sendable {
     ///   - id: The JSON-RPC request ID, or `nil` when absent or unknown.
     ///   - sessionID: The session ID to send in `MCP-Session-Id`. Pass it only when
     ///     the request carried the same ID.
-    ///   - extraHeaders: Additional response headers merged into the response.
+    ///   - headers: Additional response headers merged into the response.
     /// - Returns: An HTTP response carrying the encoded JSON-RPC error body.
     public static func error(
         statusCode: Int,
         _ error: MCPError,
         id: ID? = nil,
         sessionID: String? = nil,
-        extraHeaders: [String: String] = [:]
+        headers: [String: String] = [:]
     ) -> Self {
-        var headers: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
-        if let sessionID { headers[HTTPHeaderName.sessionID] = sessionID }
-        headers.merge(extraHeaders) { _, new in new }
+        var responseHeaders: [String: String] = [HTTPHeaderName.contentType: ContentType.json]
+        if let sessionID { responseHeaders[HTTPHeaderName.sessionID] = sessionID }
+        responseHeaders.merge(headers) { _, new in new }
         let body: Body = (try? MCPJSON.makeEncoder().encode(ErrorBody(id: id, error: error))).map(Body.data) ?? .empty
-        var response = HTTPResponse(statusCode: statusCode, headers: headers, body: body)
+        var response = HTTPResponse(statusCode: statusCode, headers: responseHeaders, body: body)
         response.errorContext = (error, id)
         return response
+    }
+
+    /// Renamed to ``error(statusCode:_:id:sessionID:headers:)``.
+    @available(*, unavailable, renamed: "error(statusCode:_:id:sessionID:headers:)")
+    public static func error(
+        statusCode: Int,
+        _ error: MCPError,
+        id: ID? = nil,
+        sessionID: String? = nil,
+        extraHeaders: [String: String]
+    ) -> Self {
+        fatalError()
     }
 
     /// The body's bytes; `nil` for an empty or streamed body.
@@ -455,7 +467,7 @@ extension HTTPResponse {
     var answersUnsupportedMethod: Bool {
         (200..<300).contains(statusCode) || statusCode == 304
             || statusCode == 401 || statusCode == 403 || statusCode == 405
-            || statusCode == 421 || statusCode == 503
+            || statusCode == 421 || statusCode == 500 || statusCode == 503
             || (statusCode == 400 && headers.keys.contains {
                 $0.caseInsensitiveCompare(HTTPHeaderName.wwwAuthenticate) == .orderedSame
             })

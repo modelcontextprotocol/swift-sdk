@@ -261,9 +261,9 @@ struct MetaFieldsTests {
 
         let result = CreateSamplingMessage.Result(
             model: "gpt-4",
-            stopReason: .endTurn,
             role: .assistant,
             content: .text("Hello!"),
+            stopReason: .endTurn,
             meta: meta
         )
 

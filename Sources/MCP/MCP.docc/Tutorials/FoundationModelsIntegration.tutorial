@@ -53,14 +53,14 @@
 
     @Section(title: "Bridge remote MCP tools into a client session") {
         @ContentAndMedia {
-            In the reverse direction, an MCP ``Client`` can expose any remote MCP server's tools to a local `LanguageModelSession` through `client.languageModelTools(approval:)`, enforcing host approval before mutating tools execute.
+            In the reverse direction, an MCP ``Client`` can expose any remote MCP server's tools to a local `LanguageModelSession` through `client.listLanguageModelTools(approval:)`, enforcing host approval before mutating tools execute.
 
             @Image(source: "section-fm-bridge", alt: "Remote MCP tools passing through a Host Approval shield gate into an on-device LanguageModelSession.")
         }
 
         @Steps {
             @Step {
-                Connect a ``Client`` to the checklist server, call `complete_task` and `list_tasks` directly to inspect `structuredContent`, and wrap the remote tools as `FoundationModels.Tool` values with `client.languageModelTools` so a local model session can invoke them safely.
+                Connect a ``Client`` to the checklist server, call `complete_task` and `list_tasks` directly to inspect `structuredContent`, and wrap the remote tools as `FoundationModels.Tool` values with `client.listLanguageModelTools` so a local model session can invoke them safely.
 
                 @Code(name: "Walkthrough.swift", file: "fm-client-01.swift")
             }

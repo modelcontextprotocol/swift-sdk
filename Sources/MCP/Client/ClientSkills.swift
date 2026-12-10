@@ -311,11 +311,17 @@ extension Client {
         public static let `default` = SkillLoadingOptions()
     }
 
-    private func requireSkills(_ method: String) throws -> SkillsExtensionSettings {
-        guard let settings = serverCapabilities?.skills else {
+    private func validateSkills(_ method: String, requiresDirectoryRead: Bool = false) throws {
+        guard configuration.isStrict else { return }
+        guard let capabilities = serverCapabilities else {
+            throw MCPError.methodNotFound("Server capabilities not initialized")
+        }
+        guard let settings = capabilities.skills else {
             throw MCPError.methodNotFound("\(method): the server does not declare \(ExtensionID.skills)")
         }
-        return settings
+        if requiresDirectoryRead, settings.directoryRead != true {
+            throw MCPError.methodNotFound("\(method): the server does not declare directoryRead")
+        }
     }
 
     /// Lists one page of the server's skills (`skills/list`).
@@ -326,12 +332,12 @@ extension Client {
     /// - Parameter cursor: The pagination cursor from a previous result's
     ///   `nextCursor`, or `nil` for the first page.
     /// - Returns: One page of skills and an optional `nextCursor`.
-    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
-    ///   when the server does not declare the skills extension;
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode without sending
+    ///   a request when the server does not declare the skills extension;
     ///   ``MCPError/notConnected`` when the client is not connected; or any
     ///   transport, cancellation, or server error.
     public func listSkills(cursor: String? = nil) async throws -> ListSkills.Result {
-        _ = try requireSkills(ListSkills.name)
+        try validateSkills(ListSkills.name)
         return try await perform(ListSkills.request(.init(cursor: cursor)))
     }
 
@@ -339,15 +345,16 @@ extension Client {
     /// listed or not.
     ///
     /// - Parameter uri: The URI of the skill's `SKILL.md`.
-    /// - Returns: The server's ``Skill`` entry.
-    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
-    ///   when the server does not declare the skills extension;
+    /// - Returns: The ``GetSkill/Result`` carrying the ``Skill`` entry, cache
+    ///   hints, and optional metadata.
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode without sending
+    ///   a request when the server does not declare the skills extension;
     ///   ``MCPError/invalidParams(_:)`` from the server when it serves no such
     ///   skill; ``MCPError/notConnected`` when the client is not connected; or
     ///   any transport, cancellation, or server error.
-    public func getSkill(uri: String) async throws -> Skill {
-        _ = try requireSkills(GetSkill.name)
-        return try await perform(GetSkill.request(.init(uri: uri))).skill
+    public func getSkill(uri: String) async throws -> GetSkill.Result {
+        try validateSkills(GetSkill.name)
+        return try await perform(GetSkill.request(.init(uri: uri)))
     }
 
     /// Lists the direct children of a directory resource
@@ -358,16 +365,14 @@ extension Client {
     ///   - cursor: The pagination cursor from a previous result's
     ///     `nextCursor`, or `nil` for the first page.
     /// - Returns: One page of directory entries and an optional `nextCursor`.
-    /// - Throws: ``MCPError/methodNotFound(_:)`` without sending a request
-    ///   when the server does not declare the skills extension with
+    /// - Throws: ``MCPError/methodNotFound(_:)`` in strict mode without sending
+    ///   a request when the server does not declare the skills extension with
     ///   `directoryRead`; ``MCPError/notConnected`` when the client is not
     ///   connected; or any transport, cancellation, or server error.
     public func readResourceDirectory(uri: String, cursor: String? = nil) async throws
         -> ReadResourceDirectory.Result
     {
-        guard try requireSkills(ReadResourceDirectory.name).directoryRead == true else {
-            throw MCPError.methodNotFound("\(ReadResourceDirectory.name): the server does not declare directoryRead")
-        }
+        try validateSkills(ReadResourceDirectory.name, requiresDirectoryRead: true)
         return try await perform(ReadResourceDirectory.request(.init(uri: uri, cursor: cursor)))
     }
 
@@ -379,10 +384,10 @@ extension Client {
     /// - Returns: The verified ``LoadedSkill``.
     /// - Throws: Any error thrown by ``getSkill(uri:)`` or
     ///   ``loadSkill(_:options:)``, including ``MCPError/methodNotFound(_:)``
-    ///   when the server does not declare skills and
+    ///   in strict mode when the server does not declare skills and
     ///   ``SkillVerificationError`` when verification fails.
     public func loadSkill(uri: String, options: SkillLoadingOptions = .default) async throws -> LoadedSkill {
-        try await loadSkill(try await getSkill(uri: uri), options: options)
+        try await loadSkill(try await getSkill(uri: uri).skill, options: options)
     }
 
     /// Loads a skill under `skill`, an entry from ``listSkills(cursor:)`` or

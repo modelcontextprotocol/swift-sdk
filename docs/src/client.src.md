@@ -111,7 +111,7 @@ When `connectionInfo?.isStateless` is `true`:
 
 ### Strict mode
 
-With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `setLoggingLevel` and both `complete` methods check `connectionInfo?.capabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, and for resource subscriptions when `resources.subscribe` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
+With `isStrict: true`, `listTools`, `callTool`, `listPrompts`, `getPrompt`, `listResources`, `listResourceTemplates`, `readResource`, `subscribeToResource`, `unsubscribeFromResource` (2025-11-25 only), `listSkills`, `getSkill`, `readResourceDirectory`, `setLoggingLevel` and both `complete` methods check `connectionInfo?.capabilities` first. They throw `MCPError.methodNotFound` without sending anything when the capability is missing, for resource subscriptions when `resources.subscribe` isn't `true`, and for directory reads when `skills.directoryRead` isn't `true`; before `connect` the detail is "Server capabilities not initialized". The default configuration sends the request and lets the server answer.
 
 %include Examples/Snippets/Client/Client.swift strict
 
@@ -173,11 +173,11 @@ Errors:
 
 ### Tools in a Foundation Models session
 
-On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, `languageModelTools(approval:)` gives the server's tools to a [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `LanguageModelSession` (note that `SystemLanguageModel` itself is unavailable on watchOS). The bridge is unavailable on tvOS, and compiles out where the framework does not exist. In a file that imports both modules, `Tool` and `Prompt` collide: write `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt`.
+On macOS 26, iOS 26, visionOS 26 and watchOS 27 and later, `listLanguageModelTools(approval:)` gives the server's tools to a [Foundation Models](https://developer.apple.com/documentation/foundationmodels) `LanguageModelSession` (note that `SystemLanguageModel` itself is unavailable on watchOS). The bridge is unavailable on tvOS, and compiles out where the framework does not exist. In a file that imports both modules, `Tool` and `Prompt` collide: write `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt`.
 
 %include Examples/Snippets/Client/FoundationModels.swift language-model-tools
 
-`languageModelTools(approval:)` lists every page of tools (stopping on an empty or repeated cursor, or after 100 pages) and wraps each in a `Client.LanguageModelTool`:
+`listLanguageModelTools(approval:)` lists every page of tools (stopping on an empty or repeated cursor, or after 100 pages) and wraps each in a `Client.LanguageModelTool`:
 
 - Tools for views only (MCP Apps, `isVisibleToModel == false`) are left out, and `LanguageModelTool.init` rejects them if called directly.
 - A tool whose input schema cannot be converted is left out, with a warning in the log. The method throws only when the tools cannot be listed.
@@ -370,7 +370,7 @@ When a handler throws, or the Swift task that calls `callTool` is cancelled, the
 |---|---|---|
 | `getTask(id:)`, `TaskHandle.snapshot()` | `tasks/get` | both; at 2026-07-28 the snapshot carries `result`, `error` or `inputRequests` |
 | `updateTask(id:inputResponses:)`, `TaskHandle.update(inputResponses:)` | `tasks/update` | 2026-07-28 |
-| `cancelTask(id:)`, `TaskHandle.cancel()` | `tasks/cancel` | both; returns the cancelled task at 2025-11-25, `nil` at 2026-07-28 |
+| `cancelTask(id:)`, `TaskHandle.cancel()` | `tasks/cancel` | both; `cancelTask` returns `CancelTask.Result` (whose `task` is the cancelled task at 2025-11-25, `nil` at 2026-07-28) |
 | `waitForTaskResult(id:)` | `tasks/result` | 2025-11-25 |
 | `listTasks(cursor:)` | `tasks/list` | 2025-11-25, when the server declares `tasks.list` |
 | `TaskHandle.result()` | the loop `callTool` runs | both |
@@ -386,11 +386,11 @@ A server that declares the skills extension (SEP-2640) serves skills: directorie
 | Call | Method | Notes |
 |---|---|---|
 | `listSkills(cursor:)` | `skills/list` | Entries: the `SKILL.md` URI, the frontmatter, the files with digests and sizes. Page with `nextCursor`. The listing may be empty or partial |
-| `getSkill(uri:)` | `skills/get` | The entry of one skill, listed or not; -32602 for a URI that is not a skill |
-| `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Only when the server declares `directoryRead` |
+| `getSkill(uri:)` | `skills/get` | Returns `GetSkill.Result` (the `Skill` entry, cache hints, and metadata), listed or not; -32602 for a URI that is not a skill |
+| `readResourceDirectory(uri:cursor:)` | `resources/directory/read` | Lists directory entries; in strict mode, requires `directoryRead` |
 | `loadSkill(_:options:)`, `loadSkill(uri:options:)` | `resources/read` of `SKILL.md` | Verified; see below |
 
-Each throws -32601 without a request when the server does not declare the extension (`connectionInfo?.capabilities.skills` is `nil`), or `directoryRead` for directory reads.
+In strict mode (`Configuration.isStrict`), each throws -32601 without sending a request when the server does not declare the extension (`connectionInfo?.capabilities.skills` is `nil`), or `directoryRead` for directory reads.
 
 `loadSkill` reads the skill's `SKILL.md`, and nothing else, then checks it against the entry: its length against `size`, its SHA-256 against `digest`, and its YAML frontmatter, field by field, against the entry's `frontmatter`. The `LoadedSkill` it returns holds the entry and the verified content. `read(path:)` resolves a path against the skill's root, fetches the file and verifies it the same way; a file the entry does not list, or a path that leaves the skill, is refused without a request. For a dynamic skill, `read(uri:)` refuses a URI outside the root, or with a `.` or `..` segment (`%2e%2e` too). `contents(ofDirectory:)` lists a directory from the entry. Nothing is fetched on connection or on listing.
 
@@ -517,6 +517,11 @@ To receive progress for a request, put a progress token in its `_meta` and eithe
 `ProgressToken` is a string or an integer; `ProgressToken.random` makes a UUID string. Each notification carries `progress`, an optional `total` and an optional `message`. The handler receives the notifications of every request, so compare the token. Progress works the same at both eras; at 2026-07-28 over HTTP the notifications arrive on the request's response stream.
 
 ## Timeouts and retries
+
+`NetworkTransport.connect()` and `send(_:options:)` wrap network failures in
+`MCPError.transportError`, while `HTTPClientTransport` wraps HTTP status, endpoint validation,
+authorizer and request-modifier failures but leaves URLSession's `URLError` unwrapped;
+`CancellationError` and existing NetworkTransport `MCPError` values pass through unchanged.
 
 Timeouts and retries are opt-in: `Client.Configuration.connectTimeout` and `requestTimeout` default to `nil`, and `retryPolicy` defaults to `.none`.
 

@@ -663,7 +663,7 @@ struct CapabilityPresetAndDescriptorTests {
             configuration: .handshake
         )
         #expect(await server.capabilities == [.tools, .prompts])
-        #expect(await server.configuration == Server.Configuration(protocolVersions: Version.handshake))
+        #expect(server.configuration == Server.Configuration(protocolVersions: Version.handshake))
     }
 
     @Test("Client.Capabilities array literal and nested presets match explicit initializers on the wire")
@@ -934,7 +934,7 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(minimalServer.info == Implementation(name: "hello-server", version: "1.0.0"))
         #expect(minimalServer.instructions == nil)
         #expect(await minimalServer.capabilities == [])
-        #expect(await minimalServer.configuration == .default)
+        #expect(minimalServer.configuration == .default)
 
         let configuredServer = Server(
             name: "weather",
@@ -946,7 +946,7 @@ struct CapabilityPresetAndDescriptorTests {
         #expect(configuredServer.info == Implementation(name: "weather", version: "2.0.0"))
         #expect(configuredServer.instructions == "Use get_weather.")
         #expect(await configuredServer.capabilities == [.tools, .prompts, .resources(subscribe: true)])
-        #expect(await configuredServer.configuration == .handshake)
+        #expect(configuredServer.configuration == .handshake)
 
         let minimalClient = Client(name: "hello-client", version: "1.0.0")
         #expect(minimalClient.info == Implementation(name: "hello-client", version: "1.0.0"))
@@ -1140,7 +1140,7 @@ struct CapabilityPresetAndDescriptorTests {
             capabilities: [.tools],
             configuration: Server.Configuration(dynamicServerOptions)
         )
-        #expect(await legacyServer.configuration == Server.Configuration(isStrict: true, protocolVersions: Version.handshake))
+        #expect(legacyServer.configuration == Server.Configuration(isStrict: true, protocolVersions: Version.handshake))
     }
 
     @Test("TaskManager.Configuration, UIResourceMetadata.CSP, notifications, and ToolChoice presets match explicit initializers")
@@ -1168,6 +1168,101 @@ struct CapabilityPresetAndDescriptorTests {
         let manager = TaskManager(configuration: [.defaultTimeToLive(.seconds(600)), .pollInterval(.milliseconds(25))])
         #expect(manager.configuration.defaultTimeToLive == .seconds(600))
         #expect(manager.configuration.pollInterval == .milliseconds(25))
+        #expect(emptyTaskConfig == defaultTaskConfig)
+        let encodedTaskConfig = try JSONEncoder().encode(taskConfig)
+        let taskConfigWire = try JSONDecoder().decode(Value.self, from: encodedTaskConfig).objectValue
+        #expect(taskConfigWire?["defaultTimeToLiveMs"] == .int(600_000))
+        #expect(taskConfigWire?["maximumTimeToLiveMs"] == .int(3_600_000))
+        #expect(taskConfigWire?["pollIntervalMs"] == .int(25))
+        #expect(taskConfigWire?["maximumActiveTasks"] == .int(250))
+        #expect(taskConfigWire?["maximumActiveTasksPerPrincipal"] == .int(25))
+        #expect(taskConfigWire?["sendsStatusNotifications"] == .bool(false))
+
+        let decodedTaskConfig = try JSONDecoder().decode(TaskManager.Configuration.self, from: encodedTaskConfig)
+        #expect(decodedTaskConfig == taskConfig)
+        #expect(Set([taskConfig, decodedTaskConfig]).count == 1)
+
+        let unlimitedTaskConfig = TaskManager.Configuration(defaultTimeToLive: nil, maximumTimeToLive: nil)
+        let unlimitedWire = try JSONDecoder().decode(
+            Value.self, from: try JSONEncoder().encode(unlimitedTaskConfig)
+        ).objectValue
+        #expect(unlimitedWire?["defaultTimeToLiveMs"] == .null)
+        #expect(unlimitedWire?["maximumTimeToLiveMs"] == .null)
+        let decodedUnlimited = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: try JSONEncoder().encode(unlimitedTaskConfig))
+        #expect(decodedUnlimited == unlimitedTaskConfig)
+        #expect(Set([taskConfig, unlimitedTaskConfig]).count == 2)
+
+        // Omitted keys decode to defaults, distinct from explicit null TTLs.
+        let decodedEmptyObject = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: Data("{}".utf8))
+        #expect(decodedEmptyObject == .default)
+        let decodedNullPoll = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: Data(#"{"pollIntervalMs": null}"#.utf8))
+        #expect(decodedNullPoll == .default)
+
+        // Negative durations and active-task counts clamp on init, option literals, and mutation,
+        // preserving Codable round-trip equality.
+        var clampedTaskConfig = TaskManager.Configuration(
+            defaultTimeToLive: .milliseconds(-50),
+            maximumTimeToLive: .seconds(-1),
+            pollInterval: .milliseconds(-10),
+            maximumActiveTasks: -5,
+            maximumActiveTasksPerPrincipal: -2
+        )
+        #expect(clampedTaskConfig.defaultTimeToLive == .zero)
+        #expect(clampedTaskConfig.maximumTimeToLive == .zero)
+        #expect(clampedTaskConfig.pollInterval == .zero)
+        #expect(clampedTaskConfig.maximumActiveTasks == 0)
+        #expect(clampedTaskConfig.maximumActiveTasksPerPrincipal == 0)
+        let roundTrippedClamped = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: try JSONEncoder().encode(clampedTaskConfig))
+        #expect(roundTrippedClamped == clampedTaskConfig)
+
+        let literalClamped: TaskManager.Configuration = [
+            .defaultTimeToLive(.milliseconds(-50)),
+            .maximumTimeToLive(.seconds(-1)),
+            .pollInterval(.milliseconds(-10)),
+            .maximumActiveTasks(-5),
+            .maximumActiveTasksPerPrincipal(-2),
+        ]
+        #expect(literalClamped == clampedTaskConfig)
+        let roundTrippedLiteral = try JSONDecoder().decode(
+            TaskManager.Configuration.self, from: try JSONEncoder().encode(literalClamped))
+        #expect(roundTrippedLiteral == literalClamped)
+
+        clampedTaskConfig.defaultTimeToLive = .milliseconds(-1)
+        clampedTaskConfig.maximumTimeToLive = .milliseconds(-1)
+        clampedTaskConfig.pollInterval = .milliseconds(-1)
+        clampedTaskConfig.maximumActiveTasks = -10
+        clampedTaskConfig.maximumActiveTasksPerPrincipal = -3
+        #expect(clampedTaskConfig.defaultTimeToLive == .zero)
+        #expect(clampedTaskConfig.maximumTimeToLive == .zero)
+        #expect(clampedTaskConfig.pollInterval == .zero)
+        #expect(clampedTaskConfig.maximumActiveTasks == 0)
+        #expect(clampedTaskConfig.maximumActiveTasksPerPrincipal == 0)
+
+        let zeroCounts = try JSONDecoder().decode(
+            TaskManager.Configuration.self,
+            from: Data(#"{"maximumActiveTasks": 0, "maximumActiveTasksPerPrincipal": 0}"#.utf8))
+        #expect(zeroCounts.maximumActiveTasks == 0)
+        #expect(zeroCounts.maximumActiveTasksPerPrincipal == 0)
+
+        // Present non-null invalid millisecond durations and negative counts fail decoding.
+        for badJSON in [
+            #"{"defaultTimeToLiveMs": -1}"#,
+            #"{"defaultTimeToLiveMs": "forever"}"#,
+            #"{"maximumTimeToLiveMs": -5}"#,
+            #"{"maximumTimeToLiveMs": true}"#,
+            #"{"pollIntervalMs": -1}"#,
+            #"{"pollIntervalMs": "fast"}"#,
+            #"{"maximumActiveTasks": -1}"#,
+            #"{"maximumActiveTasksPerPrincipal": -5}"#,
+        ] {
+            #expect(throws: DecodingError.self) {
+                _ = try JSONDecoder().decode(TaskManager.Configuration.self, from: Data(badJSON.utf8))
+            }
+        }
 
         // UIResourceMetadata.CSP directives & repeated appending
         let csp: UIResourceMetadata.CSP = [

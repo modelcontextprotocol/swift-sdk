@@ -27,6 +27,15 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   registration before startup, matching `serveTasks` and `serveSkills`. Reconnection
   delays clamp independently, like `RetryPolicy`, and `maximumDelay` caps every wait.
   `CacheHint` clamps a negative `timeToLive` to zero, and a saved negative `ttlMs` throws.
+- Align HTTP server APIs: rename `HTTPResponse.error(extraHeaders:)` to `headers:`
+  with a 0.12 unavailable tombstone; make the prerelease stateless buffer constant internal.
+  Stateful streams default to 15-second SSE keep-alives (disable with `keepAliveInterval: nil`),
+  filter prepared versions to handshake revisions (SSE priming follows them), and echo the
+  POST request ID in every error response, also after `disconnect()`.
+  After `disconnect()`, both transports still run validators and responders first (the
+  stateless transport now matches the stateful one). Server-card no-body
+  responses use `.empty`; protected resource metadata adds HEAD/OPTIONS/405 routing,
+  sorted JSON and explicit encoding-failure responses.
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
@@ -67,9 +76,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `Implementation` for display metadata (`title`, `description`, `websiteURL`, `icons`, whose flat
   initializer parameters are unavailable); `Client.init(name:version:...)` and
   `Server.init(name:version:...)` remain available as shorthands; `name`/`title`/`version` directly
-  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` are
-  `nonisolated let`; and `Client`'s `capabilities` and `Server`'s `capabilities` and
-  `configuration` are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
+  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` and `Server`'s
+  `info` and `configuration` are `nonisolated let`; and `Client`'s and `Server`'s `capabilities`
+  are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
 - `MCPError.code` and `MCPError.serverError(code:)` are now `MCPError.Code` (`Comparable`,
   integer-literal) instead of `Int` ([details](docs/migration.md#mcperrorcode)).
 - `MCPError` has seven new cases since 0.12.1 (`resourceNotFound`, `headerMismatch`,
@@ -117,9 +126,10 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   methods, and `serveTasks(with:)`, `serveSkills(from:listsInResources:)` and
   `serveAppResources(_:listsInResources:)` must be called before `Server.start(transport:)`
   ([details](docs/migration.md#extension-points)).
-- Defaulted initializer parameters moved after required parameters on `Tool`, `GetPrompt.Result`,
-  `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`,
-  and `TaskRecord` ([details](docs/migration.md#parameter-order)).
+- Defaulted initializer parameters moved after required parameters on `Tool` (with `execution:`
+  before `meta:`), `GetPrompt.Result`, `Initialize.Parameters`, `CreateSamplingMessage.Parameters`,
+  `CreateSamplingMessage.Result`, `Resource.Content`, `UIResource`, `AppResourceContents`,
+  `TaskSnapshot`, and `TaskRecord` ([details](docs/migration.md#parameter-order)).
 - Implementation helpers made internal: `OAuthURLValidator` (and `urlValidator:` parameters),
   `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`,
   `DefaultOAuthWWWAuthenticateParser`, `OAuthAuthorizer.init(...challengeParser:...)`, the 14
@@ -128,9 +138,12 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `InMemoryTransport.init(logger:)` keep unavailable tombstones; `OAuthMetadataDiscovering` and
   `DefaultOAuthMetadataDiscovery` remain public)
   ([details](docs/migration.md#api-that-is-now-internal)).
-- `Version.latest` (fix-it to `Version.latestHandshake`) and
-  `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`) are now unavailable
-  tombstones ([details](docs/migration.md#renamed-api)).
+- `Version.latest` (fix-it to `Version.latestHandshake`),
+  `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`; `ToolChoice.mode` is now
+  non-optional `Mode`), and `CreateElicitation.Parameters.Form.init(message:mode:requestedSchema:_meta:)`
+  (`Form.mode` and `URLMode.mode` are now read-only `let` constants validated on decode; `Form.init`
+  takes `includesMode: Bool = false`) are now unavailable tombstones
+  ([details](docs/migration.md#renamed-api)).
 - `Client.Capabilities.experimental` is `[String: Value]?`
   ([details](docs/migration.md#clientcapabilitiesexperimental)).
 - Open structs instead of enums: `OAuthAuthorizationError`, `OAuthConfiguration.GrantType`,
@@ -187,9 +200,14 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   keyed by canonical resource `URL`, with `async throws` `load(for:)`, `save(_:for:)`, and
   `clear(for:)`) and `InMemoryOAuthTokenStorage` ([details](docs/migration.md#oauthtokenstorage)).
 - `OAuthScopeSelecting` refines `Sendable`.
-- `HTTPClientTransport`'s `requestModifier` is `@Sendable (inout URLRequest) async throws -> Void`
-  instead of `(URLRequest) -> URLRequest`
-  ([details](docs/migration.md#httpclienttransport-requestmodifier)).
+- `HTTPClientTransport` has one initializer, with `maximumMessageLength:` after `configuration:`;
+  its `requestModifier` is an optional `@Sendable (inout URLRequest) async throws -> Void`
+  (`nil` by default) instead of `(URLRequest) -> URLRequest`
+  ([details](docs/migration.md#httpclienttransport-requestmodifier)). `protocolVersion` defaults
+  to `nil`, and the standalone GET opens only once a handshake revision is known; direct
+  callers pass one or call `didNegotiate(protocolVersion:)`. A negative `sessionIDWaitTimeout`
+  clamps to zero. URLSession `URLError` values stay unwrapped
+  ([details](docs/migration.md#http-client-initialization-and-negotiation)).
 - `Transport`: `logger` is `nonisolated`; `send(_:options:)` with `TransportSendOptions` replaces
   `send(_:)` as the requirement; `receive()` is `async`; seven defaulted protocol hooks replace
   concrete transport downcasts; `HTTPContextProviding` is removed (`httpRequestContext(for:)` is
@@ -207,7 +225,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; reconnection is
   off by default (`.default` → `.enabled`, `enabled` → `isEnabled`, `maxAttempts` →
   `maximumAttempts`, `backoffDelay(for:)` → `backoffDelay(forAttempt:) -> Duration`) and heartbeats
-  are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
+  are no longer sent. `connect()` and `send(_:options:)` failures throw `MCPError.transportError`
+  wrapping the `NWError`. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
   ([details](docs/migration.md#networktransport-and-mcperrorisresourcetemporarilyunavailable)).
 - `Server.waitUntilCompleted()` is renamed `Server.waitUntilFinished()` and is now `async throws`
   (add `try`); `Server.start` throws `MCPError.alreadyConnected` on overlapping starts and
@@ -224,7 +243,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - `Response.id` (and its `Identifiable.ID` type) changed from `ID` to `ID?` so JSON `"id": null`
   on unattributed error responses is distinct from `""`; unwrap `response.id` where non-optional
   `ID` is expected ([details](docs/migration.md#responseid)).
-- Swift 6.2 tools are required.
+- Swift 6.2.3 tools are required.
 - The minimum platforms are macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11 and
   visionOS 2 (were macOS 13, Mac Catalyst 16, iOS 16, tvOS 16, watchOS 9 and visionOS 1). For
   older deployment targets, stay on 0.12 ([details](docs/migration.md#platforms)).
@@ -440,7 +459,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   [#169](https://github.com/modelcontextprotocol/swift-sdk/issues/169)): `Tool` initializers
   that take `Generable` argument and output types or a `FoundationModels.Tool`,
   `CallTool.Parameters.arguments(as:)`, `CallTool.Result(_:)` and `call(_:)` on a
-  `FoundationModels.Tool` on the server; `Client.languageModelTools(approval:)`,
+  `FoundationModels.Tool` on the server; `Client.listLanguageModelTools(approval:)`,
   `Client.LanguageModelTool` and `GenerationSchema(jsonSchema:name:)` on the client; conversions
   between `Value` and `GeneratedContent`. The framework is weak-linked: the deployment targets do
   not change.
@@ -486,7 +505,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `methodNotFound` reply.
 - HTTP server transports now return header validation errors before malformed-body errors.
   On unsupported methods, validator responses with status 2xx, 304, Bearer challenge 400,
-  401, 403, 405, 421 or 503 take precedence over the transport's 405.
+  401, 403, 405, 421, 500 or 503 take precedence over the transport's 405.
   The stateful transport omits the session ID from validator responses, echoes it in
   transport-owned errors only when the request carried the exact ID, and no longer logs raw IDs.
 - A refused `initialize` on the stateful transport closes the dropped session's streams and

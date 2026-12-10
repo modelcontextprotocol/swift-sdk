@@ -52,10 +52,10 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     ///
     /// - Parameters:
     ///   - id: See ``id``.
-    ///   - owner: See ``owner``.
     ///   - protocolVersion: See ``protocolVersion``.
     ///   - method: See ``method``.
     ///   - createdAt: See ``createdAt``.
+    ///   - owner: See ``owner``.
     ///   - timeToLive: See ``timeToLive``.
     ///   - pollInterval: See ``pollInterval``.
     ///   - status: See ``status``.
@@ -66,12 +66,12 @@ public struct TaskRecord: Hashable, Codable, Sendable {
     ///   - error: See ``error``.
     public init(
         id: String,
-        owner: String?,
         protocolVersion: String,
         method: String,
         createdAt: Date,
-        timeToLive: Duration?,
-        pollInterval: Duration?,
+        owner: String? = nil,
+        timeToLive: Duration? = nil,
+        pollInterval: Duration? = nil,
         status: TaskStatus = .working,
         statusMessage: String? = nil,
         lastUpdatedAt: Date? = nil,
@@ -454,25 +454,37 @@ public actor InMemoryTaskStore: TaskStore {
 /// returns `nil` for gets no tasks.
 public actor TaskManager {
     /// Limits and defaults of a ``TaskManager``.
-    public struct Configuration: Sendable {
+    public struct Configuration: Hashable, Codable, Sendable {
         /// The lifetime of a task when the client asks for none; `nil` for
-        /// no limit.
-        public var defaultTimeToLive: Duration?
+        /// no limit. Negative values clamp to `.zero`.
+        public var defaultTimeToLive: Duration? {
+            didSet { defaultTimeToLive = defaultTimeToLive.map { max(.zero, $0) } }
+        }
         /// The longest lifetime a task may have; a longer one the client asks
-        /// for is shortened. `nil` for no limit.
-        public var maximumTimeToLive: Duration?
-        /// How long clients should wait between polls.
-        public var pollInterval: Duration
+        /// for is shortened. `nil` for no limit. Negative values clamp to `.zero`.
+        public var maximumTimeToLive: Duration? {
+            didSet { maximumTimeToLive = maximumTimeToLive.map { max(.zero, $0) } }
+        }
+        /// How long clients should wait between polls. Negative values clamp to `.zero`.
+        public var pollInterval: Duration {
+            didSet { pollInterval = max(.zero, pollInterval) }
+        }
         /// The most tasks running at once. When it is reached, a request that
         /// must run as a task fails with -32603 and any other runs inline.
+        /// Zero permits no active tasks; negative values clamp to zero.
         ///
         /// Finished tasks do not count: they stay in the store, with their
         /// results, until their lifetime ends, so ``maximumTimeToLive`` bounds how
         /// long ``InMemoryTaskStore`` keeps them.
-        public var maximumActiveTasks: Int
+        public var maximumActiveTasks: Int {
+            didSet { maximumActiveTasks = max(0, maximumActiveTasks) }
+        }
         /// The most tasks one principal may run at once; applies only when
-        /// tasks are bound to principals.
-        public var maximumActiveTasksPerPrincipal: Int
+        /// tasks are bound to principals. Zero permits no active tasks;
+        /// negative values clamp to zero.
+        public var maximumActiveTasksPerPrincipal: Int {
+            didSet { maximumActiveTasksPerPrincipal = max(0, maximumActiveTasksPerPrincipal) }
+        }
         /// Whether the server that created a 2025-11-25 task sends
         /// `notifications/tasks/status` when its status changes.
         public var sendsStatusNotifications: Bool
@@ -504,12 +516,55 @@ public actor TaskManager {
             maximumActiveTasksPerPrincipal: Int = 100,
             sendsStatusNotifications: Bool = true
         ) {
-            self.defaultTimeToLive = defaultTimeToLive
-            self.maximumTimeToLive = maximumTimeToLive
-            self.pollInterval = pollInterval
-            self.maximumActiveTasks = maximumActiveTasks
-            self.maximumActiveTasksPerPrincipal = maximumActiveTasksPerPrincipal
+            self.defaultTimeToLive = defaultTimeToLive.map { max(.zero, $0) }
+            self.maximumTimeToLive = maximumTimeToLive.map { max(.zero, $0) }
+            self.pollInterval = max(.zero, pollInterval)
+            self.maximumActiveTasks = max(0, maximumActiveTasks)
+            self.maximumActiveTasksPerPrincipal = max(0, maximumActiveTasksPerPrincipal)
             self.sendsStatusNotifications = sendsStatusNotifications
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case defaultTimeToLiveMs
+            case maximumTimeToLiveMs
+            case pollIntervalMs
+            case maximumActiveTasks
+            case maximumActiveTasksPerPrincipal
+            case sendsStatusNotifications
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encodeMillisecondsOrNull(defaultTimeToLive, forKey: .defaultTimeToLiveMs)
+            try container.encodeMillisecondsOrNull(maximumTimeToLive, forKey: .maximumTimeToLiveMs)
+            try container.encodeMilliseconds(pollInterval, forKey: .pollIntervalMs)
+            try container.encode(maximumActiveTasks, forKey: .maximumActiveTasks)
+            try container.encode(maximumActiveTasksPerPrincipal, forKey: .maximumActiveTasksPerPrincipal)
+            try container.encode(sendsStatusNotifications, forKey: .sendsStatusNotifications)
+        }
+
+        /// Decodes a saved task manager configuration. Missing keys take their
+        /// Swift defaults, explicit `null` for `defaultTimeToLiveMs` or
+        /// `maximumTimeToLiveMs` disables the limit, and negative counts or
+        /// invalid durations throw `DecodingError.dataCorrupted`.
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let defaults = Configuration()
+            defaultTimeToLive = try container.decodeConfigurationDuration(
+                forKey: .defaultTimeToLiveMs, defaultWhenAbsent: defaults.defaultTimeToLive)
+            maximumTimeToLive = try container.decodeConfigurationDuration(
+                forKey: .maximumTimeToLiveMs, defaultWhenAbsent: defaults.maximumTimeToLive)
+            pollInterval =
+                try container.decodeConfigurationDuration(forKey: .pollIntervalMs) ?? defaults.pollInterval
+            maximumActiveTasks = try container.decodeConfigurationCount(
+                forKey: .maximumActiveTasks,
+                defaultValue: defaults.maximumActiveTasks, minimumValue: 0)
+            maximumActiveTasksPerPrincipal = try container.decodeConfigurationCount(
+                forKey: .maximumActiveTasksPerPrincipal,
+                defaultValue: defaults.maximumActiveTasksPerPrincipal, minimumValue: 0)
+            sendsStatusNotifications =
+                try container.decodeIfPresent(Bool.self, forKey: .sendsStatusNotifications)
+                ?? defaults.sendsStatusNotifications
         }
     }
 
@@ -750,8 +805,9 @@ public actor TaskManager {
     /// - Parameters:
     ///   - id: The identifier of the task to fail.
     ///   - error: The protocol error to record as the task's failure.
-    public func fail(id: String, with error: MCPError) async {
-        try? await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
+    /// - Throws: Any error thrown while persisting the failure to ``store``.
+    public func fail(id: String, with error: MCPError) async throws {
+        try await finish(id, .error(error), fromWorkToken: nil, maxRetries: Self.maximumTerminalCASRetries)
     }
 
     /// Cancels a task and its work.
@@ -851,8 +907,8 @@ public actor TaskManager {
         }
         let pollMs = max(1, (pollInterval ?? configuration.pollInterval).wholeMilliseconds)
         let record = TaskRecord(
-            id: TaskIdentifier.make(), owner: owner, protocolVersion: protocolVersion, method: method,
-            createdAt: Date(),
+            id: TaskIdentifier.make(), protocolVersion: protocolVersion, method: method,
+            createdAt: Date(), owner: owner,
             timeToLive: ttlMs.map { Duration(wireMilliseconds: max(1, $0)) },
             pollInterval: Duration(wireMilliseconds: pollMs))
         // Reserved before the first suspension, so the limits hold.
@@ -2100,23 +2156,24 @@ extension TaskManager.Configuration: ExpressibleByArrayLiteral {
     ///
     /// - Parameter options: The configuration options to apply.
     public init(_ options: [Option]) {
-        self.init()
+        var config = Self()
         for option in options {
             switch option.storage {
             case .defaultTimeToLive(let duration):
-                defaultTimeToLive = duration
+                config.defaultTimeToLive = duration
             case .maximumTimeToLive(let duration):
-                maximumTimeToLive = duration
+                config.maximumTimeToLive = duration
             case .pollInterval(let interval):
-                pollInterval = interval
+                config.pollInterval = interval
             case .maximumActiveTasks(let limit):
-                maximumActiveTasks = limit
+                config.maximumActiveTasks = limit
             case .maximumActiveTasksPerPrincipal(let limit):
-                maximumActiveTasksPerPrincipal = limit
+                config.maximumActiveTasksPerPrincipal = limit
             case .sendsStatusNotifications(let sends):
-                sendsStatusNotifications = sends
+                config.sendsStatusNotifications = sends
             }
         }
+        self = config
     }
 
     /// Creates a task manager configuration from an array literal of options.

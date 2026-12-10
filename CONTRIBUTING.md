@@ -34,8 +34,8 @@ Open an issue and agree on the approach before writing code for:
 
 ## Development setup
 
-- Swift 6.2 or later. On macOS use the toolchain of Xcode 26.0 or later.
-- Linux: a Swift 6.2 toolchain and `libcurl4-openssl-dev` (FoundationNetworking), or
+- Swift 6.2.3 or later. On macOS use the toolchain of Xcode 26.2 or later.
+- Linux: a Swift 6.2.3 or later toolchain and `libcurl4-openssl-dev` (FoundationNetworking), or
   `scripts/ci-linux.sh` on a Mac (see [CI and Linux](#ci-and-linux)).
 - Conformance runs: Node.js (CI uses 22) and access to the public npm registry.
 

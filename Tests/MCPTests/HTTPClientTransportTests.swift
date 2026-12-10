@@ -202,7 +202,7 @@ import Testing
                 return (response, payload)
             }
             let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: configuration,
-                opensStandaloneStream: false, maximumMessageLength: limit)
+                maximumMessageLength: limit, opensStandaloneStream: false)
             try await transport.connect()
             do {
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8))
@@ -279,7 +279,7 @@ import Testing
             config.protocolClasses = [MockURLProtocol.self]
             let limit = length > 1 << 20 ? 16 << 20 : 512
             let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: config,
-                opensStandaloneStream: false, maximumMessageLength: limit)
+                maximumMessageLength: limit, opensStandaloneStream: false)
             try await transport.connect()
             let request = Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8)
             if length <= 512 {
@@ -326,7 +326,7 @@ import Testing
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [MockURLProtocol.self]
             let transport = HTTPClientTransport(endpoint: testEndpoint, configuration: config,
-                opensStandaloneStream: false, maximumMessageLength: 1024)
+                maximumMessageLength: 1024, opensStandaloneStream: false)
             try await transport.connect()
             let detail = eventData ? "SSE event data longer than 1024 bytes" : "SSE line longer than 1024 bytes"
             await #expect(throws: MCPError.internalError(detail)) {
@@ -1250,6 +1250,7 @@ import Testing
                 configuration: configuration,
                 opensStandaloneStream: true,
                 sessionIDWaitTimeout: .seconds(1),
+                protocolVersion: Version.latestHandshake,
                 logger: nil
             )
 
@@ -1309,6 +1310,7 @@ import Testing
                 configuration: configuration,
                 opensStandaloneStream: true,
                 sessionIDWaitTimeout: .seconds(1),
+                protocolVersion: Version.latestHandshake,
                 logger: nil
             )
 
@@ -1886,6 +1888,7 @@ import Testing
                 configuration: MockResponses.ephemeralConfiguration(),
                 opensStandaloneStream: scenario.opensStandaloneStream,
                 sessionIDWaitTimeout: scenario.sessionIDWaitTimeout!,
+                protocolVersion: Version.latestHandshake,
                 authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
                 logger: nil
             )
@@ -2797,7 +2800,7 @@ import Testing
                 configuration.protocolClasses = [MockURLProtocol.self]
                 return HTTPClientTransport(
                     endpoint: testEndpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
-                    sessionIDWaitTimeout: .seconds(1), authorizer: CredentialHeadersAuthorizer(),
+                    sessionIDWaitTimeout: .seconds(1), protocolVersion: Version.latestHandshake, authorizer: CredentialHeadersAuthorizer(),
                     requestModifier: CredentialHeadersAuthorizer.modify)
             }
         #endif
@@ -2867,7 +2870,7 @@ import Testing
     // URLProtocol can't report a redirect. The servers have no TLS, so a
     // redirect from https to http is covered by the unit tests of
     // HTTPRedirect in OAuthURLValidatorTests.
-    @Suite("HTTP client transport redirects", .timeLimit(.minutes(1)))
+    @Suite("HTTP client transport redirects", .serialized, .timeLimit(.minutes(2)))
     struct HTTPClientTransportRedirectTests {
         let message = Data(#"{"jsonrpc":"2.0","method":"tools/list","id":7}"#.utf8)
         let response = Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
@@ -3256,7 +3259,8 @@ import Testing
                 200, ["Content-Type": "text/event-stream", "Mcp-Session-Id": "sess-foreign-get"], sseBody
             )
             let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true)
+                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
+                protocolVersion: Version.latestHandshake)
             try await transport.connect()
             var iterator = await transport.receive().makeAsyncIterator()
 
@@ -3503,7 +3507,7 @@ import Testing
             let (logs, sink) = AsyncStream<String>.makeStream()
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(50), authorizer: authorizer,
+                sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.latestHandshake, authorizer: authorizer,
                 logger: Logger(label: "mcp.test.get-redirect") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
 
@@ -4188,7 +4192,7 @@ import Testing
             #expect(await transport.sessionID == "s2")
 
             await gate.open()
-            #expect(await eventually(within: .seconds(10)) { await log.methods.contains("GET") })
+            #expect(await eventually { await log.methods.contains("GET") })
             let get = await log.requests.first { $0.httpMethod == "GET" }
             #expect(get?.value(forHTTPHeaderField: "Mcp-Session-Id") == "s2")
             await transport.disconnect()
@@ -4589,8 +4593,7 @@ import Testing
             let (configuration, log) = LongJSONBodyURLProtocol.configuration(
                 .init(length: 2 * chunk, contentLength: 2 * chunk, pauseAfter: -1))
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
-                maximumMessageLength: 1024)
+                endpoint: endpoint, configuration: configuration, maximumMessageLength: 1024, opensStandaloneStream: false)
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
@@ -4629,8 +4632,7 @@ import Testing
             let (configuration, log) = LongJSONBodyURLProtocol.configuration(
                 .init(length: limit + 1, pauseAfter: limit))
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
-                maximumMessageLength: 1024)
+                endpoint: endpoint, configuration: configuration, maximumMessageLength: 1024, opensStandaloneStream: false)
             try await transport.connect()
             await #expect {
                 try await transport.send(request)
@@ -4667,8 +4669,7 @@ import Testing
             let length = limit == .max ? 17 << 20 : limit
             let (configuration, _) = LongJSONBodyURLProtocol.configuration(.init(length: length, contentLength: length))
             let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
-                maximumMessageLength: limit)
+                endpoint: endpoint, configuration: configuration, maximumMessageLength: limit, opensStandaloneStream: false)
             try await transport.connect()
             try await transport.send(request)
             var delivered: [Data] = []
@@ -4768,7 +4769,8 @@ import Testing
                 endpoint: URL(string: "http://127.0.0.1:9/mcp")!,
                 session: URLSession(configuration: configuration),
                 opensStandaloneStream: opensStandaloneStream,
-                sessionIDWaitTimeout: sessionIDWaitTimeout, maximumMessageLength: maximumMessageLength)
+                sessionIDWaitTimeout: sessionIDWaitTimeout, protocolVersion: Version.latestHandshake,
+                maximumMessageLength: maximumMessageLength)
         }
 
         /// Writes `text` on every open stream.
@@ -4869,7 +4871,7 @@ import Testing
         }
     }
 
-    @Suite("HTTP client transport release")
+    @Suite("HTTP client transport release", .serialized)
     struct HTTPClientTransportReleaseTests {
         @Test("An oversized custom GET event resets the resume ID", arguments: [true, false])
         func customStandaloneLimitResetsResumeID(eventData: Bool) async throws {
@@ -4882,7 +4884,7 @@ import Testing
             let transport = server.makeTransport(opensStandaloneStream: true,
                 sessionIDWaitTimeout: .milliseconds(1), maximumMessageLength: 1024)
             try await transport.connect()
-            #expect(await eventually(within: .seconds(10)) { server.getCount == 2 })
+            #expect(await eventually { server.getCount == 2 })
             #expect(server.requestedEventIDs == [nil, nil])
             await transport.disconnect()
         }

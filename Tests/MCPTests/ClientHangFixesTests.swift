@@ -271,8 +271,12 @@ private actor ScriptedClientTransport: Transport {
 private func connectStateless(
     _ transport: ScriptedClientTransport,
     capabilities: String = #"{"tools":{"listChanged":true},"resources":{"subscribe":true}}"#,
-    configuration: Client.Configuration = .init(protocolMode: .automatic)
+    configuration: Client.Configuration = .init(protocolMode: .automatic, discoveryTimeout: .seconds(30))
 ) async throws -> Client {
+    var configuration = configuration
+    if configuration.discoveryTimeout == Client.Configuration.default.discoveryTimeout {
+        configuration.discoveryTimeout = .seconds(30)
+    }
     let client = Client(info: .init(name: "hang-fix-test", version: "1.0"), configuration: configuration)
     let connecting = Task { try await client.connect(transport: transport) }
     let discover = try await transport.message(1)
@@ -302,7 +306,7 @@ private func connectHandshake(
     return client
 }
 
-@Suite("Client Hang Fixes", .timeLimit(.minutes(2)))
+@Suite("Client Hang Fixes", .serialized, .timeLimit(.minutes(2)))
 struct ClientHangFixesTests {
 
     // MARK: - C1: Reject duplicate in-flight Request.id
@@ -3850,6 +3854,7 @@ struct ClientHangFixesTests {
             await transport.setAbandonRequestResult(true)
             let client = try await connectStateless(transport)
             defer { Task { await client.disconnect() } }
+            await client.setDisconnectStreamCancelTimeout(.seconds(30))
 
             await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
             let listen = try await transport.message(2)
@@ -3907,6 +3912,7 @@ struct ClientHangFixesTests {
             await transport.setAbandonRequestResult(false)
             let client = try await connectStateless(transport)
             defer { Task { await client.disconnect() } }
+            await client.setDisconnectStreamCancelTimeout(.seconds(30))
 
             await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
             let listen = try await transport.message(2)

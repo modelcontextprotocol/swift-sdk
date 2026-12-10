@@ -51,11 +51,12 @@ private func modelAnswer(_ params: CreateSamplingMessage.Parameters) -> CreateSa
     if case .multiple(let blocks) = params.messages.last?.content,
         case .toolResult = blocks.first
     {
-        return .init(model: "test-model", stopReason: .endTurn, role: .assistant, content: .text("Paris is warmer."))
+        return .init(model: "test-model", role: .assistant, content: .text("Paris is warmer."), stopReason: .endTurn)
     }
     return .init(
-        model: "test-model", stopReason: .toolUse, role: .assistant,
-        content: .multiple([use("call_abc123", "Paris"), use("call_def456", "London")]))
+        model: "test-model", role: .assistant,
+        content: .multiple([use("call_abc123", "Paris"), use("call_def456", "London")]),
+        stopReason: .toolUse)
 }
 
 /// A server with two tools:
@@ -234,8 +235,8 @@ struct SamplingToolMessageRuleTests {
         let tools = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, tools: [weatherTool]))
         let choice = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, toolChoice: .init(mode: .none)))
         let thisServer = try #require(Sampling.ContextInclusion(rawValue: "thisServer"))
-        let context = InputRequest.sampling(.init(messages: [.user("Hi")], includeContext: thisServer, maxTokens: 10))
-        let none = InputRequest.sampling(.init(messages: [.user("Hi")], includeContext: Sampling.ContextInclusion.none, maxTokens: 10))
+        let context = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, includeContext: thisServer))
+        let none = InputRequest.sampling(.init(messages: [.user("Hi")], maxTokens: 10, includeContext: Sampling.ContextInclusion.none))
 
         let sampling = Client.Capabilities(sampling: .init())
         #expect(plain.isSupported(by: sampling) && none.isSupported(by: sampling))
@@ -538,7 +539,7 @@ struct SamplingToolCapabilityTests {
     @available(*, deprecated, message: "Uses the deprecated sampling API (SEP-2577)")
     func handshakeContext() async throws {
         let thisServer = try #require(Sampling.ContextInclusion(rawValue: "thisServer"))
-        let params = CreateSamplingMessage.Parameters(messages: [.user("Hi")], includeContext: thisServer, maxTokens: 10)
+        let params = CreateSamplingMessage.Parameters(messages: [.user("Hi")], maxTokens: 10, includeContext: thisServer)
         for strict in [false, true] {
             let server = await makeServer(configuration: strict ? .strict : .default)
             let samplings = Counter()
@@ -587,7 +588,7 @@ struct SamplingToolCapabilityTests {
         let thisServer = try #require(Sampling.ContextInclusion(rawValue: "thisServer"))
         let cases: [(CreateSamplingMessage.Parameters, Client.Capabilities)] = [
             (.init(messages: [.user("Hi")], maxTokens: 10, tools: [weatherTool]), toolsCapability),
-            (.init(messages: [.user("Hi")], includeContext: thisServer, maxTokens: 10), .init(sampling: .init(context: .init()))),
+            (.init(messages: [.user("Hi")], maxTokens: 10, includeContext: thisServer), .init(sampling: .init(context: .init()))),
         ]
         for (params, required) in cases {
             do {

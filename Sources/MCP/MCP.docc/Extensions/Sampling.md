@@ -26,9 +26,9 @@ await client.withSamplingHandler { params in
     // Review the prompt with the user, then invoke your application's model.
     return CreateSamplingMessage.Result(
         model: "my-model",
-        stopReason: .endTurn,
         role: .assistant,
-        content: .text("Summary of the requested content."))
+        content: .text("Summary of the requested content."),
+        stopReason: .endTurn)
 }
 ```
 

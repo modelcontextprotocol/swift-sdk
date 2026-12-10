@@ -94,7 +94,14 @@ Classification errors:
 | -32602 | `protocolVersion` is not a non-empty string; `clientCapabilities` is missing or not an object; `clientInfo` is present but invalid. |
 | -32022 | The version is not in `Configuration.protocolVersions`. `data` has `supported` (the configured list) and `requested`. |
 
-Over HTTP, one `Server` on a `StatelessHTTPServerTransport` serves stateless requests, and a `Server` per session on a `StatefulHTTPServerTransport` serves handshake clients. See [protocol.md](protocol.md#routing-both-eras-on-one-endpoint) for routing.
+Over HTTP, one `Server` on a `StatelessHTTPServerTransport` serves stateless requests, and a `Server` per session on a `StatefulHTTPServerTransport` serves handshake clients. See [protocol.md](protocol.md#routing-both-eras-on-one-endpoint) for routing. Stateful streams send keep-alive comments every 15 seconds
+by default (`keepAliveInterval: nil` disables them). The stateful transport's
+`prepare(servingProtocolVersions:)` filters configured versions to handshake revisions.
+After `disconnect()`, both HTTP transports still run validators and responders first.
+Route public `ServerCardResponder.response(to:)` and
+`ProtectedResourceMetadataResponder.response(to:)` requests before looking up a session.
+Metadata supports GET, HEAD and OPTIONS, returns
+405 with Allow for other methods, and returns 500 if JSON encoding fails.
 
 ## Tools
 
@@ -367,13 +374,13 @@ func registerGenerableTool(on server: Server) async throws {
 
 | API | What it does |
 | --- | --- |
-| `MCP.Tool(name:description:arguments:title:annotations:icons:meta:execution:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
+| `MCP.Tool(name:description:arguments:title:annotations:icons:execution:meta:)` | `inputSchema` is the generation schema of `arguments`, as JSON Schema. With `output:`, `outputSchema` too. Throws `GenerationSchema.JSONSchemaError` when a schema is not an object, as MCP requires: a `@Generable` enum or a `String` cannot be the arguments. |
 | `params.arguments(as:)` | Decodes the call's arguments into a `@Generable` type. Arguments that do not match, integers outside IEEE-754 exact `Double` precision (`±2^53`), and non-finite numbers throw `MCPError.invalidParams`, so the client gets -32602. An integer literal too large for `Int` (above `2^31` on 32-bit watchOS) is already a rounded `Double` when it arrives. |
 | `try CallTool.Result(_:isError:meta:)` | A structure becomes `structuredContent` (omitting null-valued object properties so it matches `outputSchema`), with its JSON as text; a string becomes text. Throws `EncodingError` on non-finite numbers (`NaN` or `Infinity`). |
 
 The schema is the one Foundation Models generates: `@Guide` descriptions and bounds become `description`, `minimum`, `maximum`, `enum`, `pattern`, `minItems` and `maxItems`; nested types are under `$defs`; properties are in declaration order in `x-order`. As for any tool, the SDK does not validate remote arguments against `@Guide` constraints: decoding checks the structure and property types, so check ranges, counts and patterns in the handler.
 
-An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:meta:execution:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
+An existing `FoundationModels.Tool` can be served unchanged. `MCP.Tool(_:title:annotations:icons:execution:meta:)` takes its name, description and parameters, and an output schema when its `Output` is a `Generable` object. `call(_:)` serves a `tools/call` with it:
 
 ```swift
 @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
@@ -410,7 +417,7 @@ func registerUVIndexTool(on server: Server) async throws {
 }
 ```
 
-`call(_:)` returns an error the tool throws as a result with `isError: true`, so that the model can correct its call. The text is the error's `errorDescription` when it conforms to `LocalizedError`, and `The tool failed.` otherwise, because the bridged `localizedDescription` of other errors names your module and types; conform the error to `LocalizedError` (or catch errors in the tool) to send a specific message. It throws `MCPError` and `CancellationError` unchanged; decoding failures on incoming arguments still answer -32602.
+`call(_:)` returns both invalid-argument decoding failures (per SEP-1303, matching `addTool`) and non-MCP errors the tool throws as a result with `isError: true`, so that the model can correct its call. For tool errors, the text is the error's `errorDescription` when it conforms to `LocalizedError`, and `The tool failed.` otherwise, because the bridged `localizedDescription` of other errors names your module and types; conform the error to `LocalizedError` (or catch errors in the tool) to send a specific message. It throws `MCPError` and `CancellationError` unchanged.
 
 With the high-level server API, register a `FoundationModels.Tool` or a `@Generable` closure directly via `addTool` (invalid incoming arguments return `isError: true` per SEP-1303):
 

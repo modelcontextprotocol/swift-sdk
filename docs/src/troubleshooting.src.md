@@ -182,7 +182,7 @@ handler answers -32601.
 |---|---|
 | `Server` | A stateless request for a version that is not in `Configuration.protocolVersions`. |
 | `ProtocolVersionValidator` | An `MCP-Protocol-Version` header the transport does not serve. |
-| `StatefulHTTPServerTransport` | A request whose header names a stateless revision; the data lists `Version.handshake`. |
+| `StatefulHTTPServerTransport` | A request whose header names a stateless revision; the data lists the handshake revisions it serves (`prepare(servingProtocolVersions:)`, else `Version.handshake`). |
 
 `data.supported` lists the versions the server serves. A `.automatic` client
 retries with one of them, or falls back to `initialize`; a `.stateless(version:)`
@@ -203,8 +203,8 @@ Server transports:
 | 403 | both | An `Origin` header that the `OriginValidator` does not allow. |
 | 404 | stateless | At 2026-07-28, -32601; any request after the transport stopped. |
 | 404 | stateful | An unknown or expired `Mcp-Session-Id`, including any ID sent after the session ended; with `sessionPrincipal:`, a request whose principal did not create the session (after token rotation, or a principal lookup that returned `nil`). |
-| 405 | stateless | An unsupported method after validation. The transport sets `Allow: POST`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
-| 405 | stateful | An unsupported method after validation. The transport sets `Allow: GET, POST, DELETE`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421 and 503 responses take precedence. |
+| 405 | stateless | An unsupported method after validation. The transport sets `Allow: POST`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421, 500 and 503 responses take precedence. |
+| 405 | stateful | An unsupported method after validation. The transport sets `Allow: GET, POST, DELETE`; a responder's 405 keeps its own `Allow` header. Validator 2xx, 304, Bearer challenge 400, 401, 403, 421, 500 and 503 responses take precedence. |
 | 406 | both | An `Accept` header without `application/json` (stateless), or without both `application/json` and `text/event-stream` (stateful POST). |
 | 409 | stateful | A second GET stream for the session. |
 | 415 | both | A POST whose `Content-Type` is not `application/json`. |
@@ -355,7 +355,11 @@ Other causes of requests that do not complete:
   (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
   and SSE GET streams, preserving larger finite values), and
   `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
-  wait for a session ID before the GET stream opens.
+  wait for a session ID after a handshake revision is known. Its default is 10 seconds;
+  negative values clamp to zero. With the default `protocolVersion: nil`, no
+  standalone GET task exists during discovery. A raw initialize response does not
+  negotiate the transport: direct callers must pass a handshake `protocolVersion:`
+  or call `didNegotiate(protocolVersion:)` themselves.
 - A custom `URLSessionConfiguration` with the system's per-host connection
   limit (6 on Apple platforms). At 2025-11-25 over HTTP/1.1, concurrent calls
   that each wait for a sampling, elicitation or roots reply hold every

@@ -128,8 +128,8 @@ clients declare none, and the SEP defines none.
 ### Loading (`Client/ClientSkills.swift`)
 
 `listSkills(cursor:)`, `getSkill(uri:)` and
-`readResourceDirectory(uri:cursor:)` throw -32601 locally when the server did not declare the
-extension or `directoryRead`; clients MUST NOT read directories otherwise.
+`readResourceDirectory(uri:cursor:)` throw -32601 locally in strict mode (`Configuration.isStrict`)
+when the server did not declare the extension or `directoryRead`, matching the rest of `Client`.
 
 `loadSkill(_:options:)` is the host's skill-loading path. It refuses an entry whose `uri` is not
 a `SKILL.md`, whose manifest does not list it, lists a file outside the skill's root (a `.` or

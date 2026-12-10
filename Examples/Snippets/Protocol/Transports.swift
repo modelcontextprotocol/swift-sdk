@@ -1,4 +1,8 @@
 import Foundation
+
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
 import Logging
 import MCP
 
@@ -47,7 +51,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
     // snippet: transport-http-client
     let transport = HTTPClientTransport(
         endpoint: endpoint,  // for example http://localhost:3000/mcp
-        opensStandaloneStream: true,  // open the GET stream on handshake connections
+        opensStandaloneStream: true,  // open GET only after a handshake revision is known
         requestModifier: { request in
             request.setValue("example/1.0", forHTTPHeaderField: "User-Agent")
         })
@@ -269,3 +273,18 @@ func httpWithLargeMessages(endpoint: URL) -> HTTPClientTransport {
     }
 }
 // endsnippet
+
+func directHTTPTransport(
+    endpoint: URL,
+    requestModifier: (@Sendable (inout URLRequest) async throws -> Void)? = nil
+) -> HTTPClientTransport {
+    // snippet: transport-http-direct
+    let transport = HTTPClientTransport(
+        endpoint: endpoint,
+        protocolVersion: Version.v2025_11_25,
+        requestModifier: requestModifier)
+    // A raw initialize response does not call didNegotiate automatically.
+    // The explicit revision enables the standalone GET when connect() runs.
+    // endsnippet
+    return transport
+}

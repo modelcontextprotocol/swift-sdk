@@ -35,7 +35,7 @@ each change that breaks source code.
 | `OAuthAuthorizationError` | Struct with `code` and detail properties; value-taking factories removed (unavailable); 3 codes renamed; `pkceS256Unavailable` removed; 13 new codes (including `metadataUnavailable`); URLs redacted | Build with `OAuthAuthorizationError(code:...)`, match static pattern members and read properties |
 | Durations | `TimeInterval` and `Int` millisecond APIs became Swift `Duration`; saved JSON config keys stay `...Ms` | Pass `Duration` values such as `.seconds(60)` or `.milliseconds(3000)` |
 | Extension points | `RequestStateCodec` is `async throws`; `SkillCatalog` methods take `context:`; `TaskStore` adds pagination and conditional update; `PrincipalResolver` shared; `serveTasks`/`serveSkills` before `start` | Update custom codecs, skill catalogs and task stores |
-| Parameter order | Defaulted parameters moved after required parameters on 8 initializers (`Tool`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`) | Reorder arguments to put defaulted parameters last |
+| Parameter order | Defaulted parameters moved after required parameters on 10 initializers (`Tool` with `execution:` before `meta:`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`, `CreateSamplingMessage.Parameters`, `CreateSamplingMessage.Result`) | Reorder arguments to put defaulted parameters last |
 | API that is now internal | `OAuthURLValidator`, `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`, `DefaultOAuthWWWAuthenticateParser`, `challengeParser:`, value-taking `OAuthAuthorizationError` factories, `InMemoryTransport.init(logger:)`, `Server.send(_ response:)`, `RequestHandle.init` | Use `HTTPAuthorizationChallenge.bearerChallenge`/`.dpopChallenge`, `InMemoryTransport.makePair()`, or return from handlers |
 | `Client.Capabilities.experimental` | `[String: String]?` became `[String: Value]?` | Pass `Value`s |
 | Open structs | `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `Elicitation.RequestedSchema.SchemaType`, `CreateElicitation.Result.Action`, `Icon.Theme`, `ToolChoice.Mode`, `OAuthAccessToken.TokenType`, `OAuthTokenExchange.TokenType`, `AESGCMRequestStateCodec.KeyError.Reason` are open structs (`PrivateKeyJWTSigningAlgorithm` removed) | Add a `default` to `switch` statements; drop optional binding on `init(rawValue:)` |
@@ -44,16 +44,16 @@ each change that breaks source code.
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
 | Peer result decoding | An undecodable result throws `ResultDecodingError` (separate from `MCPError`) | Catch `ResultDecodingError` to inspect malformed results; use a `Method` with `Result == Value` for raw access |
 | `Version.latest` | Unavailable tombstone with fix-it to `Version.latestHandshake` | Rename to `Version.latestHandshake` (or `Version.stateless[0]` for newest overall) |
-| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
+| `ToolChoice(mode:)` | Optional-mode `init(mode: Mode?)` is unavailable and `ToolChoice.mode` is non-optional `Mode` | Pass a `Mode` (`.auto`, `.required` or `.none`), or use the static presets `.auto`, `.required`, and `.disabled` |
 | `Resource.Content` | `body: Resource.Content.Body` (`.text(String)` or `.blob(Data)`) replaces `text` and `blob` | Switch on `body` |
 | `Value.data` and `Data` URL helpers | `Value.data` and `Data` RFC 2397 helpers are removed | Remove `case .data` branches; read `stringValue` and parse/format `data:` URLs in application code |
 | `HTTPClientTransport` errors | HTTP statuses and OAuth failures are `transportError(HTTPStatusError)` or `transportError(OAuthAuthorizationError)` | Match the typed errors |
 | `HTTPClientAuthorizer` | `: Sendable`; `authorizationHeaders(for:method:) async throws`; `prepare(for:session:)`; `handleChallenge(_:session:)`; `didReceiveResponse(headers:for:)` is `async` and gets the answering URL; `maximumAuthorizationAttempts`; `validateEndpointSecurity(for:)` removed | Update custom authorizers; rename `prepareAuthorization(for:session:)` to `prepare(for:session:)` |
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Use `KeychainOAuthTokenStorage` on Apple platforms or update custom stores; set `endpointOverrides.resource` for persistence |
-| `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `@Sendable (inout URLRequest) async throws -> Void` | Mutate the request in place and drop `return` |
+| `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `(@Sendable (inout URLRequest) async throws -> Void)?`, `nil` by default | Mutate the request in place and drop `return` |
 | `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
 | Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate`, `BearerTokenValidator.TokenVerifier`, `ChallengeScopeProvider`, and `RequirementPredicate` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
-| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default | Use `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; opt in with `.enabled` if needed |
+| `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default; `connect()` and `send(_:options:)` failures throw `MCPError.transportError` wrapping the `NWError` | Use `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; opt in with `.enabled` if needed; match `transportError` instead of a raw `NWError` |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilFinished()` | Renamed from `waitUntilCompleted()` and now `async throws`; `Server.start` throws `alreadyConnected` / `connectionClosed` | Rename and add `try` |
 | `Client.withBatch` and `Client.Batch` | `@discardableResult withBatch(isolation:body:)`; `Client.Batch` is a `Sendable` struct whose `add(_:)` returns `RequestHandle` and throws `requestFinished` after return | Trailing-closure calls compile; rename `addRequest(_:)` to `add(_:)` and avoid escaping `Batch` |
@@ -67,7 +67,7 @@ each change that breaks source code.
 | OAuth & HTTP redirects | Loopback URLs restricted to loopback peers; canonical RFC 3986 §6 resource URIs; same-origin credentials and redirect security; step-up key includes tool name for `tools/call` | Set `endpointOverrides` for local AS with remote MCP endpoint |
 | HTTP & stream transports | Terminated stateful session returns 400/404; Default 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on stdio, network, or HTTP client transports if needed |
 | Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, `Mcp-Session-Id`, method names, SEP-2243 headers/keys, subscription URIs and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings |
-| Package & platforms | Swift 6.2 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 26.0+, resolve packages, raise deployment targets (or stay on 0.12) |
+| Package & platforms | Swift 6.2.3 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 26.2+, resolve packages, raise deployment targets (or stay on 0.12) |
 
 ## Breaking changes
 
@@ -395,9 +395,9 @@ aliases have fix-it tombstones), with `websiteUrl` renamed to `websiteURL`
   `websiteURL`, and `icons`, whose flat initializer parameters carry unavailable
   tombstones). Shorthand `Client(name:version:...)` and
   `Server(name:version:...)` initializers remain available for the common case.
-- `Client.info` and `configuration` are `nonisolated let`; `Client.capabilities`,
-  `Server.capabilities`, and `Server.configuration` are actor-isolated
-  `private(set)` (read them with `await` from outside the actor).
+- `Client.info`, `Client.configuration`, `Server.info`, and `Server.configuration`
+  are `nonisolated let`; `Client.capabilities` and `Server.capabilities` are
+  actor-isolated `private(set)` (read them with `await` from outside the actor).
 - `Server.init`'s `capabilities:` parameter now defaults to `nil`, deriving
   capabilities automatically from handlers registered via `setHandler(for:_:)`.
   Pass explicit `capabilities:` (including `capabilities: []`) to disable
@@ -564,7 +564,7 @@ After:
 `.stream(AsyncThrowingStream<Data, any Error>)`), `bodyData: Data?`, and static
 factories (`.accepted(headers:)`, `.ok(headers:)`,
 `.data(_:statusCode:headers:)`, `.stream(_:headers:)`,
-`.error(statusCode:_:id:sessionID:extraHeaders:)`).
+`.error(statusCode:_:id:sessionID:headers:)`).
 
 - New `HTTPServerTransport` protocol adopted by `StatefulHTTPServerTransport`
   and `StatelessHTTPServerTransport`.
@@ -791,14 +791,16 @@ whole-millisecond `...Ms` JSON keys (`discoveryTimeoutMs`, `ttlMs`,
 Initializers that placed defaulted parameters before required parameters were
 reordered so required parameters come first and defaulted parameters come last:
 
-- `Tool.init(name:description:inputSchema:title:annotations:outputSchema:icons:meta:execution:)` (unavailable tombstone for `title:` before `description:`)
+- `Tool.init(name:description:inputSchema:title:annotations:outputSchema:icons:execution:meta:)` (unavailable tombstone for `title:` before `description:`; `execution:` moved before `meta:`)
 - `GetPrompt.Result.init(messages:description:meta:)` (unavailable tombstone for `description:` before `messages:`)
 - `Initialize.Parameters.init(capabilities:clientInfo:protocolVersion:)` (unavailable tombstone for `protocolVersion:` first)
+- `CreateSamplingMessage.Parameters.init(messages:maxTokens:modelPreferences:systemPrompt:includeContext:temperature:stopSequences:tools:toolChoice:metadata:meta:)` (unavailable tombstone for `maxTokens:` after defaulted parameters)
+- `CreateSamplingMessage.Result.init(model:role:content:stopReason:meta:)` (unavailable tombstone for `stopReason:` before `role:` and `content:`)
 - `Resource.Content.init(uri:body:mimeType:meta:)`
 - `UIResource.init(uri:name:body:title:description:ui:)` and `init(uri:name:html:title:description:ui:)`
 - `AppResourceContents.init(uri:html:content:ui:)`
 - `TaskSnapshot.init(taskID:status:createdAt:statusMessage:...)`
-- `TaskRecord.init(id:owner:protocolVersion:method:createdAt:timeToLive:pollInterval:status:...)`
+- `TaskRecord.init(id:protocolVersion:method:createdAt:owner:timeToLive:pollInterval:status:...)`
 
 ### API that is now internal
 
@@ -866,6 +868,11 @@ others are written as before, and `==` works as before. A `switch` needs a
 structs (`Elicitation.Mode`, `SchemaType`, `Action`, `Icon.Theme`,
 `ToolChoice.Mode`, `KeyError.Reason`, etc.) is no longer optional, and wire
 types decode values the SDK does not know instead of failing.
+`CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`,
+always `.url`) and `CreateElicitation.Parameters.Form.mode`
+(`let mode: Elicitation.Mode?`, `.form` or `nil`) are read-only constants
+validated on decode; `Form.init` takes `includesMode: Bool = false` instead of
+`mode: Elicitation.Mode?` (unavailable tombstone for `Form.init(..., mode: ...)`).
 
 %include Examples/Snippets/Guides/Migration.swift migration-open-struct
 
@@ -978,6 +985,60 @@ application code if needed:
 > untrusted input cannot trigger local file or network reads. When formatting a
 > `data:` URL, validate `mimeType` against trusted `type/subtype` tokens rather
 > than interpolating untrusted input (a `,` ends the RFC 2397 header early).
+
+### HTTP client initialization and negotiation
+
+`HTTPClientTransport` has one initializer, with this parameter order:
+`endpoint`, `configuration`, `maximumMessageLength`, `opensStandaloneStream`,
+`sessionIDWaitTimeout`, `protocolVersion`, `authorizer`, `requestModifier`, `logger`.
+The 0.12.1 initializer (`streaming:`, `sseInitializationTimeout:`, a returning
+`requestModifier`) is unavailable, with a message pointing to it. `requestModifier`
+is optional and defaults to `nil`; both the labeled closure and trailing-closure
+forms work, as does passing an optional closure variable.
+
+HTTPClientTransport leaves URLSession `URLError` values unwrapped for caller retry
+policies; HTTP status, authorizer and request-modifier failures are wrapped in
+`MCPError.transportError(_:)`.
+
+`protocolVersion` now defaults to `nil`; when omitted, the public read-only
+property stays nil until negotiation. `connect()` does not start a standalone GET task while it
+is unknown. `Client` starts it by reporting a handshake revision; stateless
+negotiation never starts it, including after slow discovery. An explicit handshake
+revision still starts it in `connect()`. The session-ID timeout begins when that
+task starts, and negative values clamp to zero.
+
+Pre-negotiation POST headers retain their old behavior: `_meta` wins, otherwise
+the explicit/negotiated revision is used, with `Version.latestHandshake` as the
+fallback. Direct users sending raw `initialize` must pass `protocolVersion:` or
+call `didNegotiate(protocolVersion:)` themselves to enable the standalone stream.
+
+### HTTP server parity
+
+`HTTPResponse.error(statusCode:_:id:sessionID:headers:)` replaces the `extraHeaders:`
+label, with an unavailable rename tombstone for the 0.12 API. For example:
+
+```swift
+let response = HTTPResponse.error(
+    statusCode: 405, .invalidRequest("Method Not Allowed"),
+    headers: ["Allow": "GET, HEAD, OPTIONS"])
+```
+
+The prerelease `StatelessHTTPServerTransport.maximumBufferedMessages` constant is now
+internal; the live buffer remains 1,024 messages. Stateful GET and POST SSE streams now
+send keep-alive comments every 15 seconds; pass `keepAliveInterval: nil` to disable them.
+Non-positive keep-alive intervals normalize to nil; negative retry intervals omit the retry
+field, while zero remains immediate reconnection.
+
+Stateful `prepare(servingProtocolVersions:)` filters the server's configured versions to
+handshake revisions for validation and -32022 responses. Stateful POST validator errors
+now echo the request ID. After `disconnect()`, the stateless transport runs its validators
+and responders before answering 404, as the stateful transport already did, so a caller
+they reject gets the same answer from a stopped transport as from a live one.
+
+Server-card HEAD, 304 and OPTIONS responses now use `.empty` bodies; HEAD keeps
+Content-Length. Protected resource metadata uses sorted, unescaped JSON, adds
+`response(to:)`, supports HEAD and OPTIONS, returns 405 with Allow for unsupported methods,
+and returns 500 on encoding failure instead of an empty 200.
 
 ### HTTP client errors
 
@@ -1104,7 +1165,7 @@ so the first request after launch finds its token immediately.
 
 `HTTPClientTransport.init`'s `requestModifier` changed from
 `(URLRequest) -> URLRequest` to
-`@Sendable (inout URLRequest) async throws -> Void` (default `{ _ in }`). It
+`(@Sendable (inout URLRequest) async throws -> Void)?` (default `nil`). It
 runs after the transport's headers and before the authorizer's headers and
 `Mcp-Session-Id`. An error it throws fails the request with
 `MCPError.transportError(_:)`, and its time does not count against
@@ -1261,6 +1322,11 @@ let defaults = StatefulHTTPServerTransport()
 - `MCPError.isResourceTemporarilyUnavailable(_:)` is removed: transports handle
   `EAGAIN` internally, and `Client` and `Server` no longer retry `receive()`
   after it.
+
+`NetworkTransport.connect()` and `send(_:options:)` throw `MCPError.transportError`
+wrapping the original `NWError`, instead of a raw `NWError` or an `internalError`
+send-error string. `CancellationError` and existing `MCPError` values pass through
+unchanged.
 
 Before:
 
@@ -1980,7 +2046,7 @@ counter `0` is rejected with HTTP 400.
 
 ### Package
 
-The package requires Swift 6.2 tools (Xcode 26.0 or later):
+The package requires Swift 6.2.3 tools (Xcode 26.2 or later):
 `Package@swift-6.0.swift` is removed.
 
 The `MCP` target depends on swift-crypto (`3.0.0..<5.0.0`). It seals

@@ -512,31 +512,64 @@ public struct OriginValidator: HTTPRequestValidator {
 /// )
 /// ```
 public struct ProtectedResourceMetadataResponder: HTTPRequestValidator {
-    private let encodedMetadata: Data
+    private let encodedMetadata: Result<Data, any Swift.Error>
 
-    /// Creates a responder serving the given RFC 9728 metadata.
+    /// Creates a responder serving the given RFC 9728 metadata as sorted JSON.
+    /// Encoding failures produce HTTP 500 instead of an empty successful response.
     ///
     /// - Parameter metadata: The RFC 9728 Protected Resource Metadata document to serve.
     public init(metadata: OAuthProtectedResourceMetadata) {
-        self.encodedMetadata = (try? JSONEncoder().encode(metadata)) ?? Data()
+        self.init(encoding: metadata)
     }
 
-    /// Serves the protected resource metadata document for matching discovery requests.
+    init(encoding metadata: some Encodable) {
+        encodedMetadata = Result { try MCPJSON.makeSortedEncoder().encode(metadata) }
+    }
+
+    /// Answers GET, HEAD and OPTIONS for the protected resource discovery path.
+    /// HEAD preserves the GET Content-Length and has an empty body. OPTIONS has
+    /// an empty 204 body; other methods get 405. Both include Allow.
+    ///
+    /// - Parameter request: The incoming HTTP request.
+    /// - Returns: A discovery response, or `nil` for another path. Encoding failures
+    ///   on GET or HEAD return HTTP 500.
+    public func response(to request: HTTPRequest) -> HTTPResponse? {
+        guard let path = request.path,
+            path == OAuthWellKnownPath.protectedResource
+                || path.hasPrefix("\(OAuthWellKnownPath.protectedResource)/")
+        else { return nil }
+        let allow = [HTTPHeaderName.allow: "GET, HEAD, OPTIONS"]
+        switch request.method.uppercased() {
+        case "OPTIONS":
+            return HTTPResponse(statusCode: 204, headers: allow, body: .empty)
+        case "GET", "HEAD":
+            let isHead = request.method.uppercased() == "HEAD"
+            let response: HTTPResponse
+            if case .success(let data) = encodedMetadata {
+                response = HTTPResponse(
+                    statusCode: 200, headers: [HTTPHeaderName.contentType: ContentType.json], body: .data(data))
+            } else {
+                response = .error(statusCode: 500, .internalError("Protected resource metadata encoding failed"))
+            }
+            guard isHead else { return response }
+            // HEAD: GET's headers and its body's length, without the body (RFC 9110 §9.3.2),
+            // as ServerCardResponder does.
+            var headers = response.headers
+            headers["Content-Length"] = String(response.bodyData?.count ?? 0)
+            return HTTPResponse(statusCode: response.statusCode, headers: headers, body: .empty)
+        default:
+            return .error(statusCode: 405, .invalidRequest("Method Not Allowed"), headers: allow)
+        }
+    }
+
+    /// Delegates matching discovery requests to ``response(to:)``.
     ///
     /// - Parameters:
     ///   - request: The incoming HTTP request.
-    ///   - context: The transport's state the request is validated against.
-    /// - Returns: A `200 OK` JSON response containing the encoded metadata for a `GET` of
-    ///   `/.well-known/oauth-protected-resource` or a path below it, or `nil` for any other request.
+    ///   - context: The transport's validation context.
+    /// - Returns: The discovery response, or `nil` for another path.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-        guard context.method == "GET",
-            let path = request.path,
-            path == OAuthWellKnownPath.protectedResource
-                || path.hasPrefix("\(OAuthWellKnownPath.protectedResource)/")
-        else {
-            return nil
-        }
-        return .data(encodedMetadata, headers: [HTTPHeaderName.contentType: ContentType.json])
+        response(to: request)
     }
 }
 
@@ -833,7 +866,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 400,
             .invalidRequest("Bad Request: \(message)"),
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
+            headers: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
 
@@ -851,7 +884,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 401,
             .invalidRequest("Unauthorized"),
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
+            headers: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
 
@@ -868,7 +901,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         return .error(
             statusCode: 403,
             .invalidRequest("Forbidden: Insufficient scope"),
-            extraHeaders: [HTTPHeaderName.wwwAuthenticate: challenge]
+            headers: [HTTPHeaderName.wwwAuthenticate: challenge]
         )
     }
 

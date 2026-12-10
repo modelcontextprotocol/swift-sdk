@@ -265,6 +265,7 @@ struct HTTPClientBoundedEventIDSetTests {
                     configuration: configuration,
                     opensStandaloneStream: opensStandaloneStream,
                     sessionIDWaitTimeout: sessionIDWaitTimeout,
+                    protocolVersion: Version.latestHandshake,
                     requestModifier: requestModifier,
                     logger: logger
                 )
@@ -274,6 +275,7 @@ struct HTTPClientBoundedEventIDSetTests {
                     configuration: configuration,
                     opensStandaloneStream: opensStandaloneStream,
                     sessionIDWaitTimeout: sessionIDWaitTimeout,
+                    protocolVersion: Version.latestHandshake,
                     logger: logger
                 )
             }

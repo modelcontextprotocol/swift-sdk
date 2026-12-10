@@ -10,7 +10,7 @@ import Logging
 ///
 /// Behavior:
 /// - POST only; other methods get 405 unless a validator answers with 2xx,
-///   304, 400 with an authentication challenge, 401, 403, 405, 421 or 503.
+///   304, 400 with an authentication challenge, 401, 403, 405, 421, 500 or 503.
 /// - No `Mcp-Session-Id` header is read or set.
 /// - The response is a single JSON body. When the handler sends notifications
 ///   for the request (progress, logging) and the client accepts
@@ -32,7 +32,7 @@ import Logging
 ///   `Authorization` header as exactly one request in flight with that id;
 ///   the cancelled request's HTTP response then ends without a JSON-RPC
 ///   response: 202 Accepted, or the end of its SSE stream.
-/// - At most ``maximumBufferedMessages`` messages are buffered per request for a
+/// - At most 1,024 messages are buffered per request for a
 ///   slow client; older notifications are dropped first, never the response.
 /// - An open SSE stream carries a `: keep-alive` comment every
 ///   `keepAliveInterval` (15 seconds by default), so that idle streams such
@@ -101,7 +101,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
 
     /// The most messages buffered for one request while its client reads
     /// slowly. The oldest are dropped first; the response is always last.
-    public static let maximumBufferedMessages = 1024
+    static let maximumBufferedMessages = 1024
 
     /// In-flight requests keyed by the internal id given to the server,
     /// always a `.string` ID.
@@ -234,8 +234,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     }
 
     /// Stops the transport: ends every in-flight exchange and the incoming
-    /// stream; later requests get 404. Calling it again, or before
-    /// ``connect()``, leaves the transport stopped.
+    /// stream. Later requests still run validators and responders first; a
+    /// rejection wins, and a request they let through gets 404. Calling it
+    /// again, or before ``connect()``, leaves the transport stopped.
     public func disconnect() async {
         terminate()
     }
@@ -372,19 +373,17 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// Only POST is supported:
     /// - **POST**: JSON-RPC messages (requests, notifications)
     /// - Other methods: a successful validator response, 304, 400 with an authentication
-    ///   challenge, 401, 403, 405, 421 or 503; otherwise 405
+    ///   challenge, 401, 403, 405, 421, 500 or 503; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
-    /// suspend. A request whose validators finish after ``disconnect()`` gets
-    /// 404, as one that arrives after it.
+    /// suspend. After ``disconnect()``, validators and responders still run
+    /// first, as on ``StatefulHTTPServerTransport``, so a rejected caller can't
+    /// tell a stopped transport from a live one; a request they let through gets
+    /// 404, also when the transport stops while they run.
     ///
     /// - Parameter request: The incoming HTTP request from the framework adapter.
     /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
-        if terminated {
-            return Self.terminatedResponse
-        }
-
         switch request.method.uppercased() {
         case "POST":
             return await handlePost(request)
@@ -397,14 +396,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 method: request.method.uppercased(), sessionID: nil,
                 supportedProtocolVersions: Set(servedVersions))
             let response = await validation.validateInline(request, context: context)
-            guard !terminated else { return Self.terminatedResponse }
             if let response, response.answersUnsupportedMethod {
                 return response
             }
+            guard !terminated else { return Self.terminatedResponse }
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
-                extraHeaders: [HTTPHeaderName.allow: "POST"]
+                headers: [HTTPHeaderName.allow: "POST"]
             )
         }
     }
@@ -499,12 +498,15 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         )
 
         let errorResponse = await validation.validateInline(request, context: context)
-        // The transport may have stopped while the validators ran; nothing
-        // below may reach the server then.
-        guard !terminated else { return Self.terminatedResponse }
+        // A validator's rejection wins, also after disconnect(): a rejected caller
+        // learns nothing about the transport's state.
         if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
+        // The transport may have stopped while the validators ran; nothing
+        // below may reach the server then. The 404 echoes the id, as every
+        // POST error does.
+        guard !terminated else { return Self.terminatedResponse.withRequestID(requestID) }
 
         guard let body, !body.isEmpty else {
             return .error(statusCode: 400, .parseError("Empty request body"))

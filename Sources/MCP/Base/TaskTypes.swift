@@ -582,7 +582,7 @@ public enum ListTasks: Method {
         /// Creates the parameters of a request for the page at `cursor`.
         ///
         /// - Parameter cursor: See ``cursor``.
-        public init(cursor: String) {
+        public init(cursor: String?) {
             self.cursor = cursor
         }
     }

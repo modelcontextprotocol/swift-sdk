@@ -355,6 +355,7 @@ struct ServerHangFixesTests {
             info: .init(name: "s2-eof", version: "1.0"),
             capabilities: .init(tools: .init(listChanged: true))
         )
+        await server.setListenDrainTimeout(.seconds(30))
         await server.serveTasks(with: manager)
 
         let handlerEntered = Flag()
@@ -1125,6 +1126,7 @@ struct ServerHangFixesTests {
         // Stall the listener inside serveListen while sending a list_changed notification
         // (releaseOnDisconnect: false) so its defer { listeners[token] = nil } cannot run during stop().
         await transport1.armStallNextSend(releaseOnDisconnect: false)
+        defer { Task { await transport1.releaseStalledSends(throwing: MCPError.connectionClosed) } }
         try await server.notify(ToolListChangedNotification.message())
         #expect(await eventually { await transport1.stalledSendCount == 1 })
 
@@ -1163,6 +1165,7 @@ struct ServerHangFixesTests {
         // Hold the final listen response send, then call closeSubscriptions() BEFORE stop().
         // serveListen exits `listeners` while its response send is still in flight.
         await transport.armStallNextSend(releaseOnDisconnect: false)
+        defer { Task { await transport.releaseStalledSends() } }
         await server.closeSubscriptions()
         #expect(await eventually { await transport.stalledSendCount == 1 })
         #expect(await server.openSubscriptionCount == 0)
@@ -1239,7 +1242,6 @@ struct ServerHangFixesTests {
         for i in 0..<5 {
             let expired = TaskRecord(
                 id: "expired-\(i)",
-                owner: nil,
                 protocolVersion: Version.v2025_11_25,
                 method: CallTool.name,
                 createdAt: Date(timeIntervalSinceNow: -120),
@@ -1402,75 +1404,83 @@ struct ServerHangFixesTests {
     // MARK: - B5 (S6): SkillPackage skips hidden directories without descending
 
     @Test("B5: SkillPackage skips .git and hidden directory trees without traversing them")
-    func skillPackageSkipsHiddenDirectoriesWithoutDescending() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-b5-\(UUID().uuidString)")
-        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-b5-\(UUID().uuidString)")
-        let manager = FileManager.default
-        let skill = root.appendingPathComponent("my-skill")
-        let gitDir = skill.appendingPathComponent(".git")
-        let lockedHiddenDir = skill.appendingPathComponent(".locked-hidden")
-        defer {
-            // Restore permissions before cleanup so removeItem succeeds.
-            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedHiddenDir.path)
-            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: gitDir.path)
-            try? manager.removeItem(at: root)
-            try? manager.removeItem(at: outside)
-        }
+    func skillPackageSkipsHiddenDirectoriesWithoutDescending() async throws {
+        let (readKeys, visitedCount, packageKeys, missingThrewValidationError, missingSucceeded) =
+            try await offThreadPool { () -> ([String], Int, [String], Bool, Bool) in
+                let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-b5-\(UUID().uuidString)")
+                let outside = FileManager.default.temporaryDirectory.appendingPathComponent("outside-b5-\(UUID().uuidString)")
+                let manager = FileManager.default
+                let skill = root.appendingPathComponent("my-skill")
+                let gitDir = skill.appendingPathComponent(".git")
+                let lockedHiddenDir = skill.appendingPathComponent(".locked-hidden")
+                defer {
+                    // Restore permissions before cleanup so removeItem succeeds.
+                    try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: lockedHiddenDir.path)
+                    try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: gitDir.path)
+                    try? manager.removeItem(at: root)
+                    try? manager.removeItem(at: outside)
+                }
 
-        try manager.createDirectory(at: skill.appendingPathComponent("docs/.nested-hidden"), withIntermediateDirectories: true)
-        try manager.createDirectory(at: gitDir.appendingPathComponent("objects/aa"), withIntermediateDirectories: true)
-        try manager.createDirectory(at: lockedHiddenDir, withIntermediateDirectories: true)
-        try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+                try manager.createDirectory(at: skill.appendingPathComponent("docs/.nested-hidden"), withIntermediateDirectories: true)
+                try manager.createDirectory(at: gitDir.appendingPathComponent("objects/aa"), withIntermediateDirectories: true)
+                try manager.createDirectory(at: lockedHiddenDir, withIntermediateDirectories: true)
+                try manager.createDirectory(at: outside, withIntermediateDirectories: true)
 
-        let manifest = Data("---\nname: my-skill\ndescription: Test skill\n---\n\n# my-skill\n".utf8)
-        try manifest.write(to: skill.appendingPathComponent("SKILL.md"))
-        try Data("ds".utf8).write(to: skill.appendingPathComponent(".DS_Store"))
-        try Data("guide".utf8).write(to: skill.appendingPathComponent("docs/guide.md"))
-        try Data("hidden".utf8).write(to: skill.appendingPathComponent("docs/.nested-hidden/secret.md"))
-        try Data("ref: refs/heads/main\n".utf8).write(to: gitDir.appendingPathComponent("HEAD"))
-        try Data("secret".utf8).write(to: lockedHiddenDir.appendingPathComponent("secret.txt"))
-        try Data("outside".utf8).write(to: outside.appendingPathComponent("secret.txt"))
+                let manifest = Data("---\nname: my-skill\ndescription: Test skill\n---\n\n# my-skill\n".utf8)
+                try manifest.write(to: skill.appendingPathComponent("SKILL.md"))
+                try Data("ds".utf8).write(to: skill.appendingPathComponent(".DS_Store"))
+                try Data("guide".utf8).write(to: skill.appendingPathComponent("docs/guide.md"))
+                try Data("hidden".utf8).write(to: skill.appendingPathComponent("docs/.nested-hidden/secret.md"))
+                try Data("ref: refs/heads/main\n".utf8).write(to: gitDir.appendingPathComponent("HEAD"))
+                try Data("secret".utf8).write(to: lockedHiddenDir.appendingPathComponent("secret.txt"))
+                try Data("outside".utf8).write(to: outside.appendingPathComponent("secret.txt"))
 
-        // Populate .git/objects/aa with > Skill.maximumResourceCount files so any eager traversal
-        // fails the `visitedCount < 20` bound, and chmod 000 on .locked-hidden to verify an
-        // unreadable hidden directory does not interfere with enumeration on non-root systems.
-        for i in 0..<600 {
-            try Data("obj-\(i)".utf8).write(to: gitDir.appendingPathComponent("objects/aa/obj-\(i)"))
-        }
-        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: lockedHiddenDir.path)
+                // Populate .git/objects/aa with > Skill.maximumResourceCount files so any eager traversal
+                // fails the `visitedCount < 20` bound, and chmod 000 on .locked-hidden to verify an
+                // unreadable hidden directory does not interfere with enumeration on non-root systems.
+                for i in 0..<600 {
+                    try Data("obj-\(i)".utf8).write(to: gitDir.appendingPathComponent("objects/aa/obj-\(i)"))
+                }
+                try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: lockedHiddenDir.path)
 
-        try manager.createSymbolicLink(
-            atPath: skill.appendingPathComponent("good-link.md").path,
-            withDestinationPath: "docs/guide.md"
-        )
-        try manager.createSymbolicLink(
-            atPath: skill.appendingPathComponent("bad-link").path,
-            withDestinationPath: ".git/HEAD"
-        )
-        try manager.createSymbolicLink(
-            atPath: skill.appendingPathComponent("escape.txt").path,
-            withDestinationPath: outside.appendingPathComponent("secret.txt").path
-        )
+                try manager.createSymbolicLink(
+                    atPath: skill.appendingPathComponent("good-link.md").path,
+                    withDestinationPath: "docs/guide.md"
+                )
+                try manager.createSymbolicLink(
+                    atPath: skill.appendingPathComponent("bad-link").path,
+                    withDestinationPath: ".git/HEAD"
+                )
+                try manager.createSymbolicLink(
+                    atPath: skill.appendingPathComponent("escape.txt").path,
+                    withDestinationPath: outside.appendingPathComponent("secret.txt").path
+                )
 
-        var visitedCount = 0
-        let read = try SkillPackage.readFiles(
-            in: skill, path: "my-skill", enforcesLimits: true, visitedCount: &visitedCount)
-        #expect(read.keys.sorted() == ["SKILL.md", "docs/guide.md", "good-link.md"])
+                var visited = 0
+                let read = try SkillPackage.readFiles(
+                    in: skill, path: "my-skill", enforcesLimits: true, visitedCount: &visited)
+                let package = try SkillPackage(path: "my-skill", directory: skill)
+
+                // Non-existent root must still throw an OS/Cocoa error rather than ValidationError("no SKILL.md").
+                let missing = root.appendingPathComponent("does-not-exist")
+                var threwValidationError = false
+                var succeeded = false
+                do {
+                    _ = try SkillPackage(path: "my-skill", directory: missing)
+                    succeeded = true
+                } catch is SkillPackage.ValidationError {
+                    threwValidationError = true
+                } catch {
+                    // Expected filesystem error.
+                }
+                return (read.keys.sorted(), visited, package.files.keys.sorted(), threwValidationError, succeeded)
+            }
+
+        #expect(readKeys == ["SKILL.md", "docs/guide.md", "good-link.md"])
         #expect(visitedCount > 0)
         #expect(visitedCount < 20, "Expected enumerator.skipDescendants() to avoid traversing 600 hidden files, visited \(visitedCount)")
-
-        let package = try SkillPackage(path: "my-skill", directory: skill)
-        #expect(package.files.keys.sorted() == ["SKILL.md", "docs/guide.md", "good-link.md"])
-
-        // Non-existent root must still throw an OS/Cocoa error rather than ValidationError("no SKILL.md").
-        let missing = root.appendingPathComponent("does-not-exist")
-        do {
-            _ = try SkillPackage(path: "my-skill", directory: missing)
-            Issue.record("Expected error for missing skill directory")
-        } catch is SkillPackage.ValidationError {
-            Issue.record("Expected filesystem error for missing directory, got ValidationError")
-        } catch {
-            // Expected filesystem error.
-        }
+        #expect(packageKeys == ["SKILL.md", "docs/guide.md", "good-link.md"])
+        #expect(!missingSucceeded, "Expected error for missing skill directory")
+        #expect(!missingThrewValidationError, "Expected filesystem error for missing directory, got ValidationError")
     }
 }

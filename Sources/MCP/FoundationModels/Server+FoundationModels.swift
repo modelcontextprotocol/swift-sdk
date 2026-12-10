@@ -10,21 +10,23 @@ import Foundation
         ///
         /// The tool's name, description, `inputSchema`, and (when `Output` is a
         /// `Generable` object) `outputSchema` are generated via
-        /// ``MCP/Tool/init(_:title:annotations:icons:meta:execution:)``.
+        /// ``MCP/Tool/init(_:title:annotations:icons:execution:meta:)``.
         ///
-        /// Incoming arguments are decoded into `T.Arguments` via
-        /// ``CallTool/Parameters/arguments(as:)`` before task creation; invalid
-        /// arguments return a sanitized tool error result (`isError: true`) per
-        /// SEP-1303 so the model can correct its call (inline at 2026-07-28
-        /// without allocating a task; wrapped in a task for 2025-11-25
-        /// task-augmented calls). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `tool.call(arguments:)` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise in both inline and
-        /// task-backed execution; ``MCPError`` and `CancellationError` are
-        /// rethrown unchanged, and any error thrown while `Task.isCancelled`
-        /// throws `CancellationError`. When `execution` enables tasks and the
-        /// server runs with ``serveTasks(with:)``, eligible calls execute
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `T.Arguments` before task creation; invalid arguments
+        /// return a sanitized tool error result (`isError: true`) per SEP-1303
+        /// so the model can correct its call (inline at 2026-07-28 without
+        /// allocating a task; wrapped in a task for 2025-11-25 task-augmented
+        /// calls). Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `T.Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `tool.call(arguments:)`
+        /// become tool error results (`isError: true`) using
+        /// `LocalizedError.errorDescription` when available or
+        /// `"The tool failed."` otherwise in both inline and task-backed
+        /// execution; ``MCPError`` and `CancellationError` are rethrown
+        /// unchanged, and any error thrown while `Task.isCancelled` throws
+        /// `CancellationError`. When `execution` enables tasks and the server
+        /// runs with ``serveTasks(with:)``, eligible calls execute
         /// asynchronously through ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``.
         ///
         /// When the server was created without explicit `capabilities`
@@ -38,8 +40,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
         ///   ``ToolRegistration/remove()`` is called.
         /// - Throws: ``FoundationModels/GenerationSchema/JSONSchemaError`` when
@@ -53,16 +55,16 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
-            execution: MCP.Tool.Execution? = nil
+            execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil
         ) throws -> ToolRegistration where T.Output: ConvertibleToGeneratedContent {
             let definition = try MCP.Tool(
                 tool,
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             let toolName = definition.name
             return registerTool(definition) { params, context, logger in
@@ -99,16 +101,17 @@ import Foundation
         /// Registers a tool whose input schema and arguments are derived from a
         /// Foundation Models `Generable` type.
         ///
-        /// Incoming arguments are decoded via
-        /// ``CallTool/Parameters/arguments(as:)``; invalid arguments return a
-        /// sanitized tool error result (`isError: true`) per SEP-1303 so the
-        /// model can correct its call (wrapped in a task only for 2025-11-25
-        /// task-augmented calls; at 2026-07-28 the error is returned inline
-        /// without creating a task). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `handler` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise (wrapped in a task for
-        /// 2025-11-25 task-augmented calls); ``MCPError`` and
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `Arguments`; invalid arguments return a sanitized tool
+        /// error result (`isError: true`) per SEP-1303 so the model can correct
+        /// its call (wrapped in a task only for 2025-11-25 task-augmented calls;
+        /// at 2026-07-28 the error is returned inline without creating a task).
+        /// Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `handler` become tool error
+        /// results (`isError: true`) using `LocalizedError.errorDescription`
+        /// when available or `"The tool failed."` otherwise (wrapped in a task
+        /// for 2025-11-25 task-augmented calls); ``MCPError`` and
         /// `CancellationError` are rethrown unchanged, and any error thrown
         /// while `Task.isCancelled` throws `CancellationError`.
         ///
@@ -126,8 +129,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         ///   - handler: An asynchronous closure receiving the decoded arguments
         ///     and ``HandlerContext``, returning a ``CallTool/Result``.
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
@@ -145,8 +148,8 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
             execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil,
             handler: @escaping @Sendable (Arguments, HandlerContext) async throws -> CallTool.Result
         ) throws -> ToolRegistration {
             let definition = try MCP.Tool(
@@ -156,8 +159,8 @@ import Foundation
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             return registerTool(definition) { params, context, logger in
                 let decoded: Arguments
@@ -176,15 +179,16 @@ import Foundation
         /// Registers a tool whose input schema, arguments, output schema, and
         /// structured output are derived from Foundation Models `Generable` types.
         ///
-        /// Incoming arguments are decoded via
-        /// ``CallTool/Parameters/arguments(as:)`` before task creation; invalid
-        /// arguments return a sanitized tool error result (`isError: true`) per
-        /// SEP-1303 so the model can correct its call (inline at 2026-07-28
-        /// without allocating a task; wrapped in a task for 2025-11-25
-        /// task-augmented calls). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `handler` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise in both inline and
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `Arguments` before task creation; invalid arguments
+        /// return a sanitized tool error result (`isError: true`) per SEP-1303
+        /// so the model can correct its call (inline at 2026-07-28 without
+        /// allocating a task; wrapped in a task for 2025-11-25 task-augmented
+        /// calls). Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `handler` become tool error
+        /// results (`isError: true`) using `LocalizedError.errorDescription`
+        /// when available or `"The tool failed."` otherwise in both inline and
         /// task-backed execution; ``MCPError`` and `CancellationError` are
         /// rethrown unchanged, and any error thrown while `Task.isCancelled`
         /// throws `CancellationError`. The returned `Output` is encoded with
@@ -223,8 +227,8 @@ import Foundation
         ///   - title: Optional human-readable display title.
         ///   - annotations: Optional behavioral hint annotations.
         ///   - icons: Optional sized icons for the tool.
-        ///   - meta: Optional metadata fields (`_meta`).
         ///   - execution: Optional task execution properties.
+        ///   - meta: Optional metadata fields (`_meta`).
         ///   - handler: An asynchronous closure receiving the decoded arguments
         ///     and ``HandlerContext``, returning the `Output` value.
         /// - Returns: A ``ToolRegistration`` handle that removes this tool when
@@ -243,8 +247,8 @@ import Foundation
             title: String? = nil,
             annotations: MCP.Tool.Annotations = [],
             icons: [Icon]? = nil,
-            meta: Metadata? = nil,
             execution: MCP.Tool.Execution? = nil,
+            meta: Metadata? = nil,
             handler: @escaping @Sendable (Arguments, HandlerContext) async throws -> Output
         ) throws -> ToolRegistration {
             let definition = try MCP.Tool(
@@ -255,8 +259,8 @@ import Foundation
                 title: title,
                 annotations: annotations,
                 icons: icons,
-                meta: meta,
-                execution: execution
+                execution: execution,
+                meta: meta
             )
             return registerTool(definition) { params, context, logger in
                 let decoded: Arguments
@@ -273,27 +277,33 @@ import Foundation
             }
         }
 
-        private static func decodeFoundationModelsArguments<Arguments: ConvertibleFromGeneratedContent>(
+        static func decodeFoundationModelsArguments<Arguments: ConvertibleFromGeneratedContent>(
             _ params: CallTool.Parameters,
             as type: Arguments.Type,
             toolName: String
         ) throws -> DecodedToolArguments<Arguments> {
-            let safeName = MCPRequestHeaders.sanitized(toolName)
-            do {
-                return .success(try params.arguments(as: type))
-            } catch MCPError.invalidParams(let detail) {
-                if let detail {
-                    if detail.hasSuffix("exceeds exact Double precision") {
-                        return .failure(
-                            .error("Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
-                        )
-                    }
-                    if detail.hasSuffix("non-finite number is not valid JSON") {
-                        return .failure(
-                            .error("Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
-                        )
-                    }
+            let root = Value.object(params.arguments ?? [:])
+            if let failure = CallTool.Parameters.firstUnrepresentableNumber(in: root) {
+                let safeName = MCPRequestHeaders.sanitized(toolName)
+                switch failure {
+                case .integerExceedsDoublePrecision:
+                    return .failure(
+                        .error("Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
+                    )
+                case .nonFiniteNumber:
+                    return .failure(
+                        .error("Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
+                    )
                 }
+            }
+            do {
+                return .success(try type.init(GeneratedContent(root)))
+            } catch let error as MCPError {
+                throw error
+            } catch let error as CancellationError {
+                throw error
+            } catch {
+                let safeName = MCPRequestHeaders.sanitized(toolName)
                 return .failure(.error("Invalid arguments for tool '\(safeName)'."))
             }
         }

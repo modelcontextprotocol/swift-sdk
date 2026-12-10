@@ -99,10 +99,10 @@ From the manifests:
 | visionOS | 1.0 |
 | Linux | glibc or musl (static Linux SDK) |
 
-`Package.swift` uses swift-tools-version 6.2, the minimum Swift for 1.x. It declares the
+`Package.swift` uses swift-tools-version 6.2.3, the minimum Swift for 1.x. It declares the
 library, the tests, the conformance fixtures, the examples and the snippet targets.
 
-CI builds with Swift 6.2 (Xcode 26.0 on macOS 15; `swift:6.2-rhel-ubi9` and `swift:6.2-noble`
+CI builds with Swift 6.2.3+ (Xcode 26.2 on macOS 15; `swift:6.2-rhel-ubi9` and `swift:6.2-noble`
 on Linux; the 6.2.4 static Linux SDK) and with the default Xcode of `macos-latest`.
 
 A platform floor or tools version is raised only in a major release. 1.0 dropped

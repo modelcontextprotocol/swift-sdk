@@ -24,7 +24,7 @@ Both sides read and write the **same JSON file**, so tasks created locally with 
 
 ## Requirements
 
-- macOS 26 or later (with Xcode 26+ to build).
+- macOS 26 or later (with Xcode 26.2+ to build).
 - Apple Intelligence enabled in System Settings to run `--prompt` with the on-device `SystemLanguageModel`. (The `--mcp` server mode and the walkthrough fallback work even without on-device model assets.)
 
 ---
@@ -41,7 +41,7 @@ This runs all three pieces in one go against a fresh temporary store (it ignores
 
 1. **Local `LanguageModelSession`:** asks the on-device model to add two tasks using `AddTaskTool`.
 2. **MCP Server + Client:** exports `[add_task, complete_task, list_tasks]` over an `MCP.Server`, connects an `MCP.Client`, marks a task completed, adds another task, and prints the `structuredContent` JSON.
-3. **Client-side bridge (`client.languageModelTools`):** wraps the remote MCP tools back into `[Client.LanguageModelTool]` (conforming to `FoundationModels.Tool`) with a host approval callback and calls `list_tasks`.
+3. **Client-side bridge (`client.listLanguageModelTools`):** wraps the remote MCP tools back into `[Client.LanguageModelTool]` (conforming to `FoundationModels.Tool`) with a host approval callback and calls `list_tasks`.
 
 ---
 
@@ -161,4 +161,4 @@ npx @modelcontextprotocol/inspector "$BIN" --mcp --store /tmp/checklist.json
 | `AddTaskTool`, `CompleteTaskTool`, `ListTasksTool` | Standard `FoundationModels.Tool` types with `@Generable` `Arguments` and `@Guide` descriptions/constraints. |
 | `ChecklistToolset.localTools` | Passes `[addTask, completeTask, listTasks]` directly to `LanguageModelSession(tools:instructions:)`. |
 | `ChecklistToolset.makeMCPServer()` | Publishes each tool with `try MCP.Tool(tool, annotations: ...)` and dispatches `CallTool` with `try await tool.call(params)` — turning `LocalizedError` failures into `isError: true` tool results automatically. |
-| `runWalkthrough` Step 3 | Uses `try await client.languageModelTools { tool, args in ... }` to wrap remote MCP tools back into `[Client.LanguageModelTool]` for a client-side `LanguageModelSession`. |
+| `runWalkthrough` Step 3 | Uses `try await client.listLanguageModelTools { tool, args in ... }` to wrap remote MCP tools back into `[Client.LanguageModelTool]` for a client-side `LanguageModelSession`. |

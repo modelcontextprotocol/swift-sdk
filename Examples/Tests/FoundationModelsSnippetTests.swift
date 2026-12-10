@@ -65,7 +65,7 @@ import Testing
 
             let tools = try await allLanguageModelTools(client)
             #expect(tools.map(\.name) == ["get_uv_index"])
-            #expect(try await client.languageModelTools().map(\.name) == ["get_uv_index"])
+            #expect(try await client.listLanguageModelTools().map(\.name) == ["get_uv_index"])
             let answer = try await #require(tools.first).call(
                 arguments: GeneratedContent(json: #"{"city": "Zürich"}"#))
             #expect(answer == "The UV index in Zürich is 5.")

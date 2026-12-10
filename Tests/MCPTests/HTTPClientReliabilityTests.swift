@@ -312,7 +312,7 @@ struct HTTPClientConnectionLimitTests {
             configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
-                sessionIDWaitTimeout: sessionIDWaitTimeout, authorizer: authorizer, logger: logger)
+                sessionIDWaitTimeout: sessionIDWaitTimeout, protocolVersion: Version.latestHandshake, authorizer: authorizer, logger: logger)
             return (transport, key)
         }
 
@@ -815,6 +815,7 @@ struct HTTPClientConnectionLimitTests {
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://example.com/mcp")!, configuration: configuration,
                 opensStandaloneStream: path == "GET stream", sessionIDWaitTimeout: .milliseconds(50),
+                protocolVersion: Version.latestHandshake,
                 authorizer: authorizer,
                 logger: Logger(label: "mcp.test.insecure") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
@@ -853,7 +854,7 @@ struct HTTPClientConnectionLimitTests {
             let (logs, sink) = AsyncStream<String>.makeStream()
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: path == "GET stream",
-                sessionIDWaitTimeout: .milliseconds(50), authorizer: authorizer,
+                sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.latestHandshake, authorizer: authorizer,
                 requestModifier: { request in request.url = URL(string: "http://example.com/mcp") },
                 logger: Logger(label: "mcp.test.insecure-modifier") { _ in StreamingLogHandler(sink: sink) })
             try await transport.connect()
