@@ -52,7 +52,7 @@ import Logging
     /// network path (`.waiting`), `connect()` keeps waiting: `NWConnection` tries again by itself
     /// when the path changes, and when the user grants Local Network access. A connection that
     /// fails (`.failed`, for example refused or reset) ends `connect()` with its error, unless
-    /// reconnection is on. `connectionTimeout`, 30 seconds by default, bounds the whole call: once
+    /// reconnection is on. `connectTimeout`, 30 seconds by default, bounds the whole call: once
     /// it passes, `connect()` cancels the connection, logs the path's `unsatisfiedReason`, and
     /// throws the last `NWError` it saw, or `ETIMEDOUT`.
     ///
@@ -65,11 +65,11 @@ import Logging
     /// - A peer on the local network needs Local Network access on iOS, iPadOS, visionOS and
     ///   macOS. Add `NSLocalNetworkUsageDescription` to the app's `Info.plist`. The first
     ///   connection waits while the system shows the Local Network prompt; if the user denies
-    ///   access, `connect()` throws once `connectionTimeout` passes and logs `localNetworkDenied`.
+    ///   access, `connect()` throws once `connectTimeout` passes and logs `localNetworkDenied`.
     ///   See [TN3179: Understanding local network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
     /// - On watchOS, an app may use `NWConnection` only while it streams audio, during a CallKit
     ///   call, or for a DeviceDiscoveryUI listener. Otherwise the connection stays waiting with
-    ///   `ENETDOWN`, and `connect()` throws once `connectionTimeout` passes. Use
+    ///   `ENETDOWN`, and `connect()` throws once `connectTimeout` passes. Use
     ///   ``HTTPClientTransport`` there: watchOS allows `URLSession`.
     ///   See [TN3135: Low-level networking on watchOS](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos).
     ///
@@ -160,11 +160,11 @@ import Logging
         /// With reconnection on:
         ///
         /// - ``NetworkTransport/connect()`` retries a connection that fails (`.failed`) on a new
-        ///   connection after a backoff, up to ``maximumAttempts`` times. A connection that waits for
+        ///   connection after a backoff, within ``maximumAttempts`` total dial attempts. A connection that waits for
         ///   a network path (`.waiting`) uses no attempt.
         /// - When the connection is lost after it was ready, the transport dials again under the
         ///   same rules. If that fails, the receive stream finishes with the error.
-        /// - The transport's `connectionTimeout` bounds each dial: every attempt, wait and
+        /// - The transport's `connectTimeout` bounds each dial: every attempt, wait and
         ///   backoff.
         ///
         /// A graceful close by the peer never reconnects, and neither does a failed send: the
@@ -175,54 +175,72 @@ import Logging
         /// `NWListener` would dial the remote client's ephemeral port.
         public struct ReconnectionConfiguration: Hashable, Sendable {
             /// Whether the transport dials a new connection after a failure.
-            public let isEnabled: Bool
-            /// The most times one dial retries a failed connection.
-            public let maximumAttempts: Int
-            /// Multiplier for exponential backoff on reconnect.
-            public let backoffMultiplier: Double
+            public var isEnabled: Bool
+            /// Total dial attempts, including the first. Clamped to at least one.
+            public var maximumAttempts: Int {
+                didSet { maximumAttempts = max(1, maximumAttempts) }
+            }
+            /// Delay before the first retry. Negative values clamp to zero.
+            public var initialDelay: Duration {
+                didSet {
+                    initialDelay = max(.zero, initialDelay)
+                    maximumDelay = max(maximumDelay, initialDelay)
+                }
+            }
+            /// Maximum backoff delay, clamped to at least ``initialDelay``.
+            public var maximumDelay: Duration {
+                didSet { maximumDelay = max(initialDelay, max(.zero, maximumDelay)) }
+            }
+            /// Exponential multiplier, clamped to one if non-finite or below one.
+            public var multiplier: Double {
+                didSet { if !multiplier.isFinite || multiplier < 1 { multiplier = 1 } }
+            }
 
-            /// Creates a new reconnection configuration.
+            /// Creates a reconnection configuration with clamped values.
             ///
             /// - Parameters:
-            ///   - isEnabled: Whether the transport dials a new connection after a failure
-            ///     (default: true)
-            ///   - maximumAttempts: The most times one dial retries a failed connection (default: 5)
-            ///   - backoffMultiplier: Multiplier for exponential backoff on reconnect (default: 1.5)
+            ///   - isEnabled: Whether to retry failed connections. Defaults to true.
+            ///   - maximumAttempts: Total dial attempts including the first. Defaults to five.
+            ///   - initialDelay: First retry delay. Defaults to 500 milliseconds.
+            ///   - maximumDelay: Upper bound, at least the initial delay. Defaults to 30 seconds.
+            ///   - multiplier: Finite exponential multiplier, at least one. Defaults to 1.5.
             public init(
                 isEnabled: Bool = true,
                 maximumAttempts: Int = 5,
-                backoffMultiplier: Double = 1.5
+                initialDelay: Duration = .milliseconds(500),
+                maximumDelay: Duration = .seconds(30),
+                multiplier: Double = 1.5
             ) {
                 self.isEnabled = isEnabled
-                self.maximumAttempts = maximumAttempts
-                self.backoffMultiplier = backoffMultiplier
+                self.maximumAttempts = max(1, maximumAttempts)
+                self.initialDelay = max(.zero, initialDelay)
+                self.maximumDelay = max(self.initialDelay, max(.zero, maximumDelay))
+                self.multiplier = multiplier.isFinite && multiplier >= 1 ? multiplier : 1
             }
 
-            /// Reconnection on, with up to 5 retries and a backoff multiplier of 1.5.
-            ///
-            /// Reconnection is off by default on ``NetworkTransport`` (``disabled``); pass
-            /// `.enabled` to turn it on with the default retry and backoff settings.
+            /// Reconnection enabled with five total attempts and exponential backoff.
             public static let enabled = ReconnectionConfiguration()
 
-            /// Configuration with reconnection disabled: the transport's default.
+            /// Reconnection disabled, the transport's default.
             public static let disabled = ReconnectionConfiguration(isEnabled: false)
 
-            /// Calculates the backoff delay for a given attempt number.
-            ///
-            /// Non-finite or non-positive results clamp to `.zero`; values above 100 years clamp to
-            /// 100 years so `Duration` conversion cannot trap.
-            ///
-            /// - Parameter attempt: The current attempt number (1-based)
-            /// - Returns: The delay before the next attempt
+            /// Returns `initialDelay * multiplier^(attempt - 1)`, capped at ``maximumDelay``.
+            /// - Parameter attempt: The retry's one-based index; lower values use the first delay.
+            /// - Returns: The bounded delay before the next dial attempt.
             public func backoffDelay(forAttempt attempt: Int) -> Duration {
-                let baseDelay = 0.5  // 500ms
-                let seconds = baseDelay * pow(backoffMultiplier, Double(attempt - 1))
-                guard !seconds.isNaN, seconds > 0 else { return .zero }
-                guard seconds.isFinite, seconds < NetworkTransport.maxTimeoutSeconds else {
-                    return NetworkTransport.maxTimeoutDuration
-                }
-                return .seconds(seconds)
+                guard attempt > 1, initialDelay > .zero else { return initialDelay }
+                let initial = initialDelay.components
+                let maximum = maximumDelay.components
+                let base = Double(initial.seconds) + Double(initial.attoseconds) / 1e18
+                let cap = Double(maximum.seconds) + Double(maximum.attoseconds) / 1e18
+                let seconds = base * pow(multiplier, Double(attempt - 1))
+                guard seconds.isFinite, seconds < cap else { return maximumDelay }
+                return min(.seconds(seconds), maximumDelay)
             }
+
+            /// Renamed to ``multiplier``.
+            @available(*, unavailable, renamed: "multiplier")
+            public var backoffMultiplier: Double { fatalError() }
 
             /// Renamed to ``enabled``.
             @available(
@@ -231,14 +249,14 @@ import Logging
             )
             public static var `default`: ReconnectionConfiguration { fatalError() }
 
-            /// Renamed to ``init(isEnabled:maximumAttempts:backoffMultiplier:)``.
-            @available(*, unavailable, renamed: "init(isEnabled:maximumAttempts:backoffMultiplier:)")
+            /// The attempt count now includes the first dial.
+            @available(*, unavailable, message: "maximumAttempts counts total attempts including the first; pass maxAttempts + 1 and use multiplier")
             public init(enabled: Bool = true, maxAttempts: Int = 5, backoffMultiplier: Double = 1.5) {
                 fatalError()
             }
 
-            /// Renamed to ``maximumAttempts``.
-            @available(*, unavailable, renamed: "maximumAttempts")
+            /// The attempt count now includes the first dial.
+            @available(*, unavailable, message: "maximumAttempts counts total attempts including the first; pass maxAttempts + 1")
             public var maxAttempts: Int { fatalError() }
 
             /// Replaced by ``backoffDelay(forAttempt:)``.
@@ -335,7 +353,7 @@ import Logging
 
         // Configuration, internal so tests can check the initializer's defaults
         let maximumMessageLength: Int
-        let connectionTimeout: Duration
+        let connectTimeout: Duration
         let reconnection: ReconnectionConfiguration
 
         /// Creates a transport over `connection`.
@@ -348,7 +366,7 @@ import Logging
         ///     ends the receive stream with `internalError` and cancels the connection. Defaults
         ///     to 16 MiB, the limit of an SSE line in ``HTTPClientTransport``. Pass `Int.max` for
         ///     no limit. Must be positive.
-        ///   - connectionTimeout: How long ``connect()`` may take in all, across every attempt,
+        ///   - connectTimeout: How long ``connect()`` may take in all, across every attempt,
         ///     wait and backoff; a reconnect after a lost connection gets the same limit.
         ///     Defaults to 30 seconds. Must be positive.
         ///   - reconnection: Whether and how to reconnect. Defaults to
@@ -357,7 +375,7 @@ import Logging
         public init(
             connection: NWConnection,
             maximumMessageLength: Int = 16 << 20,
-            connectionTimeout: Duration = .seconds(30),
+            connectTimeout: Duration = .seconds(30),
             reconnection: ReconnectionConfiguration = .disabled,
             logger: Logger? = nil
         ) {
@@ -369,7 +387,7 @@ import Logging
                 first: connection,
                 makeConnection: { NWConnection(to: endpoint, using: parameters) },
                 maximumMessageLength: maximumMessageLength,
-                connectionTimeout: connectionTimeout,
+                connectTimeout: connectTimeout,
                 reconnection: reconnection,
                 logger: logger
             )
@@ -387,10 +405,10 @@ import Logging
         }
 
         /// Replaced by the `maximumMessageLength` parameter of
-        /// ``init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)``.
+        /// ``init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)``.
         @available(
             *, unavailable,
-            message: "Pass maximumMessageLength to NetworkTransport.init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:) instead"
+            message: "Pass maximumMessageLength to NetworkTransport.init(connection:maximumMessageLength:connectTimeout:reconnection:logger:) instead"
         )
         public struct BufferConfiguration: Hashable, Sendable {
             /// Replaced by the default `maximumMessageLength` (16 MiB).
@@ -401,10 +419,10 @@ import Logging
             public init(maxReceiveBufferSize: Int? = 10 * 1024 * 1024) { fatalError() }
         }
 
-        /// Replaced by ``init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)``.
+        /// Replaced by ``init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)``.
         @available(
             *, unavailable,
-            message: "Use init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:) instead"
+            message: "Use init(connection:maximumMessageLength:connectTimeout:reconnection:logger:) instead"
         )
         public init(
             connection: NWConnection,
@@ -420,7 +438,7 @@ import Logging
         init(
             _ connection: any NetworkConnectionProtocol,
             maximumMessageLength: Int = 16 << 20,
-            connectionTimeout: Duration = .seconds(30),
+            connectTimeout: Duration = .seconds(30),
             reconnection: ReconnectionConfiguration = .disabled,
             logger: Logger? = nil
         ) {
@@ -428,7 +446,7 @@ import Logging
                 first: connection,
                 makeConnection: { connection },
                 maximumMessageLength: maximumMessageLength,
-                connectionTimeout: connectionTimeout,
+                connectTimeout: connectTimeout,
                 reconnection: reconnection,
                 logger: logger
             )
@@ -440,12 +458,12 @@ import Logging
             first connection: any NetworkConnectionProtocol,
             makeConnection: @escaping () -> any NetworkConnectionProtocol,
             maximumMessageLength: Int = 16 << 20,
-            connectionTimeout: Duration = .seconds(30),
+            connectTimeout: Duration = .seconds(30),
             reconnection: ReconnectionConfiguration = .disabled,
             logger: Logger? = nil
         ) {
             precondition(maximumMessageLength > 0, "maximumMessageLength must be positive")
-            precondition(connectionTimeout > .zero, "connectionTimeout must be positive")
+            precondition(connectTimeout > .zero, "connectTimeout must be positive")
             self.connection = connection
             self.makeConnection = makeConnection
             self.logger =
@@ -455,7 +473,7 @@ import Logging
                     factory: { _ in SwiftLogNoOpLogHandler() }
                 )
             self.maximumMessageLength = maximumMessageLength
-            self.connectionTimeout = connectionTimeout
+            self.connectTimeout = connectTimeout
             self.reconnection = reconnection
 
             (messageStream, messageContinuation) = AsyncThrowingStream.makeStream()
@@ -467,10 +485,10 @@ import Logging
         ///
         /// Returns once the connection is ready. A connection that waits for a network path
         /// keeps waiting; one that fails is retried only with reconnection on. The whole call
-        /// takes at most `connectionTimeout`.
+        /// takes at most `connectTimeout`.
         ///
         /// - Throws: The connection's `NWError` when it fails and no attempt is left, or the last
-        ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectionTimeout` passes;
+        ///   `NWError` it saw (`ETIMEDOUT` when there was none) once `connectTimeout` passes;
         ///   ``MCPError/connectionClosed`` when ``disconnect()`` runs meanwhile, after
         ///   ``disconnect()``, or once the connection ended; `CancellationError` when the task is
         ///   cancelled; or ``MCPError/alreadyConnected`` when the transport is already connected
@@ -491,7 +509,7 @@ import Logging
             isConnecting = true
             defer { isConnecting = false }
 
-            try await dial(until: Self.deadline(after: connectionTimeout))
+            try await dial(until: Self.deadline(after: connectTimeout))
             isConnected = true
             logger.debug("Network transport connected")
             receiveLoopTask = Task { await self.receiveLoop() }
@@ -529,10 +547,10 @@ import Logging
                     // Release the failed connection, so it does not keep dialing during the
                     // backoff, and a cancelled backoff cannot leak it.
                     connection.cancel()
+                    failedAttempts += 1
                     guard reconnection.isEnabled, failedAttempts < reconnection.maximumAttempts else {
                         throw error
                     }
-                    failedAttempts += 1
                     logger.debug(
                         "Connection failed; retrying on a new connection",
                         metadata: [
@@ -746,7 +764,7 @@ import Logging
             logger.warning(
                 "Connection not ready within the timeout",
                 metadata: [
-                    "timeout": "\(connectionTimeout)",
+                    "timeout": "\(connectTimeout)",
                     "error": "\(error)",
                     "unsatisfiedReason": "\(reason)",
                 ])
@@ -952,14 +970,14 @@ import Logging
         /// Dials a new connection after the current one failed with `error`.
         ///
         /// It waits the first backoff, then dials as ``connect()`` does, within
-        /// `connectionTimeout` in all.
+        /// `connectTimeout` in all.
         private func reconnect(after error: any Swift.Error) async throws {
             isConnected = false
             isReconnecting = true
             defer { isReconnecting = false }
             connection.cancel()
 
-            let deadline = Self.deadline(after: connectionTimeout)
+            let deadline = Self.deadline(after: connectTimeout)
             logger.warning("Connection lost; reconnecting", metadata: ["error": "\(error)"])
             try await backOff(reconnection.backoffDelay(forAttempt: 1), until: deadline)
             guard ContinuousClock.now < deadline else {

@@ -26,7 +26,16 @@ The parameters of `Server.init`:
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
 
-`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumResourceSubscriptions(...)`). A strict server for handshake clients only:
+Saved configurations keep `strict` as their JSON key, as in 0.12. The prerelease subscription keys
+are now `maximumSubscriptionStreams`, `maximumSubscriptionStreamsPerPrincipal`, and
+`maximumSubscriptionsPerStream`. Missing keys take defaults; present counts below one throw
+`DecodingError.dataCorrupted`. Constructing or mutating a configuration instead clamps counts to one.
+The per-stream cap applies separately to resource URIs and task IDs in `subscriptions/listen`.
+
+`serveTasks`, `serveSkills`, and `serveAppResources` must be called before `start(transport:)`.
+Each always advertises its extension, even when `derivesCapabilities` is false.
+
+`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumSubscriptionsPerStream(...)`). A strict server for handshake clients only:
 
 %include Examples/Snippets/Server/Server.swift configuration
 
@@ -527,7 +536,7 @@ The server then:
 - answers `resources/read` of a view before your `resources/read` handler, with the HTML as `text` (or base64 `blob` for `.blob`) and `_meta.ui` on the content item. Other URIs, also other `ui://` URIs, go to your handler, so you can serve views that change;
 - adds the views to `resources/list` with `_meta.ui` on the entry, so a host can review the metadata before it reads a view. The first page is your handler's first page and the views' first page, as for [skills](#skills). At 2026-07-28 a merged page has the shortest `timeToLive` of its pages and is `.private` when any of them is; a page without hints, such as the views', counts with the [cache hint](#cacheable-results) of `resources/list`. Pass `listsInResources: false` to leave them out; hosts then find them through the tools.
 
-`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` again to replace the views, then send a `ResourceListChangedNotification`, and declare `capabilities: [.resources(listChanged: true)]` when you create the server: `serveAppResources` declares `resources` without it, and listen streams carry the notification only when it is declared.
+`UIResource(uri:name:html:title:description:ui:)` throws `UIResource.ValidationError` for a URI that does not start with `ui://` in lowercase. A later view with the URI of an earlier one replaces it. Call `serveAppResources` before starting the server; another call before startup replaces the views. It always advertises the MCP Apps extension, even with explicit capabilities.
 
 `UIResourceMetadata` is the view's configuration:
 

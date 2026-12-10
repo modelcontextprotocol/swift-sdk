@@ -13,6 +13,17 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 
 ### Breaking changes
 
+- Align configuration names: OAuth `RetryPolicy` / `retryPolicy` become
+  `AuthorizationLimits` / `authorizationLimits`; NetworkTransport uses `connectTimeout:`
+  and reconnection `multiplier`, with mutable bounded delays and five total dial attempts
+  (including the first), rather than five retries. The old 0.12 retry-count APIs have
+  explanatory tombstones. Prerelease saved JSON `max*` keys become `maximum*`, while the
+  0.12 `strict` key stays unchanged. Missing fields with defaults use those defaults;
+  invalid saved counts or negative/non-finite durations throw. Server configuration and
+  its option rename `maximumResourceSubscriptions` to `maximumSubscriptionsPerStream`,
+  covering resource URIs and task IDs separately. `serveAppResources` now requires
+  registration before startup, matching `serveTasks` and `serveSkills`.
+
 - Names follow the Swift API Design Guidelines; each renamed 0.12.1 symbol carries an
   `@available(*, unavailable)` tombstone with a compiler fix-it or message
   ([details](docs/migration.md#renamed-api)).
@@ -170,7 +181,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   ([details](docs/migration.md#async-http-request-validation)).
 - `NetworkTransport.Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and the old
   five-parameter initializer are removed in favor of
-  `init(connection:maximumMessageLength:connectionTimeout:reconnection:logger:)`; reconnection is
+  `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; reconnection is
   off by default (`.default` → `.enabled`, `enabled` → `isEnabled`, `maxAttempts` →
   `maximumAttempts`, `backoffDelay(for:)` → `backoffDelay(forAttempt:) -> Duration`) and heartbeats
   are no longer sent. `MCPError.isResourceTemporarilyUnavailable(_:)` is removed
@@ -589,7 +600,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   at U+1F493 inside a message was discarded.
 - `NetworkTransport.connect()` retries (when reconnection is enabled) on a fresh connection to
   the same endpoint instead of restarting the cancelled `NWConnection`, which reported no further
-  state, so a retry never completed. `connectionTimeout` (30 seconds by default) bounds
+  state, so a retry never completed. `connectTimeout` (30 seconds by default) bounds
   `connect()` and reconnections while `.waiting` connections wait without consuming retry
   attempts. `disconnect()` stops a `connect()` in progress and releases its connection, and
   `connect()` after `disconnect()` throws `connectionClosed` (create a new transport to reconnect).

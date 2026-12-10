@@ -1120,7 +1120,7 @@ struct SubscriptionTests {
         let server = Server(
             info: .init(name: "listen", version: "1.0"),
             capabilities: .init(resources: .init(subscribe: true), tools: .init(listChanged: true)),
-            configuration: .init(maximumSubscriptionStreams: 1, maximumResourceSubscriptions: 2))
+            configuration: .init(maximumSubscriptionStreams: 1, maximumSubscriptionsPerStream: 2))
         let client = try await connect(server)
         defer { Task { await client.disconnect(); await server.stop() } }
 

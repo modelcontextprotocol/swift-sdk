@@ -26,6 +26,13 @@ User-facing guides: [docs/README.md](../docs/README.md) (index), [docs/protocol.
 [docs/server.md](../docs/server.md), [docs/client.md](../docs/client.md),
 [docs/migration.md](../docs/migration.md).
 
+Value configuration structs clamp invalid values at construction and mutation; saved configurations
+instead reject invalid present values when decoding. For optional durations, `nil` disables the
+local limit or leaves it unlimited. Preconditions are reserved for programming errors, such as
+registering server extensions after startup. `Int.max` means unlimited for byte limits. This rule
+is applied here to the client, server, request timeout, retry, reconnection, and OAuth authorization
+limit configurations.
+
 Defaults:
 
 - `Client.Configuration.protocolMode` is `.automatic`: `server/discover` at 2026-07-28, with a

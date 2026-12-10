@@ -160,19 +160,20 @@ struct SubscriptionPrincipalLimitTests {
         #expect(await server.openSubscriptionCount == 3)
     }
 
-    @Test("Non-positive principal limits refuse before resolving")
+    @Test("Non-positive principal limits clamp to one and allow one stream")
     func nonPositiveLimit() async throws {
         for limit in [0, -1] {
             let server = makeServer(streams: 3, perPrincipal: limit)
-            let gate = ValidationGate()
-            defer { Task { await gate.open() } }
+            let calls = ListenCallCount()
             await server.setSubscriptionPrincipal(PrincipalResolver { _ in
-                await gate.wait()
+                await calls.increment()
                 return "alice"
             })
             let client = try await connect(server)
+            #expect(await server.configuration.maximumSubscriptionStreamsPerPrincipal == 1)
+            _ = try await client.listen(for: .init(toolsListChanged: true))
             await expectRefused(client, message: "Too many open subscriptions/listen streams for this caller")
-            #expect(await gate.arrivals == 0)
+            #expect(await calls.value == 2)
             await client.disconnect()
             await server.stop()
         }
@@ -180,16 +181,16 @@ struct SubscriptionPrincipalLimitTests {
 
     @Test("Invalid filters and missing capabilities take precedence over stream limits")
     func validationPrecedesCapacity() async throws {
-        let server = makeServer(streams: 0, perPrincipal: 0)
+        let server = makeServer(streams: 1, perPrincipal: 1)
+        let client = try await connect(server)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        _ = try await client.listen(for: .init(toolsListChanged: true))
         let gate = ValidationGate()
         defer { Task { await gate.open() } }
         await server.setSubscriptionPrincipal(PrincipalResolver { _ in
             await gate.wait()
             return "alice"
         })
-        let client = try await connect(server)
-        defer { Task { await client.disconnect(); await server.stop() } }
-
         await #expect {
             _ = try await client.listen(for: .init(resourceSubscriptions: [String(repeating: "x", count: 4097)]))
         } throws: { error in
@@ -317,7 +318,7 @@ struct SubscriptionPrincipalLimitTests {
     func configurationCoding() throws {
         let configuration = Server.Configuration(maximumSubscriptionStreamsPerPrincipal: 7)
         let data = try JSONEncoder().encode(configuration)
-        #expect(String(decoding: data, as: UTF8.self).contains(#""maxSubscriptionStreamsPerPrincipal":7"#))
+        #expect(String(decoding: data, as: UTF8.self).contains(#""maximumSubscriptionStreamsPerPrincipal":7"#))
         #expect(try JSONDecoder().decode(Server.Configuration.self, from: data) == configuration)
 
         let saved = try JSONDecoder().decode(Server.Configuration.self, from: Data(#"{"strict":false}"#.utf8))

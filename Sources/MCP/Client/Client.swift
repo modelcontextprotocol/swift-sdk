@@ -52,7 +52,9 @@ public actor Client {
         /// count: the timeout starts again when authorization ends. See
         /// ``connectTimeout`` and ``requestTimeout`` for overall connection
         /// and per-request timeouts.
-        public var discoveryTimeout: Duration?
+        public var discoveryTimeout: Duration? {
+            didSet { discoveryTimeout = discoveryTimeout.map { max(.zero, $0) } }
+        }
 
         /// How the client answers input-required results (SEP-2322).
         public var multiRoundTrip: MultiRoundTripOptions
@@ -60,7 +62,9 @@ public actor Client {
         /// The most server-to-client requests (sampling, elicitation, roots)
         /// whose handlers run at once. Up to 64 more wait; beyond that a
         /// request is refused with -32603.
-        public var maximumConcurrentServerRequests: Int
+        public var maximumConcurrentServerRequests: Int {
+            didSet { maximumConcurrentServerRequests = max(1, maximumConcurrentServerRequests) }
+        }
 
         /// Whether the client uses tasks (SEP-1686, SEP-2663); `nil`, the
         /// default, uses none.
@@ -92,7 +96,9 @@ public actor Client {
         /// indefinitely. Time ``HTTPClientTransport`` spends authorizing a
         /// discovery or handshake request (such as an interactive sign-in)
         /// does not count against this limit. Defaults to `nil`.
-        public var connectTimeout: Duration?
+        public var connectTimeout: Duration? {
+            didSet { connectTimeout = connectTimeout.map { max(.zero, $0) } }
+        }
 
         /// Per-request timeout applied automatically by ``Client/perform(_:)``
         /// and the typed request convenience methods on ``Client`` (excluding
@@ -166,12 +172,12 @@ public actor Client {
             self.isStrict = isStrict
             self.protocolMode = protocolMode
             self.logLevel = logLevel
-            self.discoveryTimeout = discoveryTimeout
+            self.discoveryTimeout = discoveryTimeout.map { max(.zero, $0) }
             self.multiRoundTrip = multiRoundTrip
-            self.maximumConcurrentServerRequests = maximumConcurrentServerRequests
+            self.maximumConcurrentServerRequests = max(1, maximumConcurrentServerRequests)
             self.tasks = tasks
             self.maximumContextInclusion = maximumContextInclusion
-            self.connectTimeout = connectTimeout
+            self.connectTimeout = connectTimeout.map { max(.zero, $0) }
             self.requestTimeout = requestTimeout
             self.retryPolicy = retryPolicy
         }
@@ -183,48 +189,41 @@ public actor Client {
         private enum CodingKeys: String, CodingKey {
             case isStrict = "strict"
             case protocolMode, logLevel, discoveryTimeoutMs, multiRoundTrip
-            case maximumConcurrentServerRequests = "maxConcurrentServerRequests"
+            case maximumConcurrentServerRequests
             case tasks
-            case maximumContextInclusion = "maxContextInclusion"
+            case maximumContextInclusion
             case connectTimeoutMs, requestTimeout, retryPolicy
             // The `Duration` form of prereleases, still read.
             case discoveryTimeout
         }
 
-        /// Decodes a configuration; keys added after `strict` are optional.
+        /// Decodes a saved configuration, keeping the 0.12 `strict` key.
         ///
-        /// `discoveryTimeoutMs` holds ``discoveryTimeout`` in milliseconds:
-        /// `null` means no timeout, and an absent key or a value that is not
-        /// a non-negative number means the default, 10 seconds. A
-        /// configuration saved by a prerelease, with `discoveryTimeout` in
-        /// `Duration`'s own `Codable` form, still decodes. `connectTimeoutMs`
-        /// holds ``connectTimeout`` in milliseconds (`nil` when absent, `null`,
-        /// or not a non-negative finite number). `requestTimeout` decodes
-        /// ``requestTimeout`` as a ``RequestTimeout`` (`nil` when absent or
-        /// `null`), and `retryPolicy` decodes ``retryPolicy`` as a
-        /// ``RetryPolicy`` (``RetryPolicy/none`` when absent or `null`).
+        /// Missing keys take their Swift defaults. `discoveryTimeoutMs: null`
+        /// waits indefinitely; absent means 10 seconds. `connectTimeoutMs` is
+        /// `nil` when absent or null. Present durations must be non-negative,
+        /// finite milliseconds, and counts must be at least one; invalid values
+        /// throw `DecodingError`. Prerelease `discoveryTimeout` values in
+        /// `Duration`'s own `Codable` form still decode.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
-            isStrict = try container.decode(Bool.self, forKey: .isStrict)
+            isStrict = try container.decodeIfPresent(Bool.self, forKey: .isStrict) ?? false
             protocolMode = try container.decodeIfPresent(ProtocolMode.self, forKey: .protocolMode) ?? .automatic
             logLevel = try container.decodeIfPresent(LogLevel.self, forKey: .logLevel)
-            if container.contains(.discoveryTimeoutMs) {
-                discoveryTimeout =
-                    try container.decodeNil(forKey: .discoveryTimeoutMs)
-                    ? nil : container.decodeDuration(forKey: .discoveryTimeoutMs) ?? .seconds(10)
-            } else if container.contains(.discoveryTimeout) {
-                discoveryTimeout = try container.decodeIfPresent(Duration.self, forKey: .discoveryTimeout)
+            if container.contains(.discoveryTimeoutMs) || container.contains(.discoveryTimeout) {
+                discoveryTimeout = try container.decodeConfigurationDuration(
+                    forKey: .discoveryTimeoutMs, legacyKey: .discoveryTimeout)
             } else {
                 discoveryTimeout = .seconds(10)
             }
             multiRoundTrip =
                 try container.decodeIfPresent(MultiRoundTripOptions.self, forKey: .multiRoundTrip) ?? .init()
             maximumConcurrentServerRequests =
-                try container.decodeIfPresent(Int.self, forKey: .maximumConcurrentServerRequests) ?? 4
+                try container.decodeConfigurationCount(forKey: .maximumConcurrentServerRequests, defaultValue: 4)
             tasks = try container.decodeIfPresent(TaskOptions.self, forKey: .tasks)
             maximumContextInclusion =
                 try container.decodeIfPresent(Sampling.ContextInclusion.self, forKey: .maximumContextInclusion) ?? .none
-            connectTimeout = container.decodeDuration(forKey: .connectTimeoutMs)
+            connectTimeout = try container.decodeConfigurationDuration(forKey: .connectTimeoutMs)
             requestTimeout = try container.decodeIfPresent(RequestTimeout.self, forKey: .requestTimeout)
             retryPolicy = try container.decodeIfPresent(RetryPolicy.self, forKey: .retryPolicy) ?? .none
         }
@@ -267,17 +266,25 @@ public actor Client {
             /// The shortest wait between two polls of a task, whatever the
             /// server suggests. Values below 10 milliseconds are clamped up to
             /// a 10-millisecond effective floor to prevent tight polling loops.
-            public var minimumPollInterval: Duration
+            public var minimumPollInterval: Duration {
+                didSet { minimumPollInterval = max(.zero, minimumPollInterval) }
+            }
             /// The longest wait between two polls of a task. If shorter than
             /// the effective minimum poll interval (at least 10 milliseconds),
             /// it is clamped up to that minimum.
-            public var maximumPollInterval: Duration
+            public var maximumPollInterval: Duration {
+                didSet { maximumPollInterval = max(.zero, maximumPollInterval) }
+            }
             /// The wait between polls when the server suggests none.
-            public var defaultPollInterval: Duration
+            public var defaultPollInterval: Duration {
+                didSet { defaultPollInterval = max(.zero, defaultPollInterval) }
+            }
             /// When to ask for a task at 2025-11-25, where the client decides.
             public var augmentation: Augmentation
             /// The lifetime to ask for at 2025-11-25; `nil` leaves it to the server.
-            public var requestedTimeToLive: Duration?
+            public var requestedTimeToLive: Duration? {
+                didSet { requestedTimeToLive = requestedTimeToLive.map { max(.zero, $0) } }
+            }
 
             /// When the client asks the server to run a tool call as a task
             /// (2025-11-25). It asks only when the server declares
@@ -341,11 +348,11 @@ public actor Client {
                 augmentation: Augmentation = .whenRequired,
                 requestedTimeToLive: Duration? = nil
             ) {
-                self.minimumPollInterval = minimumPollInterval
-                self.maximumPollInterval = maximumPollInterval
-                self.defaultPollInterval = defaultPollInterval
+                self.minimumPollInterval = max(.zero, minimumPollInterval)
+                self.maximumPollInterval = max(.zero, maximumPollInterval)
+                self.defaultPollInterval = max(.zero, defaultPollInterval)
                 self.augmentation = augmentation
-                self.requestedTimeToLive = requestedTimeToLive
+                self.requestedTimeToLive = requestedTimeToLive.map { max(.zero, $0) }
             }
 
             private enum CodingKeys: String, CodingKey {
@@ -365,25 +372,25 @@ public actor Client {
                 try container.encodeMilliseconds(requestedTimeToLive, forKey: .requestedTimeToLiveMs)
             }
 
-            /// Decodes the options; missing keys, and durations that are not
-            /// non-negative numbers, take their defaults. Options saved by a
+            /// Decodes the options; missing keys take defaults, and invalid
+            /// present durations throw `DecodingError`. Options saved by a
             /// prerelease, with durations in `Duration`'s own `Codable` form
             /// under the property names, still decode.
             public init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 let defaults = TaskOptions()
                 minimumPollInterval =
-                    try container.decodeDuration(forKey: .minimumPollIntervalMs, legacyKey: .minimumPollInterval)
+                    try container.decodeConfigurationDuration(forKey: .minimumPollIntervalMs, legacyKey: .minimumPollInterval)
                     ?? defaults.minimumPollInterval
                 maximumPollInterval =
-                    try container.decodeDuration(forKey: .maximumPollIntervalMs, legacyKey: .maximumPollInterval)
+                    try container.decodeConfigurationDuration(forKey: .maximumPollIntervalMs, legacyKey: .maximumPollInterval)
                     ?? defaults.maximumPollInterval
                 defaultPollInterval =
-                    try container.decodeDuration(forKey: .defaultPollIntervalMs, legacyKey: .defaultPollInterval)
+                    try container.decodeConfigurationDuration(forKey: .defaultPollIntervalMs, legacyKey: .defaultPollInterval)
                     ?? defaults.defaultPollInterval
                 augmentation =
                     try container.decodeIfPresent(Augmentation.self, forKey: .augmentation) ?? defaults.augmentation
-                requestedTimeToLive = try container.decodeDuration(
+                requestedTimeToLive = try container.decodeConfigurationDuration(
                     forKey: .requestedTimeToLiveMs, legacyKey: .legacyRequestedTimeToLive)
             }
 
@@ -414,10 +421,14 @@ public actor Client {
             /// `callTool`, `getPrompt` and `readResource` throw for them.
             public var isEnabled: Bool
             /// The most retries before the request fails.
-            public var maximumRounds: Int
+            public var maximumRounds: Int {
+                didSet { maximumRounds = max(1, maximumRounds) }
+            }
             /// The most input requests one result may carry. A result with
             /// more fails the request before any handler runs.
-            public var maximumInputRequests: Int
+            public var maximumInputRequests: Int {
+                didSet { maximumInputRequests = max(1, maximumInputRequests) }
+            }
 
             /// Creates multi round-trip options.
             ///
@@ -430,14 +441,14 @@ public actor Client {
             ///     accepted in a single result; defaults to 16.
             public init(isEnabled: Bool = true, maximumRounds: Int = 10, maximumInputRequests: Int = 16) {
                 self.isEnabled = isEnabled
-                self.maximumRounds = maximumRounds
-                self.maximumInputRequests = maximumInputRequests
+                self.maximumRounds = max(1, maximumRounds)
+                self.maximumInputRequests = max(1, maximumInputRequests)
             }
 
             private enum CodingKeys: String, CodingKey {
                 case isEnabled
-                case maximumRounds = "maxRounds"
-                case maximumInputRequests = "maxInputRequests"
+                case maximumRounds
+                case maximumInputRequests
             }
 
             /// Decodes the options; missing keys take their defaults.
@@ -446,10 +457,10 @@ public actor Client {
                 let defaults = MultiRoundTripOptions()
                 isEnabled = try container.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? defaults.isEnabled
                 maximumRounds =
-                    try container.decodeIfPresent(Int.self, forKey: .maximumRounds) ?? defaults.maximumRounds
+                    try container.decodeConfigurationCount(forKey: .maximumRounds, defaultValue: defaults.maximumRounds)
                 maximumInputRequests =
-                    try container.decodeIfPresent(Int.self, forKey: .maximumInputRequests)
-                    ?? defaults.maximumInputRequests
+                    try container.decodeConfigurationCount(
+                        forKey: .maximumInputRequests, defaultValue: defaults.maximumInputRequests)
             }
         }
     }

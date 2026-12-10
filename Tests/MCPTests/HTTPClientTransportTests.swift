@@ -990,7 +990,7 @@ import Testing
 
             var oauthConfiguration = OAuthConfiguration.clientCredentials(
                 authentication: .publicClient(clientID: "test-client"))
-            oauthConfiguration.retryPolicy = .init(maximumAuthorizationAttempts: 8, maximumScopeUpgradeAttempts: 1)
+            oauthConfiguration.authorizationLimits = .init(maximumAuthorizationAttempts: 8, maximumScopeUpgradeAttempts: 1)
 
             let transport = HTTPClientTransport(
                 endpoint: testEndpoint,

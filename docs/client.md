@@ -50,6 +50,13 @@ if result.capabilities.tools != nil {
 | `retryPolicy` | `.none` | Automatic `RetryPolicy` applied by `perform(_:)` and typed convenience methods (idempotent methods only by default). See [Timeouts and retries](#timeouts-and-retries). |
 | `multiRoundTrip` | `.enabled` (10 rounds) | How input-required results are answered. See [Multi round-trip requests](#multi-round-trip-requests). |
 
+Saved configurations keep the 0.12 `strict` JSON key. Prerelease count and context keys use
+`maximumConcurrentServerRequests`, `maximumContextInclusion`, `maximumRounds`, and
+`maximumInputRequests`. Missing keys take their Swift defaults; invalid present counts or negative
+or non-finite millisecond durations throw `DecodingError.dataCorrupted`. The required
+`RequestTimeout.durationMs` has no default and throws `keyNotFound` when absent. Value
+configurations clamp invalid values when created or mutated; optional timeout `nil` means no limit.
+
 `Client.Configuration.default`, `.strict`, and `.handshake` are presets for common configurations.
 
 ### Protocol modes

@@ -2144,7 +2144,7 @@ struct OAuthAuthorizerStateTests {
         let tokens = RecordingTokenClient()
         var config = OAuthConfiguration.clientCredentials(
             authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
-        config.retryPolicy = .init(maximumAuthorizationAttempts: 6, maximumScopeUpgradeAttempts: 1)
+        config.authorizationLimits = .init(maximumAuthorizationAttempts: 6, maximumScopeUpgradeAttempts: 1)
         let authorizer = OAuthAuthorizer(
             configuration: config,
             tokenStorage: storage,

@@ -1548,7 +1548,9 @@ struct ClientTaskTests {
         #expect(loaded.defaultPollInterval == .zero)
         #expect(loaded.requestedTimeToLive == .seconds(90))
         let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
-        #expect(try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(invalid.utf8)) == .init())
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(invalid.utf8))
+        }
     }
 
     @Test("Task options saved with the old duration form still decode")

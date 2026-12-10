@@ -29,6 +29,34 @@ extension Duration {
 }
 
 extension KeyedDecodingContainer {
+    /// Reads a saved configuration duration, rejecting invalid present values.
+    func decodeConfigurationDuration(forKey key: Key, legacyKey: Key? = nil) throws -> Duration? {
+        if !contains(key), let legacyKey {
+            let value = try decodeIfPresent(Duration.self, forKey: legacyKey)
+            if let value, value < .zero {
+                throw DecodingError.dataCorruptedError(
+                    forKey: legacyKey, in: self, debugDescription: "Duration must be non-negative")
+            }
+            return value
+        }
+        guard contains(key), !(try decodeNil(forKey: key)) else { return nil }
+        guard let value = decodeDuration(forKey: key) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: self, debugDescription: "Expected non-negative finite milliseconds")
+        }
+        return value
+    }
+
+    /// Reads a positive saved configuration count, using its default when absent.
+    func decodeConfigurationCount(forKey key: Key, defaultValue: Int) throws -> Int {
+        let value = try decodeIfPresent(Int.self, forKey: key) ?? defaultValue
+        guard value >= 1 else {
+            throw DecodingError.dataCorruptedError(
+                forKey: key, in: self, debugDescription: "Count must be at least one")
+        }
+        return value
+    }
+
     /// The milliseconds at `key`, read leniently: a fractional value is
     /// rounded down, and on 32-bit platforms a value past `Int.max` is
     /// `Int.max`, as encoding clamps; a negative, non-numeric or non-finite

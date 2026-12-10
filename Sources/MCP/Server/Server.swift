@@ -49,18 +49,24 @@ public actor Server {
 
         /// The most `subscriptions/listen` streams open at once. Further
         /// streams are refused with -32600.
-        public var maximumSubscriptionStreams: Int
+        public var maximumSubscriptionStreams: Int {
+            didSet { maximumSubscriptionStreams = max(1, maximumSubscriptionStreams) }
+        }
 
         /// The most `subscriptions/listen` streams one principal may have open
         /// at once; further streams of that principal are refused with -32600.
         /// Applies only when ``Server/setSubscriptionPrincipal(_:)`` sets a
         /// resolver; callers without a principal share a single allowance.
-        public var maximumSubscriptionStreamsPerPrincipal: Int
+        public var maximumSubscriptionStreamsPerPrincipal: Int {
+            didSet { maximumSubscriptionStreamsPerPrincipal = max(1, maximumSubscriptionStreamsPerPrincipal) }
+        }
 
         /// The most resource URIs, and separately the most task IDs, that one
         /// `subscriptions/listen` stream may name. A stream that names more
         /// of either is refused with -32602.
-        public var maximumResourceSubscriptions: Int
+        public var maximumSubscriptionsPerStream: Int {
+            didSet { maximumSubscriptionsPerStream = max(1, maximumSubscriptionsPerStream) }
+        }
 
         /// Creates a server configuration with default settings.
         public init() {
@@ -70,7 +76,7 @@ public actor Server {
             self.defaultCacheHint = .uncached
             self.maximumSubscriptionStreams = 1000
             self.maximumSubscriptionStreamsPerPrincipal = 100
-            self.maximumResourceSubscriptions = 256
+            self.maximumSubscriptionsPerStream = 256
         }
 
         /// Creates a server configuration.
@@ -82,7 +88,7 @@ public actor Server {
         ///   - defaultCacheHint: See ``defaultCacheHint``.
         ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
         ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
-        ///   - maximumResourceSubscriptions: See ``maximumResourceSubscriptions``.
+        ///   - maximumSubscriptionsPerStream: See ``maximumSubscriptionsPerStream``.
         public init(
             isStrict: Bool = false,
             protocolVersions: [String] = Version.stateless + Version.handshake,
@@ -90,45 +96,46 @@ public actor Server {
             defaultCacheHint: CacheHint = .uncached,
             maximumSubscriptionStreams: Int = 1000,
             maximumSubscriptionStreamsPerPrincipal: Int = 100,
-            maximumResourceSubscriptions: Int = 256
+            maximumSubscriptionsPerStream: Int = 256
         ) {
             self.isStrict = isStrict
             self.protocolVersions = protocolVersions
             self.cacheHints = cacheHints
             self.defaultCacheHint = defaultCacheHint
-            self.maximumSubscriptionStreams = maximumSubscriptionStreams
-            self.maximumSubscriptionStreamsPerPrincipal = maximumSubscriptionStreamsPerPrincipal
-            self.maximumResourceSubscriptions = maximumResourceSubscriptions
+            self.maximumSubscriptionStreams = max(1, maximumSubscriptionStreams)
+            self.maximumSubscriptionStreamsPerPrincipal = max(1, maximumSubscriptionStreamsPerPrincipal)
+            self.maximumSubscriptionsPerStream = max(1, maximumSubscriptionsPerStream)
         }
 
         private enum CodingKeys: String, CodingKey {
             case isStrict = "strict"
             case protocolVersions, cacheHints, defaultCacheHint
-            case maximumSubscriptionStreams = "maxSubscriptionStreams"
-            case maximumSubscriptionStreamsPerPrincipal = "maxSubscriptionStreamsPerPrincipal"
-            case maximumResourceSubscriptions = "maxResourceSubscriptions"
+            case maximumSubscriptionStreams
+            case maximumSubscriptionStreamsPerPrincipal
+            case maximumSubscriptionsPerStream
         }
 
         /// Decodes a configuration; keys added after `strict` take their
-        /// defaults when absent.
+        /// defaults when absent. Present subscription counts below one throw
+        /// `DecodingError.dataCorrupted`.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             let defaults = Configuration()
-            isStrict = try container.decode(Bool.self, forKey: .isStrict)
+            isStrict = try container.decodeIfPresent(Bool.self, forKey: .isStrict) ?? defaults.isStrict
             protocolVersions =
                 try container.decodeIfPresent([String].self, forKey: .protocolVersions) ?? defaults.protocolVersions
             cacheHints = try container.decodeIfPresent([String: CacheHint].self, forKey: .cacheHints) ?? [:]
             defaultCacheHint =
                 try container.decodeIfPresent(CacheHint.self, forKey: .defaultCacheHint) ?? defaults.defaultCacheHint
             maximumSubscriptionStreams =
-                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreams)
-                ?? defaults.maximumSubscriptionStreams
+                try container.decodeConfigurationCount(
+                    forKey: .maximumSubscriptionStreams, defaultValue: defaults.maximumSubscriptionStreams)
             maximumSubscriptionStreamsPerPrincipal =
-                try container.decodeIfPresent(Int.self, forKey: .maximumSubscriptionStreamsPerPrincipal)
-                ?? defaults.maximumSubscriptionStreamsPerPrincipal
-            maximumResourceSubscriptions =
-                try container.decodeIfPresent(Int.self, forKey: .maximumResourceSubscriptions)
-                ?? defaults.maximumResourceSubscriptions
+                try container.decodeConfigurationCount(
+                    forKey: .maximumSubscriptionStreamsPerPrincipal, defaultValue: defaults.maximumSubscriptionStreamsPerPrincipal)
+            maximumSubscriptionsPerStream =
+                try container.decodeConfigurationCount(
+                    forKey: .maximumSubscriptionsPerStream, defaultValue: defaults.maximumSubscriptionsPerStream)
         }
     }
 
@@ -1844,6 +1851,8 @@ public actor Server {
     /// ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``; which tools may do
     /// so is declared by each tool's `execution.taskSupport` in `tools/list`.
     ///
+    /// This always advertises the tasks extension, even when `derivesCapabilities` is false.
+    ///
     /// Servers that serve the same clients, such as the per-session servers
     /// of a stateful HTTP transport, should share one manager.
     ///
@@ -3420,9 +3429,9 @@ public actor Server {
         if let uris = requested.resourceSubscriptions {
             var seen: Set<ExactString> = []
             let unique = uris.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maximumResourceSubscriptions else {
+            guard unique.count <= configuration.maximumSubscriptionsPerStream else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) resources")
+                    "A listen stream may name at most \(configuration.maximumSubscriptionsPerStream) resources")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams(
@@ -3433,9 +3442,9 @@ public actor Server {
         if let ids = requested.taskIDs {
             var seen: Set<ExactString> = []
             let unique = ids.filter { seen.insert(ExactString($0)).inserted }
-            guard unique.count <= configuration.maximumResourceSubscriptions else {
+            guard unique.count <= configuration.maximumSubscriptionsPerStream else {
                 throw MCPError.invalidParams(
-                    "A listen stream may name at most \(configuration.maximumResourceSubscriptions) tasks")
+                    "A listen stream may name at most \(configuration.maximumSubscriptionsPerStream) tasks")
             }
             guard unique.allSatisfy({ $0.utf8.count <= Self.maxSubscriptionURILength }) else {
                 throw MCPError.invalidParams("Task ids may have at most \(Self.maxSubscriptionURILength) bytes")
