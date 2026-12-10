@@ -253,6 +253,7 @@ with `KeychainOAuthTokenStorage`.
 
 - ``OAuthAuthorizer``
 - ``OAuthConfiguration``
+- ``OAuthConfiguration/AuthorizationLimits``
 - ``OAuthTokenStorage``
 - ``InMemoryOAuthTokenStorage``
 - ``OAuthAccessToken``

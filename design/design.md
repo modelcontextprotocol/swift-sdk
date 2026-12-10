@@ -26,6 +26,14 @@ User-facing guides: [docs/README.md](../docs/README.md) (index), [docs/protocol.
 [docs/server.md](../docs/server.md), [docs/client.md](../docs/client.md),
 [docs/migration.md](../docs/migration.md).
 
+Value configuration structs clamp invalid values at construction and mutation; count limits clamp
+to their smallest meaningful value: 0 where 0 means none allowed, 1 where at least one is required.
+Saved configurations instead reject invalid present values when decoding. For optional durations,
+`nil` disables the local limit or leaves it unlimited. Preconditions are reserved for programming
+errors, such as registering server extensions after startup. `Int.max` means unlimited for byte limits. This rule
+is applied here to the client, server, request timeout, retry, reconnection, and OAuth authorization
+limit configurations.
+
 Defaults:
 
 - `Client.Configuration.protocolMode` is `.automatic`: `server/discover` at 2026-07-28, with a
@@ -512,8 +520,9 @@ let registration = await server.addNotificationHandler(for: RootsListChangedNoti
 - `addNotificationHandler(for:_:)` appends and returns a `NotificationHandlerRegistration` whose
   `remove()` unregisters the handler. Every handler for a method runs, in order. Errors are logged.
 - Built-in feature registration uses `serveTasks(with:)`, `serveSkills(from:listsInResources:)`,
-  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks` and
-  `serveSkills` are called before `start`; `serveAppResources` can be called again to replace views.
+  `serveAppResources(_:listsInResources:)`, and `setSubscriptionAuthorizer(_:)`. `serveTasks`,
+  `serveSkills` and `serveAppResources` are called before `start`; a second `serveAppResources` call
+  before `start` replaces the views.
 - `start(transport:)` registers the built-in default handlers for
   `initialize`, `ping`, `logging/setLevel`, `subscriptions/listen`, and `server/discover` only when
   no application handler is registered for that method; a later `setHandler(for:_:)` replaces them.

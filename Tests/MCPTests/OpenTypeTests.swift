@@ -1015,7 +1015,7 @@ struct CapabilityPresetAndDescriptorTests {
             .defaultCacheHint(promptsHint),
             .maximumSubscriptionStreams(50),
             .maximumSubscriptionStreamsPerPrincipal(20),
-            .maximumResourceSubscriptions(16),
+            .maximumSubscriptionsPerStream(16),
         ]
         let expectedServerConfig = Server.Configuration(
             isStrict: true,
@@ -1024,7 +1024,7 @@ struct CapabilityPresetAndDescriptorTests {
             defaultCacheHint: promptsHint,
             maximumSubscriptionStreams: 50,
             maximumSubscriptionStreamsPerPrincipal: 20,
-            maximumResourceSubscriptions: 16
+            maximumSubscriptionsPerStream: 16
         )
         #expect(serverConfig == expectedServerConfig)
         #expect(try sortedJSON(serverConfig) == sortedJSON(expectedServerConfig))

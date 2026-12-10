@@ -1299,6 +1299,7 @@ private actor Answers {
 private func connectTaskClient(
     manager: TaskManager = TaskManager(configuration: .init(pollInterval: .milliseconds(10))),
     tasks: Client.Configuration.TaskOptions? = .init(minimumPollInterval: .milliseconds(5)),
+    multiRoundTrip: Client.Configuration.MultiRoundTripOptions = .enabled,
     cancelled: Flag = Flag(),
     ran: Counter = Counter(),
     elicit: (@Sendable (String) async throws -> CreateElicitation.Result)? = nil
@@ -1309,7 +1310,8 @@ private func connectTaskClient(
     let client = Client(
         info: .init(name: "c", version: "1"),
         capabilities: .init(elicitation: elicit == nil ? nil : .init()),
-        configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: tasks))
+        configuration: .init(
+            protocolMode: .stateless(version: Version.v2026_07_28), multiRoundTrip: multiRoundTrip, tasks: tasks))
     if let elicit {
         await client.setElicitationHandler { params, _ in
             guard case .form(let form) = params else { return .init(action: .decline) }
@@ -1333,6 +1335,25 @@ struct ClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(text(try await client.callTool(name: "slow")) == "task")
         #expect(text(try await client.callTool(name: "sync")) == "sync")
+    }
+
+    @Test("A deny-all input limit fails a task's input request before any handler runs", arguments: [0, -1])
+    func zeroTaskInputRequests(limit: Int) async throws {
+        let inputs = Counter()
+        let (client, server) = try await connectTaskClient(
+            multiRoundTrip: .init(maximumInputRequests: limit)
+        ) { _ in
+            await inputs.increment()
+            return .init(action: .accept, content: ["name": "Ada"])
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        await #expect {
+            _ = try await client.callTool(name: "ask")
+        } throws: { error in
+            guard case .internalError(let detail?) = error as? MCPError else { return false }
+            return detail.hasSuffix("asked for 1 inputs at once, more than 0")
+        }
+        #expect(await inputs.value == 0)
     }
 
     @Test("Without tasks configured, the server runs the work inline")
@@ -1548,7 +1569,9 @@ struct ClientTaskTests {
         #expect(loaded.defaultPollInterval == .zero)
         #expect(loaded.requestedTimeToLive == .seconds(90))
         let invalid = #"{"minimumPollIntervalMs":-5,"defaultPollIntervalMs":"soon","requestedTimeToLiveMs":null}"#
-        #expect(try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(invalid.utf8)) == .init())
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Client.Configuration.TaskOptions.self, from: Data(invalid.utf8))
+        }
     }
 
     @Test("Task options saved with the old duration form still decode")

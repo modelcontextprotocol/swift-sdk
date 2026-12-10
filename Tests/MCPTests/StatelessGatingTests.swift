@@ -1081,16 +1081,16 @@ struct ServerConfigurationCodingTests {
         let configuration = Server.Configuration(
             isStrict: true,
             maximumSubscriptionStreams: 8,
-            maximumResourceSubscriptions: 32
+            maximumSubscriptionsPerStream: 32
         )
         let wire = try wireString(configuration)
         #expect(wire.contains(#""strict":true"#))
-        #expect(wire.contains(#""maxSubscriptionStreams":8"#))
-        #expect(wire.contains(#""maxResourceSubscriptions":32"#))
+        #expect(wire.contains(#""maximumSubscriptionStreams":8"#))
+        #expect(wire.contains(#""maximumSubscriptionsPerStream":32"#))
         let decoded = try JSONDecoder().decode(Server.Configuration.self, from: Data(wire.utf8))
         #expect(decoded == configuration)
         #expect(decoded.isStrict)
         #expect(decoded.maximumSubscriptionStreams == 8)
-        #expect(decoded.maximumResourceSubscriptions == 32)
+        #expect(decoded.maximumSubscriptionsPerStream == 32)
     }
 }

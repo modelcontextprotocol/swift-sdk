@@ -411,9 +411,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - HTTPClientAuthorizer
 
-    /// The `maximumAuthorizationAttempts` of the configuration's ``OAuthConfiguration/retryPolicy``.
+    /// The `maximumAuthorizationAttempts` of the configuration's ``OAuthConfiguration/authorizationLimits``.
     public var maximumAuthorizationAttempts: Int {
-        configuration.retryPolicy.maximumAuthorizationAttempts
+        configuration.authorizationLimits.maximumAuthorizationAttempts
     }
 
     /// Requires the MCP endpoint to use HTTPS, or HTTP on a loopback host, without a fragment.
@@ -642,7 +642,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// ``HTTPAuthorizationChallenge/sentAuthorization`` is answered (RFC 9449 §7.2).
     ///
     /// Step-up attempts per resource, operation and scope set are limited by
-    /// ``OAuthConfiguration/RetryPolicy/maximumScopeUpgradeAttempts``.
+    /// ``OAuthConfiguration/AuthorizationLimits/maximumScopeUpgradeAttempts``.
     ///
     /// - Parameters:
     ///   - challenge: The `401` or `403` response.
@@ -1008,7 +1008,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 "\(resourceKey)|\(operationAttemptKey)|\(upgradedScopes.sorted().joined(separator: " "))"
             let allowed = state.withLock { state in
                 let attempts = state.stepUpAttempts[attemptKey, default: 0]
-                guard attempts < state.configuration.retryPolicy.maximumScopeUpgradeAttempts else { return false }
+                guard attempts < state.configuration.authorizationLimits.maximumScopeUpgradeAttempts else { return false }
                 state.stepUpAttempts[attemptKey] = attempts + 1
                 return true
             }
