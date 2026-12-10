@@ -228,6 +228,30 @@ struct OpenTypeTests {
             ],
             custom: "secret"
         )
+        try expectOpenStringWire(
+            Icon.Theme.self,
+            known: [(.light, "light"), (.dark, "dark")],
+            custom: "high-contrast"
+        )
+        try expectOpenStringWire(
+            Elicitation.RequestedSchema.SchemaType.self,
+            known: [(.object, "object")],
+            custom: "array"
+        )
+        try expectOpenStringWire(
+            CreateElicitation.Result.Action.self,
+            known: [(.accept, "accept"), (.decline, "decline"), (.cancel, "cancel")],
+            custom: "defer"
+        )
+        try expectOpenStringWire(
+            OAuthAuthorizationError.Code.self,
+            known: [
+                (.dpopRequired, "dpopRequired"),
+                (.metadataUnavailable, "metadataUnavailable"),
+                (.tokenRequestFailed, "tokenRequestFailed"),
+            ],
+            custom: "futureOAuthCode"
+        )
     }
 
     @Test("Open structs conform to RawRepresentable, CustomStringConvertible, and ExpressibleByStringLiteral")
@@ -412,7 +436,7 @@ struct OpenTypeTests {
         #expect(!(AppResourceError.Reason.unsupportedMIMEType ~= unrelated))
 
         let keyError: any Swift.Error = AESGCMRequestStateCodec.KeyError(
-            .keyTooShort, index: 0, byteCount: 16, message: "too short")
+            .keyTooShort, message: "too short", index: 0, byteCount: 16)
         switch keyError {
         case AESGCMRequestStateCodec.KeyError.Reason.noKeys:
             Issue.record("Should not match a different KeyError.Reason")

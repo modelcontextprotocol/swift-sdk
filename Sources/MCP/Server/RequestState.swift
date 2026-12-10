@@ -19,11 +19,11 @@ public struct InvalidRequestStateError: Error, LocalizedError, CustomStringConve
         self.reason = reason
     }
 
-    /// The reason for the failure.
+    /// The reason for the failure, for server logs.
     public var description: String { reason }
 
-    /// The reason, for `localizedDescription`.
-    public var errorDescription: String? { reason }
+    /// A generic message safe to surface to clients, without exposing ``reason``.
+    public var errorDescription: String? { "Invalid or expired requestState" }
 }
 
 /// Authenticated encryption for `requestState` tokens (SEP-2322).
@@ -140,19 +140,19 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
         ///
         /// - Parameters:
         ///   - reason: Why the key list was refused.
+        ///   - message: A human-readable description of the failure.
         ///   - index: The zero-based index of the offending key, if applicable.
         ///   - byteCount: The byte length of the offending key, if applicable.
-        ///   - message: A human-readable description of the failure.
         public init(
             _ reason: Reason,
+            message: String,
             index: Int? = nil,
-            byteCount: Int? = nil,
-            message: String
+            byteCount: Int? = nil
         ) {
             self.reason = reason
+            self.message = message
             self.index = index
             self.byteCount = byteCount
-            self.message = message
         }
 
         /// The human-readable error message.
@@ -177,10 +177,10 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
             guard secret.count >= Self.minimumKeyLength else {
                 throw KeyError(
                     .keyTooShort,
-                    index: index,
-                    byteCount: secret.count,
                     message:
-                        "Request state key at index \(index) is \(secret.count) bytes; at least \(Self.minimumKeyLength) bytes are required"
+                        "Request state key at index \(index) is \(secret.count) bytes; at least \(Self.minimumKeyLength) bytes are required",
+                    index: index,
+                    byteCount: secret.count
                 )
             }
             let key = HKDF<SHA256>.deriveKey(
@@ -191,8 +191,8 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
             guard ring[keyID] == nil else {
                 throw KeyError(
                     .duplicateKey,
-                    index: index,
-                    message: "Request state key at index \(index) duplicates an earlier key identifier"
+                    message: "Request state key at index \(index) duplicates an earlier key identifier",
+                    index: index
                 )
             }
             ring[keyID] = key

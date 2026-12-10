@@ -439,11 +439,12 @@ import Testing
                     codeChallengeMethodsSupported: ["S256"],
                     tokenEndpointAuthMethodsSupported: nil,
                     clientIDMetadataDocumentSupported: nil)
+                let (session, _) = makeIsolatedSession()
                 let regResult = try await registrar.register(
                     configuration: .clientCredentials(authentication: .unauthenticated),
                     asMetadata: metadata,
                     allowingLoopback: false,
-                    session: .shared)
+                    session: session)
                 #expect(regResult == nil)
             }
 

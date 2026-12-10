@@ -740,7 +740,8 @@ public struct BearerTokenValidator: HTTPRequestValidator {
 
     /// Checks the Bearer token of a request that requires authentication.
     ///
-    /// Awaits the token verifier when Bearer credentials are present.
+    /// Awaits `requiresAuthentication` on every request, `tokenVerifier` when Bearer
+    /// credentials are present, and `challengeScopeProvider` when building a challenge response.
     ///
     /// - Parameters:
     ///   - request: The incoming HTTP request.

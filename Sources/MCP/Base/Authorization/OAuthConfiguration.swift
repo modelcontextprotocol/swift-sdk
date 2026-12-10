@@ -545,7 +545,8 @@ public struct OAuthConfiguration: Sendable {
         /// Dynamic registration endpoint from AS metadata, if available. The
         /// SDK has not checked it: it may be on a loopback or private host.
         public let registrationEndpoint: URL?
-        /// Scopes from the latest challenge header's `scope` parameter, when present.
+        /// Scopes parsed from the latest challenge header's `scope` parameter, or `nil` when
+        /// absent. An empty set (`[]`) indicates an explicit empty `scope=""` parameter.
         public let challengedScopes: Set<String>?
         /// `scopes_supported` from protected resource metadata, when present.
         public let scopesSupported: [String]?

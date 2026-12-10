@@ -125,6 +125,18 @@ struct UnknownKindTests {
             InputResponse.self, #"{"action":"defer","content":{"note":"later"}}"#)
         #expect(futureElicitation.elicitation?.action == "defer")
         #expect(futureEncoded == ["action": "defer", "content": ["note": "later"]])
+        // Presence of "model" keeps sampling and unknown responses out of .elicitation.
+        let samplingWithAction = try JSONDecoder().decode(
+            InputResponse.self,
+            from: Data(
+                #"{"action":"accept","role":"assistant","content":{"type":"text","text":"hi"},"model":"m"}"#.utf8))
+        #expect(samplingWithAction.sampling?.model == "m")
+        let (actionWithModel, _) = try roundTrip(InputResponse.self, #"{"action":"defer","model":"m"}"#)
+        #expect(actionWithModel == .unknown(["action": "defer", "model": "m"]))
+        // Known elicitation actions still decode as .elicitation with extra keys.
+        let knownWithExtra = try JSONDecoder().decode(
+            InputResponse.self, from: Data(#"{"action":"accept","extra":1}"#.utf8))
+        #expect(knownWithExtra.elicitation?.action == .accept)
         // One such response does not fail the parameters that carry it.
         let params = try CallTool.Parameters(
             decoding: ["name": "t", "inputResponses": ["a": ["action": 3], "b": ["action": "accept"]]])

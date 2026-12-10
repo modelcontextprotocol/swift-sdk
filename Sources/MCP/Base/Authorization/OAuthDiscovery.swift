@@ -29,7 +29,10 @@ public protocol OAuthScopeSelecting: Sendable {
     /// 3. `nil` — no scope restriction.
     ///
     /// - Parameters:
-    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` challenge, or `nil`.
+    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` challenge's `scope`
+    ///     parameter, or `nil` when `scope` was absent. A non-`nil` empty set (`[]`) indicates
+    ///     an explicit empty `scope=""` parameter and must return `nil` rather than falling
+    ///     back to `scopesSupported`.
     ///   - scopesSupported: Array of supported scopes from the resource metadata, or `nil`.
     /// - Returns: The set of scopes to request, or `nil` to omit the `scope` parameter entirely.
     func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>?
@@ -68,7 +71,9 @@ public struct DefaultOAuthScopeSelector: OAuthScopeSelecting {
     /// Returns the challenge scopes when the challenge has them, otherwise `scopes_supported`.
     ///
     /// - Parameters:
-    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` header, or `nil`.
+    ///   - challengeScopes: Scope set parsed from the `WWW-Authenticate` header's `scope`
+    ///     parameter, or `nil` when `scope` was absent. A non-`nil` empty set (`[]`) returns
+    ///     `nil` without falling back to `scopesSupported`.
     ///   - scopesSupported: Array of supported scopes from Protected Resource Metadata, or `nil`.
     /// - Returns: The set of scopes to request, or `nil` when the chosen source has no scopes.
     public func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>? {

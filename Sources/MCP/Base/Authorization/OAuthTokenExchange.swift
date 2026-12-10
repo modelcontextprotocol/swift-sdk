@@ -184,7 +184,12 @@ public enum OAuthTokenExchange {
             if !tokenType.rawValue.isEmpty {
                 try container.encode(tokenType, forKey: .tokenType)
             }
-            try container.encodeIfPresent(expiresIn.map { $0.components.seconds }, forKey: .expiresIn)
+            if let expiresIn {
+                // RFC 8693 §2.2.1 / RFC 6749 §5.1: non-negative integer seconds; clamp
+                // positive sub-second durations to 1 so a short lifetime is not encoded as expired.
+                let seconds: Int64 = expiresIn <= .zero ? 0 : max(Int64(1), expiresIn.components.seconds)
+                try container.encode(seconds, forKey: .expiresIn)
+            }
             if let scopes, !scopes.isEmpty {
                 try container.encode(scopes.sorted().joined(separator: " "), forKey: .scope)
             }

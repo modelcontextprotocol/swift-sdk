@@ -536,7 +536,9 @@ struct RequestStateTests {
 
         let invalidState = InvalidRequestStateError("tampered token")
         #expect(invalidState.description == "tampered token")
-        #expect(invalidState.localizedDescription == "tampered token")
+        #expect(invalidState.errorDescription == "Invalid or expired requestState")
+        #expect(invalidState.localizedDescription == "Invalid or expired requestState")
+        #expect(!invalidState.localizedDescription.contains("tampered token"))
     }
 
     @Test("Sealed state is bound to the request, the time window, the audience and the principal")

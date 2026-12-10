@@ -96,14 +96,25 @@ struct OAuthAuthorizationTests {
         #expect(challenge?.parameters["algs"] == nil)
     }
 
-    @Test("OAuthChallenge.scopes splits whitespace-separated scopes and returns nil when absent or empty")
+    @Test("OAuthChallenge.scopes splits whitespace-separated scopes and preserves absent vs explicit empty")
     func testBearerChallengeScopesSplitting() {
         let challenge = OAuthChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "])
         #expect(challenge.scopes == Set(["files:read", "files:write", "admin"]))
         #expect(challenge == OAuthChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "]))
-        #expect(OAuthChallenge(parameters: ["scope": ""]).scopes == nil)
-        #expect(OAuthChallenge(parameters: ["scope": "   \t\n  "]).scopes == nil)
+        #expect(OAuthChallenge(parameters: ["scope": ""]).scopes == [])
+        #expect(OAuthChallenge(parameters: ["scope": "   \t\n  "]).scopes == [])
         #expect(OAuthChallenge(parameters: [:]).scopes == nil)
+        // Passing challenge.scopes directly to selectScopes preserves the explicit empty distinction.
+        #expect(
+            DefaultOAuthScopeSelector().selectScopes(
+                challengeScopes: OAuthChallenge(parameters: ["scope": ""]).scopes,
+                scopesSupported: ["files:read"]
+            ) == nil)
+        #expect(
+            DefaultOAuthScopeSelector().selectScopes(
+                challengeScopes: OAuthChallenge(parameters: [:]).scopes,
+                scopesSupported: ["files:read"]
+            ) == ["files:read"])
     }
 
     @Test("Protected resource metadata discovery fallback URLs")

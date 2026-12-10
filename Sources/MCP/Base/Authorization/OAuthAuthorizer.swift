@@ -1976,10 +1976,16 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             authorizationEndpoint: asMetadata.authorizationEndpoint,
             tokenEndpoint: tokenEndpoint,
             registrationEndpoint: asMetadata.registrationEndpoint,
-            challengedScopes: challenge?.scopes,
+            challengedScopes: parsedChallengeScopes(for: challenge),
             scopesSupported: metadata.scopesSupported,
             requestedScopes: requestedScopes
         )
+    }
+
+    /// Parses the challenge's `scope` parameter via `scopeSelector`, preserving
+    /// `nil` (absent) vs. `[]` (explicit empty `scope=""`).
+    private func parsedChallengeScopes(for challenge: OAuthChallenge?) -> Set<String>? {
+        challenge?.parameters["scope"].map(scopeSelector.parseScopeString)
     }
 
     /// Selects scopes from `challenge` (preserving an explicit empty `scope`
@@ -1990,7 +1996,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         scopesSupported: [String]?
     ) -> Set<String>? {
         scopeSelector.selectScopes(
-            challengeScopes: challenge?.parameters["scope"].map(scopeSelector.parseScopeString),
+            challengeScopes: parsedChallengeScopes(for: challenge),
             scopesSupported: scopesSupported
         )
     }

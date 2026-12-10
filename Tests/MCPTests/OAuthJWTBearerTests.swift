@@ -415,6 +415,7 @@ struct OAuthJWTBearerGrantTests {
             #expect(full.tokenType == .bearer)
             #expect(full.tokenType.rawValue == "bearer")
             #expect(full.scopes == Set(["files:read", "files:write", "profile"]))
+            #expect(full.expiresIn == .seconds(600))
 
             let blankScope = try JSONDecoder().decode(
                 OAuthTokenExchange.Response.self,
@@ -423,6 +424,7 @@ struct OAuthJWTBearerGrantTests {
                         .utf8))
             #expect(blankScope.tokenType == "N_A")
             #expect(blankScope.scopes == nil)
+            #expect(blankScope.expiresIn == nil)
 
             let missingScope = try JSONDecoder().decode(
                 OAuthTokenExchange.Response.self,
@@ -431,6 +433,66 @@ struct OAuthJWTBearerGrantTests {
                         .utf8))
             #expect(missingScope.tokenType == .dpop)
             #expect(missingScope.scopes == nil)
+            #expect(missingScope.expiresIn == nil)
+        }
+
+        @Test("Response wire encoding covers all keys, optional/empty omissions, and Duration boundaries")
+        func responseWireEncodingAndBoundaries() throws {
+            let full = OAuthTokenExchange.Response(
+                accessToken: "id-jag",
+                issuedTokenType: .idJAG,
+                tokenType: "N_A",
+                expiresIn: .seconds(300),
+                scopes: ["write", "read"],
+                refreshToken: "rt-1")
+            let fullWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(full)).objectValue
+            #expect(fullWire == [
+                "access_token": .string("id-jag"),
+                "issued_token_type": .string("urn:ietf:params:oauth:token-type:id-jag"),
+                "token_type": .string("N_A"),
+                "expires_in": .int(300),
+                "scope": .string("read write"),
+                "refresh_token": .string("rt-1"),
+            ])
+
+            let minimal = OAuthTokenExchange.Response(
+                accessToken: "tok",
+                issuedTokenType: "",
+                tokenType: "",
+                expiresIn: nil,
+                scopes: nil,
+                refreshToken: nil)
+            let minimalWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(minimal)).objectValue
+            #expect(minimalWire == ["access_token": .string("tok")])
+
+            let emptyScopes = OAuthTokenExchange.Response(
+                accessToken: "tok",
+                issuedTokenType: .accessToken,
+                tokenType: .bearer,
+                scopes: [])
+            let emptyScopesWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(emptyScopes))
+                .objectValue
+            #expect(emptyScopesWire?["scope"] == nil)
+            #expect(emptyScopesWire?["expires_in"] == nil)
+            #expect(emptyScopesWire?["refresh_token"] == nil)
+
+            let boundaries: [(Duration, Int)] = [
+                (.nanoseconds(1), 1),
+                (.milliseconds(500), 1),
+                (.milliseconds(2900), 2),
+                (.zero, 0),
+                (.milliseconds(-500), 0),
+                (.seconds(-10), 0),
+            ]
+            for (duration, expectedSeconds) in boundaries {
+                let response = OAuthTokenExchange.Response(
+                    accessToken: "tok",
+                    issuedTokenType: .accessToken,
+                    tokenType: .bearer,
+                    expiresIn: duration)
+                let wire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(response)).objectValue
+                #expect(wire?["expires_in"] == .int(expectedSeconds))
+            }
         }
 
         @Test("exchange passes issuer to privateKeyJWT ClientAssertionContext")

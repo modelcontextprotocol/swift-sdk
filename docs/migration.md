@@ -257,8 +257,9 @@ task-local:
   `listRoots` sends without a related request.
 - Operations on `Server.HandlerContext` throw `MCPError.requestFinished` after
   the handler returns, and `CancellationError` after the request is cancelled.
-- `Client.HandlerContext` carries `origin` (frozen `Origin`: `.request(ID)`,
-  `.inputRequest(key:requestID:)`, `.taskInput(key:taskID:)`), `requestID`,
+- `Client.HandlerContext` carries `origin` (`Origin`: `.request(ID)`,
+  `.inputRequest(key:requestID:)`, `.taskInput(key:taskID:)`,
+  `.unknown(String)`), `requestID`,
   `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`,
   and `meta`.
 
@@ -1470,9 +1471,11 @@ JWKS fetches or remote introspection) without blocking threads:
   `BearerTokenValidator.RequirementPredicate`, and
   `StandardValidationPipeline.validate(_:context:)` are now `async` (synchronous
   closures still convert automatically).
-- Built-in SDK validators other than `BearerTokenValidator` (which awaits its
-  token verifier) continue to run inline without suspending on the transport
-  actor; custom async validators suspend.
+- Built-in SDK validators other than `BearerTokenValidator` (which awaits
+  `requiresAuthentication`, `tokenVerifier` when Bearer credentials are present,
+  and `challengeScopeProvider` when building a challenge response) continue to
+  run inline without suspending on the transport actor; custom async validators
+  suspend.
 
 Before:
 
