@@ -284,7 +284,7 @@ struct SessionIDDisclosureTests {
         await transport.disconnect()
     }
 
-    @Test("A terminated session does not echo any ID without validators")
+    @Test("A terminated session compares IDs byte for byte without validators")
     func terminatedSessionIDIsByteExact() async throws {
         let transport = StatefulHTTPServerTransport(
             sessionIDGenerator: UnicodeDisclosureSessionIDGenerator(), validators: [])
@@ -300,7 +300,7 @@ struct SessionIDDisclosureTests {
         let exact = await transport.handleRequest(HTTPRequest(
             method: "GET", headers: [HTTPHeaderName.sessionID: "test-session-secreK"]))
         #expect(exact.statusCode == 404)
-        #expect(exact.headers[HTTPHeaderName.sessionID] == nil)
+        #expect(exact.headers[HTTPHeaderName.sessionID] == "test-session-secreK")
     }
 
     @Test("Session lifecycle logs omit the raw ID")

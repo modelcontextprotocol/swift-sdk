@@ -390,8 +390,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     /// Terminates the session: closes every SSE stream and the incoming
-    /// stream, and drops stored events. Later requests get 404 before validators
-    /// or responders run, regardless of their session header. Calling it again, or before ``connect()``, leaves
+    /// stream, and drops stored events. After validation, later requests
+    /// without a session ID get 400; if a session existed, requests with any
+    /// session ID get 404. Calling it again, or before ``connect()``, leaves
     /// the transport terminated.
     public func disconnect() async {
         terminate()
@@ -485,7 +486,17 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// - Parameter request: The incoming HTTP request from the framework adapter.
     /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
-        guard !terminated else { return Self.terminatedResponse }
+        if terminated {
+            // A terminated session serves no request: its principal is not checked. Its
+            // validators still run first, so an unauthenticated or cross-origin caller
+            // learns no more about it than about a live session.
+            let validated = await validate(request, resolvingPrincipal: false) {
+                HTTPValidationContext(
+                    method: request.method.uppercased(), sessionID: sessionID,
+                    supportedProtocolVersions: Set(servedVersions))
+            }
+            return terminatedResponse(to: request, validated: validated.response)
+        }
 
         switch request.method.uppercased() {
         case "POST":
@@ -504,7 +515,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     method: request.method.uppercased(), sessionID: sessionID,
                     supportedProtocolVersions: Set(servedVersions))
             }.response
-            guard !terminated else { return Self.terminatedResponse }
+            guard !terminated else { return terminatedResponse(to: request, validated: response) }
             if let response, response.answersUnsupportedMethod {
                 return response
             }
@@ -595,10 +606,27 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 .internalError("Service Unavailable: the session changed while the request was validated")))
     }
 
-    /// A disconnected session no longer runs validators or responders. Routers
-    /// should serve discovery documents before dispatching to a session transport.
-    private static var terminatedResponse: HTTPResponse {
-        .error(statusCode: 404, .invalidRequest("Not Found: Transport has been terminated"))
+    /// The answer to a request on a terminated session, after its validators
+    /// ran: their response without the session header, else 404 for a
+    /// request that names a session that existed and 400 otherwise. A bound
+    /// session's principal is not checked here, so its 404 is that of an
+    /// unknown session: it neither echoes the ID nor says the session ended.
+    private func terminatedResponse(to request: HTTPRequest, validated response: HTTPResponse?) -> HTTPResponse {
+        if let response {
+            return withoutSessionHeader(response)
+        }
+        let requestedSessionID = request.value(forHeader: HTTPHeaderName.sessionID)
+        let hasEndedSession = sessionID != nil && requestedSessionID != nil
+        if owner != nil, hasEndedSession {
+            return Self.unknownSessionResponse
+        }
+        return .error(
+            statusCode: hasEndedSession ? 404 : 400,
+            .invalidRequest(hasEndedSession
+                ? "Not Found: Session has been terminated"
+                : "Bad Request: No active session"),
+            sessionID: echoedSessionID(for: request)
+        )
     }
 
     // MARK: - POST Handler
@@ -635,7 +663,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                     method: "POST", sessionID: nil, isInitializeRequest: true,
                     supportedProtocolVersions: Set(servedVersions))
             }.response
-            guard !terminated else { return Self.terminatedResponse }
+            guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
             if let errorResponse {
                 return errorResponse.withRequestID(requestID)
             }
@@ -659,7 +687,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let errorResponse = validated.response
         // The session may have ended while the validators ran; nothing below
         // may open a stream or reach the server then.
-        guard !terminated else { return Self.terminatedResponse }
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
@@ -801,7 +829,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             )
         }.response
         // A stream registered on a terminated session would never finish.
-        guard !terminated else { return Self.terminatedResponse }
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
             return errorResponse
         }
@@ -855,7 +883,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             )
         }.response
         // A DELETE validated while another one ended the session gets 404.
-        guard !terminated else { return Self.terminatedResponse }
+        guard !terminated else { return terminatedResponse(to: request, validated: errorResponse) }
         if let errorResponse {
             return errorResponse
         }
@@ -1435,7 +1463,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     }
 
     /// Terminates the session, closing all active streams.
-    /// Later requests get 404 before validators run.
+    /// After validation, requests without a session ID get 400; if a session
+    /// existed, requests with any session ID get 404.
     private func terminate() {
         guard !terminated else { return }
         terminated = true

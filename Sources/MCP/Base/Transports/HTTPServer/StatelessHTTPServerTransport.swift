@@ -375,16 +375,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     ///   challenge, 401, 403, 405, 421 or 503; otherwise 405
     ///
     /// The transport handles other requests while this one's validators
-    /// suspend. A request whose validators finish after ``disconnect()`` gets
-    /// 404, as one that arrives after it.
+    /// suspend. After ``disconnect()``, validators and responders still run
+    /// first, as on ``StatefulHTTPServerTransport``, so a rejected caller can't
+    /// tell a stopped transport from a live one; a request they let through gets
+    /// 404, also when the transport stops while they run.
     ///
     /// - Parameter request: The incoming HTTP request from the framework adapter.
     /// - Returns: The HTTP response to write back to the client.
     public func handleRequest(_ request: HTTPRequest) async -> HTTPResponse {
-        if terminated {
-            return Self.terminatedResponse
-        }
-
         switch request.method.uppercased() {
         case "POST":
             return await handlePost(request)
@@ -397,10 +395,10 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 method: request.method.uppercased(), sessionID: nil,
                 supportedProtocolVersions: Set(servedVersions))
             let response = await validation.validateInline(request, context: context)
-            guard !terminated else { return Self.terminatedResponse }
             if let response, response.answersUnsupportedMethod {
                 return response
             }
+            guard !terminated else { return Self.terminatedResponse }
             return .error(
                 statusCode: 405,
                 .invalidRequest("Method Not Allowed"),
@@ -499,12 +497,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         )
 
         let errorResponse = await validation.validateInline(request, context: context)
-        // The transport may have stopped while the validators ran; nothing
-        // below may reach the server then.
-        guard !terminated else { return Self.terminatedResponse }
+        // A validator's rejection wins, also after disconnect(): a rejected caller
+        // learns nothing about the transport's state.
         if let errorResponse {
             return errorResponse.withRequestID(requestID)
         }
+        // The transport may have stopped while the validators ran; nothing
+        // below may reach the server then.
+        guard !terminated else { return Self.terminatedResponse }
 
         guard let body, !body.isEmpty else {
             return .error(statusCode: 400, .parseError("Empty request body"))

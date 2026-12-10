@@ -84,9 +84,10 @@ Classification errors:
 Over HTTP, one `Server` on a `StatelessHTTPServerTransport` serves stateless requests, and a `Server` per session on a `StatefulHTTPServerTransport` serves handshake clients. See [protocol.md](protocol.md#routing-both-eras-on-one-endpoint) for routing. Stateful streams send keep-alive comments every 15 seconds
 by default (`keepAliveInterval: nil` disables them). The stateful transport's
 `prepare(servingProtocolVersions:)` filters configured versions to handshake revisions.
-Both HTTP transports return 404 before validators after disconnect. Route public
-`ServerCardResponder.response(to:)` and `ProtectedResourceMetadataResponder.response(to:)`
-requests before looking up a session. Metadata supports GET, HEAD and OPTIONS, returns
+After `disconnect()`, both HTTP transports still run validators and responders first.
+Route public `ServerCardResponder.response(to:)` and
+`ProtectedResourceMetadataResponder.response(to:)` requests before looking up a session.
+Metadata supports GET, HEAD and OPTIONS, returns
 405 with Allow for other methods, and returns 500 if JSON encoding fails.
 
 ## Tools

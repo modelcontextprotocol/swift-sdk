@@ -91,9 +91,9 @@ schema cannot be resolved. Tool schemas are cached per `tools/list` handler
 The transports do not bound request bodies, the number of sessions, or idle time: the HTTP
 framework does. `Examples/http-server` shows a body limit (4 MiB) and a session cap (100).
 
-After disconnect, both HTTP server transports answer 404 before validators or responders
-run, regardless of the session header. Routers that must keep public discovery available
-serve card and OAuth metadata responders before session dispatch. Stateful keep-alive
+After disconnect, both HTTP server transports still run validators and responders first,
+so an unauthenticated or cross-origin caller gets the same 401/403/421 from a stopped
+transport as from a live one; only a request they accept learns the transport stopped. Stateful keep-alive
 comments share each live stream's 1,024-chunk buffer and are not stored for replay; a slow
 consumer still causes stream detachment when that bound is reached.
 

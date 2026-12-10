@@ -1234,9 +1234,9 @@ field, while zero remains immediate reconnection.
 
 Stateful `prepare(servingProtocolVersions:)` filters the server's configured versions to
 handshake revisions for validation and -32022 responses. Stateful POST validator errors
-now echo the request ID. After disconnect or DELETE, both HTTP transports return 404
-before validators, including responders, run. Handle public discovery routes before
-session dispatch if they must remain available.
+now echo the request ID. After `disconnect()`, the stateless transport runs its validators
+and responders before answering 404, as the stateful transport already did, so a caller
+they reject gets the same answer from a stopped transport as from a live one.
 
 Server-card HEAD, 304 and OPTIONS responses now use `.empty` bodies; HEAD keeps
 Content-Length. Protected resource metadata uses sorted, unescaped JSON, adds

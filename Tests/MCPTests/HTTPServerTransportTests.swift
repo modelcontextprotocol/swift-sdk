@@ -879,7 +879,7 @@ struct StatefulHTTPServerTransportTests {
 
     // MARK: - Terminated State
 
-    @Test("A terminated session returns 404 regardless of its session ID")
+    @Test("A terminated session returns 404 only for its own ID")
     func testTerminatedSessionStatus() async throws {
         let transport = makeStatefulTransport()
         let sessionID = try await initializeSession(transport: transport)
@@ -889,7 +889,7 @@ struct StatefulHTTPServerTransportTests {
             makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: sessionID)
         )
         #expect(post.statusCode == 404)
-        #expect(post.headers[HTTPHeaderName.sessionID] == nil)
+        #expect(post.headers[HTTPHeaderName.sessionID] == sessionID)
 
         let get = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
         #expect(get.statusCode == 404)
@@ -899,7 +899,7 @@ struct StatefulHTTPServerTransportTests {
 
         let withoutSession = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeInitializeBody()))
-        #expect(withoutSession.statusCode == 404)
+        #expect(withoutSession.statusCode == 400)
         #expect(withoutSession.headers[HTTPHeaderName.sessionID] == nil)
 
         let otherSession = await transport.handleRequest(
@@ -908,7 +908,7 @@ struct StatefulHTTPServerTransportTests {
         #expect(otherSession.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A terminated session returns 404 before Origin and Host validators")
+    @Test("A terminated session validates Origin and Host before session status")
     func testTerminatedSessionRejectsOriginAndHost() async throws {
         let transport = StatefulHTTPServerTransport()
         let sessionID = try await initializeSession(transport: transport)
@@ -920,7 +920,7 @@ struct StatefulHTTPServerTransportTests {
             headers[HTTPHeaderName.origin] = "https://other.example"
             let response = await transport.handleRequest(
                 HTTPRequest(method: "POST", headers: headers, body: post.body))
-            #expect(response.statusCode == 404)
+            #expect(response.statusCode == 403)
             #expect(response.headers[HTTPHeaderName.sessionID] == nil)
         }
 
@@ -929,11 +929,11 @@ struct StatefulHTTPServerTransportTests {
         headers[HTTPHeaderName.host] = "other.example"
         let response = await transport.handleRequest(
             HTTPRequest(method: "POST", headers: headers, body: post.body))
-        #expect(response.statusCode == 404)
+        #expect(response.statusCode == 421)
         #expect(response.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A terminated session returns 404 before Bearer authorization")
+    @Test("A terminated session validates Bearer authorization before session status")
     func testTerminatedSessionRequiresAuthorization() async throws {
         let transport = makeAuthenticatedStatefulTransport { _, _, _ in .valid(BearerTokenInfo()) }
         let sessionID = try await initializeSession(transport: transport, authorization: "Bearer valid")
@@ -942,8 +942,8 @@ struct StatefulHTTPServerTransportTests {
         for candidate in [sessionID, "other-session"] {
             let rejected = await transport.handleRequest(
                 makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: candidate))
-            #expect(rejected.statusCode == 404)
-            #expect(rejected.headers[HTTPHeaderName.wwwAuthenticate] == nil)
+            #expect(rejected.statusCode == 401)
+            #expect(rejected.headers[HTTPHeaderName.wwwAuthenticate]?.contains("Bearer ") == true)
             #expect(rejected.headers[HTTPHeaderName.sessionID] == nil)
         }
 
@@ -954,18 +954,18 @@ struct StatefulHTTPServerTransportTests {
         #expect(stale.headers[HTTPHeaderName.sessionID] == nil)
     }
 
-    @Test("A transport stopped before initialization returns 404")
+    @Test("A transport stopped before initialization returns 400")
     func testTerminatedBeforeInitialization() async {
         let transport = makeStatefulTransport()
         await transport.disconnect()
 
         let response = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeInitializeBody()))
-        #expect(response.statusCode == 404)
+        #expect(response.statusCode == 400)
 
         let withSession = await transport.handleRequest(
             makeStatefulPOSTRequest(body: makeRequestBody(), sessionID: "unknown"))
-        #expect(withSession.statusCode == 404)
+        #expect(withSession.statusCode == 400)
         #expect(withSession.headers[HTTPHeaderName.sessionID] == nil)
     }
 
@@ -1020,7 +1020,7 @@ struct StatefulHTTPServerTransportTests {
         await gate.open()
         let response = await post.value
         #expect(response.statusCode == 404)
-        #expect(response.headers[HTTPHeaderName.sessionID] == nil)
+        #expect(response.headers[HTTPHeaderName.sessionID] == sessionID)
         if case .stream = response.body {
             Issue.record("A POST on a terminated session opened a stream")
         }

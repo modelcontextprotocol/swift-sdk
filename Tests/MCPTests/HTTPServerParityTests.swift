@@ -89,21 +89,44 @@ struct HTTPServerParityTests {
         }
     }
 
-    @Test("Disconnected transports return 404 before validators and responders", arguments: [false, true])
+    @Test("Disconnected transports still run validators and responders first", arguments: [false, true])
     func disconnectOrder(stateful: Bool) async throws {
+        // A responder still answers after disconnect(), without a session header.
         let calls = CallCount()
-        let validator = CountingResponder(calls: calls)
-        let transport: any HTTPServerTransport = stateful
-            ? StatefulHTTPServerTransport(validators: [validator])
-            : StatelessHTTPServerTransport(validators: [validator])
-        await transport.disconnect()
-        for method in ["GET", "POST", "HEAD", "OPTIONS", "DELETE"] {
-            let response = await transport.handleRequest(HTTPRequest(method: method,
-                headers: [HTTPHeaderName.origin: "https://denied.example"], path: "/mcp/server-card"))
-            #expect(response.statusCode == 404)
+        let responder = CountingResponder(calls: calls)
+        let answering: any HTTPServerTransport = stateful
+            ? StatefulHTTPServerTransport(validators: [responder])
+            : StatelessHTTPServerTransport(validators: [responder])
+        await answering.disconnect()
+        for method in ["GET", "HEAD", "OPTIONS"] {
+            let response = await answering.handleRequest(HTTPRequest(method: method, path: "/mcp/server-card"))
+            #expect(response.statusCode == 200)
             #expect(response.headers[HTTPHeaderName.sessionID] == nil)
         }
-        #expect(calls.value.withLock { $0 } == 0)
+        #expect(calls.value.withLock { $0 } == 3)
+
+        // A validator's rejection wins, so a rejected caller can't tell a stopped
+        // transport from a live one (Origin 403, Host 421, as before disconnect()).
+        let guarded: any HTTPServerTransport = stateful
+            ? StatefulHTTPServerTransport() : StatelessHTTPServerTransport()
+        await guarded.disconnect()
+        let body = #"{"jsonrpc":"2.0","id":7,"method":"ping"}"#
+        var crossOrigin = post(body).headers
+        crossOrigin[HTTPHeaderName.origin] = "https://other.example"
+        let denied = await guarded.handleRequest(
+            HTTPRequest(method: "POST", headers: crossOrigin, body: Data(body.utf8)))
+        #expect(denied.statusCode == 403)
+        var foreignHost = post(body).headers
+        foreignHost[HTTPHeaderName.host] = "other.example"
+        let misdirected = await guarded.handleRequest(
+            HTTPRequest(method: "POST", headers: foreignHost, body: Data(body.utf8)))
+        #expect(misdirected.statusCode == 421)
+
+        // A request the validators accept gets the stopped transport's answer: 404 on the
+        // stateless transport, 400 on a stateful one that never had a session.
+        let accepted = await guarded.handleRequest(post(body))
+        #expect(accepted.statusCode == (stateful ? 400 : 404))
+        #expect(accepted.headers[HTTPHeaderName.sessionID] == nil)
     }
 
     @Test("Stateful keep-alives reach open GET and POST streams repeatedly")
