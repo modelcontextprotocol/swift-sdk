@@ -238,24 +238,18 @@ extension URLSession {
         maximumResponseBytes: Int?
     ) async throws -> (Data, URLResponse) {
         let guardDelegate = OAuthRedirectGuard(policy: policy, validator: validator)
-        let streamByteCap: Int?
-        if let maximumResponseBytes {
-            let maxBytes = max(0, maximumResponseBytes)
-            streamByteCap = maxBytes == .max ? nil : maxBytes + 1
-        } else {
-            streamByteCap = 0
-        }
+        let maxBytes = maximumResponseBytes.map { max(0, $0) }
+        let streamByteCap = maxBytes.map(ResponseBody.streamByteCap(forLimit:)) ?? 0
         return try await withStreamedResponse(
             for: request, redirects: guardDelegate, maximumBytes: streamByteCap
         ) { body, response in
-            guard let maximumResponseBytes else {
+            guard let maxBytes else {
                 return (Data(), response)
             }
             if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
                 return (Data(), response)
             }
 
-            let maxBytes = max(0, maximumResponseBytes)
             try OAuthFetchLimits.validateDeclaredResponseLength(response, maximumResponseBytes: maxBytes)
 
             let readLimit = maxBytes == .max ? .max : maxBytes + 1

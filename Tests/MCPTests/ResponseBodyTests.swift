@@ -1017,6 +1017,7 @@ struct ResponseBodyTests {
             #expect(delegate.completedEarlyCount == 0)
 
             // 3. A pre-cancelled start() short-circuits before resuming the task,
+            //    finishes the body stream with an error, claims completion,
             //    still invokes `resumed`, and leaves completedEarly empty after unwinding.
             let startCount = Mutex(0)
             let resumedCount = Mutex(0)
@@ -1026,7 +1027,7 @@ struct ResponseBodyTests {
                     onStart: { startCount.withLock { $0 += 1 } }
                 ))
             defer { CancelProbeURLProtocol.removeProbe(forKey: holdKey) }
-            let (_, cancelBodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let (cancelBodyStream, cancelBodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancelCompletion = ResponseBody.Completion()
             let cancelledTask = session.dataTask(with: URLRequest(url: holdURL))
             let cancelledStart = Task {
@@ -1040,7 +1041,61 @@ struct ResponseBodyTests {
             #expect(cancelledResult.error != nil)
             #expect(resumedCount.withLock { $0 } == 1)
             #expect(startCount.withLock { $0 } == 0)
+            #expect(cancelCompletion.claim() == false)
+            await #expect(throws: (any Error).self) {
+                for try await _ in cancelBodyStream {}
+            }
             #expect(delegate.completedEarlyCount == 0)
+        }
+
+        @Test("StreamingSessionDelegate handles completedEarly during awaitingRegistration for error and nil", .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateCompletedEarlyPath() async {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let delegate = StreamingSessionDelegate()
+            let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            defer { session.invalidateAndCancel() }
+
+            let cases: [(injected: Swift.Error?, expectedCode: URLError.Code)] = [
+                (URLError(.timedOut), .timedOut),
+                (nil, .badServerResponse),
+            ]
+            for (injected, expectedCode) in cases {
+                let startCount = Mutex(0)
+                let resumedCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        onStart: { startCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (bodyStream, bodyContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+                let completion = ResponseBody.Completion()
+                let task = session.dataTask(with: URLRequest(url: url))
+
+                let startError = await #expect(throws: URLError.self) {
+                    _ = try await delegate.start(
+                        task,
+                        body: bodyContinuation,
+                        completion: completion,
+                        beforeRegistration: {
+                            delegate.urlSession(session, task: task, didCompleteWithError: injected)
+                        },
+                        resumed: { resumedCount.withLock { $0 += 1 } }
+                    )
+                }
+                #expect(startError?.code == expectedCode)
+                let bodyError = await #expect(throws: URLError.self) {
+                    for try await _ in bodyStream {}
+                }
+                #expect(bodyError?.code == expectedCode)
+                #expect(resumedCount.withLock { $0 } == 1)
+                #expect(startCount.withLock { $0 } == 0)
+                #expect(completion.claim() == false)
+                #expect(delegate.completedEarlyCount == 0)
+            }
         }
 
         @Test("StreamingSessionDelegate caps buffered bytes and cancels task when maximumBytes is reached", .timeLimit(.minutes(2)))
@@ -1052,15 +1107,15 @@ struct ResponseBodyTests {
             let streaming = StreamingSession(configuration: config)
             defer { streaming.invalidate(along: session) }
 
-            // 1. Over cap on an open stream: cancels the task on the delegate queue
-            //    before the consumer reads `body`, and delivers exactly `maximumBytes`
-            //    cleanly without surfacing URLError(.cancelled).
+            // 1. Over cap on an open stream with a post-truncation chunk: cancels on the
+            //    delegate queue before the consumer reads `body`, ignores extra chunks
+            //    after truncation, and delivers exactly `maximumBytes` cleanly.
             do {
                 let stopCount = Mutex(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
-                        chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)],
+                        chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8), Data("KLMNOPQRST".utf8)],
                         onStop: { stopCount.withLock { $0 += 1 } }
                     ))
                 defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
@@ -1075,14 +1130,52 @@ struct ResponseBodyTests {
                 #expect(stopCount.withLock { $0 } == 1)
             }
 
-            // 2. maximumBytes == 0 (headers-only): buffers zero bytes and cancels
-            //    immediately on the first non-empty chunk.
+            // 2. Exact-cap boundary (`data.count == remaining`) on an open stream:
+            //    truncates and cancels immediately once `maximumBytes` bytes arrive.
             do {
                 let stopCount = Mutex(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
-                        chunks: [Data("unexpected-body".utf8)],
+                        chunks: [Data("0123456789".utf8), Data("abcde".utf8)],
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url), streaming: streaming, maximumBytes: 15)
+                defer { body.cancel() }
+
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                let collected = try await body.collect()
+                #expect(collected == Data("0123456789abcde".utf8))
+                #expect(stopCount.withLock { $0 } == 1)
+            }
+
+            // 3. maximumBytes == 0 (headers-only): ignores empty chunks and cancels
+            //    immediately on the first non-empty chunk while buffering zero bytes.
+            do {
+                let emptyOnlyStopCount = Mutex(0)
+                let (emptyURL, emptyKey) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: true,
+                        chunks: [Data()],
+                        onStop: { emptyOnlyStopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: emptyKey) }
+
+                let (emptyBody, _) = try await session.responseBody(
+                    for: URLRequest(url: emptyURL), streaming: streaming, maximumBytes: 0)
+                defer { emptyBody.cancel() }
+                let emptyCollected = try await emptyBody.collect()
+                #expect(emptyCollected.isEmpty)
+                #expect(emptyOnlyStopCount.withLock { $0 } == 0)
+
+                let stopCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        chunks: [Data(), Data("unexpected-body".utf8)],
                         onStop: { stopCount.withLock { $0 += 1 } }
                     ))
                 defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
@@ -1096,7 +1189,7 @@ struct ResponseBodyTests {
                 #expect(collected.isEmpty)
             }
 
-            // 3. Under cap: completes naturally with all bytes intact.
+            // 4. Under cap: completes naturally with all bytes intact.
             do {
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
@@ -1113,7 +1206,7 @@ struct ResponseBodyTests {
                 #expect(collected == Data("0123456789".utf8))
             }
 
-            // 4. Error below cap is preserved and not masked as truncation.
+            // 5. Error below cap is preserved with its original code and not masked as truncation.
             do {
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
@@ -1127,12 +1220,73 @@ struct ResponseBodyTests {
                     for: URLRequest(url: url), streaming: streaming, maximumBytes: 15)
                 defer { body.cancel() }
 
-                await #expect(throws: URLError.self) {
+                let error = await #expect(throws: URLError.self) {
                     _ = try await body.collect()
                 }
+                #expect(error?.code == .networkConnectionLost)
             }
 
             #expect(streaming.delegate.completedEarlyCount == 0)
         }
+
+        @Test("withStreamedResponse forwards maximumBytes to Linux StreamingSessionDelegate", .timeLimit(.minutes(2)))
+        func testWithStreamedResponseForwardsMaximumBytesOnLinux() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)],
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let redirects = OAuthRedirectGuard(
+                policy: .validated, validator: OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true))
+            let collected = try await session.withStreamedResponse(
+                for: URLRequest(url: url), redirects: redirects, maximumBytes: 12
+            ) { body, _ in
+                // Must cancel on the delegate queue before the handler reads `body`.
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                return try await body.collect()
+            }
+            #expect(collected == Data("0123456789ab".utf8))
+            #expect(stopCount.withLock { $0 } == 1)
+        }
     #endif
+
+    @Test("streamByteCap adds sentinel byte without overflowing Int.max, and oauthData accepts maximumResponseBytes: .max", .timeLimit(.minutes(2)))
+    func testStreamByteCapAndOAuthDataMaxLimit() async throws {
+        #expect(ResponseBody.streamByteCap(forLimit: -5) == 1)
+        #expect(ResponseBody.streamByteCap(forLimit: 0) == 1)
+        #expect(ResponseBody.streamByteCap(forLimit: 10) == 11)
+        #expect(ResponseBody.streamByteCap(forLimit: .max) == nil)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.protocolClasses = [CancelProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let (url, key) = CancelProbeURLProtocol.url(
+            .init(
+                completeImmediately: true,
+                chunks: [Data("hello-max".utf8)]
+            ))
+        defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+        let (data, response) = try await session.oauthData(
+            for: URLRequest(url: url),
+            redirects: .validated,
+            validator: OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true),
+            maximumResponseBytes: .max
+        )
+        #expect((response as? HTTPURLResponse)?.statusCode == 200)
+        #expect(data == Data("hello-max".utf8))
+    }
 }

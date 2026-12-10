@@ -10,7 +10,7 @@ import Synchronization
 ///
 /// On Apple platforms a ``DarwinStreamingTaskDelegate`` asks the conformer for
 /// each redirect of one request. On swift-corelibs-foundation
-/// ``URLSession/responseBody(for:streaming:)`` follows each redirect itself
+/// ``URLSession/responseBody(for:streaming:maximumBytes:)`` follows each redirect itself
 /// and asks the conformer: that platform sends no body after a redirect it
 /// follows, and traps when a delegate answers after the task was cancelled.
 protocol HTTPRedirectDeciding: Sendable {
