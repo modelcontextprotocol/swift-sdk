@@ -1523,13 +1523,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         try urlValidator.validateRedirectURI(redirectURI)
         try OAuthPKCE.checkSupport(in: asMetadata)
 
-        let verifier = OAuthPKCE.makeVerifier()
-        let challenge = try OAuthPKCE.makeChallenge(from: verifier)
-        let state = UUID().uuidString
-
         guard !configuration.authentication.clientID.isEmpty else {
             throw OAuthAuthorizationError.registrationInformationRequired
         }
+
+        let verifier = OAuthPKCE.makeVerifier()
+        let challenge = try OAuthPKCE.makeChallenge(from: verifier)
+        let state = UUID().uuidString
 
         let authorizationURL = try authCodeFlow.buildURL(
             authorizationEndpoint: authorizationEndpoint,

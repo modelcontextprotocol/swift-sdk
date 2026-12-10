@@ -54,12 +54,11 @@ struct CompletionRegistry: Sendable {
             case .resource(let ref):
                 self = .resource(ExactString(ref.uri))
             case .unknown(let type, let value):
-                var object: [ExactString: ExactValue] = [:]
-                if case .object(let fields) = value {
-                    object.reserveCapacity(fields.count + 1)
-                    for (key, fieldValue) in fields {
-                        object[ExactString(key)] = ExactValue(fieldValue)
-                    }
+                var object: [ExactString: ExactValue]
+                if case .object(let fields) = ExactValue(value) {
+                    object = fields
+                } else {
+                    object = [:]
                 }
                 object[ExactString("type")] = .string(ExactString(type))
                 self = .unknown(ExactString(type), object)
