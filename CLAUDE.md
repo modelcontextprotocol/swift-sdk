@@ -34,7 +34,7 @@ swift scripts/doc-coverage.swift
 scripts/ci-linux.sh fuzz
 ```
 
-`Package.swift` requires Swift 6.2 tools, the minimum for 1.x; there is no second manifest.
+`Package.swift` requires Swift 6.2.3 tools, the minimum for 1.x; there is no second manifest.
 
 ## Architecture
 

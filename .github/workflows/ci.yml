@@ -26,10 +26,10 @@ jobs:
         include:
           # macOS uses the Swift toolchain bundled with Xcode: a standalone toolchain
           # cannot build against a newer Xcode's macOS SDK.
-          # Pinned leg: Xcode 26.0 ships Swift 6.2, matching the Linux job.
+          # Pinned leg: Xcode 26.2 ships Swift 6.2.3, matching the package tools floor.
           - os: macos-15
-            xcode: "26.0"
-            swift-version: 6.2 (Xcode 26.0)
+            xcode: "26.2"
+            swift-version: 6.2.3 (Xcode 26.2)
           # Current leg: catches breakage from new Xcode and SDK releases.
           - os: macos-latest
             swift-version: Xcode default

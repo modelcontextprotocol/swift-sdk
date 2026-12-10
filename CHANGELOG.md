@@ -204,7 +204,7 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
 - `Response.id` (and its `Identifiable.ID` type) changed from `ID` to `ID?` so JSON `"id": null`
   on unattributed error responses is distinct from `""`; unwrap `response.id` where non-optional
   `ID` is expected ([details](docs/migration.md#responseid)).
-- Swift 6.2 tools are required.
+- Swift 6.2.3 tools are required.
 - The minimum platforms are macOS 15, Mac Catalyst 18, iOS 18, tvOS 18, watchOS 11 and
   visionOS 2 (were macOS 13, Mac Catalyst 16, iOS 16, tvOS 16, watchOS 9 and visionOS 1). For
   older deployment targets, stay on 0.12 ([details](docs/migration.md#platforms)).

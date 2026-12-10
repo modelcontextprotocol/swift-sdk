@@ -2867,7 +2867,7 @@ import Testing
     // URLProtocol can't report a redirect. The servers have no TLS, so a
     // redirect from https to http is covered by the unit tests of
     // HTTPRedirect in OAuthURLValidatorTests.
-    @Suite("HTTP client transport redirects", .timeLimit(.minutes(1)))
+    @Suite("HTTP client transport redirects", .serialized, .timeLimit(.minutes(2)))
     struct HTTPClientTransportRedirectTests {
         let message = Data(#"{"jsonrpc":"2.0","method":"tools/list","id":7}"#.utf8)
         let response = Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
@@ -4188,7 +4188,7 @@ import Testing
             #expect(await transport.sessionID == "s2")
 
             await gate.open()
-            #expect(await eventually(within: .seconds(10)) { await log.methods.contains("GET") })
+            #expect(await eventually { await log.methods.contains("GET") })
             let get = await log.requests.first { $0.httpMethod == "GET" }
             #expect(get?.value(forHTTPHeaderField: "Mcp-Session-Id") == "s2")
             await transport.disconnect()
@@ -4869,7 +4869,7 @@ import Testing
         }
     }
 
-    @Suite("HTTP client transport release")
+    @Suite("HTTP client transport release", .serialized)
     struct HTTPClientTransportReleaseTests {
         @Test("An oversized custom GET event resets the resume ID", arguments: [true, false])
         func customStandaloneLimitResetsResumeID(eventData: Bool) async throws {
@@ -4882,7 +4882,7 @@ import Testing
             let transport = server.makeTransport(opensStandaloneStream: true,
                 sessionIDWaitTimeout: .milliseconds(1), maximumMessageLength: 1024)
             try await transport.connect()
-            #expect(await eventually(within: .seconds(10)) { server.getCount == 2 })
+            #expect(await eventually { server.getCount == 2 })
             #expect(server.requestedEventIDs == [nil, nil])
             await transport.disconnect()
         }

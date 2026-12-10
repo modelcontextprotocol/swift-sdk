@@ -67,7 +67,7 @@ each change that breaks source code.
 | OAuth & HTTP redirects | Loopback URLs restricted to loopback peers; canonical RFC 3986 §6 resource URIs; same-origin credentials and redirect security; step-up key includes tool name for `tools/call` | Set `endpointOverrides` for local AS with remote MCP endpoint |
 | HTTP & stream transports | Terminated stateful session returns 400/404; Default 16 MiB message limit on stdio/network/HTTP; single-use transports (`connect()` after `disconnect()` throws `connectionClosed`); `HTTPClientTransport` connection limit 64 and SSE on Linux | Create a new transport to reconnect; raise `maximumMessageLength` on stdio, network, or HTTP client transports if needed |
 | Exact code-point matching | `ID`, `ProgressToken`, task IDs/owners, `Mcp-Session-Id`, method names, SEP-2243 headers/keys, subscription URIs and `RequestState` audiences compare by exact Unicode scalars | Send matching Unicode scalar spellings |
-| Package & platforms | Swift 6.2 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 26.0+, resolve packages, raise deployment targets (or stay on 0.12) |
+| Package & platforms | Swift 6.2.3 tools; adds swift-crypto and Yams, drops eventsource; minimums raised to macOS 15, iOS/iPadOS/Mac Catalyst/tvOS 18, watchOS 11, visionOS 2 | Use Xcode 26.2+, resolve packages, raise deployment targets (or stay on 0.12) |
 
 ## Breaking changes
 
@@ -1958,7 +1958,7 @@ counter `0` is rejected with HTTP 400.
 
 ### Package
 
-The package requires Swift 6.2 tools (Xcode 26.0 or later):
+The package requires Swift 6.2.3 tools (Xcode 26.2 or later):
 `Package@swift-6.0.swift` is removed.
 
 The `MCP` target depends on swift-crypto (`3.0.0..<5.0.0`). It seals
