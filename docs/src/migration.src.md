@@ -848,9 +848,8 @@ decode a mode the SDK does not know instead of failing.
 `CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`,
 always `.url`) and `CreateElicitation.Parameters.Form.mode`
 (`let mode: Elicitation.Mode?`, `.form` or `nil`) are read-only constants
-validated on decode; `Form.init` and `Parameters.form` take
-`includesMode: Bool = false` instead of `mode: Elicitation.Mode?` (unavailable
-tombstone for `Form.init(..., mode: ...)`).
+validated on decode; `Form.init` takes `includesMode: Bool = false` instead of
+`mode: Elicitation.Mode?` (unavailable tombstone for `Form.init(..., mode: ...)`).
 
 %include Examples/Snippets/Guides/Migration.swift migration-open-struct
 

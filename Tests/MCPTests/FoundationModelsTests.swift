@@ -1733,6 +1733,20 @@ import Testing
             await #expect(throws: CancellationError.self) {
                 _ = try await tool.call(cancelCall)
             }
+
+            // End-to-end through Server.addTool: custom MCPError.invalidParams propagates as a protocol error (-32602).
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "fm-test", version: "1.0"))
+            try await server.addTool(tool)
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "fm-client", version: "1.0"))
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect(); await server.stop() } }
+
+            let serverInvalid = await #expect(throws: MCPError.self) {
+                _ = try await client.callTool(name: "throwing_args", arguments: ["mode": "invalid"])
+            }
+            #expect(serverInvalid == .invalidParams("Custom invalidParams detail"))
         }
     }
 #endif

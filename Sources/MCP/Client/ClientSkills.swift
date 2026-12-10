@@ -308,7 +308,10 @@ extension Client {
 
     private func validateSkills(_ method: String, requiresDirectoryRead: Bool = false) throws {
         guard configuration.isStrict else { return }
-        guard let settings = serverCapabilities?.skills else {
+        guard let capabilities = serverCapabilities else {
+            throw MCPError.methodNotFound("Server capabilities not initialized")
+        }
+        guard let settings = capabilities.skills else {
             throw MCPError.methodNotFound("\(method): the server does not declare \(ExtensionID.skills)")
         }
         if requiresDirectoryRead, settings.directoryRead != true {

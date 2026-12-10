@@ -339,7 +339,7 @@ import Foundation
         ///
         /// - Parameter parameters: The incoming `tools/call` parameters.
         /// - Returns: The encoded tool call result, or an error result with `isError` set when arguments are invalid or the tool throws a non-MCP error.
-        /// - Throws: Any ``MCPError`` or `CancellationError` thrown while executing the tool.
+        /// - Throws: Any ``MCPError`` or `CancellationError` thrown while decoding `Arguments` or executing the tool.
         public func call(_ parameters: CallTool.Parameters) async throws -> CallTool.Result {
             switch try Server.decodeFoundationModelsArguments(parameters, as: Arguments.self, toolName: name) {
             case .success(let arguments):

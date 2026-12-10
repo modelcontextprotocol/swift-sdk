@@ -108,9 +108,12 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `InMemoryTransport.init(logger:)` keep unavailable tombstones; `OAuthMetadataDiscovering` and
   `DefaultOAuthMetadataDiscovery` remain public)
   ([details](docs/migration.md#api-that-is-now-internal)).
-- `Version.latest` (fix-it to `Version.latestHandshake`) and
+- `Version.latest` (fix-it to `Version.latestHandshake`),
   `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`; `ToolChoice.mode` is now
-  non-optional `Mode`) are now unavailable tombstones ([details](docs/migration.md#renamed-api)).
+  non-optional `Mode`), and `CreateElicitation.Parameters.Form.init(message:mode:requestedSchema:meta:)`
+  (`Form.mode` and `URLMode.mode` are now read-only `let` constants validated on decode; `Form.init`
+  takes `includesMode: Bool = false`) are now unavailable tombstones
+  ([details](docs/migration.md#renamed-api)).
 - `Client.Capabilities.experimental` is `[String: Value]?`
   ([details](docs/migration.md#clientcapabilitiesexperimental)).
 - Open structs instead of enums: `OAuthAuthorizationError`, `OAuthConfiguration.GrantType`,

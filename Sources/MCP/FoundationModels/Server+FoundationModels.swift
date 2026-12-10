@@ -12,19 +12,21 @@ import Foundation
         /// `Generable` object) `outputSchema` are generated via
         /// ``MCP/Tool/init(_:title:annotations:icons:execution:meta:)``.
         ///
-        /// Incoming arguments are decoded into `T.Arguments` via
-        /// ``CallTool/Parameters/arguments(as:)`` before task creation; invalid
-        /// arguments return a sanitized tool error result (`isError: true`) per
-        /// SEP-1303 so the model can correct its call (inline at 2026-07-28
-        /// without allocating a task; wrapped in a task for 2025-11-25
-        /// task-augmented calls). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `tool.call(arguments:)` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise in both inline and
-        /// task-backed execution; ``MCPError`` and `CancellationError` are
-        /// rethrown unchanged, and any error thrown while `Task.isCancelled`
-        /// throws `CancellationError`. When `execution` enables tasks and the
-        /// server runs with ``serveTasks(with:)``, eligible calls execute
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `T.Arguments` before task creation; invalid arguments
+        /// return a sanitized tool error result (`isError: true`) per SEP-1303
+        /// so the model can correct its call (inline at 2026-07-28 without
+        /// allocating a task; wrapped in a task for 2025-11-25 task-augmented
+        /// calls). Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `T.Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `tool.call(arguments:)`
+        /// become tool error results (`isError: true`) using
+        /// `LocalizedError.errorDescription` when available or
+        /// `"The tool failed."` otherwise in both inline and task-backed
+        /// execution; ``MCPError`` and `CancellationError` are rethrown
+        /// unchanged, and any error thrown while `Task.isCancelled` throws
+        /// `CancellationError`. When `execution` enables tasks and the server
+        /// runs with ``serveTasks(with:)``, eligible calls execute
         /// asynchronously through ``HandlerContext/runAsTask(timeToLive:pollInterval:_:)``.
         ///
         /// When the server was created without explicit `capabilities`
@@ -99,16 +101,17 @@ import Foundation
         /// Registers a tool whose input schema and arguments are derived from a
         /// Foundation Models `Generable` type.
         ///
-        /// Incoming arguments are decoded via
-        /// ``CallTool/Parameters/arguments(as:)``; invalid arguments return a
-        /// sanitized tool error result (`isError: true`) per SEP-1303 so the
-        /// model can correct its call (wrapped in a task only for 2025-11-25
-        /// task-augmented calls; at 2026-07-28 the error is returned inline
-        /// without creating a task). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `handler` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise (wrapped in a task for
-        /// 2025-11-25 task-augmented calls); ``MCPError`` and
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `Arguments`; invalid arguments return a sanitized tool
+        /// error result (`isError: true`) per SEP-1303 so the model can correct
+        /// its call (wrapped in a task only for 2025-11-25 task-augmented calls;
+        /// at 2026-07-28 the error is returned inline without creating a task).
+        /// Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `handler` become tool error
+        /// results (`isError: true`) using `LocalizedError.errorDescription`
+        /// when available or `"The tool failed."` otherwise (wrapped in a task
+        /// for 2025-11-25 task-augmented calls); ``MCPError`` and
         /// `CancellationError` are rethrown unchanged, and any error thrown
         /// while `Task.isCancelled` throws `CancellationError`.
         ///
@@ -176,15 +179,16 @@ import Foundation
         /// Registers a tool whose input schema, arguments, output schema, and
         /// structured output are derived from Foundation Models `Generable` types.
         ///
-        /// Incoming arguments are decoded via
-        /// ``CallTool/Parameters/arguments(as:)`` before task creation; invalid
-        /// arguments return a sanitized tool error result (`isError: true`) per
-        /// SEP-1303 so the model can correct its call (inline at 2026-07-28
-        /// without allocating a task; wrapped in a task for 2025-11-25
-        /// task-augmented calls). Non-``MCPError``, non-`CancellationError`
-        /// errors thrown by `handler` become tool error results
-        /// (`isError: true`) using `LocalizedError.errorDescription` when
-        /// available or `"The tool failed."` otherwise in both inline and
+        /// Incoming arguments are validated for representable JSON numbers and
+        /// decoded into `Arguments` before task creation; invalid arguments
+        /// return a sanitized tool error result (`isError: true`) per SEP-1303
+        /// so the model can correct its call (inline at 2026-07-28 without
+        /// allocating a task; wrapped in a task for 2025-11-25 task-augmented
+        /// calls). Any ``MCPError`` or `CancellationError` thrown by a custom
+        /// `Arguments.init(_:)` propagates unchanged. Non-``MCPError``,
+        /// non-`CancellationError` errors thrown by `handler` become tool error
+        /// results (`isError: true`) using `LocalizedError.errorDescription`
+        /// when available or `"The tool failed."` otherwise in both inline and
         /// task-backed execution; ``MCPError`` and `CancellationError` are
         /// rethrown unchanged, and any error thrown while `Task.isCancelled`
         /// throws `CancellationError`. The returned `Output` is encoded with

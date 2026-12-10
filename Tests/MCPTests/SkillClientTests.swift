@@ -394,6 +394,10 @@ struct SkillClientTests {
 
     @Test("In strict mode without the extension or directoryRead, the methods throw without a request")
     func undeclared() async throws {
+        let disconnected = Client(info: .init(name: "c", version: "1"), configuration: .strict)
+        let beforeConnect = await #expect(throws: MCPError.self) { try await disconnected.listSkills() }
+        #expect(beforeConnect == .methodNotFound("Server capabilities not initialized"))
+
         let (client, server) = try await connect(InMemorySkillCatalog(), declare: false, configuration: .strict)
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(await client.connectionInfo?.capabilities.skills == nil)
