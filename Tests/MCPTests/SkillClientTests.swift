@@ -89,7 +89,7 @@ struct SkillClientTests {
             skillCursor = page.nextCursor
         } while skillCursor != nil
         #expect(skills.map(\.uri) == ["skill://pdf/SKILL.md"])
-        #expect(try await client.getSkill(uri: "skill://pdf/SKILL.md") == skills.first)
+        #expect(try await client.getSkill(uri: "skill://pdf/SKILL.md").skill == skills.first)
         await #expect(throws: MCPError.self) { try await client.getSkill(uri: "skill://other/SKILL.md") }
         var names: [String] = []
         var cursor: String?
@@ -392,9 +392,13 @@ struct SkillClientTests {
         _ = try await client.loadSkill(skill, options: .init(acceptsYAML11Frontmatter: true))
     }
 
-    @Test("Without the extension or directoryRead, the methods throw without a request")
+    @Test("In strict mode without the extension or directoryRead, the methods throw without a request")
     func undeclared() async throws {
-        let (client, server) = try await connect(InMemorySkillCatalog(), declare: false)
+        let disconnected = Client(info: .init(name: "c", version: "1"), configuration: .strict)
+        let beforeConnect = await #expect(throws: MCPError.self) { try await disconnected.listSkills() }
+        #expect(beforeConnect == .methodNotFound("Server capabilities not initialized"))
+
+        let (client, server) = try await connect(InMemorySkillCatalog(), declare: false, configuration: .strict)
         defer { Task { await client.disconnect(); await server.stop() } }
         #expect(await client.connectionInfo?.capabilities.skills == nil)
         await #expect(throws: MCPError.self) { try await client.listSkills() }
@@ -407,11 +411,55 @@ struct SkillClientTests {
             func skill(uri: String, context: Server.HandlerContext) async throws -> Skill? { nil }
             func readResource(uri: String, context: Server.HandlerContext) async throws -> ReadResource.Result? { nil }
         }
-        let (plain, other) = try await connect(Plain())
+        let (plain, other) = try await connect(Plain(), configuration: .strict)
         defer { Task { await plain.disconnect(); await other.stop() } }
         #expect(await plain.connectionInfo?.capabilities.skills == SkillsExtensionSettings())
         await #expect(throws: MCPError.self) { try await plain.readResourceDirectory(uri: "skill://pdf") }
         #expect(try await plain.listSkills().skills.isEmpty)
+
+        // In non-strict mode, the client sends the request even when the server omitted the capability.
+        let nonStrictServer = Server(info: .init(name: "s", version: "1"), capabilities: [])
+        let sampleSkill = try pdfPackage().skill
+        await nonStrictServer.setHandler(for: ListSkills.self) { _, _ in .init(skills: [sampleSkill]) }
+        await nonStrictServer.setHandler(for: GetSkill.self) { _, _ in
+            .init(
+                skill: sampleSkill,
+                meta: Metadata(fields: ["vendor.example/origin": "custom"]),
+                timeToLive: .seconds(120),
+                cacheScope: .public)
+        }
+        await nonStrictServer.setHandler(for: ReadResourceDirectory.self) { _, _ in
+            .init(resources: [Resource(name: "SKILL.md", uri: "skill://pdf/SKILL.md")])
+        }
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await nonStrictServer.start(transport: serverTransport)
+        let nonStrictClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        try await nonStrictClient.connect(transport: clientTransport)
+        defer { Task { await nonStrictClient.disconnect(); await nonStrictServer.stop() } }
+        #expect(await nonStrictClient.connectionInfo?.capabilities.skills == nil)
+        #expect(try await nonStrictClient.listSkills().skills == [sampleSkill])
+        let fetched = try await nonStrictClient.getSkill(uri: "skill://pdf/SKILL.md")
+        #expect(fetched.skill == sampleSkill)
+        #expect(fetched.meta?["vendor.example/origin"] == .string("custom"))
+        #expect(fetched.timeToLive == .seconds(120))
+        #expect(fetched.cacheScope == .public)
+        let dir = try await nonStrictClient.readResourceDirectory(uri: "skill://pdf")
+        #expect(dir.resources.count == 1)
+
+        // Also in non-strict mode, readResourceDirectory sends even when skills is declared without directoryRead.
+        let partialServer = Server(
+            info: .init(name: "s", version: "1"),
+            capabilities: .init(extensions: [ExtensionID.skills: [:]]))
+        await partialServer.setHandler(for: ReadResourceDirectory.self) { _, _ in
+            .init(resources: [Resource(name: "SKILL.md", uri: "skill://pdf/SKILL.md")])
+        }
+        let (partialCT, partialST) = InMemoryTransport.makePair()
+        try await partialServer.start(transport: partialST)
+        let partialClient = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+        try await partialClient.connect(transport: partialCT)
+        defer { Task { await partialClient.disconnect(); await partialServer.stop() } }
+        #expect(await partialClient.connectionInfo?.capabilities.skills == SkillsExtensionSettings())
+        #expect(try await partialClient.readResourceDirectory(uri: "skill://pdf").resources.count == 1)
     }
 
     @Test("The manifest fingerprint ignores order and follows every digest")

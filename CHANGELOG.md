@@ -76,9 +76,9 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `Implementation` for display metadata (`title`, `description`, `websiteURL`, `icons`, whose flat
   initializer parameters are unavailable); `Client.init(name:version:...)` and
   `Server.init(name:version:...)` remain available as shorthands; `name`/`title`/`version` directly
-  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` are
-  `nonisolated let`; and `Client`'s `capabilities` and `Server`'s `capabilities` and
-  `configuration` are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
+  on `Client` and `Server` are unavailable; `Client`'s `info` and `configuration` and `Server`'s
+  `info` and `configuration` are `nonisolated let`; and `Client`'s and `Server`'s `capabilities`
+  are actor-isolated `private(set)` ([details](docs/migration.md#implementation)).
 - `MCPError.code` and `MCPError.serverError(code:)` are now `MCPError.Code` (`Comparable`,
   integer-literal) instead of `Int` ([details](docs/migration.md#mcperrorcode)).
 - `MCPError` has seven new cases since 0.12.1 (`resourceNotFound`, `headerMismatch`,
@@ -119,9 +119,10 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   methods, and `serveTasks(with:)`, `serveSkills(from:listsInResources:)` and
   `serveAppResources(_:listsInResources:)` must be called before `Server.start(transport:)`
   ([details](docs/migration.md#extension-points)).
-- Defaulted initializer parameters moved after required parameters on `Tool`, `GetPrompt.Result`,
-  `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`,
-  and `TaskRecord` ([details](docs/migration.md#parameter-order)).
+- Defaulted initializer parameters moved after required parameters on `Tool` (with `execution:`
+  before `meta:`), `GetPrompt.Result`, `Initialize.Parameters`, `CreateSamplingMessage.Parameters`,
+  `CreateSamplingMessage.Result`, `Resource.Content`, `UIResource`, `AppResourceContents`,
+  `TaskSnapshot`, and `TaskRecord` ([details](docs/migration.md#parameter-order)).
 - Implementation helpers made internal: `OAuthURLValidator` (and `urlValidator:` parameters),
   `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`,
   `DefaultOAuthWWWAuthenticateParser`, `OAuthAuthorizer.init(...challengeParser:...)`, the 14
@@ -130,9 +131,12 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `InMemoryTransport.init(logger:)` keep unavailable tombstones; `OAuthMetadataDiscovering` and
   `DefaultOAuthMetadataDiscovery` remain public)
   ([details](docs/migration.md#api-that-is-now-internal)).
-- `Version.latest` (fix-it to `Version.latestHandshake`) and
-  `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`) are now unavailable
-  tombstones ([details](docs/migration.md#renamed-api)).
+- `Version.latest` (fix-it to `Version.latestHandshake`),
+  `CreateSamplingMessage.ToolChoice.init(mode: Mode?)` (pass a `Mode`; `ToolChoice.mode` is now
+  non-optional `Mode`), and `CreateElicitation.Parameters.Form.init(message:mode:requestedSchema:_meta:)`
+  (`Form.mode` and `URLMode.mode` are now read-only `let` constants validated on decode; `Form.init`
+  takes `includesMode: Bool = false`) are now unavailable tombstones
+  ([details](docs/migration.md#renamed-api)).
 - `Client.Capabilities.experimental` is `[String: Value]?`
   ([details](docs/migration.md#clientcapabilitiesexperimental)).
 - Open structs instead of enums: `OAuthAuthorizationError`, `OAuthConfiguration.GrantType`,
@@ -435,7 +439,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   [#169](https://github.com/modelcontextprotocol/swift-sdk/issues/169)): `Tool` initializers
   that take `Generable` argument and output types or a `FoundationModels.Tool`,
   `CallTool.Parameters.arguments(as:)`, `CallTool.Result(_:)` and `call(_:)` on a
-  `FoundationModels.Tool` on the server; `Client.languageModelTools(approval:)`,
+  `FoundationModels.Tool` on the server; `Client.listLanguageModelTools(approval:)`,
   `Client.LanguageModelTool` and `GenerationSchema(jsonSchema:name:)` on the client; conversions
   between `Value` and `GeneratedContent`. The framework is weak-linked: the deployment targets do
   not change.

@@ -508,10 +508,10 @@ import Testing
             #expect(forbidden == .invalidRequest("Forbidden city"))
             await #expect(throws: CancellationError.self) { try await call("Cancelled") }
 
-            let invalid = await #expect(throws: MCPError.self) {
-                try await tool.call(CallTool.Parameters(name: tool.name, arguments: ["city": "Zürich"]))
-            }
-            #expect(invalid?.code == -32602)
+            // Invalid arguments return a sanitized SEP-1303 tool error result, matching Server.addTool.
+            let invalid = try await tool.call(CallTool.Parameters(name: tool.name, arguments: ["city": "Zürich"]))
+            #expect(invalid.isError == true)
+            #expect(invalid.content == [.text("Invalid arguments for tool 'get_weather'.")])
         }
 
         // MARK: - JSON Schema to GenerationSchema
@@ -1072,7 +1072,8 @@ import Testing
             let bombError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
                 try GenerationSchema(jsonSchema: bomb, name: "t")
             }
-            #expect(bombError?.reason.contains("\(JSONSchemaConverter.maxNodes)") == true)
+            #expect(bombError?.reason == .tooLarge)
+            #expect(bombError?.message.contains("\(JSONSchemaConverter.maxNodes)") == true)
         }
 
         @Test("A choice that refers to itself through $ref throws instead of recursing without bound")
@@ -1499,7 +1500,7 @@ import Testing
             let client = Client(info: .init(name: "test", version: "1.0"), configuration: configuration)
             _ = try await client.connect(transport: clientTransport)
 
-            let offered = try await client.languageModelTools { tool, args in
+            let offered = try await client.listLanguageModelTools { tool, args in
                 !(tool.name == "get_weather" && args["city"] == "Denied")
             }
             #expect(offered.map(\.name) == ["get_weather", "search"])
@@ -1541,7 +1542,7 @@ import Testing
             await server.stop()
         }
 
-        @Test("languageModelTools pages across cursors and stops on empty, repeated, or 100 pages")
+        @Test("listLanguageModelTools pages across cursors and stops on empty, repeated, or 100 pages")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func pagingAndCursorGuards() async throws {
             let schema: Value = ["type": "object"]
@@ -1563,7 +1564,7 @@ import Testing
                 try await server.start(transport: st)
                 let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
-                let listed = try await client.languageModelTools()
+                let listed = try await client.listLanguageModelTools()
                 #expect(listed.map(\.name) == ["a", "b"])
                 #expect(await counter.cursors == [nil, "page2"])
                 await client.disconnect()
@@ -1582,7 +1583,7 @@ import Testing
                 try await server.start(transport: st)
                 let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
-                let listed = try await client.languageModelTools()
+                let listed = try await client.listLanguageModelTools()
                 #expect(listed.map(\.name) == ["a"])
                 #expect(await counter.calls == 2)
                 await client.disconnect()
@@ -1601,12 +1602,151 @@ import Testing
                 try await server.start(transport: st)
                 let client = Client(info: .init(name: "test", version: "1.0"))
                 _ = try await client.connect(transport: ct)
-                let listed = try await client.languageModelTools()
+                let listed = try await client.listLanguageModelTools()
                 #expect(listed.count == 100)
                 #expect(await counter.calls == 100)
                 await client.disconnect()
                 await server.stop()
             }
+        }
+
+        @Test("GenerationSchema.JSONSchemaError is Hashable with typed open Reason and pattern matching")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func jsonSchemaErrorReasonAndHashable() throws {
+            let a = GenerationSchema.JSONSchemaError(
+                pointer: "/properties/x", reason: .invalidBounds, message: "min > max")
+            let b = GenerationSchema.JSONSchemaError(
+                pointer: "/properties/x", reason: .invalidBounds, message: "min > max")
+            #expect(a == b)
+            #expect(Set([a, b]).count == 1)
+            #expect(a.description == "/properties/x: min > max")
+            #expect(a.errorDescription == a.description)
+            #expect(GenerationSchema.JSONSchemaError.Reason.invalidBounds ~= a)
+            #expect(!(GenerationSchema.JSONSchemaError.Reason.tooLarge ~= a))
+            let literalReason: GenerationSchema.JSONSchemaError.Reason = "invalidBounds"
+            #expect(literalReason == .invalidBounds)
+
+            do {
+                _ = try GenerationSchema(jsonSchema: ["type": "string"], name: "t")
+                Issue.record("Expected invalidRoot error")
+            } catch GenerationSchema.JSONSchemaError.Reason.invalidRoot {
+                // Matched via Reason.~=
+            }
+
+            let invalidSchemaErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: ["allOf": []], name: "t")
+            }
+            #expect(invalidSchemaErr?.reason == .invalidSchema)
+
+            let unsupportedErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(
+                    jsonSchema: ["allOf": [["type": "object"], ["type": "object"]]], name: "t")
+            }
+            #expect(unsupportedErr?.reason == .unsupportedKeyword)
+
+            let invalidRefErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["x": ["$ref": "#/$defs/Missing"]]], name: "t")
+            }
+            #expect(invalidRefErr?.reason == .invalidReference)
+
+            let invalidBoundsErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["x": ["type": "array", "items": ["type": "string"], "minItems": 5, "maxItems": 2]],
+                    ], name: "t")
+            }
+            #expect(invalidBoundsErr?.reason == .invalidBounds)
+
+            var deep: Value = ["type": "string"]
+            for _ in 0..<40 {
+                deep = ["type": "object", "properties": ["n": deep]]
+            }
+            let tooDeepErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: deep, name: "t")
+            }
+            #expect(tooDeepErr?.reason == .tooDeep)
+
+            // Boolean root schemas and boolean false subschemas classify accurately (F4, F5).
+            let boolTrueRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .bool(true), name: "t")
+            }
+            #expect(boolTrueRootErr?.reason == .invalidRoot)
+
+            let boolFalseRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .bool(false), name: "t")
+            }
+            #expect(boolFalseRootErr?.reason == .unsupportedKeyword)
+            #expect(boolFalseRootErr?.message == "The schema false accepts no value")
+
+            let nonSchemaRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(jsonSchema: .int(42), name: "t")
+            }
+            #expect(nonSchemaRootErr?.reason == .invalidSchema)
+
+            let boolFalseSubschemaErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["x": .bool(false)]], name: "t")
+            }
+            #expect(boolFalseSubschemaErr?.reason == .unsupportedKeyword)
+        }
+
+        @Test("Tool.call(_:) and arguments(as:) rethrow MCPError.invalidParams and CancellationError from custom init")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func customInitRethrowsMCPErrorAndCancellation() async throws {
+            struct ThrowingArguments: Generable {
+                static var generationSchema: GenerationSchema {
+                    try! GenerationSchema(root: DynamicGenerationSchema(name: "ThrowingArguments", properties: []), dependencies: [])
+                }
+                var generatedContent: GeneratedContent { GeneratedContent(properties: [:]) }
+                init(_ content: GeneratedContent) throws {
+                    let mode: String? = try content.value(forProperty: "mode")
+                    if mode == "cancel" {
+                        throw CancellationError()
+                    }
+                    throw MCPError.invalidParams("Custom invalidParams detail")
+                }
+            }
+            struct ThrowingArgsTool: FoundationModels.Tool {
+                let name = "throwing_args"
+                let description = "Tool with custom throwing Arguments init"
+                func call(arguments: ThrowingArguments) async throws -> String { "unreachable" }
+            }
+
+            let invalidParamsCall = CallTool.Parameters(name: "throwing_args", arguments: ["mode": "invalid"])
+            let cancelCall = CallTool.Parameters(name: "throwing_args", arguments: ["mode": "cancel"])
+
+            let directInvalid = #expect(throws: MCPError.self) {
+                _ = try invalidParamsCall.arguments(as: ThrowingArguments.self)
+            }
+            #expect(directInvalid == .invalidParams("Custom invalidParams detail"))
+            #expect(throws: CancellationError.self) {
+                _ = try cancelCall.arguments(as: ThrowingArguments.self)
+            }
+
+            let tool = ThrowingArgsTool()
+            let toolInvalid = await #expect(throws: MCPError.self) {
+                _ = try await tool.call(invalidParamsCall)
+            }
+            #expect(toolInvalid == .invalidParams("Custom invalidParams detail"))
+            await #expect(throws: CancellationError.self) {
+                _ = try await tool.call(cancelCall)
+            }
+
+            // End-to-end through Server.addTool: custom MCPError.invalidParams propagates as a protocol error (-32602).
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "fm-test", version: "1.0"))
+            try await server.addTool(tool)
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "fm-client", version: "1.0"))
+            _ = try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect(); await server.stop() } }
+
+            let serverInvalid = await #expect(throws: MCPError.self) {
+                _ = try await client.callTool(name: "throwing_args", arguments: ["mode": "invalid"])
+            }
+            #expect(serverInvalid == .invalidParams("Custom invalidParams detail"))
         }
     }
 #endif

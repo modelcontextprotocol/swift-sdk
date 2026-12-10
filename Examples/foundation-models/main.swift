@@ -357,7 +357,7 @@ import MCP
         // Client-side bridge (#169): wrap the MCP server's tools back for a LanguageModelSession.
         // Tool annotations are untrusted server hints, so enforce host policy explicitly.
         let hostAllowedTools: Set<String> = ["list_tasks"]
-        let bridgedTools = try await client.languageModelTools { tool, arguments in
+        let bridgedTools = try await client.listLanguageModelTools { tool, arguments in
             guard hostAllowedTools.contains(tool.name) else {
                 print("  [Host approval] Denying unapproved tool call \(tool.name)(\(arguments))")
                 return false

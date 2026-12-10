@@ -4752,7 +4752,7 @@ public actor Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listPrompts(cursor: String? = nil) async throws -> ListPrompts.Result {
         try validateServerCapability(\.prompts, "Prompts")
-        return try await perform(ListPrompts.request(cursor.map { .init(cursor: $0) } ?? .init()))
+        return try await perform(ListPrompts.request(.init(cursor: cursor)))
     }
 
     // MARK: - Resources
@@ -4787,7 +4787,7 @@ public actor Client {
     ///   is not connected; or any transport, cancellation, or server error.
     public func listResources(cursor: String? = nil) async throws -> ListResources.Result {
         try validateServerCapability(\.resources, "Resources")
-        return try await perform(ListResources.request(cursor.map { .init(cursor: $0) } ?? .init()))
+        return try await perform(ListResources.request(.init(cursor: cursor)))
     }
 
     /// Asks for `notifications/resources/updated` when the resource at `uri` changes.
@@ -4977,7 +4977,7 @@ public actor Client {
     ///   is not connected; or any transport, cancellation, or server error.
     public func listResourceTemplates(cursor: String? = nil) async throws -> ListResourceTemplates.Result {
         try validateServerCapability(\.resources, "Resources")
-        return try await perform(ListResourceTemplates.request(cursor.map { .init(cursor: $0) } ?? .init()))
+        return try await perform(ListResourceTemplates.request(.init(cursor: cursor)))
     }
 
     // MARK: - Tools
@@ -4994,7 +4994,7 @@ public actor Client {
     ///   not connected; or any transport, cancellation, or server error.
     public func listTools(cursor: String? = nil) async throws -> ListTools.Result {
         try validateServerCapability(\.tools, "Tools")
-        return try await perform(ListTools.request(cursor.map { .init(cursor: $0) } ?? .init()))
+        return try await perform(ListTools.request(.init(cursor: cursor)))
     }
 
     /// Calls a tool on the server (`tools/call`).

@@ -310,9 +310,9 @@ struct HandlerContextTests {
         await client.withSamplingHandler { _ in
             CreateSamplingMessage.Result(
                 model: "test-model",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text("reply")
+                content: .text("reply"),
+                stopReason: .endTurn
             )
         }
         _ = try await client.connect(transport: clientTransport)

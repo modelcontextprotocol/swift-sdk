@@ -209,6 +209,22 @@ struct PromptTests {
         let decodedEmpty = try decoder.decode(ListPrompts.Parameters.self, from: emptyData)
 
         #expect(decodedEmpty == emptyParams)
+        #expect(ListPrompts.Parameters(cursor: nil) == emptyParams)
+    }
+
+    @Test("Prompt.Reference rejects mismatched type on decode")
+    func testPromptReferenceRejectsWrongType() throws {
+        let badJSON = Data(#"{"type":"ref/resource","name":"prompt-a"}"#.utf8)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(Prompt.Reference.self, from: badJSON)
+        }
+    }
+
+    @Test("Prompt.Message dynamic role initializer")
+    func testPromptMessageDynamicRoleInit() {
+        let role: Role = .assistant
+        let message = Prompt.Message(role: role, content: .text("hello"))
+        #expect(message == .assistant(.text("hello")))
     }
 
     @Test("ListPrompts request decoding with omitted params")

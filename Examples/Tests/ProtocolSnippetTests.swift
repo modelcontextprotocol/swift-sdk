@@ -71,7 +71,7 @@ struct ProtocolSnippetTests {
         #expect(meta?[MetaKey.protocolVersion] == "2026-07-28")
         #expect(meta?[MetaKey.logLevel] == "info")
         #expect(meta?[MetaKey.clientInfo]?.objectValue?["name"] == "raw-client")
-        #expect(await narrowedServer().configuration.protocolVersions == ["2026-07-28", "2025-11-25"])
+        #expect(narrowedServer().configuration.protocolVersions == ["2026-07-28", "2025-11-25"])
     }
 
     @Test func requestHeaderParameters() throws {

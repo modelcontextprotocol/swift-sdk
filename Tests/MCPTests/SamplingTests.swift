@@ -121,11 +121,11 @@ struct SamplingTests {
 
         let parameters = CreateSamplingMessage.Parameters(
             messages: messages,
+            maxTokens: 150,
             modelPreferences: modelPreferences,
             systemPrompt: "You are a helpful weather assistant.",
             includeContext: thisServer,
             temperature: 0.7,
-            maxTokens: 150,
             stopSequences: ["END", "STOP"],
             meta: Metadata(fields: ["provider": "test"])
         )
@@ -152,9 +152,9 @@ struct SamplingTests {
 
         let result = CreateSamplingMessage.Result(
             model: "claude-4-sonnet",
-            stopReason: .endTurn,
             role: .assistant,
-            content: .text("The weather is sunny and 75°F.")
+            content: .text("The weather is sunny and 75°F."),
+            stopReason: .endTurn
         )
 
         let data = try encoder.encode(result)
@@ -216,9 +216,9 @@ struct SamplingTests {
             // Mock handler that returns a simple response
             return CreateSamplingMessage.Result(
                 model: "test-model",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text("Test response")
+                content: .text("Test response"),
+                stopReason: .endTurn
             )
         }
 
@@ -515,9 +515,9 @@ struct SamplingIntegrationTests {
             // Mock LLM response
             return CreateSamplingMessage.Result(
                 model: "test-model-v1",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text("This is a test completion from the mock LLM.")
+                content: .text("This is a test completion from the mock LLM."),
+                stopReason: .endTurn
             )
         }
 
@@ -565,9 +565,9 @@ struct SamplingIntegrationTests {
             // Return mock LLM response
             return CreateSamplingMessage.Result(
                 model: "claude-4-sonnet",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text(responseContentString)
+                content: .text(responseContentString),
+                stopReason: .endTurn
             )
         }
 
@@ -655,28 +655,28 @@ struct SamplingIntegrationTests {
         // Test different result content types and stop reasons
         let textResult = CreateSamplingMessage.Result(
             model: "claude-4-sonnet",
-            stopReason: .endTurn,
             role: .assistant,
             content: .text(
                 "Based on the sales data analysis, I can see a strong upward trend through Q3, with a slight decline in Q4. This suggests seasonal factors or market saturation."
-            )
+            ),
+            stopReason: .endTurn
         )
 
         let imageResult = CreateSamplingMessage.Result(
             model: "dall-e-3",
-            stopReason: .maxTokens,
             role: .assistant,
             content: .image(
                 Data("generated chart".utf8),
                 mimeType: "image/png"
-            )
+            ),
+            stopReason: .maxTokens
         )
 
         let stopSequenceResult = CreateSamplingMessage.Result(
             model: "gpt-4.1",
-            stopReason: .stopSequence,
             role: .assistant,
-            content: .text("Analysis complete.\nEND_ANALYSIS")
+            content: .text("Analysis complete.\nEND_ANALYSIS"),
+            stopReason: .stopSequence
         )
 
         // Test encoding/decoding of different result types
@@ -759,9 +759,9 @@ struct SamplingIntegrationTests {
         await client.withSamplingHandler { _ in
             CreateSamplingMessage.Result(
                 model: "test-model",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text("Strict mode success")
+                content: .text("Strict mode success"),
+                stopReason: .endTurn
             )
         }
 
@@ -839,9 +839,9 @@ struct SamplingIntegrationTests {
         await client.withSamplingHandler { _ in
             CreateSamplingMessage.Result(
                 model: "test-model",
-                stopReason: .endTurn,
                 role: .assistant,
-                content: .text("Non-strict mode success")
+                content: .text("Non-strict mode success"),
+                stopReason: .endTurn
             )
         }
 
@@ -883,6 +883,7 @@ struct SamplingIntegrationTests {
         // Test with comprehensive parameters
         let comprehensiveParams = CreateSamplingMessage.Parameters(
             messages: validMessages,
+            maxTokens: 500,
             modelPreferences: Sampling.ModelPreferences(
                 hints: [Sampling.ModelPreferences.Hint(name: "claude-4")],
                 costPriority: 0.5,
@@ -892,7 +893,6 @@ struct SamplingIntegrationTests {
             systemPrompt: "You are a helpful assistant.",
             includeContext: allServers,
             temperature: 0.7,
-            maxTokens: 500,
             stopSequences: ["STOP", "END"],
             meta: Metadata(fields: [
                 "sessionId": "test-session-123",
@@ -938,6 +938,7 @@ struct SamplingIntegrationTests {
 
         let dataAnalysisParams = CreateSamplingMessage.Parameters(
             messages: dataAnalysisMessages,
+            maxTokens: 400,
             modelPreferences: Sampling.ModelPreferences(
                 hints: [Sampling.ModelPreferences.Hint(name: "claude-4-sonnet")],
                 speedPriority: 0.3,
@@ -946,7 +947,6 @@ struct SamplingIntegrationTests {
             systemPrompt: "You are an expert business analyst. Provide actionable insights.",
             includeContext: thisServer,
             temperature: 0.3,  // Lower temperature for analytical tasks
-            maxTokens: 400,
             stopSequences: ["---END---"],
             meta: Metadata(fields: ["analysisType": "customer-feedback"])
         )
@@ -959,6 +959,7 @@ struct SamplingIntegrationTests {
 
         let creativeParams = CreateSamplingMessage.Parameters(
             messages: creativeMessages,
+            maxTokens: 200,
             modelPreferences: Sampling.ModelPreferences(
                 hints: [Sampling.ModelPreferences.Hint(name: "gpt-4.1")],
                 costPriority: 0.4,
@@ -967,7 +968,6 @@ struct SamplingIntegrationTests {
             ),
             systemPrompt: "You are a creative marketing copywriter.",
             temperature: 0.8,  // Higher temperature for creativity
-            maxTokens: 200,
             meta: Metadata(fields: ["contentType": "marketing-copy"])
         )
 
@@ -1007,7 +1007,7 @@ struct SamplingIntegrationTests {
                 throw error
             }
             return CreateSamplingMessage.Result(
-                model: "test-model", stopReason: .endTurn, role: .assistant, content: .text("late"))
+                model: "test-model", role: .assistant, content: .text("late"), stopReason: .endTurn)
         }
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
@@ -1103,7 +1103,7 @@ struct SamplingContextInclusionCapTests {
             } else if params.inputResponses?["model"] == nil {
                 return .inputRequired(
                     .requests([
-                        "model": .sampling(.init(messages: [.user("hi")], includeContext: requested, maxTokens: 10))
+                        "model": .sampling(.init(messages: [.user("hi")], maxTokens: 10, includeContext: requested))
                     ]))
             }
             return .init(content: [.text("done")])
@@ -1118,7 +1118,7 @@ struct SamplingContextInclusionCapTests {
         await client.withSamplingHandler { parameters in
             await seen.record(parameters.includeContext)
             return CreateSamplingMessage.Result(
-                model: "test-model", stopReason: .endTurn, role: .assistant, content: .text("ok"))
+                model: "test-model", role: .assistant, content: .text("ok"), stopReason: .endTurn)
         }
         try await client.connect(transport: clientTransport)
         _ = try await client.callTool(name: "sample")
@@ -1196,23 +1196,24 @@ struct SamplingContextInclusionCapTests {
     func cappingKeepsFields() {
         let params = CreateSamplingMessage.Parameters(
             messages: [.user("hi")],
+            maxTokens: 10,
             modelPreferences: .init(hints: [.init(name: "claude")], intelligencePriority: 0.9),
             systemPrompt: "system",
             includeContext: allServers,
             temperature: 0.5,
-            maxTokens: 10,
             stopSequences: ["END"],
-            meta: Metadata(fields: ["vendor.example/key": .string("value")]),
-            metadata: ["k": .string("v")]
+            metadata: ["k": .string("v")],
+            meta: Metadata(fields: ["vendor.example/key": .string("value")])
         )
         let capped = params.capping(includeContext: Sampling.ContextInclusion.none)
         #expect(capped.includeContext == Sampling.ContextInclusion.none)
         #expect(
             CreateSamplingMessage.Parameters(
-                messages: params.messages, modelPreferences: params.modelPreferences,
+                messages: params.messages, maxTokens: params.maxTokens,
+                modelPreferences: params.modelPreferences,
                 systemPrompt: params.systemPrompt, includeContext: Sampling.ContextInclusion.none,
-                temperature: params.temperature, maxTokens: params.maxTokens,
-                stopSequences: params.stopSequences, meta: params.meta, metadata: params.metadata) == capped)
+                temperature: params.temperature,
+                stopSequences: params.stopSequences, metadata: params.metadata, meta: params.meta) == capped)
         #expect(params.capping(includeContext: allServers) == params)
     }
 }
@@ -1246,9 +1247,9 @@ struct Sampling2025_11_25Tests {
 
         let result = CreateSamplingMessage.Result(
             model: "claude-4",
-            stopReason: .toolUse,
             role: .assistant,
-            content: .single(.text("I need to use a tool"))
+            content: .single(.text("I need to use a tool")),
+            stopReason: .toolUse
         )
 
         let data = try encoder.encode(result)
@@ -1442,5 +1443,23 @@ struct SamplingBinaryContentTests {
             expectWireLacks(bareWire, "annotations")
             expectWireLacks(bareWire, "_meta")
         }
+    }
+
+    @Test("Sampling.Message dynamic role init and CreateSamplingMessage.Parameters Request.meta merging")
+    func testSamplingDynamicRoleAndMetaMerging() throws {
+        let role: Role = .user
+        let message = Sampling.Message(role: role, content: .text("hi"), meta: Metadata(fields: ["m": "1"]))
+        #expect(message == .user(.text("hi"), meta: Metadata(fields: ["m": "1"])))
+
+        let params = CreateSamplingMessage.Parameters(
+            messages: [message],
+            maxTokens: 32,
+            meta: Metadata(fields: ["k": "own"]))
+        let request = CreateSamplingMessage.request(
+            params, id: 1, meta: Metadata(fields: ["k": "outer", "outerOnly": "yes"]))
+        let json = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(request))
+        let meta = json.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(meta?["k"] == .string("own"))
+        #expect(meta?["outerOnly"] == .string("yes"))
     }
 }

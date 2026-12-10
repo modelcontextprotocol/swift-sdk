@@ -184,6 +184,28 @@ struct ResourceTests {
         let decodedUnsubscribe = try JSONDecoder().decode(
             UnsubscribeFromResource.Parameters.self, from: Data(unsubscribeWire.utf8))
         #expect(decodedUnsubscribe == unsubscribe)
+
+        // Outer Request.meta merges into params._meta via MetaMergingParameters, with own keys winning.
+        let subReq = SubscribeToResource.request(
+            SubscribeToResource.Parameters(uri: "a", meta: Metadata(fields: ["k": "own"])),
+            id: 1,
+            meta: Metadata(fields: ["k": "outer", "outerOnly": "yes"]))
+        let subJSON = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(subReq))
+        let subMeta = subJSON.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(subMeta?["k"] == .string("own"))
+        #expect(subMeta?["outerOnly"] == .string("yes"))
+
+        let unsubReq = UnsubscribeFromResource.request(
+            UnsubscribeFromResource.Parameters(uri: "a", meta: Metadata(fields: ["k": "own"])),
+            id: 2,
+            meta: Metadata(fields: ["k": "outer", "outerOnly": "yes"]))
+        let unsubJSON = try JSONDecoder().decode(Value.self, from: MCPJSON.makeEncoder().encode(unsubReq))
+        let unsubMeta = unsubJSON.objectValue?["params"]?.objectValue?["_meta"]?.objectValue
+        #expect(unsubMeta?["k"] == .string("own"))
+        #expect(unsubMeta?["outerOnly"] == .string("yes"))
+
+        let ref = Resource.Reference(uri: "file:///a.txt")
+        #expect(ref == ResourceReference(uri: "file:///a.txt"))
     }
 
     @Test("ResourceUpdatedNotification parameters validation")

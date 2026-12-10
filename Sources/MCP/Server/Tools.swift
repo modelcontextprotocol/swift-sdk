@@ -254,18 +254,18 @@ public struct Tool: Hashable, Codable, Sendable {
     ///   - annotations: See ``annotations``.
     ///   - outputSchema: See ``outputSchema``.
     ///   - icons: See ``icons``.
-    ///   - meta: See ``meta``.
     ///   - execution: See ``execution``.
+    ///   - meta: See ``meta``.
     public init(
         name: String,
-        description: String?,
+        description: String? = nil,
         inputSchema: Value = ["type": "object"],
         title: String? = nil,
         annotations: Annotations = [],
         outputSchema: Value? = nil,
         icons: [Icon]? = nil,
-        meta: Metadata? = nil,
-        execution: Execution? = nil
+        execution: Execution? = nil,
+        meta: Metadata? = nil
     ) {
         self.name = name
         self.description = description
@@ -278,7 +278,7 @@ public struct Tool: Hashable, Codable, Sendable {
         self.execution = execution
     }
 
-    /// Replaced by ``init(name:description:inputSchema:title:annotations:outputSchema:icons:meta:execution:)``.
+    /// Replaced by ``init(name:description:inputSchema:title:annotations:outputSchema:icons:execution:meta:)``.
     @available(*, unavailable, message: "Pass title: after inputSchema:")
     public init(
         name: String,
@@ -469,7 +469,7 @@ public enum ListTools: Method {
         /// Creates the parameters of a request for the page at `cursor`.
         ///
         /// - Parameter cursor: See ``cursor``.
-        public init(cursor: String) {
+        public init(cursor: String?) {
             self.cursor = cursor
         }
     }
@@ -634,19 +634,7 @@ public enum CallTool: Method {
     }
 }
 
-extension CallTool.Parameters: MetaMergingParameters {
-    func encode(to encoder: any Encoder, mergingMeta outerMeta: Metadata) throws {
-        var copy = self
-        if let own = copy.meta {
-            var merged = outerMeta.fields
-            merged.merge(own.fields) { _, own in own }
-            copy.meta = Metadata(fields: merged)
-        } else {
-            copy.meta = outerMeta
-        }
-        try copy.encode(to: encoder)
-    }
-}
+extension CallTool.Parameters: MutableMetaParameters {}
 
 extension CallTool.Result: StatelessDirectEncodable {
     private enum StatelessAnnotationKeys: String, CodingKey {

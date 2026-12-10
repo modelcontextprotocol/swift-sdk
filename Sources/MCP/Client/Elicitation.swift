@@ -130,17 +130,17 @@ public enum CreateElicitation: Method {
         ///
         /// - Parameters:
         ///   - message: The message displayed to the user describing the request.
-        ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+        ///   - includesMode: Whether to include `"mode": "form"` on the wire. Defaults to `false` (omits `mode` for 2025-06-18 compatibility).
         ///   - requestedSchema: The schema describing the expected response content.
         ///   - meta: Optional request metadata.
         /// - Returns: Form-mode ``CreateElicitation/Parameters``.
         public static func form(
             message: String,
-            mode: Elicitation.Mode? = nil,
+            includesMode: Bool = false,
             requestedSchema: Elicitation.RequestedSchema = .init(),
             meta: Metadata? = nil
         ) -> Parameters {
-            .form(Form(message: message, mode: mode, requestedSchema: requestedSchema, meta: meta))
+            .form(Form(message: message, includesMode: includesMode, requestedSchema: requestedSchema, meta: meta))
         }
 
         /// Creates URL-based elicitation parameters.
@@ -160,12 +160,51 @@ public enum CreateElicitation: Method {
             .url(URLMode(message: message, url: url, elicitationID: elicitationID, meta: meta))
         }
 
+        /// Request metadata carried by elicitation parameters.
+        ///
+        /// For `.unknown`, reads and updates the `_meta` object on the underlying
+        /// JSON object payload.
+        public var meta: Metadata? {
+            get {
+                switch self {
+                case .form(let form): return form.meta
+                case .url(let url): return url.meta
+                case .unknown(_, .object(let fields)):
+                    if case .object(let metaFields) = fields["_meta"] {
+                        return Metadata(fields: metaFields)
+                    }
+                    return nil
+                case .unknown:
+                    return nil
+                }
+            }
+            set {
+                switch self {
+                case .form(var form):
+                    form.meta = newValue
+                    self = .form(form)
+                case .url(var url):
+                    url.meta = newValue
+                    self = .url(url)
+                case .unknown(let mode, let value):
+                    if let newValue {
+                        var fields = value.objectValue ?? [:]
+                        fields["_meta"] = .object(newValue.fields)
+                        self = .unknown(mode: mode, .object(fields))
+                    } else if case .object(var fields) = value {
+                        fields.removeValue(forKey: "_meta")
+                        self = .unknown(mode: mode, .object(fields))
+                    }
+                }
+            }
+        }
+
         /// Parameters for form-based elicitation
         public struct Form: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
-            /// Elicitation mode (optional for backward compatibility, defaults to form)
-            public var mode: Elicitation.Mode?
+            /// Elicitation mode: `.form`, or `nil` when omitted on the wire (defaults to form).
+            public let mode: Elicitation.Mode?
             /// Schema describing the expected response content (required per spec)
             public var requestedSchema: Elicitation.RequestedSchema
             /// Optional metadata
@@ -180,23 +219,60 @@ public enum CreateElicitation: Method {
 
             /// Creates form elicitation parameters.
             ///
-            /// A `nil` mode omits `mode` from the wire, which receivers read as `form`.
+            /// By default `mode` is `nil`, omitting `"mode"` from the wire for
+            /// 2025-06-18 compatibility (receivers read an omitted `mode` as `form`).
+            /// Pass `includesMode: true` to emit `"mode": "form"`.
             ///
             /// - Parameters:
             ///   - message: The message displayed to the user describing the request.
-            ///   - mode: The elicitation mode, or `nil` to omit `mode` on the wire.
+            ///   - includesMode: Whether to emit `"mode": "form"` on the wire.
             ///   - requestedSchema: The schema describing the expected response content.
             ///   - meta: Optional request metadata.
             public init(
                 message: String,
-                mode: Elicitation.Mode? = nil,
+                includesMode: Bool = false,
                 requestedSchema: Elicitation.RequestedSchema = .init(),
                 meta: Metadata? = nil
             ) {
                 self.message = message
-                self.mode = mode
+                self.mode = includesMode ? .form : nil
                 self.requestedSchema = requestedSchema
                 self.meta = meta
+            }
+
+            /// Unavailable; ``Form/mode`` is always `.form` or omitted (`nil`).
+            @available(
+                *, unavailable,
+                message: "Form mode is always 'form' or omitted; pass includesMode: true to emit \"mode\": \"form\", and rename _meta: to meta:."
+            )
+            public init(
+                message: String,
+                mode: Elicitation.Mode?,
+                requestedSchema: Elicitation.RequestedSchema = .init(),
+                _meta: Metadata? = nil
+            ) {
+                fatalError()
+            }
+
+            /// Decodes form elicitation parameters, rejecting any `mode` other than `"form"`.
+            ///
+            /// - Parameter decoder: The decoder to read data from.
+            /// - Throws: `DecodingError` if required fields are missing or `mode` is present and not `"form"`.
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let decodedMode = try container.decodeIfPresent(Elicitation.Mode.self, forKey: .mode)
+                if let decodedMode, decodedMode != .form {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .mode,
+                        in: container,
+                        debugDescription: "Expected elicitation mode 'form' or omitted, got '\(decodedMode.rawValue)'"
+                    )
+                }
+                self.mode = decodedMode
+                self.message = try container.decode(String.self, forKey: .message)
+                self.requestedSchema = try container.decode(
+                    Elicitation.RequestedSchema.self, forKey: .requestedSchema)
+                self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             }
 
             private enum CodingKeys: String, CodingKey {
@@ -214,7 +290,7 @@ public enum CreateElicitation: Method {
             /// Message displayed to the user describing the request
             public var message: String
             /// Elicitation mode (always "url")
-            public var mode: Elicitation.Mode
+            public let mode: Elicitation.Mode
             /// URL for the user to visit
             public var url: String
             /// Unique identifier for this elicitation
@@ -272,6 +348,23 @@ public enum CreateElicitation: Method {
                 case message, mode, url
                 case elicitationID = "elicitationId"
                 case meta = "_meta"
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let decodedMode = try container.decode(Elicitation.Mode.self, forKey: .mode)
+                guard decodedMode == .url else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .mode,
+                        in: container,
+                        debugDescription: "Expected mode 'url', got '\(decodedMode.rawValue)'"
+                    )
+                }
+                self.mode = .url
+                self.message = try container.decode(String.self, forKey: .message)
+                self.url = try container.decode(String.self, forKey: .url)
+                self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+                self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
             }
         }
 
@@ -399,27 +492,9 @@ extension CreateElicitation.Parameters: Codable {
         if let mode, mode != .url, mode != .form {
             self = .unknown(mode: mode, try UnknownBlock.decode(from: decoder))
         } else if mode == .url {
-            // URL mode
-            let message = try container.decode(String.self, forKey: .message)
-            let url = try container.decode(String.self, forKey: .url)
-            let elicitationID = try container.decode(String.self, forKey: .elicitationID)
-            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .url(URLMode(
-                message: message,
-                url: url,
-                elicitationID: elicitationID,
-                meta: meta))
+            self = .url(try URLMode(from: decoder))
         } else {
-            // Form mode (default for backward compatibility)
-            let message = try container.decode(String.self, forKey: .message)
-            let requestedSchema = try container.decode(
-                Elicitation.RequestedSchema.self, forKey: .requestedSchema)
-            let meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
-            self = .form(Form(
-                message: message,
-                mode: mode,
-                requestedSchema: requestedSchema,
-                meta: meta))
+            self = .form(try Form(from: decoder))
         }
     }
 
@@ -447,6 +522,8 @@ extension CreateElicitation.Parameters: Codable {
         }
     }
 }
+
+extension CreateElicitation.Parameters: MutableMetaParameters {}
 
 /// Notification sent when a URL-based elicitation is complete
 public enum ElicitationCompleteNotification: Notification {

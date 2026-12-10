@@ -55,8 +55,8 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
         let completion = try await generate(
             prompt, system: params.systemPrompt, maxTokens: params.maxTokens)
         return CreateSamplingMessage.Result(
-            model: "my-model", stopReason: .endTurn, role: .assistant,
-            content: .text(completion))
+            model: "my-model", role: .assistant,
+            content: .text(completion), stopReason: .endTurn)
     }
     try await client.connect(transport: transport)
     // endsnippet

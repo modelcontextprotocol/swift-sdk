@@ -9,7 +9,7 @@ import Foundation
         /// A tool of the server, for a FoundationModels `LanguageModelSession`.
         ///
         /// ```swift
-        /// let tools = try await client.languageModelTools()
+        /// let tools = try await client.listLanguageModelTools()
         /// let session = LanguageModelSession(tools: tools)
         /// let answer = try await session.respond(to: "Weather in Zürich tomorrow?")
         /// ```
@@ -158,7 +158,7 @@ import Foundation
         /// `LanguageModelSession`.
         ///
         /// Lists every page of the server's tools (`tools/list`, stopping on a
-        /// repeated or empty cursor or after `maxListingPages` pages) and wraps
+        /// repeated or empty cursor or after 100 pages) and wraps
         /// each distinct tool name in a ``LanguageModelTool``. Tools for views
         /// only (MCP Apps,
         /// ``MCP/Tool/isVisibleToModel``) are left out. A tool whose input
@@ -179,7 +179,7 @@ import Foundation
         /// - Throws: ``MCPError`` when the server has no tools capability or
         ///   listing its tools fails, or any transport error from
         ///   ``listTools(cursor:)``.
-        public func languageModelTools(
+        public func listLanguageModelTools(
             approval: LanguageModelTool.Approval? = nil
         ) async throws -> [LanguageModelTool] {
             var tools: [LanguageModelTool] = []

@@ -2137,7 +2137,7 @@ struct DynamicServerCapabilitiesTests {
             #expect(info.capabilities.skills == .init())
             #expect(info.capabilities.resources == .init())
             #expect(try await client.listSkills().skills == [sampleSkill])
-            #expect(try await client.getSkill(uri: sampleSkill.uri) == sampleSkill)
+            #expect(try await client.getSkill(uri: sampleSkill.uri).skill == sampleSkill)
             do {
                 _ = try await client.send(ReadResourceDirectory.request(.init(uri: "skill://acme"))).value
                 Issue.record("Expected -32601 when ReadResourceDirectory is not declared")

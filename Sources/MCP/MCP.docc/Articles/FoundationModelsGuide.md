@@ -7,7 +7,7 @@ Share `@Generable` schemas and `FoundationModels.Tool` implementations between a
 On macOS 26, iOS 26, visionOS 26, and watchOS 27 (when `FoundationModels` is available; unavailable on tvOS), `MCP` provides a bidirectional bridge:
 
 1. **Server-side export**: Register existing `FoundationModels.Tool` conformances or `@Generable` argument structs directly on a ``Server`` with `try await server.addTool(...)`—which derives the `tools` capability, generates `inputSchema` and `outputSchema`, and handles `tools/list` and `tools/call`—or build ``MCP/Tool`` definitions manually for custom ``Server/setHandler(for:_:)`` dispatch.
-2. **Client-side bridge**: Wrap remote MCP server tools into `Client.LanguageModelTool` values (conforming to `FoundationModels.Tool`) via `Client.languageModelTools(approval:)` so a local `LanguageModelSession` can call them with host approval (`LanguageModelSession` is available on macOS 26, iOS 26, and visionOS 26, and unavailable on watchOS and tvOS).
+2. **Client-side bridge**: Wrap remote MCP server tools into `Client.LanguageModelTool` values (conforming to `FoundationModels.Tool`) via `Client.listLanguageModelTools(approval:)` so a local `LanguageModelSession` can call them with host approval (`LanguageModelSession` is available on macOS 26, iOS 26, and visionOS 26, and unavailable on watchOS and tvOS).
 
 Because both `MCP` and `FoundationModels` define `Tool` and `Prompt`, qualify them as `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` / `FoundationModels.Prompt` in files that import both modules. See <doc:MCP#Name-Collisions>.
 
@@ -59,7 +59,7 @@ func makeSession(
     with client: Client,
     confirm: @escaping @Sendable (MCP.Tool, [String: Value]) async throws -> Bool
 ) async throws -> LanguageModelSession {
-    let tools = try await client.languageModelTools { tool, arguments in
+    let tools = try await client.listLanguageModelTools { tool, arguments in
         // Tool annotations are untrusted server hints; apply host policy or prompt the user.
         try await confirm(tool, arguments)
     }
