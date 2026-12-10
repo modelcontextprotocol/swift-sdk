@@ -72,7 +72,7 @@ Non-goals:
 | `SnippetTests` | tests | `Examples/Tests` | none |
 | `HelloServer`, `HelloClient`, `HTTPServerExample`, `FoundationModelsExample` | executables | `Examples/hello-server`, `Examples/hello-client`, `Examples/http-server`, `Examples/foundation-models` | none |
 
-`Package.swift` uses swift-tools-version 6.1, the minimum Swift for 1.x.
+`Package.swift` uses swift-tools-version 6.2, the minimum Swift for 1.x.
 
 The fixtures and examples build with the package, so `swift build` compiles every snippet that
 `scripts/weave.swift` copies into `docs/`. None of them is a library product, so consumers of
@@ -565,7 +565,7 @@ Each change and the reason for it. [docs/migration.md](../docs/migration.md) has
 | `Version.latest` is renamed `Version.latestHandshake` | It is the newest revision `initialize` requests, not the newest supported one. |
 | `ContentBlock` (`Tool.Content` typealias) cases have defaults for `annotations` and `meta`; the deprecated short forms are removed | One spelling per block. |
 | `Server.start(transport:)` keeps handlers registered before it; built-in `logging/setLevel` | `start` replaced the application's handlers, and a server with `logging` answered -32601. |
-| Swift 6.1 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
+| Swift 6.2 tools; `Package@swift-6.0.swift` is removed | No CI job used Swift 6.0, and the 2026-07-28 work no longer compiled with it. |
 
 Layout changes that do not affect the API: fixtures moved from `Sources/MCPConformance` to
 `conformance/everything-*`, and baselines from `conformance-baseline*.yml` to

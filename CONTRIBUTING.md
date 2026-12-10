@@ -34,8 +34,8 @@ Open an issue and agree on the approach before writing code for:
 
 ## Development setup
 
-- Swift 6.1 or later. On macOS use the toolchain of Xcode 16.3 or later.
-- Linux: a Swift 6.1 toolchain and `libcurl4-openssl-dev` (FoundationNetworking), or
+- Swift 6.2 or later. On macOS use the toolchain of Xcode 26.0 or later.
+- Linux: a Swift 6.2 toolchain and `libcurl4-openssl-dev` (FoundationNetworking), or
   `scripts/ci-linux.sh` on a Mac (see [CI and Linux](#ci-and-linux)).
 - Conformance runs: Node.js (CI uses 22) and access to the public npm registry.
 
@@ -138,7 +138,7 @@ scripts/ci-linux.sh all                       # every job, then a summary
 scripts/ci-linux.sh conformance-2026-07-28-client
 scripts/ci-linux.sh conformance --spec-version 2025-11-25 --mode client   # any script and flags
 scripts/ci-linux.sh --shell                   # a shell in the container, at /w
-scripts/ci-linux.sh --image swift:6.1-noble all       # Ubuntu 24.04
+scripts/ci-linux.sh --image swift:6.2-noble all       # Ubuntu 24.04
 scripts/ci-linux.sh -- swift test --filter StatelessHTTPTests   # any command, at /w
 ```
 

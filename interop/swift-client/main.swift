@@ -849,7 +849,7 @@ final class Connection: @unchecked Sendable {
         if let url = options.url {
             // INTEROP_LOG=trace|debug|info: transport log on stderr.
             var logger: Logger?
-            if let level = ProcessInfo.processInfo.environment["INTEROP_LOG"].flatMap(Logger.Level.init) {
+            if let level = ProcessInfo.processInfo.environment["INTEROP_LOG"].flatMap(Logger.Level.init(rawValue:)) {
                 var log = Logger(label: "interop.transport") { StreamLogHandler.standardError(label: $0) }
                 log.logLevel = level
                 logger = log

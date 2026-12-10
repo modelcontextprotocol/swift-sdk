@@ -96,7 +96,7 @@ Allowed in a patch: bug fixes that change no public API.
 The SDK supports the three newest macOS releases and the iOS, Mac Catalyst, tvOS, watchOS and
 visionOS releases of the same year as the oldest of them. For 1.x that is macOS 15, Mac Catalyst
 18, iOS 18, tvOS 18, watchOS 11 and visionOS 2, the minimums in `Package.swift`. Linux needs a
-Swift 6.1 or later toolchain with glibc or the static musl SDK. 0.12 is the last release line for
+Swift 6.2 or later toolchain with glibc or the static musl SDK. 0.12 is the last release line for
 macOS 13 and 14 and their matching releases (iOS 16 and 17, for example).
 
 The minimums hold for the whole major version: a minor or patch release does not raise them,
