@@ -10,7 +10,7 @@ import Synchronization
 ///
 /// On Apple platforms a ``DarwinStreamingTaskDelegate`` asks the conformer for
 /// each redirect of one request. On swift-corelibs-foundation
-/// ``URLSession/responseBody(for:streaming:)`` follows each redirect itself
+/// ``URLSession/responseBody(for:streaming:maximumBytes:)`` follows each redirect itself
 /// and asks the conformer: that platform sends no body after a redirect it
 /// follows, and traps when a delegate answers after the task was cancelled.
 protocol HTTPRedirectDeciding: Sendable {
@@ -290,15 +290,23 @@ extension URLSession {
     /// Streams `request` with credential separation, `redirects` validation,
     /// and deterministic ``StreamingSession`` and ``ResponseBody`` teardown,
     /// passing the opened `(ResponseBody, URLResponse)` to `bodyHandler`.
+    /// When `maximumBytes` is non-nil, the Linux streaming delegate stops
+    /// buffering and cancels the underlying task once that many body bytes
+    /// have been received. Apple platforms ignore `maximumBytes` because
+    /// ``ResponseBody/Backpressure`` bounds buffering; `bodyHandler` must still
+    /// enforce body size limits when reading (for example via
+    /// ``ResponseBody/collect(limit:)``).
     func withStreamedResponse<T>(
         for request: URLRequest,
         redirects: any HTTPRedirectDeciding,
+        maximumBytes: Int? = nil,
         _ bodyHandler: (ResponseBody, URLResponse) async throws -> T
     ) async throws -> T {
         try await withSeparatedCredentials(for: request) { request, session, configuration in
             let streaming = StreamingSession(configuration: configuration, redirects: redirects)
             defer { streaming.invalidate() }
-            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            let (body, response) = try await session.responseBody(
+                for: request, streaming: streaming, maximumBytes: maximumBytes)
             defer { body.cancel() }
             return try await bodyHandler(body, response)
         }

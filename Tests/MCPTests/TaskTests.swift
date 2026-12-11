@@ -459,6 +459,8 @@ private func message(id: Int, method: String, params: [String: Value] = [:], cap
 /// A server with the task tools of ``TaskServer``.
 private func makeTaskServer(
     manager: TaskManager, cancelled: Flag = Flag(), ran: Counter = Counter(),
+    withdrawInput: ValidationGate = ValidationGate(),
+    finishGiveUp: ValidationGate = ValidationGate(),
     versions: [String] = Version.stateless + Version.handshake
 ) async -> Server {
     let server = Server(
@@ -510,10 +512,10 @@ private func makeTaskServer(
         case "giveUp":
             return try await context.runAsTask { task in
                 let ask = Task { try await task.requestInput(["q": .elicitation(message: "Anyone?")]) }
-                try await Task.sleep(for: .milliseconds(150))
+                await withdrawInput.wait()
                 ask.cancel()
                 _ = await ask.result
-                try await Task.sleep(for: .milliseconds(150))
+                await finishGiveUp.wait()
                 return .init(content: [.text("gave up")])
             }
         case "progress":
@@ -549,6 +551,8 @@ private struct TaskServer {
     let wire: WireExchange
     let cancelled = Flag()
     let ran = Counter()
+    let withdrawInput = ValidationGate()
+    let finishGiveUp = ValidationGate()
     private let ids = Counter()
 
     static let tools: [Tool] = [
@@ -574,7 +578,9 @@ private struct TaskServer {
         content: [.text("data:,hello")], structuredContent: ["s": "data:,hello"] as Value?)
 
     init(manager: TaskManager = TaskManager()) async throws {
-        let server = await makeTaskServer(manager: manager, cancelled: cancelled, ran: ran)
+        let server = await makeTaskServer(
+            manager: manager, cancelled: cancelled, ran: ran,
+            withdrawInput: withdrawInput, finishGiveUp: finishGiveUp)
         wire = WireExchange(server: server)
         try await wire.start()
     }
@@ -628,7 +634,11 @@ private struct TaskServer {
         }
     }
 
-    func stop() async { await wire.stop() }
+    func stop() async {
+        await withdrawInput.open()
+        await finishGiveUp.open()
+        await wire.stop()
+    }
 }
 
 @Suite("Tasks at 2026-07-28")
@@ -1037,15 +1047,18 @@ struct StatelessTaskServerTests {
         defer { Task { await server.stop() } }
         let id = try #require(try await server.call("giveUp")["taskId"]?.stringValue)
         let waiting = try await server.wait(id, for: "input_required")
+        #expect(waiting["status"] == "input_required")
         #expect(waiting["inputRequests"]?.objectValue?.keys.sorted() == ["q"])
+        await server.withdrawInput.open()
         var later = try await server.get(id)
         let deadline = ContinuousClock.now + .seconds(30)
         while later["status"] == "input_required", ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
             later = try await server.get(id)
         }
-        #expect(later["status"] != "input_required")
+        #expect(later["status"] == "working")
         #expect(later["inputRequests"] == nil)
+        await server.finishGiveUp.open()
         let done = try await server.wait(id)
         #expect(done["result"]?.objectValue?["content"] == [["type": "text", "text": "gave up"]])
     }

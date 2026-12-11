@@ -472,7 +472,9 @@ struct OutgoingMessageTests {
                 return reply(
                     503, #"{"jsonrpc":"2.0","id":"\#(id)","error":{"code":-32000,"message":"Connection closed"}}"#)
             }
-            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+            let client = Client(
+                info: .init(name: "probe", version: "1.0"),
+                configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
 
             await #expect {
                 try await client.connect(transport: transport)

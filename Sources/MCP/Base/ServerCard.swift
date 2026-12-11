@@ -652,7 +652,11 @@ extension ServerCard {
         }
         // Each hop is checked before it is requested, as for OAuth discovery.
         let redirects = OAuthRedirectGuard(policy: .validated, validator: OAuthURLPolicy())
-        return try await session.withStreamedResponse(for: request, redirects: redirects) { body, response in
+        return try await session.withStreamedResponse(
+            for: request,
+            redirects: redirects,
+            maximumBytes: ResponseBody.streamByteCap(forLimit: maximumByteCount)
+        ) { body, response in
             guard let http = response as? HTTPURLResponse else {
                 throw ServerCardError(.httpStatus, "The response is not an HTTP response")
             }
