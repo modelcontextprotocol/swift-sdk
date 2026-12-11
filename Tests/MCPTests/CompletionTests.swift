@@ -111,6 +111,26 @@ struct CompletionTests {
         }
     }
 
+    @Test("CompletionReference decodes and round-trips unknown reference types")
+    func testCompletionReferenceUnknownRoundTrip() throws {
+        let json = #"{"type":"ref/tool","name":"weather","version":2}"#
+        let ref = try JSONDecoder().decode(CompletionReference.self, from: Data(json.utf8))
+        guard case .unknown(let type, let raw) = ref else {
+            Issue.record("Expected unknown completion reference, got \(ref)")
+            return
+        }
+        #expect(type == "ref/tool")
+        #expect(raw == ["type": "ref/tool", "name": "weather", "version": 2])
+
+        let encoded = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(ref))
+        #expect(encoded == ["type": "ref/tool", "name": "weather", "version": 2])
+
+        // Constructed unknown value also emits its type field.
+        let constructed = CompletionReference.unknown(type: "ref/custom", ["id": "abc"])
+        let constructedWire = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(constructed))
+        #expect(constructedWire == ["type": "ref/custom", "id": "abc"])
+    }
+
     // MARK: - Complete Request Tests
 
     @Test("Complete request initialization")
@@ -717,5 +737,36 @@ struct CompletionTests {
                 try decoder.decode(Complete.Result.Completion.self, from: Data(bad.utf8))
             }
         }
+    }
+
+    @Test("CompletionRegistry normalizes unknown reference payloads with exact Unicode scalars and integer numbers")
+    func testCompletionRegistryUnknownReferenceKeyNormalization() {
+        let nfc = "caf\u{00E9}"
+        let nfd = "cafe\u{0301}"
+        #expect(nfc == nfd)
+
+        // NFC vs NFD keys and string values do not collide.
+        let nfcValueKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", ["name": .string(nfc)]))
+        let nfdValueKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", ["name": .string(nfd)]))
+        #expect(nfcValueKey != nfdValueKey)
+
+        let nfcFieldKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", [nfc: .string("v")]))
+        let nfdFieldKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", [nfd: .string("v")]))
+        #expect(nfcFieldKey != nfdFieldKey)
+
+        // Whole-number Double matches wire-decoded Int, while fractional Double stays distinct.
+        let doubleKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", ["version": .double(2.0), "nested": .array([.double(1.0)])]))
+        let intKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", ["type": "ref/custom", "version": .int(2), "nested": .array([.int(1)])]))
+        let fractionalKey = CompletionRegistry.ReferenceKey(
+            .unknown(type: "ref/custom", ["version": .double(2.5), "nested": .array([.int(1)])]))
+        #expect(doubleKey == intKey)
+        #expect(doubleKey.hashValue == intKey.hashValue)
+        #expect(doubleKey != fractionalKey)
     }
 }

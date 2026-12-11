@@ -11,7 +11,7 @@ import Synchronization
 /// identity provider: the client exchanges the user's ID token for an
 /// identity assertion (ID-JAG), then presents the ID-JAG to the MCP
 /// authorization server with the ``OAuthConfiguration/GrantType/jwtBearer``
-/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:authorizationLimits:additionalTokenRequestParameters:allowsDiscoveredAuthorizationServer:)``
+/// grant. ``OAuthConfiguration/enterpriseManaged(authentication:authorizationServer:identityProvider:idTokenProvider:allowsDiscoveredAuthorizationServer:)``
 /// combines both steps.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
@@ -101,7 +101,7 @@ public enum OAuthTokenExchange {
     }
 
     /// A successful token exchange response (RFC 8693 §2.2.1).
-    public struct Response: Sendable, Hashable, Decodable {
+    public struct Response: Sendable, Hashable, Codable {
         /// The issued token. For an ID-JAG, the JWT to present to the MCP
         /// authorization server.
         public let accessToken: String
@@ -110,12 +110,37 @@ public enum OAuthTokenExchange {
         /// How the token is used; `N_A` for tokens that are not access tokens.
         /// Empty when the response has none; the SDK does not check it.
         public let tokenType: OAuthAccessToken.TokenType
-        /// Lifetime of the issued token, in seconds.
-        public let expiresIn: Int?
+        /// Lifetime of the issued token, decoded from the integer `expires_in` seconds field.
+        public let expiresIn: Duration?
         /// The granted scopes, decoded from the space-separated `scope` field (RFC 6749 §3.3).
         public let scopes: Set<String>?
         /// A refresh token, if the server issued one.
         public let refreshToken: String?
+
+        /// Creates a token exchange response.
+        ///
+        /// - Parameters:
+        ///   - accessToken: The issued security token.
+        ///   - issuedTokenType: The ``OAuthTokenExchange/TokenType`` of `accessToken`.
+        ///   - tokenType: How the token is used (for example ``OAuthAccessToken/TokenType/bearer`` or `"N_A"`).
+        ///   - expiresIn: The lifetime of the issued token, if known.
+        ///   - scopes: The granted scopes, if any.
+        ///   - refreshToken: A refresh token issued alongside `accessToken`, if any.
+        public init(
+            accessToken: String,
+            issuedTokenType: TokenType,
+            tokenType: OAuthAccessToken.TokenType,
+            expiresIn: Duration? = nil,
+            scopes: Set<String>? = nil,
+            refreshToken: String? = nil
+        ) {
+            self.accessToken = accessToken
+            self.issuedTokenType = issuedTokenType
+            self.tokenType = tokenType
+            self.expiresIn = expiresIn
+            self.scopes = scopes
+            self.refreshToken = refreshToken
+        }
 
         enum CodingKeys: String, CodingKey {
             case accessToken = "access_token"
@@ -137,7 +162,7 @@ public enum OAuthTokenExchange {
                 rawValue: try container.decodeIfPresent(String.self, forKey: .issuedTokenType) ?? "")
             tokenType = OAuthAccessToken.TokenType(
                 rawValue: try container.decodeIfPresent(String.self, forKey: .tokenType) ?? "")
-            expiresIn = try container.decodeIfPresent(Int.self, forKey: .expiresIn)
+            expiresIn = try container.decodeIfPresent(Int64.self, forKey: .expiresIn).map { .seconds($0) }
             if let scopeString = try container.decodeIfPresent(String.self, forKey: .scope) {
                 let parsed = Set(scopeString.split(whereSeparator: { $0.isWhitespace }).map(String.init))
                 scopes = parsed.isEmpty ? nil : parsed
@@ -145,6 +170,30 @@ public enum OAuthTokenExchange {
                 scopes = nil
             }
             refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken)
+        }
+
+        /// Encodes the token exchange response into RFC 8693 JSON format.
+        ///
+        /// - Parameter encoder: The encoder to write data to.
+        public func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(accessToken, forKey: .accessToken)
+            if !issuedTokenType.rawValue.isEmpty {
+                try container.encode(issuedTokenType, forKey: .issuedTokenType)
+            }
+            if !tokenType.rawValue.isEmpty {
+                try container.encode(tokenType, forKey: .tokenType)
+            }
+            if let expiresIn {
+                // RFC 8693 §2.2.1 / RFC 6749 §5.1: non-negative integer seconds; clamp
+                // positive sub-second durations to 1 so a short lifetime is not encoded as expired.
+                let seconds: Int64 = expiresIn <= .zero ? 0 : max(Int64(1), expiresIn.components.seconds)
+                try container.encode(seconds, forKey: .expiresIn)
+            }
+            if let scopes, !scopes.isEmpty {
+                try container.encode(scopes.sorted().joined(separator: " "), forKey: .scope)
+            }
+            try container.encodeIfPresent(refreshToken, forKey: .refreshToken)
         }
     }
 
@@ -260,9 +309,9 @@ public enum OAuthTokenExchange {
     ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when its metadata names another issuer;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed`` when every
-    ///   metadata URL answers 404 or 410; an error naming the URL and the reason when a
-    ///   metadata request fails otherwise (a network error, another status, or a body that is
-    ///   not metadata); `CancellationError` when cancelled;
+    ///   metadata URL answers 404 or 410; ``OAuthAuthorizationError/metadataUnavailable``
+    ///   when a metadata request fails otherwise (a network error, another status, or a body
+    ///   that is not metadata); `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/tokenEndpointMissing`` when the metadata has no token
     ///   endpoint; and, for the token endpoint, the errors `issuer` is refused with, or
     ///   ``OAuthAuthorizationError/privateIPAddressBlocked`` when its host is a
@@ -357,12 +406,12 @@ extension OAuthConfiguration {
     ///     `allowsDiscoveredAuthorizationServer`.
     ///   - identityProvider: The identity provider and the client's credentials there.
     ///   - idTokenProvider: Returns the user's ID token.
-    ///   - authorizationLimits: Controls retries for authorization challenges.
-    ///   - additionalTokenRequestParameters: Extra form fields for the jwt-bearer request.
     ///   - allowsDiscoveredAuthorizationServer: With `authorizationServer: nil`, lets the
     ///     MCP server's metadata choose the authorization server. Off by default.
     /// - Returns: An ``OAuthConfiguration`` using the ``OAuthConfiguration/GrantType/jwtBearer``
-    ///   grant backed by RFC 8693 token exchange at `identityProvider`.
+    ///   grant backed by RFC 8693 token exchange at `identityProvider`. Adjust optional
+    ///   properties such as ``authorizationLimits`` or ``additionalTokenRequestParameters``
+    ///   on the returned configuration.
     /// - SeeAlso: https://modelcontextprotocol.io/extensions/auth/enterprise-managed-authorization
     /// - SeeAlso: [RFC 8693](https://www.rfc-editor.org/rfc/rfc8693.html)
     /// - SeeAlso: [RFC 7523](https://www.rfc-editor.org/rfc/rfc7523.html)
@@ -371,10 +420,8 @@ extension OAuthConfiguration {
         authorizationServer: URL?,
         identityProvider: EnterpriseIdentityProvider,
         idTokenProvider: @escaping IDTokenProvider,
-        authorizationLimits: AuthorizationLimits = .default,
-        additionalTokenRequestParameters: [String: String] = [:],
         allowsDiscoveredAuthorizationServer: Bool = false
-    ) -> OAuthConfiguration {
+    ) -> Self {
         let urlPolicy = OAuthURLPolicy(
             allowLoopbackHTTPForAuthorizationServer: identityProvider.allowsLoopbackHTTP)
         // The identity provider's token endpoint, found once.
@@ -382,9 +429,7 @@ extension OAuthConfiguration {
         return OAuthConfiguration(
             grantType: .jwtBearer,
             authentication: authentication,
-            authorizationLimits: authorizationLimits,
             endpointOverrides: EndpointOverrides(authorizationServer: authorizationServer),
-            additionalTokenRequestParameters: additionalTokenRequestParameters,
             assertionProvider: { context, session in
                 let subject = try await idTokenProvider(session)
                 let tokenEndpoint: URL

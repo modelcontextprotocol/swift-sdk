@@ -2228,6 +2228,43 @@ struct HighLevelServerTests {
         #expect(resourceJSON == #"{"type":"ref/resource","uri":"file:///docs/{name}"}"#)
     }
 
+    @Test("Unknown CompletionReference returns empty completion when unregistered and matches normalized registered handlers")
+    func unknownCompletionReferenceReturnsEmpty() async throws {
+        let server = Server(name: "completions-unknown", version: "1.0.0")
+        await server.addCompletion(for: .prompt(named: "code_review"), argument: "language") { _, _ in
+            Complete.Result(values: ["swift"])
+        }
+        // Register without the "type" key inside Value; wire decoding includes "type".
+        await server.addCompletion(for: .unknown(type: "ref/custom", ["id": "abc"]), argument: "arg") { _, _ in
+            Complete.Result(values: ["matched"])
+        }
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(name: "test-client", version: "1.0.0")
+        _ = try await client.connect(transport: clientTransport)
+        defer {
+            Task {
+                await client.disconnect()
+                await server.stop()
+            }
+        }
+        let unregistered = try await client.send(
+            Complete.request(
+                .init(
+                    reference: .unknown(type: "ref/future", ["name": "x"]),
+                    argument: .init(name: "arg", value: "a")))
+        ).value
+        #expect(unregistered.completion.values.isEmpty)
+
+        let registered = try await client.send(
+            Complete.request(
+                .init(
+                    reference: .unknown(type: "ref/custom", ["id": "abc"]),
+                    argument: .init(name: "arg", value: "m")))
+        ).value
+        #expect(registered.completion.values == ["matched"])
+    }
+
     @Test("addCompletion serves prompt and resource completions with precedence and context", arguments: protocolModes)
     func completionRegistrationPrecedenceAndContext(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "completions-server", version: "1.0.0")

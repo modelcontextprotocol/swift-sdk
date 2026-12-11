@@ -301,6 +301,20 @@ extension MCPError: LocalizedError {
     }
 }
 
+// MARK: CustomStringConvertible
+
+extension MCPError: CustomStringConvertible {
+    /// A human-readable description of the error.
+    public var description: String {
+        switch self {
+        case .transportError(let status as HTTPStatusError):
+            return "[\(code)] \(errorDescription ?? "") (\(status))"
+        default:
+            return "[\(code)] \(errorDescription ?? "")"
+        }
+    }
+}
+
 // MARK: CustomDebugStringConvertible
 
 extension MCPError: CustomDebugStringConvertible {
@@ -325,7 +339,7 @@ extension MCPError {
     /// Comparable by `rawValue`, so a switch on ``MCPError/code`` can match a range such as
     /// `-32099 ... -32000` (JSON-RPC 2.0 §5.1 reserves -32768 to -32000; -32099 to -32000 are
     /// implementation-defined server errors). The only `Comparable` open type in the SDK.
-    public struct Code: RawRepresentable, Hashable, Comparable, Sendable, CustomStringConvertible,
+    public struct Code: RawRepresentable, Hashable, Comparable, Codable, Sendable, CustomStringConvertible,
         ExpressibleByIntegerLiteral
     {
         public let rawValue: Int

@@ -228,6 +228,30 @@ struct OpenTypeTests {
             ],
             custom: "secret"
         )
+        try expectOpenStringWire(
+            Icon.Theme.self,
+            known: [(.light, "light"), (.dark, "dark")],
+            custom: "high-contrast"
+        )
+        try expectOpenStringWire(
+            Elicitation.RequestedSchema.SchemaType.self,
+            known: [(.object, "object")],
+            custom: "array"
+        )
+        try expectOpenStringWire(
+            CreateElicitation.Result.Action.self,
+            known: [(.accept, "accept"), (.decline, "decline"), (.cancel, "cancel")],
+            custom: "defer"
+        )
+        try expectOpenStringWire(
+            OAuthAuthorizationError.Code.self,
+            known: [
+                (.dpopRequired, "dpopRequired"),
+                (.metadataUnavailable, "metadataUnavailable"),
+                (.tokenRequestFailed, "tokenRequestFailed"),
+            ],
+            custom: "futureOAuthCode"
+        )
     }
 
     @Test("Open structs conform to RawRepresentable, CustomStringConvertible, and ExpressibleByStringLiteral")
@@ -302,6 +326,54 @@ struct OpenTypeTests {
             customLiteral: "customReason",
             expectedCustomRaw: "customReason"
         )
+        expectOpenStringConformances(
+            known: AESGCMRequestStateCodec.KeyError.Reason.noKeys,
+            expectedRaw: "noKeys",
+            literal: "noKeys",
+            customLiteral: "customReason",
+            expectedCustomRaw: "customReason"
+        )
+        expectOpenStringConformances(
+            known: Elicitation.RequestedSchema.SchemaType.object,
+            expectedRaw: "object",
+            literal: "object",
+            customLiteral: "array",
+            expectedCustomRaw: "array"
+        )
+        expectOpenStringConformances(
+            known: CreateElicitation.Result.Action.accept,
+            expectedRaw: "accept",
+            literal: "accept",
+            customLiteral: "defer",
+            expectedCustomRaw: "defer"
+        )
+        expectOpenStringConformances(
+            known: Icon.Theme.light,
+            expectedRaw: "light",
+            literal: "light",
+            customLiteral: "high-contrast",
+            expectedCustomRaw: "high-contrast"
+        )
+    }
+
+    @Test("Elicitation open types preserve unknown wire values")
+    func elicitationOpenTypesRoundTrip() throws {
+        let schemaJSON = #"{"type":"array","properties":{}}"#
+        let schema = try JSONDecoder().decode(Elicitation.RequestedSchema.self, from: Data(schemaJSON.utf8))
+        #expect(schema.type == "array")
+        let encodedSchema = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(schema))
+        #expect(encodedSchema.objectValue?["type"] == .string("array"))
+
+        let resultJSON = #"{"action":"defer","content":{"note":"later"}}"#
+        let result = try JSONDecoder().decode(CreateElicitation.Result.self, from: Data(resultJSON.utf8))
+        #expect(result.action == "defer")
+        let encodedResult = try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(result))
+        #expect(encodedResult.objectValue?["action"] == .string("defer"))
+
+        let unknownOrigin = Client.HandlerContext.Origin.unknown("viewHost")
+        let context = Client.HandlerContext(origin: unknownOrigin, method: "ui/message")
+        #expect(context.origin == .unknown("viewHost"))
+        #expect(context.requestID == nil)
     }
 
     @Test("Error-identifying open structs pattern-match against any Swift.Error")
@@ -362,6 +434,28 @@ struct OpenTypeTests {
         #expect(AppResourceError.Reason.unsupportedMIMEType ~= appError)
         #expect(!(AppResourceError.Reason.missingContent ~= appError))
         #expect(!(AppResourceError.Reason.unsupportedMIMEType ~= unrelated))
+
+        let keyError: any Swift.Error = AESGCMRequestStateCodec.KeyError(
+            .keyTooShort, message: "too short", index: 0, byteCount: 16)
+        switch keyError {
+        case AESGCMRequestStateCodec.KeyError.Reason.noKeys:
+            Issue.record("Should not match a different KeyError.Reason")
+        case AESGCMRequestStateCodec.KeyError.Reason.keyTooShort:
+            break
+        default:
+            Issue.record("Expected AESGCMRequestStateCodec.KeyError.Reason.keyTooShort to match")
+        }
+        #expect(AESGCMRequestStateCodec.KeyError.Reason.keyTooShort ~= keyError)
+        #expect(!(AESGCMRequestStateCodec.KeyError.Reason.duplicateKey ~= keyError))
+        #expect(!(AESGCMRequestStateCodec.KeyError.Reason.keyTooShort ~= unrelated))
+
+        do {
+            throw AESGCMRequestStateCodec.KeyError(.noKeys, message: "empty")
+        } catch AESGCMRequestStateCodec.KeyError.Reason.noKeys {
+            // Expected
+        } catch {
+            Issue.record("Expected catch AESGCMRequestStateCodec.KeyError.Reason.noKeys to match, got \(error)")
+        }
 
         do {
             throw ServerCardError(.tooLarge, "over 1 MiB")

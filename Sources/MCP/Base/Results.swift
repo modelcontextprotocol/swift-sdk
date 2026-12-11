@@ -2,6 +2,9 @@
 ///
 /// Results at protocol 2026-07-28 and later carry a `resultType` member.
 /// A missing value means ``complete``.
+///
+/// Open to new values in minor releases; a `switch` needs a `default`. A result type
+/// the SDK does not know decodes as itself.
 public struct ResultType: RawRepresentable, Hashable, Codable, Sendable,
     ExpressibleByStringLiteral, CustomStringConvertible
 {

@@ -52,11 +52,11 @@ struct KeychainOAuthTokenStorageTests {
             // Every method on the default fake records an unexpected call.
             let store = Store(service: service, accessGroup: group,
                               accessibility: .whenUnlockedThisDeviceOnly, backend: Backend())
-            let invalid = Store.KeychainError(status: errSecParam)
+            let invalid = Store.StorageError(status: errSecParam)
             await #expect(throws: invalid) { try await store.load(for: resource) }
             await #expect(throws: invalid) { try await store.save(token, for: resource) }
             await #expect(throws: invalid) { try await store.clear(for: resource) }
-            await #expect(throws: invalid) { try await store.removeAll() }
+            await #expect(throws: invalid) { try await store.clearAll() }
             await #expect(throws: invalid) { try await store.verifyAccess() }
         }
     }
@@ -132,7 +132,7 @@ struct KeychainOAuthTokenStorageTests {
             if status == errSecSuccess {
                 try await store.verifyAccess()
             } else {
-                await #expect(throws: Store.KeychainError(status: status)) { try await store.verifyAccess() }
+                await #expect(throws: Store.StorageError(status: status)) { try await store.verifyAccess() }
             }
             #expect(calls.withLock { $0 } == (addStatus == errSecSuccess ? ["add", "delete"] : ["add"]))
         }
@@ -168,7 +168,7 @@ struct KeychainOAuthTokenStorageTests {
         })
         let store = Store(service: "test", accessGroup: group, accessibility: .whenUnlockedThisDeviceOnly,
                           backend: backend)
-        await #expect(throws: Store.KeychainError(status: errSecMissingEntitlement)) {
+        await #expect(throws: Store.StorageError(status: errSecMissingEntitlement)) {
             try await store.save(token, for: resource)
         }
         #expect(calls.withLock { $0 } == ["update", "add"])
@@ -240,7 +240,7 @@ struct KeychainOAuthTokenStorageTests {
             })
             let store = Store(
                 service: "test", accessGroup: nil, accessibility: .afterFirstUnlockThisDeviceOnly, backend: backend)
-            await #expect(throws: Store.KeychainError(status: locked)) {
+            await #expect(throws: Store.StorageError(status: locked)) {
                 try await store.save(token, for: resource)
             }
             #expect(calls.withLock { $0 } == scenario.calls)
@@ -273,19 +273,19 @@ struct KeychainOAuthTokenStorageTests {
             do {
                 _ = try await store.load(for: resource)
                 Issue.record("Expected locked Keychain error")
-            } catch let error as Store.KeychainError {
+            } catch let error as Store.StorageError {
                 #expect(error.status == errSecInteractionNotAllowed)
                 #expect(!error.description.contains(token.value))
                 #expect(!error.description.contains(resource.absoluteString))
             }
             #expect(try await store.load(for: resource) == nil)
             try await store.clear(for: resource)
-            try await store.removeAll()
+            try await store.clearAll()
             #expect(deletes.withLock { $0 } == [resource.absoluteString, resource.absoluteString, nil])
         }
     }
 
-    @Test("Clear and removeAll propagate delete results", arguments: [errSecSuccess, errSecInteractionNotAllowed])
+    @Test("Clear and clearAll propagate delete results", arguments: [errSecSuccess, errSecInteractionNotAllowed])
     func deleteResults(status: OSStatus) async throws {
         let calls = Mutex<[String?]>([])
         let backend = Backend(remove: { query in
@@ -299,11 +299,11 @@ struct KeychainOAuthTokenStorageTests {
                           backend: backend)
         if status == errSecSuccess {
             try await store.clear(for: resource)
-            try await store.removeAll()
+            try await store.clearAll()
         } else {
-            let error = Store.KeychainError(status: status)
+            let error = Store.StorageError(status: status)
             await #expect(throws: error) { try await store.clear(for: resource) }
-            await #expect(throws: error) { try await store.removeAll() }
+            await #expect(throws: error) { try await store.clearAll() }
         }
         #expect(calls.withLock { $0 } == [resource.absoluteString, nil])
     }
@@ -320,7 +320,7 @@ struct KeychainOAuthTokenStorageTests {
         })
         let store = Store(
             service: "test", accessGroup: nil, accessibility: .whenUnlockedThisDeviceOnly, backend: backend)
-        await #expect(throws: Store.KeychainError(status: errSecInteractionNotAllowed)) {
+        await #expect(throws: Store.StorageError(status: errSecInteractionNotAllowed)) {
             try await store.load(for: resource)
         }
         #expect(calls.withLock { $0 } == ["copy", "delete"])
@@ -329,18 +329,18 @@ struct KeychainOAuthTokenStorageTests {
     @Test("Transport diagnostics preserve the Security message")
     func knownErrorDescription() throws {
         let status = errSecInteractionNotAllowed
-        let error = Store.KeychainError(status: status)
+        let error = Store.StorageError(status: status)
         let message = try #require(SecCopyErrorMessageString(status, nil) as String?)
         #expect(error.description == message)
         #expect(error.localizedDescription == message)
         #expect(MCPError.transportError(error).localizedDescription.contains(message))
-        let missing = Store.KeychainError(status: errSecMissingEntitlement)
+        let missing = Store.StorageError(status: errSecMissingEntitlement)
         #expect(MCPError.transportError(error) != .transportError(missing))
     }
 
     @Test("Unknown Keychain errors describe only their numeric status")
     func unknownErrorDescription() {
-        #expect(Store.KeychainError(status: .max).description == String(Int32.max))
+        #expect(Store.StorageError(status: .max).description == String(Int32.max))
     }
 
     @Test("Concurrent callers preserve resource and service boundaries")
@@ -447,7 +447,7 @@ struct KeychainOAuthTokenStorageTests {
         let probe = Store(service: UUID().uuidString)
         do {
             try await probe.verifyAccess()
-        } catch let error as Store.KeychainError
+        } catch let error as Store.StorageError
             where [errSecMissingEntitlement, errSecNotAvailable, errSecInteractionNotAllowed].contains(error.status)
         {
             print("Skipping real Keychain integration: OSStatus \(error.status)")
@@ -478,7 +478,7 @@ struct KeychainOAuthTokenStorageTests {
         let other = resource.appendingPathComponent("other")
         try await store.save(token, for: resource)
         try await store.save(replacement, for: other)
-        try await store.removeAll()
+        try await store.clearAll()
         #expect(try await store.load(for: resource) == nil)
         #expect(try await store.load(for: other) == nil)
     }

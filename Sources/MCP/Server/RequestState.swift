@@ -5,9 +5,10 @@ import struct Foundation.Data
 import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
+import protocol Foundation.LocalizedError
 
 /// Thrown by a ``RequestStateCodec`` for a token it did not mint unchanged.
-public struct InvalidRequestStateError: Error, Hashable, Sendable {
+public struct InvalidRequestStateError: Error, LocalizedError, CustomStringConvertible, Hashable, Sendable {
     /// A reason for the server log. It is never sent to the client.
     public let reason: String
 
@@ -17,6 +18,12 @@ public struct InvalidRequestStateError: Error, Hashable, Sendable {
     public init(_ reason: String) {
         self.reason = reason
     }
+
+    /// The reason for the failure, for server logs.
+    public var description: String { reason }
+
+    /// A generic message safe to surface to clients, without exposing ``reason``.
+    public var errorDescription: String? { "Invalid or expired requestState" }
 }
 
 /// Authenticated encryption for `requestState` tokens (SEP-2322).
@@ -79,15 +86,80 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
     private let sealingKeyID: Data
 
     /// Why ``init(keys:)`` refused its keys.
-    ///
-    /// Frozen: no case is added in 1.x (the three ways a key list can be wrong).
-    public enum KeyError: Error, Hashable, Sendable {
-        /// The key list was empty.
-        case noKeys
-        /// The key at `index` had fewer than ``AESGCMRequestStateCodec/minimumKeyLength`` bytes.
-        case keyTooShort(index: Int, byteCount: Int)
-        /// The key at `index` derived the same key identifier as an earlier key.
-        case duplicateKey(index: Int)
+    public struct KeyError: Error, LocalizedError, CustomStringConvertible, Hashable, Sendable {
+        /// The category of key configuration error.
+        ///
+        /// Open to new reasons in minor releases; a `switch` needs a `default`.
+        public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
+            ExpressibleByStringLiteral
+        {
+            /// The reason's identifier.
+            public let rawValue: String
+
+            /// Creates a key-error reason from its identifier.
+            ///
+            /// - Parameter rawValue: The reason's string identifier.
+            public init(rawValue: String) { self.rawValue = rawValue }
+
+            /// Creates a key-error reason from a string literal.
+            ///
+            /// - Parameter value: The reason's string identifier.
+            public init(stringLiteral value: String) { self.rawValue = value }
+
+            /// The reason's identifier.
+            public var description: String { rawValue }
+
+            /// Matches any ``KeyError`` whose ``KeyError/reason`` equals `reason`.
+            ///
+            /// - Parameters:
+            ///   - reason: The reason to match.
+            ///   - error: The thrown error to test.
+            /// - Returns: `true` if `error` is a ``KeyError`` with `reason`; otherwise, `false`.
+            public static func ~= (reason: Self, error: any Swift.Error) -> Bool {
+                (error as? KeyError)?.reason == reason
+            }
+
+            /// The key list was empty.
+            public static let noKeys: Reason = "noKeys"
+            /// A key had fewer than ``AESGCMRequestStateCodec/minimumKeyLength`` bytes.
+            public static let keyTooShort: Reason = "keyTooShort"
+            /// A key derived the same key identifier as an earlier key.
+            public static let duplicateKey: Reason = "duplicateKey"
+        }
+
+        /// Why the key list was refused.
+        public let reason: Reason
+        /// The zero-based index of the offending key, for ``Reason/keyTooShort`` and ``Reason/duplicateKey``.
+        public let index: Int?
+        /// The length of the offending key in bytes, for ``Reason/keyTooShort``.
+        public let byteCount: Int?
+        /// A human-readable description of the failure.
+        public let message: String
+
+        /// Creates a key configuration error.
+        ///
+        /// - Parameters:
+        ///   - reason: Why the key list was refused.
+        ///   - message: A human-readable description of the failure.
+        ///   - index: The zero-based index of the offending key, if applicable.
+        ///   - byteCount: The byte length of the offending key, if applicable.
+        public init(
+            _ reason: Reason,
+            message: String,
+            index: Int? = nil,
+            byteCount: Int? = nil
+        ) {
+            self.reason = reason
+            self.message = message
+            self.index = index
+            self.byteCount = byteCount
+        }
+
+        /// The human-readable error message.
+        public var description: String { message }
+
+        /// The message, for `localizedDescription`.
+        public var errorDescription: String? { message }
     }
 
     /// Creates a codec from secrets of at least ``minimumKeyLength`` random bytes.
@@ -97,13 +169,19 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
     /// - Throws: ``KeyError`` for an empty list, a short key, or a duplicate key.
     public init(keys: [Data]) throws {
         guard !keys.isEmpty else {
-            throw KeyError.noKeys
+            throw KeyError(.noKeys, message: "Request state codec requires at least one key")
         }
         var ring: [Data: SymmetricKey] = [:]
         var sealingKeyID = Data()
         for (index, secret) in keys.enumerated() {
             guard secret.count >= Self.minimumKeyLength else {
-                throw KeyError.keyTooShort(index: index, byteCount: secret.count)
+                throw KeyError(
+                    .keyTooShort,
+                    message:
+                        "Request state key at index \(index) is \(secret.count) bytes; at least \(Self.minimumKeyLength) bytes are required",
+                    index: index,
+                    byteCount: secret.count
+                )
             }
             let key = HKDF<SHA256>.deriveKey(
                 inputKeyMaterial: SymmetricKey(data: secret), info: Self.derivationInfo, outputByteCount: 32)
@@ -111,7 +189,11 @@ public struct AESGCMRequestStateCodec: RequestStateCodec {
                 Data(SHA256.hash(data: Self.keyIDLabel + Data(bytes)).prefix(Self.keyIDLength))
             }
             guard ring[keyID] == nil else {
-                throw KeyError.duplicateKey(index: index)
+                throw KeyError(
+                    .duplicateKey,
+                    message: "Request state key at index \(index) duplicates an earlier key identifier",
+                    index: index
+                )
             }
             ring[keyID] = key
             if index == 0 { sealingKeyID = keyID }

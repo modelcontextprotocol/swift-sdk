@@ -3,9 +3,49 @@ import Foundation
 /// Internal registry storing argument completion handlers added through
 /// ``Server``'s high-level completion API.
 struct CompletionRegistry: Sendable {
+    /// Exact-scalar, JSON-number-normalized key representation for unknown
+    /// ``CompletionReference`` payloads.
+    enum ExactValue: Hashable, Sendable {
+        case null
+        case bool(Bool)
+        case int(Int)
+        case double(Double)
+        case string(ExactString)
+        case array([ExactValue])
+        case object([ExactString: ExactValue])
+
+        init(_ value: Value) {
+            switch value {
+            case .null:
+                self = .null
+            case .bool(let flag):
+                self = .bool(flag)
+            case .int(let number):
+                self = .int(number)
+            case .double(let number):
+                if let exact = Int(exactly: number) {
+                    self = .int(exact)
+                } else {
+                    self = .double(number)
+                }
+            case .string(let text):
+                self = .string(ExactString(text))
+            case .array(let elements):
+                self = .array(elements.map(ExactValue.init))
+            case .object(let fields):
+                var normalized: [ExactString: ExactValue] = Dictionary(minimumCapacity: fields.count)
+                for (key, fieldValue) in fields {
+                    normalized[ExactString(key)] = ExactValue(fieldValue)
+                }
+                self = .object(normalized)
+            }
+        }
+    }
+
     enum ReferenceKey: Hashable, Sendable {
         case prompt(ExactString)
         case resource(ExactString)
+        case unknown(ExactString, [ExactString: ExactValue])
 
         init(_ reference: CompletionReference) {
             switch reference {
@@ -13,6 +53,15 @@ struct CompletionRegistry: Sendable {
                 self = .prompt(ExactString(ref.name))
             case .resource(let ref):
                 self = .resource(ExactString(ref.uri))
+            case .unknown(let type, let value):
+                var object: [ExactString: ExactValue]
+                if case .object(let fields) = ExactValue(value) {
+                    object = fields
+                } else {
+                    object = [:]
+                }
+                object[ExactString("type")] = .string(ExactString(type))
+                self = .unknown(ExactString(type), object)
             }
         }
     }
@@ -243,6 +292,8 @@ extension Server {
             return "prompt(\"\(MCPRequestHeaders.sanitized(ref.name))\")"
         case .resource(let ref):
             return "resource(\"\(MCPRequestHeaders.sanitized(ref.uri))\")"
+        case .unknown(let type, _):
+            return "unknown(\"\(MCPRequestHeaders.sanitized(type))\")"
         }
     }
 }

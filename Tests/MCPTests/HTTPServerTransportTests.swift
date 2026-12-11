@@ -3496,6 +3496,67 @@ struct SynchronousValidationTests {
         #expect(suspended == false)
         await transport.disconnect()
     }
+    @Test("BearerTokenValidator supports async requiresAuthentication and challengeScopeProvider closures")
+    func bearerTokenValidatorAsyncClosures() async {
+        actor PolicyStore {
+            var verifiedTokens: [String] = []
+
+            func requiresAuth(path: String) async -> Bool {
+                await Task.yield()
+                return path != "/health"
+            }
+
+            func scopes(for path: String) async -> Set<String> {
+                await Task.yield()
+                return ["read:\(path)"]
+            }
+
+            func recordVerifiedToken(_ token: String) {
+                verifiedTokens.append(token)
+            }
+        }
+        let policy = PolicyStore()
+        let validator = BearerTokenValidator(
+            resourceMetadataURL: authResourceMetadataURL,
+            resourceIdentifier: authResourceIdentifier,
+            tokenVerifier: { token, _, _ in
+                await policy.recordVerifiedToken(token)
+                return .invalidToken(errorDescription: "bad")
+            },
+            challengeScopeProvider: { request, _ in
+                await policy.scopes(for: request.path ?? "")
+            },
+            requiresAuthentication: { request, _ in
+                await policy.requiresAuth(path: request.path ?? "")
+            }
+        )
+        let getContext = HTTPValidationContext(method: "GET")
+        let postContext = HTTPValidationContext(method: "POST")
+
+        let healthRequest = HTTPRequest(method: "GET", headers: [:], path: "/health")
+        #expect(await validator.validate(healthRequest, context: getContext) == nil)
+
+        // Missing Authorization header (.none branch).
+        let mcpRequest = HTTPRequest(method: "POST", headers: [:], path: "/mcp")
+        let missingResponse = await validator.validate(mcpRequest, context: postContext)
+        #expect(missingResponse?.statusCode == 401)
+        #expect(missingResponse?.headers[HTTPHeaderName.wwwAuthenticate]?.contains("read:/mcp") == true)
+
+        // Malformed Authorization header (.malformed branch).
+        let malformedRequest = HTTPRequest(
+            method: "POST", headers: [HTTPHeaderName.authorization: "Bearer"], path: "/mcp/malformed")
+        let malformedResponse = await validator.validate(malformedRequest, context: postContext)
+        #expect(malformedResponse?.statusCode == 400)
+        #expect(malformedResponse?.headers[HTTPHeaderName.wwwAuthenticate]?.contains("read:/mcp/malformed") == true)
+
+        // Invalid token (reaches tokenVerifier and post-verification .invalidToken challenge branch).
+        let badTokenRequest = HTTPRequest(
+            method: "POST", headers: [HTTPHeaderName.authorization: "Bearer bad-token"], path: "/mcp/verify")
+        let invalidResponse = await validator.validate(badTokenRequest, context: postContext)
+        #expect(invalidResponse?.statusCode == 401)
+        #expect(invalidResponse?.headers[HTTPHeaderName.wwwAuthenticate]?.contains("read:/mcp/verify") == true)
+        #expect(await policy.verifiedTokens == ["bad-token"])
+    }
 }
 
 // MARK: - HTTPResponse & HTTPServerTransport Tests

@@ -28,7 +28,7 @@ The server must reject a request whose headers are missing or disagree with the 
 `Sources/MCP/Base/Transports/MCPRequestHeaders.swift` holds the internal value encoding and
 annotation rules. The public surface is `HTTPHeaderName` (`mcpMethod`, `mcpName`,
 `mcpParameterPrefix`) and `Tool.HeaderParameter` (`Tool.headerParameters()`,
-`Tool.HeaderParameter.InvalidAnnotation`).
+`Tool.HeaderParameter.AnnotationError`).
 
 Encoding (`encode(_:)`): a value is sent as-is when it is non-empty, printable ASCII
 (0x20–0x7E), has no leading or trailing space, and does not itself look like the wrapper.
@@ -53,7 +53,7 @@ numbers, arrays and objects have no header form.
 - It walks `properties` from the root, recursively, in sorted key order. `$ref` is not followed;
   other composition keywords are not searched.
 - Each property with `x-mcp-header` yields a `Tool.HeaderParameter(headerName:path:type:)`.
-- Invalid annotations throw `Tool.HeaderParameter.InvalidAnnotation`: a non-string or empty name, a name that is not an
+- Invalid annotations throw `Tool.HeaderParameter.AnnotationError`: a non-string or empty name, a name that is not an
   RFC 9110 token, a property type other than `string`, `integer` or `boolean`, or a name that
   duplicates another case-insensitively.
 

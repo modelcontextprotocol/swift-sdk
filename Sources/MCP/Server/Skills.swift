@@ -149,13 +149,18 @@ public struct SkillPackage: Sendable {
     public static let markdownMIMEType = "text/markdown"
 
     /// The error thrown for a skill that cannot be served.
-    public struct ValidationError: Error, Hashable, CustomStringConvertible {
+    public struct ValidationError: Error, LocalizedError, Hashable, Sendable, CustomStringConvertible {
         /// What is wrong.
         public let message: String
         /// A textual description of the error.
         public var description: String { message }
+        /// The message, for `localizedDescription`.
+        public var errorDescription: String? { message }
 
-        init(_ message: String) { self.message = message }
+        /// Creates a skill validation error.
+        ///
+        /// - Parameter message: A human-readable description of what is wrong.
+        public init(_ message: String) { self.message = message }
     }
 
     /// Creates a skill package from in-memory `files` at `path`.

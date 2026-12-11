@@ -285,7 +285,7 @@ Annotations are read only on properties reachable through `properties` from the 
 Errors:
 
 - `headerMismatch` (-32020): the server found a missing or different `Mcp-Param-*` header. The usual cause is calling a tool the client has not listed on this connection, so it has no recorded annotations. Call `listTools()` before calling tools with annotated arguments.
-- `Tool.headerParameters()` throws `Tool.HeaderParameter.InvalidAnnotation` for an invalid annotation. At 2025-11-25 such tools are not dropped, so expect the error there.
+- `Tool.headerParameters()` throws `Tool.HeaderParameter.AnnotationError` for an invalid annotation. At 2025-11-25 such tools are not dropped, so expect the error there.
 
 ### Tools in a Foundation Models session
 

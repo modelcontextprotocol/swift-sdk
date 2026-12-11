@@ -96,14 +96,25 @@ struct OAuthAuthorizationTests {
         #expect(challenge?.parameters["algs"] == nil)
     }
 
-    @Test("OAuthBearerChallenge.scopes splits whitespace-separated scopes and returns nil when absent or empty")
+    @Test("OAuthChallenge.scopes splits whitespace-separated scopes and preserves absent vs explicit empty")
     func testBearerChallengeScopesSplitting() {
+        let challenge = OAuthChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "])
+        #expect(challenge.scopes == Set(["files:read", "files:write", "admin"]))
+        #expect(challenge == OAuthChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "]))
+        #expect(OAuthChallenge(parameters: ["scope": ""]).scopes == [])
+        #expect(OAuthChallenge(parameters: ["scope": "   \t\n  "]).scopes == [])
+        #expect(OAuthChallenge(parameters: [:]).scopes == nil)
+        // Passing challenge.scopes directly to selectScopes preserves the explicit empty distinction.
         #expect(
-            OAuthBearerChallenge(parameters: ["scope": "  files:read\tfiles:write  admin "]).scopes
-                == Set(["files:read", "files:write", "admin"]))
-        #expect(OAuthBearerChallenge(parameters: ["scope": ""]).scopes == nil)
-        #expect(OAuthBearerChallenge(parameters: ["scope": "   \t\n  "]).scopes == nil)
-        #expect(OAuthBearerChallenge(parameters: [:]).scopes == nil)
+            DefaultOAuthScopeSelector().selectScopes(
+                challengeScopes: OAuthChallenge(parameters: ["scope": ""]).scopes,
+                scopesSupported: ["files:read"]
+            ) == nil)
+        #expect(
+            DefaultOAuthScopeSelector().selectScopes(
+                challengeScopes: OAuthChallenge(parameters: [:]).scopes,
+                scopesSupported: ["files:read"]
+            ) == ["files:read"])
     }
 
     @Test("Protected resource metadata discovery fallback URLs")
@@ -390,18 +401,18 @@ struct OAuthAuthorizationTests {
     @Test("Scope selection prefers challenge scope")
     func testScopeSelection() {
         let selected = DefaultOAuthScopeSelector().selectScopes(
-            challengeScope: "files:read",
+            challengeScopes: ["files:read"],
             scopesSupported: ["files:read", "files:write"]
         )
         #expect(selected == Set(["files:read"]))
 
         let fallback = DefaultOAuthScopeSelector().selectScopes(
-            challengeScope: nil,
+            challengeScopes: nil,
             scopesSupported: ["files:read", "files:write"]
         )
         #expect(fallback == Set(["files:read", "files:write"]))
 
-        let omitted = DefaultOAuthScopeSelector().selectScopes(challengeScope: nil, scopesSupported: nil)
+        let omitted = DefaultOAuthScopeSelector().selectScopes(challengeScopes: nil, scopesSupported: nil)
         #expect(omitted == nil)
     }
 
@@ -419,13 +430,13 @@ struct OAuthAuthorizationTests {
         return try #require(body["client_assertion"])
     }
 
-    @Test("privateKeyJWT(clientID:privateKey:lifetime:) signs valid ES256 JWT with RFC 7523 claims")
+    @Test("privateKeyJWT(clientID:key:lifetime:) signs valid ES256 JWT with RFC 7523 claims")
     func testPrivateKeyJWTBuiltInSigner() async throws {
         let key = P256.Signing.PrivateKey()
         let tokenEndpoint = URL(string: "https://auth.example.com/oauth/token")!
         let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            privateKey: key,
+            key: key,
             lifetime: .seconds(120)
         )
 
@@ -476,7 +487,7 @@ struct OAuthAuthorizationTests {
         let tokenEndpoint = URL(string: "https://auth.example.com/oauth/token")!
         let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            privateKey: key
+            key: key
         )
 
         let assertion = try await Self.makeClientAssertion(
@@ -506,7 +517,7 @@ struct OAuthAuthorizationTests {
 
         let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            privateKey: FailingKey()
+            key: FailingKey()
         )
         await #expect(throws: CustomKeyError(reason: "hardware-locked")) {
             _ = try await Self.makeClientAssertion(auth: auth)
@@ -518,7 +529,7 @@ struct OAuthAuthorizationTests {
         let key = P256.Signing.PrivateKey()
         let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
             clientID: "test-client",
-            privateKey: key,
+            key: key,
             lifetime: .seconds(Int64.max)
         )
         await #expect(throws: EncodingError.self) {
@@ -533,7 +544,7 @@ struct OAuthAuthorizationTests {
             let key = try SecureEnclave.P256.Signing.PrivateKey()
             let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
                 clientID: "se-client",
-                privateKey: key
+                key: key
             )
             let assertion = try await Self.makeClientAssertion(
                 auth: auth,
@@ -700,22 +711,46 @@ struct OAuthAuthorizationTests {
         #expect(result == nil)
     }
 
-    @Test("selectScopes returns nil for empty challenge scope string")
+    @Test("selectScopes returns nil for empty challenge scopes set")
     func testSelectScopesEmptyChallengeScope() {
         let result = DefaultOAuthScopeSelector().selectScopes(
-            challengeScope: "   ",
+            challengeScopes: ["   "],
             scopesSupported: ["files:read"]
         )
         #expect(result == nil)
+        #expect(DefaultOAuthScopeSelector().selectScopes(challengeScopes: [], scopesSupported: ["files:read"]) == nil)
     }
 
     @Test("selectScopes returns nil for empty scopesSupported array")
     func testSelectScopesEmptyScopesSupported() {
         let result = DefaultOAuthScopeSelector().selectScopes(
-            challengeScope: nil,
+            challengeScopes: nil,
             scopesSupported: []
         )
         #expect(result == nil)
+    }
+
+    @Test("OAuthConfiguration EndpointOverrides supports in-place mutation and Hashable")
+    func testEndpointOverridesMutationAndHashable() {
+        var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "c"))
+        let resourceURL = URL(string: "https://mcp.example.com/mcp")!
+        let asURL = URL(string: "https://auth.example.com")!
+        config.endpointOverrides.resource = resourceURL
+        config.endpointOverrides.authorizationServer = asURL
+        #expect(config.endpointOverrides == OAuthConfiguration.EndpointOverrides(
+            authorizationServer: asURL,
+            resource: resourceURL))
+        #expect(Set([config.endpointOverrides]).count == 1)
+    }
+
+    @Test("HTTPChallengeResult enforces shouldRetry invariant")
+    func testHTTPChallengeResultInvariant() {
+        let unhandled = HTTPChallengeResult(shouldRetry: false, isDPoPNonceRetry: true)
+        #expect(!unhandled.shouldRetry)
+        #expect(!unhandled.isDPoPNonceRetry)
+        #expect(unhandled == .unhandled)
+        #expect(HTTPChallengeResult.retryWithDPoPNonce.shouldRetry)
+        #expect(HTTPChallengeResult.retryWithDPoPNonce.isDPoPNonceRetry)
     }
 
     // MARK: - Token Type Validation

@@ -95,19 +95,26 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   on `Server.start(transport:initializeHook:)` (unavailable); `Server.start(transport:)` takes
   only `transport:` ([details](docs/migration.md#admission-check)).
 - OAuth configuration and errors are reshaped: `OAuthConfiguration` uses grant-specific factories
-  (`.authorizationCode`, `.clientCredentials`, `.jwtBearer`, `.enterpriseManaged`) with mutable
-  properties; `TokenEndpointAuthentication.none(clientID:)` is replaced by
-  `.publicClient(clientID:)`, `.dynamicRegistration`, and `.clientIDMetadataDocument(_:)`;
-  `OAuthSigningKey` powers `.privateKeyJWT(clientID:privateKey:lifetime:)` alongside
-  `.privateKeyJWT(clientID:assertionProvider:)`; `PrivateKeyJWTSigningAlgorithm` and
+  (`.authorizationCode`, `.clientCredentials`, `.jwtBearer`, `.enterpriseManaged`) with
+  `private(set) var grantType` and mutable `EndpointOverrides` / `AuthorizationLimits` (`Hashable`);
+  `TokenEndpointAuthentication.none(clientID:)` is replaced by
+  `.publicClient(clientID:)`, `.dynamicRegistration`, `.unauthenticated` (default for `.jwtBearer`),
+  and `.clientIDMetadataDocument(_:)`;
+  `OAuthSigningKey` powers `.privateKeyJWT(clientID:key:lifetime:)` alongside
+  `.privateKeyJWT(clientID:assertionProvider:)` and `DPoP(key:)`; `PrivateKeyJWTSigningAlgorithm` and
   `PrivateKeyJWTAssertionError` are removed; `OAuthProtectedResourceServerMetadata` is merged into
   `OAuthProtectedResourceMetadata` (`authorizationServers` is now `[String]?` instead of `[URL]`);
-  `AccessTokenProvider` returns `OAuthAccessToken?`;
+  `AccessTokenProvider` returns `OAuthAccessToken?`; `OAuthTokenExchange.Response` is `Codable`
+  with a public initializer and `expiresIn: Duration?`;
   `OAuthAuthorizationDelegate.presentAuthorizationURL(_:redirectURI:)` receives `redirectURI`;
-  `OAuthBearerChallenge.scope` becomes `scopes: Set<String>?`; and `OAuthAuthorizationError` is a
-  struct with renamed codes (`protectedResourceMetadataDiscoveryFailed`,
+  `OAuthBearerChallenge` is renamed to `OAuthChallenge` (`Hashable`, fix-it tombstone) with
+  `scopes: Set<String>?`; `OAuthScopeSelecting.selectScopes` takes `challengeScopes: Set<String>?`;
+  `HTTPChallengeResult` properties are immutable `let`s; `KeychainOAuthTokenStorage` uses nested
+  `StorageError` and `clearAll()`; and `OAuthAuthorizationError` is a struct (`CustomStringConvertible`,
+  `Code: Codable`) with renamed codes (`protectedResourceMetadataDiscoveryFailed`,
   `clientIDMetadataDocumentNotSupported`, `insecureEndpoint`), removed `pkceS256Unavailable`,
-  twelve new codes, `statusCode: Int?`, and unavailable value-taking factories
+  thirteen new codes (including `metadataUnavailable` with redacted URLs), `statusCode: Int?`, and
+  unavailable value-taking factories
   ([OAuth configuration](docs/migration.md#oauth-configuration),
   [OAuthAuthorizationError](docs/migration.md#oauthauthorizationerror)).
 - `TimeInterval` and `Int` millisecond APIs (`sessionIDWaitTimeout`, `retryInterval`,
@@ -141,11 +148,23 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   ([details](docs/migration.md#clientcapabilitiesexperimental)).
 - Open structs instead of enums: `OAuthAuthorizationError`, `OAuthConfiguration.GrantType`,
   `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthAccessToken.TokenType`,
-  `OAuthTokenExchange.TokenType`, `BearerTokenValidator.Result`, `Elicitation.Mode`, and
+  `OAuthTokenExchange.TokenType`, `BearerTokenValidator.Result`, `Elicitation.Mode`,
+  `Elicitation.RequestedSchema.SchemaType`, `CreateElicitation.Result.Action`, `Icon.Theme`,
+  `AESGCMRequestStateCodec.KeyError.Reason`, and
   `CreateSamplingMessage.ToolChoice.Mode` ([details](docs/migration.md#open-structs)).
 - An `.unknown` case for kinds from a later revision on `ContentBlock`,
-  `Sampling.Message.Content.ContentBlock`, `InputRequest`, `InputResponse`, and
-  `CreateElicitation.Parameters` ([details](docs/migration.md#unknown-kinds)).
+  `Sampling.Message.Content.ContentBlock`, `InputRequest`, `InputResponse`,
+  `CreateElicitation.Parameters`, `CompletionReference`, and `Client.HandlerContext.Origin`
+  ([details](docs/migration.md#unknown-kinds)).
+- Public error type alignment: all public error types now conform to `LocalizedError` and
+  `CustomStringConvertible` (`MCPError`, `OAuthAuthorizationError`, `RequestTimeoutError`,
+  `HTTPStatusError`, `AppResourceError`, `SkillVerificationError`, `TaskCancelledError`,
+  `InvalidRequestStateError`, `AESGCMRequestStateCodec.KeyError`, `SkillPackage.ValidationError`,
+  `UIResource.ValidationError`, `Tool.HeaderParameter.AnnotationError`); `MCPError.Code` and
+  `OAuthAuthorizationError.Code` conform to `Codable`; `AppResourceError` gains a public
+  initializer and aligns `description` with `message`; `UIResource.ValidationError` and
+  `SkillPackage.ValidationError` share `message` and public initializers; and
+  `Tool.HeaderParameter.InvalidAnnotation` is renamed to `AnnotationError` (`Hashable`).
 - The `Client` convenience methods (`listTools`, `listPrompts`, `listResources`,
   `listResourceTemplates`, `callTool`, `getPrompt`, `readResource`, `complete`) return result
   types; `startToolCall` replaces the `RequestContext` overload of `callTool`; `Client.initialize()`
@@ -197,7 +216,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   ([details](docs/migration.md#transport-protocol)).
 - `HTTPRequestValidationPipeline` and `validationPipeline:` are removed in favor of
   `validators:` (defaulting to `defaultValidators`), and `HTTPRequestValidator.validate`,
-  `BearerTokenValidator.TokenVerifier` (renamed from `TokenValidator`), and
+  `BearerTokenValidator.TokenVerifier` (renamed from `TokenValidator`),
+  `BearerTokenValidator.ChallengeScopeProvider`, `BearerTokenValidator.RequirementPredicate`, and
   `StandardValidationPipeline.validate` are `async`
   ([details](docs/migration.md#async-http-request-validation)).
 - `NetworkTransport.Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and the old
@@ -637,8 +657,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `Server` drains queued `start()` and `stop()` calls in FIFO order, clears `connection` when
   `start()` fails without a concurrent `stop()`, and waits for `stop()` to disconnect before
   settling `waitUntilFinished()`.
-- `Icon` decodes unrecognized `theme` strings as `nil` instead of failing the enclosing listing
-  (`Icon.Theme` remains frozen in 1.x; unrecognized themes are not re-encoded).
+- `Icon.Theme` is now an open `RawRepresentable` struct so unrecognized `theme` strings decode
+  and round-trip losslessly instead of failing the enclosing listing.
 - `Response.init(from:)` reports the failing coding path when `result` or `error` fails to decode
   instead of throwing a generic root `"Invalid response"` error.
 - `TaskSnapshot` equality and hashing ignore its internal wire-generation field.

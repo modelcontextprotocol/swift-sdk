@@ -389,13 +389,15 @@ struct OAuthAuthorizerStateTests {
                 value: "persisted", tokenType: "Bearer", expiresAt: Date().addingTimeInterval(-60), scopes: [],
                 authorizationServer: serverA, refreshToken: "persisted-refresh"), for: endpoint)
         let discovery = discovery(listing: serverA)
-        discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: serverA, reason: "HTTP 503")
         let tokens = RecordingTokenClient()
         let authorizer = makeAuthorizer(discovery: discovery, tokens: tokens, storage: storage)
 
-        await #expect(throws: OAuthMetadataUnavailable.self) {
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
             _ = try await challenge(authorizer, sent: "Bearer persisted")
         }
+        #expect(error?.code == .metadataUnavailable)
         #expect(storage.load(for: endpoint)?.value == "persisted")
         #expect(storage.load(for: endpoint)?.refreshToken == "persisted-refresh")
         #expect(tokens.calls.isEmpty)
@@ -581,7 +583,8 @@ struct OAuthAuthorizerStateTests {
 
         // The refresh is refused, so the metadata is read again; that fails.
         tokens.refusedGrants = ["refresh_token"]
-        discovery.protectedResourceMetadataError = OAuthMetadataUnavailable(url: endpoint, reason: "HTTP 503")
+        discovery.protectedResourceMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: endpoint, reason: "HTTP 503")
         #expect(try await challenge(authorizer))
         #expect(tokens.calls.allSatisfy { $0.endpoint.host == serverA.host })
         #expect(tokens.calls.map(\.grantType) == ["client_credentials", "refresh_token", "client_credentials"])
@@ -620,7 +623,8 @@ struct OAuthAuthorizerStateTests {
         // again; it lists B. The server metadata cannot be read again now.
         discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
             resource: nil, authorizationServers: [serverB], scopesSupported: nil)
-        discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: serverA, reason: "HTTP 503")
         #expect(try await challenge(authorizer, sent: "Bearer token-2"))
         #expect(tokens.calls.map(\.grantType) == ["client_credentials", "refresh_token", "refresh_token"])
         #expect(tokens.calls.allSatisfy { $0.endpoint.host == serverA.host })
@@ -1122,13 +1126,17 @@ struct OAuthAuthorizerStateTests {
     func supersededKeptWhenMetadataUnavailable() async throws {
         let storage = InMemoryOAuthTokenStorage()
         let discovery = discovery(listing: serverA, resource: metadataResource)
-        discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: serverA, reason: "HTTP 503")
         let tokens = RecordingTokenClient()
         let authorizer = try await keyChange(
             old: storedToken("old", server: serverA, refreshToken: "refresh-old"), storage: storage, tokens: tokens,
             discovery: discovery)
 
-        await #expect(throws: OAuthMetadataUnavailable.self) { try await challenge(authorizer, sent: "Bearer old") }
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            try await challenge(authorizer, sent: "Bearer old")
+        }
+        #expect(error?.code == .metadataUnavailable)
         #expect(storage.load(for: endpoint)?.refreshToken == "refresh-old")
         #expect(tokens.calls.isEmpty)
 
@@ -1367,14 +1375,16 @@ struct OAuthAuthorizerStateTests {
         do {
             let storage = ControllableTokenStorage()
             let discovery = discovery(listing: serverA, resource: metadataResource)
-            discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+            discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+                url: serverA, reason: "HTTP 503")
             let tokens = RecordingTokenClient()
             let authorizer = try await keyChange(
                 old: storedToken("old", server: serverA, refreshToken: "refresh-old"), storage: storage,
                 tokens: tokens, discovery: discovery)
-            await #expect(throws: OAuthMetadataUnavailable.self) {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
                 _ = try await challenge(authorizer, sent: "Bearer old")
             }
+            #expect(error?.code == .metadataUnavailable)
 
             // Old key storage now fails on load; follow-up 401 must still recover via a fresh grant.
             discovery.authorizationServerMetadataError = nil
@@ -1410,14 +1420,18 @@ struct OAuthAuthorizerStateTests {
         let storage = InMemoryOAuthTokenStorage()
         storage.save(storedToken("foreign", server: serverB), for: metadataResource)
         let discovery = discovery(listing: serverA, resource: metadataResource)
-        discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: serverA, reason: "HTTP 503")
         let tokens = RecordingTokenClient()
         let authorizer = try await keyChange(
             old: storedToken("old", server: serverA, refreshToken: "refresh-old"), storage: storage, tokens: tokens,
             discovery: discovery)
 
         // First challenge caches protectedResourceMetadata (serverA) while selectedAuthorizationServer stays nil.
-        await #expect(throws: OAuthMetadataUnavailable.self) { try await challenge(authorizer, sent: "Bearer old") }
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            try await challenge(authorizer, sent: "Bearer old")
+        }
+        #expect(error?.code == .metadataUnavailable)
         let headers = try await authorizer.authorizationHeaders(for: endpoint, method: "POST")
         #expect(headers.isEmpty)
         #expect(storage.load(for: metadataResource) == nil)
@@ -1463,14 +1477,16 @@ struct OAuthAuthorizerStateTests {
             discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
                 resource: metadataResource.absoluteString, authorizationServers: [serverA], scopesSupported: nil,
                 dpopBoundAccessTokensRequired: true)
-            discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+            discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+                url: serverA, reason: "HTTP 503")
             let tokens = RecordingTokenClient()
             let authorizer = try await keyChange(
                 old: storedToken("old", server: serverA, refreshToken: "refresh-old"), storage: storage, tokens: tokens,
                 discovery: discovery)
-            await #expect(throws: OAuthMetadataUnavailable.self) {
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
                 _ = try await challenge(authorizer, sent: "Bearer old")
             }
+            #expect(error?.code == .metadataUnavailable)
 
             storage.save(storedToken("bearer-refreshable", server: serverA, refreshToken: "r1"), for: metadataResource)
             let headers = try await authorizer.authorizationHeaders(for: endpoint, method: "POST")
@@ -1717,7 +1733,7 @@ struct OAuthAuthorizerStateTests {
         #expect(storage.load(for: metadataResource)?.value == "token-2")
     }
 
-    @Test("A 401 retry after OAuthMetadataUnavailable still rejects an unissued token under the new key")
+    @Test("A 401 retry after metadataUnavailable still rejects an unissued token under the new key")
     func unauthorizedRetryAfterMetadataUnavailableRejectsUnissuedToken() async throws {
         let storage = InMemoryOAuthTokenStorage()
         storage.save(
@@ -1726,7 +1742,8 @@ struct OAuthAuthorizerStateTests {
                 scopes: ["read"], authorizationServer: nil, refreshToken: nil),
             for: metadataResource)
         let discovery = discovery(listing: serverA, resource: metadataResource)
-        discovery.authorizationServerMetadataError = OAuthMetadataUnavailable(url: serverA, reason: "HTTP 503")
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: serverA, reason: "HTTP 503")
         let tokens = RecordingTokenClient()
         let authorizer = try await keyChange(
             old: storedToken("old", server: serverA, refreshToken: "refresh-old"), storage: storage, tokens: tokens,
@@ -1734,9 +1751,10 @@ struct OAuthAuthorizerStateTests {
 
         // First 401 discovers metadataResource, rejects unissued-new, and fails resolving AS metadata
         // before tokens.clear runs, leaving unissued-new stored under metadataResource.
-        await #expect(throws: OAuthMetadataUnavailable.self) {
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
             _ = try await challenge(authorizer, sent: "Bearer old")
         }
+        #expect(error?.code == .metadataUnavailable)
         #expect(storage.load(for: metadataResource)?.value == "unissued-new")
         #expect(try await authorizer.authorizationHeaders(for: endpoint, method: "POST").isEmpty)
 
@@ -1753,11 +1771,11 @@ struct OAuthAuthorizerStateTests {
         final class ObservingScopeSelector: OAuthScopeSelecting, Sendable {
             private let hook = Mutex<(@Sendable () -> Void)?>(nil)
             func setHook(_ hook: @escaping @Sendable () -> Void) { self.hook.withLock { $0 = hook } }
-            func selectScopes(challengeScope: String?, scopesSupported: [String]?) -> Set<String>? {
+            func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>? {
                 let current = hook.withLock { $0 }
                 current?()
                 return DefaultOAuthScopeSelector().selectScopes(
-                    challengeScope: challengeScope, scopesSupported: scopesSupported)
+                    challengeScopes: challengeScopes, scopesSupported: scopesSupported)
             }
             func parseScopeString(_ scope: String) -> Set<String> {
                 DefaultOAuthScopeSelector().parseScopeString(scope)

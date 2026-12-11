@@ -33,15 +33,15 @@ each change that breaks source code.
 | Capability & protocol flags | Optional `Bool?` flags (`listChanged`, `subscribe`, `isError`, `hasMore`, `isRequired`) became `Bool` defaulting to `false`; explicit `false` re-encodes as absent | Drop optional unwrapping on direct reads; pass `Tools()` instead of `Tools(listChanged: nil)` |
 | HTTP server types | `HTTPResponse` is a struct with frozen `Body`; `HTTPServerTransport` protocol added; `HTTPRequest.value(forHeader:)` replaces `header(_:)`; SEP-2243 header constants live on `HTTPHeaderName` and `Tool.HeaderParameter` | Switch on `response.body` and read `response.statusCode` and `response.headers` |
 | Admission check | `Server.init(..., admissionCheck:)` replaces `initializeHook`; `Server.start(transport:)` takes only `transport:` | Move admission checks to `Server.init(..., admissionCheck:)` |
-| OAuth configuration | Grant factories (`.authorizationCode`, `.clientCredentials`, `.jwtBearer`, `.enterpriseManaged`); `TokenEndpointAuthentication.publicClient`/`.dynamicRegistration`/`.clientIDMetadataDocument`; `OAuthSigningKey`; `OAuthProtectedResourceMetadata`; `Duration` windows; `AccessTokenProvider` returns `OAuthAccessToken?`; `presentAuthorizationURL(_:redirectURI:)` | Build configurations with grant factories and update `TokenEndpointAuthentication` and delegate signatures |
-| `OAuthAuthorizationError` | Struct with `code` and detail properties; value-taking factories removed (unavailable); 3 codes renamed; `pkceS256Unavailable` removed; 12 new codes; URLs redacted | Build with `OAuthAuthorizationError(code:...)`, match static pattern members and read properties |
+| OAuth configuration | Grant factories (`.authorizationCode`, `.clientCredentials`, `.jwtBearer`, `.enterpriseManaged`); `grantType` is `private(set)`; mutable `EndpointOverrides`; `TokenEndpointAuthentication.publicClient`/`.dynamicRegistration`/`.unauthenticated`/`.clientIDMetadataDocument`; `OAuthSigningKey`; `OAuthChallenge`; `OAuthProtectedResourceMetadata`; `OAuthScopeSelecting.selectScopes(challengeScopes:)` takes `Set<String>?`; `Duration` windows; `AccessTokenProvider` returns `OAuthAccessToken?`; `presentAuthorizationURL(_:redirectURI:)` | Build configurations with grant factories and update `TokenEndpointAuthentication`, `OAuthChallenge`, `OAuthScopeSelecting`, and delegate signatures |
+| `OAuthAuthorizationError` | Struct with `code` and detail properties; value-taking factories removed (unavailable); 3 codes renamed; `pkceS256Unavailable` removed; 13 new codes (including `metadataUnavailable`); URLs redacted | Build with `OAuthAuthorizationError(code:...)`, match static pattern members and read properties |
 | Durations | `TimeInterval` and `Int` millisecond APIs became Swift `Duration`; saved JSON config keys stay `...Ms` | Pass `Duration` values such as `.seconds(60)` or `.milliseconds(3000)` |
 | Extension points | `RequestStateCodec` is `async throws`; `SkillCatalog` methods take `context:`; `TaskStore` adds pagination and conditional update; `PrincipalResolver` shared; `serveTasks`/`serveSkills` before `start` | Update custom codecs, skill catalogs and task stores |
 | Parameter order | Defaulted parameters moved after required parameters on 10 initializers (`Tool` with `execution:` before `meta:`, `GetPrompt.Result`, `Initialize.Parameters`, `Resource.Content`, `UIResource`, `AppResourceContents`, `TaskSnapshot`, `TaskRecord`, `CreateSamplingMessage.Parameters`, `CreateSamplingMessage.Result`) | Reorder arguments to put defaulted parameters last |
 | API that is now internal | `OAuthURLValidator`, `PKCE`, `OAuthAuthorizationCodeFlow`, `OAuthTokenExpirySkew`, `OAuthWWWAuthenticateParsing`, `DefaultOAuthWWWAuthenticateParser`, `challengeParser:`, value-taking `OAuthAuthorizationError` factories, `InMemoryTransport.init(logger:)`, `Server.send(_ response:)`, `RequestHandle.init` | Use `HTTPAuthorizationChallenge.bearerChallenge`/`.dpopChallenge`, `InMemoryTransport.makePair()`, or return from handlers |
 | `Client.Capabilities.experimental` | `[String: String]?` became `[String: Value]?` | Pass `Value`s |
-| Open structs | `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `ToolChoice.Mode`, `OAuthAccessToken.TokenType`, `OAuthTokenExchange.TokenType` are open structs (`PrivateKeyJWTSigningAlgorithm` removed) | Add a `default` to `switch` statements; drop optional binding on `Mode(rawValue:)` |
-| Unknown kinds | New case `.unknown` on `ContentBlock`, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters` | Add `.unknown` or `default` to `switch` statements |
+| Open structs | `GrantType`, `TokenEndpointAuthentication`, `BearerTokenValidator.Result`, `Elicitation.Mode`, `Elicitation.RequestedSchema.SchemaType`, `CreateElicitation.Result.Action`, `Icon.Theme`, `ToolChoice.Mode`, `OAuthAccessToken.TokenType`, `OAuthTokenExchange.TokenType`, `AESGCMRequestStateCodec.KeyError.Reason` are open structs (`PrivateKeyJWTSigningAlgorithm` removed) | Add a `default` to `switch` statements; drop optional binding on `init(rawValue:)` |
+| Unknown kinds | New case `.unknown` on `ContentBlock`, `InputRequest`, `InputResponse`, `CreateElicitation.Parameters`, `CompletionReference`, `Client.HandlerContext.Origin` | Add `.unknown` or `default` to `switch` statements |
 | `Client` convenience methods | Return the result type, not a tuple; `startToolCall` replaces the `RequestContext` overload; `Client.initialize()` is unavailable; `complete(...resolvedArguments:)` returns `Complete.Result` | Read the result's properties |
 | `Client.connect(transport:)` | Returns `Client.ConnectionInfo`, whose `serverInfo` is optional | Unwrap `serverInfo` |
 | Peer result decoding | An undecodable result throws `ResultDecodingError` (separate from `MCPError`) | Catch `ResultDecodingError` to inspect malformed results; use a `Method` with `Result == Value` for raw access |
@@ -54,7 +54,7 @@ each change that breaks source code.
 | `OAuthTokenStorage` | Replaces `TokenStorage` and `InMemoryTokenStorage` (`InMemoryOAuthTokenStorage`); resource-keyed `async throws` | Use `KeychainOAuthTokenStorage` on Apple platforms or update custom stores; set `endpointOverrides.resource` for persistence |
 | `HTTPClientTransport` `requestModifier` | `(URLRequest) -> URLRequest` became `(@Sendable (inout URLRequest) async throws -> Void)?`, `nil` by default | Mutate the request in place and drop `return` |
 | `Transport` protocol | `nonisolated logger`; `send(_:options:)`; `async receive()`; seven defaulted hooks; `TransportWrapper`; `HTTPContextProviding` removed | Update custom transports; wrap transports with `TransportWrapper` |
-| Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate` and `BearerTokenValidator.TokenVerifier` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
+| Async HTTP request validation | `HTTPRequestValidationPipeline` and `validationPipeline:` removed; `validate`, `BearerTokenValidator.TokenVerifier`, `ChallengeScopeProvider`, and `RequirementPredicate` are `async` | Pass `validators:` (defaulting to `defaultValidators`) and mark custom validators `async` |
 | `NetworkTransport` | `Heartbeat`, `HeartbeatConfiguration`, `BufferConfiguration` and old 5-arg `init` removed; `ReconnectionConfiguration` uses `.enabled`/`isEnabled`/`maximumAttempts`/`backoffDelay(forAttempt:)`; reconnection off by default; `connect()` and `send(_:options:)` failures throw `MCPError.transportError` wrapping the `NWError` | Use `init(connection:maximumMessageLength:connectTimeout:reconnection:logger:)`; opt in with `.enabled` if needed; match `transportError` instead of a raw `NWError` |
 | `MCPError.isResourceTemporarilyUnavailable(_:)` | Removed; transports handle `EAGAIN` internally | Remove calls |
 | `Server.waitUntilFinished()` | Renamed from `waitUntilCompleted()` and now `async throws`; `Server.start` throws `alreadyConnected` / `connectionClosed` | Rename and add `try` |
@@ -120,7 +120,7 @@ internalized initializers — the table notes the reason.
 | `NetworkTransport.ReconnectionConfiguration.backoffMultiplier` | `multiplier` | fix-it (0.12) |
 | `NetworkTransport.init(…connectionTimeout:…)` | `connectTimeout:` | none: prerelease only |
 | `OAuthConfiguration.RetryPolicy` / `retryPolicy` | `AuthorizationLimits` / `authorizationLimits` | fix-it (0.12) |
-| `OAuthConfiguration.enterpriseManaged(...retryPolicy:)` | `enterpriseManaged(...authorizationLimits:)` | none: prerelease only |
+| `OAuthConfiguration.enterpriseManaged(...retryPolicy:additionalTokenRequestParameters:)` | Mutate `authorizationLimits` / `additionalTokenRequestParameters` on returned config | none: prerelease only |
 | `Server.Configuration.maximumResourceSubscriptions` / `.Option.maximumResourceSubscriptions(_:)` | `maximumSubscriptionsPerStream` / `.Option.maximumSubscriptionsPerStream(_:)` | none: prerelease only |
 | `NetworkTransport.ReconnectionConfiguration.enabled` | `isEnabled` | none: shares name with `static .enabled` |
 | `NetworkTransport.ReconnectionConfiguration.backoffDelay(for:)` | `backoffDelay(forAttempt:) -> Duration` | message |
@@ -128,7 +128,9 @@ internalized initializers — the table notes the reason.
 | `OAuthAuthorizationError.metadataDiscoveryFailed` | `protectedResourceMetadataDiscoveryFailed` | fix-it |
 | `OAuthAuthorizationError.cimdNotSupported` | `clientIDMetadataDocumentNotSupported` | fix-it |
 | `OAuthAuthorizationError.insecureOAuthEndpoint` | `insecureEndpoint` | fix-it |
-| `OAuthBearerChallenge.scope` | `scopes: Set<String>?` | message |
+| `OAuthBearerChallenge` | `OAuthChallenge` (`Hashable`) | fix-it |
+| `OAuthChallenge.scope` (`OAuthBearerChallenge.scope`) | `scopes: Set<String>?` | message |
+| `OAuthScopeSelecting.selectScopes(challengeScope:scopesSupported:)` | `selectScopes(challengeScopes: Set<String>?, scopesSupported:)` | message (protocol extension tombstone) |
 | `OAuthConfiguration.AccessTokenProviderContext.challengedScope` | `challengedScopes: Set<String>?` | message |
 | `OAuthConfiguration.EndpointOverrides.none` / `.authorizationServerURL` | `.discovered` / `.authorizationServer` | fix-it |
 | `OAuthConfiguration.AuthorizationLimits.maxAuthorizationAttempts` / `maxScopeUpgradeAttempts` | `maximumAuthorizationAttempts` / `maximumScopeUpgradeAttempts` | fix-it |
@@ -255,8 +257,9 @@ task-local:
   `listRoots` sends without a related request.
 - Operations on `Server.HandlerContext` throw `MCPError.requestFinished` after
   the handler returns, and `CancellationError` after the request is cancelled.
-- `Client.HandlerContext` carries `origin` (frozen `Origin`: `.request(ID)`,
-  `.inputRequest(key:requestID:)`, `.taskInput(key:taskID:)`), `requestID`,
+- `Client.HandlerContext` carries `origin` (`Origin`: `.request(ID)`,
+  `.inputRequest(key:requestID:)`, `.taskInput(key:taskID:)`,
+  `.unknown(String)`), `requestID`,
   `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`,
   and `meta`.
 
@@ -823,21 +826,23 @@ grant-specific factories and typed values:
   `.clientCredentials(authentication:)`,
   `.jwtBearer(assertionProvider:authentication:)`, or
   `.enterpriseManaged(...)`, then mutate optional properties (`var`) as needed.
+  `grantType` is `private(set)`, and `EndpointOverrides` / `AuthorizationLimits`
+  properties are mutable `var`s (`Hashable`).
 - **`TokenEndpointAuthentication`**: `.none(clientID:)` is unavailable; use
   `.publicClient(clientID:)` for a pre-registered public client,
-  `.dynamicRegistration` for dynamic client registration (RFC 7591), or
-  `.clientIDMetadataDocument(_:)` for a Client ID Metadata Document URL
-  (SEP-991).
+  `.dynamicRegistration` for dynamic client registration (RFC 7591),
+  `.unauthenticated` when no client authentication or registration is used (the
+  default for `.jwtBearer`), or `.clientIDMetadataDocument(_:)` for a Client ID
+  Metadata Document URL (SEP-991).
 - **`private_key_jwt` and signing keys**: `OAuthSigningKey` (`P256.Signing.PrivateKey`
   and, on Apple platforms, `SecureEnclave.P256.Signing.PrivateKey` conform)
   signs DPoP proofs and `private_key_jwt` assertions. Use
-  `.privateKeyJWT(clientID:privateKey:lifetime:)` (signing ES256 with `aud` set
+  `.privateKeyJWT(clientID:key:lifetime:)` (signing ES256 with `aud` set
   to the issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)`
   (`ClientAssertionProvider` receiving `ClientAssertionContext` with `issuer`).
   `PrivateKeyJWTSigningAlgorithm` (unavailable tombstone) and
   `PrivateKeyJWTAssertionError` are removed; `DPoP.init(key:)` takes any
-  `OAuthSigningKey` directly and `DPoP.init(privateKey:)` takes a
-  `P256.Signing.PrivateKey` (use `DPoP.ephemeral()` for a fresh software key).
+  `OAuthSigningKey` directly (use `DPoP.ephemeral()` for a fresh software key).
 - **Protected resource metadata**: `OAuthProtectedResourceServerMetadata` is
   merged into `OAuthProtectedResourceMetadata` (fix-it tombstone with message)
   with RFC 9728 §2 fields; `authorizationServers` changed from `[URL]` to
@@ -848,10 +853,15 @@ grant-specific factories and typed values:
   `isExpired(at:skew: Duration)`. `AccessTokenProvider` now returns
   `OAuthAccessToken?` (enabling proactive refresh) and receives
   `AccessTokenProviderContext` with `challengedScopes: Set<String>?`.
-- **Delegate and challenges**:
+  `OAuthTokenExchange.Response` is `Codable`, has a public initializer, and
+  exposes `expiresIn: Duration?`.
+- **Delegate, challenges, and scope selection**:
   `OAuthAuthorizationDelegate.presentAuthorizationURL(_:redirectURI:)` now
-  receives `redirectURI: URL`, and `OAuthBearerChallenge.scope` is replaced by
-  `scopes: Set<String>?`.
+  receives `redirectURI: URL`, `OAuthBearerChallenge` is renamed to
+  `OAuthChallenge` (`Hashable`, fix-it tombstone) with `scopes: Set<String>?`
+  replacing `scope`, `OAuthScopeSelecting.selectScopes` takes
+  `challengeScopes: Set<String>?`, and `HTTPChallengeResult`'s `shouldRetry` /
+  `isDPoPNonceRetry` are immutable `let` properties.
 - **Renamed configuration members**: `EndpointOverrides.none` → `.discovered`,
   `authorizationServerURL` → `authorizationServer`, `RetryPolicy` →
   `AuthorizationLimits`, `retryPolicy` → `authorizationLimits`,
@@ -915,12 +925,13 @@ Its `code` says what failed, and properties carry the details: `statusCode`,
 - **Removed codes**: `pkceS256Unavailable` (unavailable tombstone — PKCE S256
   is always available via `swift-crypto`) and `cryptographyUnavailable` (removed
   along with `PrivateKeyJWTAssertionError`).
-- **New codes**: twelve codes are new (`authorizationResponseIssuerMismatch`,
+- **New codes**: thirteen codes are new (`authorizationResponseIssuerMismatch`,
   `authorizationResponseMissingIssuer`, `assertionProviderMissing`,
   `issuedTokenTypeMismatch`, `authorizationServerNotConfigured`,
   `assertionAudienceMismatch`, `dpopRequired`, `dpopAlgorithmUnsupported`,
   `authorizationEndpointMissing`, `authorizationEndpointInvalid`,
-  `registrationRequestFailed`, and `registrationResponseInvalid`).
+  `registrationRequestFailed`, `registrationResponseInvalid`, and
+  `metadataUnavailable`).
 - `statusCode` is `Int?` (`nil` when the response is not an HTTP response).
   Error descriptions and messages redact URL user information, queries, and
   fragments. `HTTPClientTransport` throws `OAuthAuthorizationError` wrapped in
@@ -965,7 +976,7 @@ APIs that took `TimeInterval` seconds or `Int` milliseconds now take Swift's
 | `NetworkTransport` | `ReconnectionConfiguration.backoffDelay(for:) -> TimeInterval` | `backoffDelay(forAttempt:) -> Duration` |
 | `OAuthConfiguration` | `proactiveRefreshWindowSeconds: TimeInterval` | `proactiveRefreshWindow: Duration` |
 | `OAuthAccessToken` | `isExpired(now:skewSeconds: TimeInterval)` | `isExpired(at:skew: Duration)` |
-| `TokenEndpointAuthentication` | `lifetime: TimeInterval` | `privateKeyJWT(clientID:privateKey:lifetime: Duration)` |
+| `TokenEndpointAuthentication` | `lifetime: TimeInterval` | `privateKeyJWT(clientID:key:lifetime: Duration)` |
 | New 1.0 APIs | — | `ServerCardResponder(maxAge: Duration)`, `CacheHint`, `TaskMetadata`/`TaskSnapshot`/`TaskRecord` `timeToLive` and `pollInterval`, `Client.Configuration.discoveryTimeout`, `Client.Configuration.TaskOptions`, `TaskManager.Configuration` |
 
 Saved JSON configurations (`Client.Configuration`,
@@ -978,8 +989,8 @@ whole-millisecond `...Ms` JSON keys (`discoveryTimeoutMs`, `ttlMs`,
 - **`RequestStateCodec`**: `seal(_:)` and `unseal(_:)` are now `async throws`
   so implementations can call remote KMS or HSM services.
   `RequestStateProtection.unprotected` and `isEnabled` replace nilable setups,
-  and `AESGCMRequestStateCodec.init(keys:)` throws frozen
-  `AESGCMRequestStateCodec.KeyError`.
+  and `AESGCMRequestStateCodec.init(keys:)` throws
+  `AESGCMRequestStateCodec.KeyError` (a struct with open `Reason`).
 - **`SkillCatalog`**: Every method (`listSkills`, `skill`, `readResource`,
   `readDirectory`, `listResources`) now takes `context: Server.HandlerContext`
   for per-request authorization and scoping.
@@ -1067,16 +1078,21 @@ minor release can add values (`VERSIONING.md`):
 | `OAuthTokenExchange.TokenType` | RFC 8693 token type URIs |
 | `BearerTokenValidator.Result` | Server-side DPoP adds results |
 | `Elicitation.Mode` | `url` arrived at 2025-11-25 |
+| `Elicitation.RequestedSchema.SchemaType` | Currently `"object"`; open to future root schema types |
+| `CreateElicitation.Result.Action` | Evolving elicitation actions beyond `accept`/`decline`/`cancel` |
+| `Icon.Theme` | Preserves unknown theme strings losslessly instead of decoding as `nil` |
+| `AESGCMRequestStateCodec.KeyError.Reason` | Key validation error reasons on the `KeyError` struct |
 | `CreateSamplingMessage.ToolChoice.Mode` | Follows the vocabularies of model APIs |
 
-`.clientSecretBasic(clientID:clientSecret:)`, `.valid(info)`, `.url` and the
+`.clientSecretBasic(clientID:clientSecret:)`, `.valid(info)`, `.url`, `.accept`, `.light` and the
 others are written as before, and `==` works as before. A `switch` needs a
 `default`. A pattern that binds associated values does not compile:
 `TokenEndpointAuthentication` has `clientID` and `methodName`, and
 `BearerTokenValidator.Result`, which verifiers return, has `tokenInfo`, the
-`BearerTokenInfo` of a `.valid(info)` result. `Elicitation.Mode(rawValue:)` and
-`ToolChoice.Mode(rawValue:)` are no longer optional, and the two `Mode` types
-decode a mode the SDK does not know instead of failing.
+`BearerTokenInfo` of a `.valid(info)` result. `init(rawValue:)` on open string
+structs (`Elicitation.Mode`, `SchemaType`, `Action`, `Icon.Theme`,
+`ToolChoice.Mode`, `KeyError.Reason`, etc.) is no longer optional, and wire
+types decode values the SDK does not know instead of failing.
 `CreateElicitation.Parameters.URLMode.mode` (`let mode: Elicitation.Mode`,
 always `.url`) and `CreateElicitation.Parameters.Form.mode`
 (`let mode: Elicitation.Mode?`, `.form` or `nil`) are read-only constants
@@ -1106,6 +1122,8 @@ failing it:
 | `InputRequest` | `.unknown(method:params:)`; the client fulfills it with the handler registered for the method | the input-required result failed to decode |
 | `InputResponse` | `.unknown(_:)`: a result of another shape | decoded as a sampling result, and failed |
 | `CreateElicitation.Parameters` | `.unknown(mode:_:)` | the request failed to decode |
+| `CompletionReference` | `.unknown(type:_:)`: the `type` and the whole reference object as received | `completion/complete` failed to decode |
+| `Client.HandlerContext.Origin` | `.unknown(_:)`: an origin added in a later revision (such as a view-host bridge) | frozen 3-case enum |
 
 An unknown block or elicitation `params` encodes back to the same JSON value as
 received, except that a number is read as an `Int` or a `Double`, so one
@@ -1509,11 +1527,16 @@ JWKS fetches or remote introspection) without blocking threads:
   take `validators: [any HTTPRequestValidator] = defaultValidators` instead of
   `validationPipeline:`.
 - `HTTPRequestValidator.validate(_:context:)`,
-  `BearerTokenValidator.TokenVerifier` (renamed from `TokenValidator`), and
-  `StandardValidationPipeline.validate(_:context:)` are now `async`.
-- Built-in SDK validators other than `BearerTokenValidator` (which awaits its
-  token verifier) continue to run inline without suspending on the transport
-  actor; custom async validators suspend.
+  `BearerTokenValidator.TokenVerifier` (renamed from `TokenValidator`),
+  `BearerTokenValidator.ChallengeScopeProvider`,
+  `BearerTokenValidator.RequirementPredicate`, and
+  `StandardValidationPipeline.validate(_:context:)` are now `async` (synchronous
+  closures still convert automatically).
+- Built-in SDK validators other than `BearerTokenValidator` (which awaits
+  `requiresAuthentication`, `tokenVerifier` when Bearer credentials are present,
+  and `challengeScopeProvider` when building a challenge response) continue to
+  run inline without suspending on the transport actor; custom async validators
+  suspend.
 
 Before:
 
@@ -2073,11 +2096,10 @@ counter `0` is rejected with HTTP 400.
 
 ### Icon themes, response errors, and task equality
 
-- `Icon` decodes an unrecognized `theme` string as `nil` instead of failing the
-  enclosing tool, resource, or prompt listing. `Icon.Theme` remains frozen in
-  1.x; treat `theme == nil` as usable with any theme. Because unrecognized
-  themes decode as `nil`, such an icon compares equal to one with no theme and
-  omits `theme` if re-encoded.
+- `Icon.Theme` is an open `RawRepresentable` struct (`.light`, `.dark`) so
+  unrecognized `theme` strings from newer revisions decode as themselves and
+  round-trip losslessly instead of failing the enclosing listing. Add a
+  `default` branch to any `switch` over `Icon.Theme`.
 - `Response.id` is now `ID?` so JSON `"id": null` on unattributed error
   responses is represented as `nil` rather than colliding with the empty-string
   ID `""`. A response carrying `"id": null` with a `result` (rather than an

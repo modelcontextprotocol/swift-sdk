@@ -42,7 +42,7 @@ private struct SystemKeychain: KeychainBackend {
 /// accessibility. The file-based Keychain cannot enforce it. Use a signed app with
 /// a Keychain access group (the default app ID group suffices). Unsigned executables,
 /// including command-line tools and macOS Swift test runners, can receive
-/// `errSecMissingEntitlement` (-34018) as ``KeychainError``. Such tools should supply
+/// `errSecMissingEntitlement` (-34018) as ``StorageError``. Such tools should supply
 /// their own ``OAuthTokenStorage``.
 public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// Controls access on this device. Synchronization is disabled and every option
@@ -62,7 +62,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     }
 
     /// A Keychain failure identified by its operating system status.
-    public struct KeychainError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
+    public struct StorageError: LocalizedError, Hashable, Sendable, CustomStringConvertible {
         /// The status returned by Security.
         public let status: Int32
 
@@ -103,7 +103,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// in Xcode). The group must appear in the app's `keychain-access-groups` entitlement,
     /// or be an entitled App Group used by its registered identifier.
     /// Initialization does not throw. An empty or whitespace-only service or group makes every operation
-    /// throw ``KeychainError`` with `errSecParam` before accessing the Keychain.
+    /// throw ``StorageError`` with `errSecParam` before accessing the Keychain.
     /// The default accessibility permits background refresh.
     public init(
         service: String,
@@ -136,7 +136,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
         if service.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || accessGroup?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true
         {
-            throw KeychainError(status: errSecParam)
+            throw StorageError(status: errSecParam)
         }
         return try await withCheckedThrowingContinuation { continuation in
             Self.queue.async { continuation.resume(with: Result(catching: operation)) }
@@ -144,7 +144,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     }
 
     private func check(_ status: OSStatus) throws {
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        guard status == errSecSuccess else { throw StorageError(status: status) }
     }
 
     private func delete(_ resource: URL?) throws {
@@ -155,7 +155,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// Checks that this app can write to and delete from the configured service and access group.
     ///
     /// Call at launch to check the configuration. Adds and deletes an empty item under a
-    /// unique probe account. A missing entitlement throws ``KeychainError`` with
+    /// unique probe account. A missing entitlement throws ``StorageError`` with
     /// `errSecMissingEntitlement` (-34018). A locked Keychain can throw
     /// `errSecInteractionNotAllowed`. A failed delete also throws and can leave an empty
     /// probe item in the Keychain.
@@ -221,7 +221,7 @@ public struct KeychainOAuthTokenStorage: OAuthTokenStorage {
     /// Deletes all tokens for this service. With a nil access group, this matches every group
     /// the app belongs to, including tokens an extension stored under this service in a shared
     /// group. Pass a group at initialization to limit deletion to that group.
-    public func removeAll() async throws {
+    public func clearAll() async throws {
         try await perform { try delete(nil) }
     }
 }

@@ -1,8 +1,10 @@
+import Foundation
+
 // Tasks on the client (SEP-1686, SEP-2663): reading, answering and
 // cancelling tasks, and driving one to its result.
 
 /// The error thrown for a task that was cancelled before it finished.
-public struct TaskCancelledError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
+public struct TaskCancelledError: Swift.Error, LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// The cancelled task.
     public let taskID: String
     /// The task's status message, if it had one.
@@ -21,6 +23,9 @@ public struct TaskCancelledError: Swift.Error, Hashable, Sendable, CustomStringC
     public var description: String {
         "Task \(taskID) was cancelled" + (statusMessage.map { ": \($0)" } ?? "")
     }
+
+    /// The description, for `localizedDescription`.
+    public var errorDescription: String? { description }
 }
 
 /// A task the server runs for this client, to follow it to its result.

@@ -4,8 +4,10 @@ import Foundation
 // effective metadata. The wire types are in Base/AppTypes.swift.
 
 /// A failure to read a view with ``Client/readAppResource(uri:listing:)``.
-public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringConvertible {
+public struct AppResourceError: Swift.Error, LocalizedError, Hashable, Sendable, CustomStringConvertible {
     /// Why the read failed.
+    ///
+    /// Open to new reasons in minor releases; a `switch` needs a `default`.
     public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible,
         ExpressibleByStringLiteral
     {
@@ -42,13 +44,22 @@ public struct AppResourceError: Swift.Error, Hashable, Sendable, CustomStringCon
     /// A description of the failure.
     public let message: String
 
-    init(_ reason: Reason, uri: String, message: String) {
+    /// Creates an app resource error.
+    ///
+    /// - Parameters:
+    ///   - reason: Why the read failed.
+    ///   - uri: The URI of the view.
+    ///   - message: A human-readable description of the failure.
+    public init(_ reason: Reason, uri: String, message: String) {
         self.reason = reason
         self.uri = uri
         self.message = message
     }
 
-    public var description: String { "\(reason): \(message)" }
+    public var description: String { message }
+
+    /// The message, for `localizedDescription`.
+    public var errorDescription: String? { message }
 }
 
 /// A view that ``Client/readAppResource(uri:listing:)`` read.

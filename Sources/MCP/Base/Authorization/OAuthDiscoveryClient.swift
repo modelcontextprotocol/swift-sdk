@@ -29,24 +29,12 @@ extension OAuthDiscoveryFetching {
     }
 }
 
-/// Metadata could not be fetched: a candidate failed with a network error,
-/// a status other than 404 or 410, or a body that is not metadata. Unlike
-/// ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` it says nothing about
-/// whether the server publishes metadata, so the SDK does not fall back to
-/// default endpoints.
-struct OAuthMetadataUnavailable: LocalizedError, Sendable {
-    let url: URL
-    let reason: String
-
-    var errorDescription: String? { "Authorization metadata at \(url.absoluteString) is unavailable: \(reason)" }
-}
-
 /// One discovery GET: the metadata, a definitive absence (404 or 410), or
 /// an error that says nothing about the server.
 enum OAuthMetadataFetch<Metadata> {
     case found(Metadata)
     case absent
-    case unavailable(OAuthMetadataUnavailable)
+    case unavailable(OAuthAuthorizationError)
 }
 
 extension OAuthMetadataFetch {
@@ -74,17 +62,21 @@ extension OAuthMetadataFetch {
         } catch let error as OAuthAuthorizationError {
             throw error
         } catch {
-            return .unavailable(OAuthMetadataUnavailable(url: url, reason: error.localizedDescription))
+            return .unavailable(
+                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: error.localizedDescription))
         }
         guard let http = response as? HTTPURLResponse else {
-            return .unavailable(OAuthMetadataUnavailable(url: url, reason: "not an HTTP response"))
+            return .unavailable(
+                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: "not an HTTP response"))
         }
         if [404, 410].contains(http.statusCode) { return .absent }
         guard (200..<300).contains(http.statusCode) else {
-            return .unavailable(OAuthMetadataUnavailable(url: url, reason: "HTTP \(http.statusCode)"))
+            return .unavailable(
+                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: "HTTP \(http.statusCode)"))
         }
         guard let metadata = try? decode(data) else {
-            return .unavailable(OAuthMetadataUnavailable(url: url, reason: "the body is not valid metadata"))
+            return .unavailable(
+                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: "the body is not valid metadata"))
         }
         return .found(metadata)
     }
@@ -114,7 +106,7 @@ struct OAuthDiscoveryClient: Sendable {
     /// authorization server, for servers that do not expose a PRM document at
     /// any well-known path.
     ///
-    /// - Throws: `CancellationError` when cancelled; ``OAuthMetadataUnavailable``
+    /// - Throws: `CancellationError` when cancelled; ``OAuthAuthorizationError/metadataUnavailable``
     ///   when a candidate failed otherwise and none succeeded;
     ///   ``OAuthAuthorizationError/protectedResourceMetadataDiscoveryFailed`` when every
     ///   candidate is absent and there is no fallback.
@@ -139,13 +131,13 @@ struct OAuthDiscoveryClient: Sendable {
     ) async throws -> DiscoveredProtectedResourceMetadata {
         let decoder = JSONDecoder()
         let deadline = AsyncSleeper.advance(ContinuousClock.now, by: discoveryTimeout)
-        var unavailable: OAuthMetadataUnavailable?
+        var unavailable: OAuthAuthorizationError?
         for url in candidates {
             try Task.checkCancellation()
             let remaining = ContinuousClock.now.duration(to: deadline)
             if remaining <= .zero {
                 let timeoutError = OAuthFetchLimits.timedOutError(after: discoveryTimeout)
-                unavailable = unavailable ?? OAuthMetadataUnavailable(
+                unavailable = unavailable ?? OAuthAuthorizationError.makeMetadataUnavailable(
                     url: url, reason: timeoutError.localizedDescription)
                 break
             }
@@ -185,7 +177,7 @@ struct OAuthDiscoveryClient: Sendable {
     /// - Throws: `CancellationError` when cancelled;
     ///   ``OAuthAuthorizationError/authorizationServerIssuerMismatch``
     ///   when the only metadata found names another issuer;
-    ///   ``OAuthMetadataUnavailable`` when a candidate failed with an error
+    ///   ``OAuthAuthorizationError/metadataUnavailable`` when a candidate failed with an error
     ///   and none succeeded;
     ///   ``OAuthAuthorizationError/authorizationServerMetadataDiscoveryFailed``
     ///   when every candidate answered 404 or 410; the error that refused
@@ -224,7 +216,7 @@ struct OAuthDiscoveryClient: Sendable {
         let decoder = JSONDecoder()
         let deadline = AsyncSleeper.advance(ContinuousClock.now, by: discoveryTimeout)
         var mismatch: (expected: String, actual: String)?
-        var unavailable: OAuthMetadataUnavailable?
+        var unavailable: OAuthAuthorizationError?
         var refused: (any Error)?
         var fetched = false
 
@@ -247,7 +239,7 @@ struct OAuthDiscoveryClient: Sendable {
                 let remaining = ContinuousClock.now.duration(to: deadline)
                 if remaining <= .zero {
                     let timeoutError = OAuthFetchLimits.timedOutError(after: discoveryTimeout)
-                    unavailable = unavailable ?? OAuthMetadataUnavailable(
+                    unavailable = unavailable ?? OAuthAuthorizationError.makeMetadataUnavailable(
                         url: metadataURL, reason: timeoutError.localizedDescription)
                     break discoveryLoop
                 }

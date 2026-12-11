@@ -1839,8 +1839,7 @@ public actor Client {
     public struct HandlerContext: Sendable {
         /// Where a request a client handler serves came from.
         ///
-        /// Frozen: no case is added in 1.x (a request, an input request of a result, or an
-        /// input request of a task).
+        /// No other case is added in 1.x: an origin added in a later revision is ``unknown(_:)``.
         public enum Origin: Hashable, Sendable {
             /// A request the server sent (handshake revisions).
             case request(ID)
@@ -1849,6 +1848,8 @@ public actor Client {
             case inputRequest(key: String, requestID: ID)
             /// An input request of a task (SEP-2663): its key and the task's ID.
             case taskInput(key: String, taskID: String)
+            /// An origin introduced in a later revision (for example, a view-host bridge).
+            case unknown(String)
         }
 
         /// Where the request came from.

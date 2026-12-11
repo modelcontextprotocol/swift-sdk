@@ -69,7 +69,7 @@ struct OAuthClientRegistrar: Sendable {
         case .clientIDMetadataDocument(let url):
             clientID = url.absoluteString
             isCIMD = true
-        case .clientSecretBasic, .clientSecretPost, .privateKeyJWT:
+        case .clientSecretBasic, .clientSecretPost, .privateKeyJWT, .unauthenticated:
             return nil
         }
 

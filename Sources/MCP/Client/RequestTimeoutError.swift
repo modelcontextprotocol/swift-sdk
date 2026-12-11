@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Separate from ``MCPError`` so the protocol error enum stays focused on JSON-RPC,
 /// transport, and lifecycle errors.
-public struct RequestTimeoutError: LocalizedError, Hashable, Sendable {
+public struct RequestTimeoutError: LocalizedError, CustomStringConvertible, Hashable, Sendable {
     /// The JSON-RPC method name (for example `"tools/call"`) or operation name
     /// (for example `"connect"` or `"operation"`) that timed out.
     public let method: String
@@ -29,10 +29,13 @@ public struct RequestTimeoutError: LocalizedError, Hashable, Sendable {
     }
 
     /// A human-readable description of the timeout error.
-    public var errorDescription: String? {
+    public var description: String {
         if let requestID {
             return "Request '\(method)' (ID: \(requestID)) timed out after \(timeout)"
         }
         return "Request '\(method)' timed out after \(timeout)"
     }
+
+    /// A localized human-readable description of the timeout error.
+    public var errorDescription: String? { description }
 }

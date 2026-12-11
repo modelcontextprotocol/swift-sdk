@@ -699,20 +699,22 @@ public struct BearerTokenValidator: HTTPRequestValidator {
 
     /// Closure that returns the scopes to advertise in `WWW-Authenticate` challenge headers.
     ///
-    /// Return `nil` to omit the `scope` parameter from the challenge.
+    /// Return `nil` to omit the `scope` parameter from the challenge. A synchronous
+    /// closure also converts to this type.
     public typealias ChallengeScopeProvider = @Sendable (
         _ request: HTTPRequest,
         _ context: HTTPValidationContext
-    ) -> Set<String>?
+    ) async -> Set<String>?
 
     /// Closure that decides whether a request requires Bearer authentication.
     ///
     /// Return `false` to allow a request through unauthenticated (e.g., public health-check endpoints).
-    /// Defaults to requiring authentication on all requests.
+    /// Defaults to requiring authentication on all requests. A synchronous
+    /// closure also converts to this type.
     public typealias RequirementPredicate = @Sendable (
         _ request: HTTPRequest,
         _ context: HTTPValidationContext
-    ) -> Bool
+    ) async -> Bool
 
     /// The RFC 9728 Protected Resource Metadata URL, sent as `resource_metadata`
     /// in `WWW-Authenticate` challenges.
@@ -771,7 +773,8 @@ public struct BearerTokenValidator: HTTPRequestValidator {
 
     /// Checks the Bearer token of a request that requires authentication.
     ///
-    /// Awaits the token verifier when Bearer credentials are present.
+    /// Awaits `requiresAuthentication` on every request, `tokenVerifier` when Bearer
+    /// credentials are present, and `challengeScopeProvider` when building a challenge response.
     ///
     /// - Parameters:
     ///   - request: The incoming HTTP request.
@@ -783,7 +786,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
     ///   challenge for a malformed Bearer `Authorization` header (RFC 6750 §3.1); or `nil`
     ///   when authentication is not required or succeeds.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) async -> HTTPResponse? {
-        guard requiresAuthentication(request, context) else { return nil }
+        guard await requiresAuthentication(request, context) else { return nil }
 
         let parsedToken: String
         switch bearerCredentials(in: request.value(forHeader: HTTPHeaderName.authorization)) {
@@ -793,13 +796,13 @@ public struct BearerTokenValidator: HTTPRequestValidator {
             // RFC 6750 §3.1: a request without Bearer credentials gets the
             // challenge without an error code.
             return unauthorizedResponse(
-                challengeScope: challengeScopeProvider?(request, context),
+                challengeScope: await challengeScopeProvider?(request, context),
                 error: nil,
                 errorDescription: nil
             )
         case .malformed(let message):
             return invalidRequestResponse(
-                message: message, challengeScope: challengeScopeProvider?(request, context))
+                message: message, challengeScope: await challengeScopeProvider?(request, context))
         }
 
         switch await tokenVerifier(parsedToken, request, context).outcome {
@@ -807,7 +810,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
             // Expiry check
             if let exp = info.expiresAt, exp <= Date() {
                 return unauthorizedResponse(
-                    challengeScope: challengeScopeProvider?(request, context),
+                    challengeScope: await challengeScopeProvider?(request, context),
                     error: "invalid_token",
                     errorDescription: "Token has expired"
                 )
@@ -821,7 +824,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
                 }
                 if !matches {
                     return unauthorizedResponse(
-                        challengeScope: challengeScopeProvider?(request, context),
+                        challengeScope: await challengeScopeProvider?(request, context),
                         error: "invalid_token",
                         errorDescription: "Token audience mismatch"
                     )
@@ -831,7 +834,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
 
         case .invalidToken(let errorDescription):
             return unauthorizedResponse(
-                challengeScope: challengeScopeProvider?(request, context),
+                challengeScope: await challengeScopeProvider?(request, context),
                 error: "invalid_token",
                 errorDescription: errorDescription
             )
@@ -845,7 +848,7 @@ public struct BearerTokenValidator: HTTPRequestValidator {
         case .malformedRequest(let errorDescription):
             return invalidRequestResponse(
                 message: errorDescription ?? "Malformed authorization request",
-                challengeScope: challengeScopeProvider?(request, context))
+                challengeScope: await challengeScopeProvider?(request, context))
         }
     }
 

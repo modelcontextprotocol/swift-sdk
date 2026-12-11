@@ -232,7 +232,7 @@ struct ProtocolSnippetTests {
         #expect(enterprise.endpointOverrides.authorizationServer == URL(string: "https://auth.example.com")!)
         let workload = workloadConfiguration { "workload-jwt" }
         #expect(workload.grantType == .jwtBearer)
-        #expect(workload.authentication == .dynamicRegistration)
+        #expect(workload.authentication == .unauthenticated)
     }
 
     @Test func dpopConfigurationSignsProofs() throws {

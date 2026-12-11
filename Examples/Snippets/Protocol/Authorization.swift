@@ -57,8 +57,8 @@ func dpopConfiguration(open: @escaping @Sendable (URL) async throws -> URL) -> O
         delegate: BrowserAuthorization(open: open))
     // A new P-256 key. Tokens are bound to it: to keep stored tokens
     // usable after a relaunch, persist the key with them and pass the
-    // restored key to `DPoP(privateKey:)`, or use `DPoP(key:)` with a
-    // `SecureEnclave.P256.Signing.PrivateKey`.
+    // restored key (or a `SecureEnclave.P256.Signing.PrivateKey`) to
+    // `DPoP(key:)`.
     configuration.dpop = .ephemeral()
     // endsnippet
     return configuration
@@ -91,8 +91,7 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
             try readToken()
         })
     // Pinned: the workload's JWT goes only to this authorization server.
-    configuration.endpointOverrides = OAuthConfiguration.EndpointOverrides(
-        authorizationServer: URL(string: "https://auth.example.com")!)
+    configuration.endpointOverrides.authorizationServer = URL(string: "https://auth.example.com")!
     // endsnippet
     return configuration
 }
@@ -122,12 +121,7 @@ actor PersistentTokenStorage: OAuthTokenStorage {
 // snippet: auth-keychain
 func keychainAuthorizer(configuration: OAuthConfiguration) -> OAuthAuthorizer {
     var configuration = configuration
-    let endpoints = configuration.endpointOverrides
-    configuration.endpointOverrides = .init(
-        protectedResourceMetadataURL: endpoints.protectedResourceMetadataURL,
-        authorizationServer: endpoints.authorizationServer,
-        tokenEndpoint: endpoints.tokenEndpoint,
-        resource: URL(string: "https://mcp.example.com/mcp")!)
+    configuration.endpointOverrides.resource = URL(string: "https://mcp.example.com/mcp")!
     return OAuthAuthorizer(
         configuration: configuration,
         tokenStorage: KeychainOAuthTokenStorage(service: "com.example.mcp"))

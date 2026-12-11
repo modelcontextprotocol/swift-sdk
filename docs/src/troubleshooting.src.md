@@ -281,7 +281,7 @@ as `Authentication required` and `Access forbidden`).
 | Description starts with | Code | Cause |
 |---|---|---|
 | `Authorization server issuer mismatch` | `authorizationServerIssuerMismatch` | The metadata's `issuer` differs from the issuer its URL was built from (RFC 8414 §3.3), for example by case or a trailing slash on a path. Only a trailing slash on a root issuer is tolerated. To trust such a server, set it in `endpointOverrides.authorizationServer`; with `.jwtBearer`, a configured server must name itself too, since its issuer is the audience of the assertion. |
-| `Authorization metadata at <url> is unavailable: ...` | — | Discovery got a network error, a timeout or a status other than 404 and 410. Nothing is cached; the next request tries again. |
+| `Authorization metadata at <url> is unavailable: ...` | `metadataUnavailable` | Discovery got a network error, a timeout or a status other than 404 and 410. Nothing is cached; the next request tries again. |
 | `Authorization response issuer mismatch` | `authorizationResponseIssuerMismatch` | The redirect's `iss` differs from the metadata's `issuer`. The comparison is exact. |
 | `Authorization response is missing the iss parameter` | `authorizationResponseMissingIssuer` | The server advertises `authorization_response_iss_parameter_supported`, and the redirect has no `iss`. |
 | `Authorization server metadata must include code_challenge_methods_supported` | `pkceCodeChallengeMethodsMissing` | The metadata does not advertise PKCE. |

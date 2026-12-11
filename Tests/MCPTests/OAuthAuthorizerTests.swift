@@ -135,6 +135,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
     var capturedParameters: [String: String]?
     var capturedEndpoint: URL?
     var capturedIssuer: String?
+    var capturedAuthentication: OAuthConfiguration.TokenEndpointAuthentication?
     var capturedDPoP: DPoPProofSigner?
     var tokenResponse = OAuthTokenResponse(
         accessToken: "mock-access-token",
@@ -157,6 +158,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
         capturedParameters = parameters
         capturedEndpoint = endpoint
         capturedIssuer = issuer
+        capturedAuthentication = authentication
         return tokenResponse
     }
 }
@@ -600,6 +602,150 @@ struct OAuthAuthorizerTests {
         #expect(handled)
         #expect(discovery.lastReportRefused == false)
         #expect(tokenClient.capturedEndpoint == origin.appendingPathComponent("token"))
+    }
+
+    @Test("A 2025-03-26 fallback origin does not fall back to default endpoints on metadataUnavailable")
+    func testFallbackOriginRethrowsMetadataUnavailable() async {
+        let origin = URL(string: "https://mcp.example.com")!
+        let discovery = MockDiscoveryClient()
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil, authorizationServers: [origin], scopesSupported: nil, isFallback: true)
+        discovery.authorizationServerMetadataError = OAuthAuthorizationError.makeMetadataUnavailable(
+            url: origin, reason: "HTTP 503")
+        let tokenClient = MockTokenClient()
+        let authorizer = makeAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
+
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: endpoint, operationKey: nil,
+                session: .shared)
+        }
+        #expect(error?.code == .metadataUnavailable)
+        #expect(tokenClient.requestCallCount == 0)
+    }
+
+    @Test("Explicit empty challenge scope omits scope instead of falling back to scopes_supported")
+    func testExplicitEmptyChallengeScopeDoesNotFallbackToScopesSupported() async throws {
+        let discovery = MockDiscoveryClient()
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: endpoint.absoluteString,
+            authorizationServers: [URL(string: "https://auth.example.com")!],
+            scopesSupported: ["files:read", "files:write"])
+        let tokenClient = MockTokenClient()
+        let authorizer = makeAuthorizer(discoveryClient: discovery, tokenClient: tokenClient)
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401,
+            headers: ["WWW-Authenticate": #"Bearer scope="""#],
+            endpoint: endpoint,
+            operationKey: nil,
+            session: .shared)
+        #expect(handled)
+        #expect(tokenClient.capturedParameters?["scope"] == nil)
+    }
+
+    @Test("AccessTokenProviderContext.challengedScopes honors custom parseScopeString and explicit empty scope")
+    func testAccessTokenProviderContextChallengedScopesConsistency() async throws {
+        struct CommaScopeSelector: OAuthScopeSelecting {
+            func parseScopeString(_ scope: String) -> Set<String> {
+                Set(scope.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
+            }
+            func selectScopes(challengeScopes: Set<String>?, scopesSupported: [String]?) -> Set<String>? {
+                if let challengeScopes { return challengeScopes.isEmpty ? nil : challengeScopes }
+                return scopesSupported.map(Set.init)
+            }
+            func serialize(_ scopes: Set<String>) -> String? {
+                scopes.isEmpty ? nil : scopes.sorted().joined(separator: " ")
+            }
+        }
+        actor ContextRecorder {
+            var contexts: [OAuthConfiguration.AccessTokenProviderContext] = []
+            func append(_ context: OAuthConfiguration.AccessTokenProviderContext) { contexts.append(context) }
+        }
+
+        let recorder = ContextRecorder()
+        let discovery = MockDiscoveryClient()
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: endpoint.absoluteString,
+            authorizationServers: [URL(string: "https://auth.example.com")!],
+            scopesSupported: ["fallback"])
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "c", clientSecret: "s"))
+        config.accessTokenProvider = { context, _ in
+            await recorder.append(context)
+            return OAuthAccessToken(value: "ext-token", tokenType: .bearer)
+        }
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            scopeSelector: CommaScopeSelector(),
+            urlValidator: MockURLValidator(),
+            discoveryClient: discovery,
+            tokenEndpointClient: MockTokenClient(),
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: MockAuthCodeFlow())
+
+        // Custom parseScopeString parses comma-separated scopes consistently for challengedScopes & requestedScopes.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401,
+                headers: ["WWW-Authenticate": #"Bearer scope="alpha,beta""#],
+                endpoint: endpoint,
+                operationKey: nil,
+                session: .shared))
+        let first = try #require(await recorder.contexts.last)
+        #expect(first.challengedScopes == ["alpha", "beta"])
+        #expect(first.requestedScopes == ["alpha", "beta"])
+
+        // Explicit empty scope="" surfaces [] in challengedScopes and omits requestedScopes without fallback.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401,
+                headers: ["WWW-Authenticate": #"Bearer scope="""#],
+                endpoint: endpoint,
+                operationKey: nil,
+                session: .shared))
+        let second = try #require(await recorder.contexts.last)
+        #expect(second.challengedScopes == [])
+        #expect(second.requestedScopes == nil)
+    }
+
+    @Test("TokenEndpointAuthentication.unauthenticated skips DCR on non-jwtBearer grants and refuses empty clientID in auth code flow")
+    func testUnauthenticatedAuthenticationInvariants() async throws {
+        let registrar = MockClientRegistrar()
+        let tokenClient = MockTokenClient()
+        let ccAuthorizer = OAuthAuthorizer(
+            configuration: .clientCredentials(authentication: .unauthenticated),
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: MockAuthCodeFlow())
+        #expect(
+            try await ccAuthorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(registrar.registerCallCount == 0)
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(tokenClient.capturedAuthentication == .unauthenticated)
+
+        struct StubDelegate: OAuthAuthorizationDelegate {
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL { redirectURI }
+        }
+        let codeAuthorizer = OAuthAuthorizer(
+            configuration: .authorizationCode(
+                authentication: .unauthenticated,
+                redirectURI: URL(string: "http://127.0.0.1:8080/callback")!,
+                delegate: StubDelegate()),
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: MockAuthCodeFlow())
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            _ = try await codeAuthorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(error?.code == .registrationInformationRequired)
+        #expect(registrar.registerCallCount == 0)
     }
 
     @Test("Refused authorization servers named by the resource fail with the refusal")
@@ -1209,7 +1355,7 @@ struct OAuthAuthorizerTests {
             #expect(storage.load(for: URL(string: "https://mcp.example.com/mcp")!) == nil)
         }
 
-        @Test("privateKeyJWT(clientID:privateKey:) sends discovered issuer as aud on the wire")
+        @Test("privateKeyJWT(clientID:key:) sends discovered issuer as aud on the wire")
         func privateKeyJWTUsesDiscoveredIssuerAsAud() async throws {
             let (session, key) = makeIsolatedSession()
             let bodies = TokenRequestBodies()
@@ -1239,7 +1385,7 @@ struct OAuthAuthorizerTests {
             let signingKey = P256.Signing.PrivateKey()
             let authorizer = OAuthAuthorizer(
                 configuration: .clientCredentials(
-                    authentication: .privateKeyJWT(clientID: "my-jwt-client", privateKey: signingKey)))
+                    authentication: .privateKeyJWT(clientID: "my-jwt-client", key: signingKey)))
             let endpoint = URL(string: "https://mcp.example.com/mcp")!
             let result = try await authorizer.handleChallenge(
                 HTTPAuthorizationChallenge(statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: endpoint),

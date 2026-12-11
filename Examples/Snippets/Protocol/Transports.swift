@@ -171,7 +171,7 @@ func toolHeaderParameters() throws -> [Tool.HeaderParameter] {
                 "service": ["type": "string"],
             ],
         ])
-    let parameters = try tool.headerParameters()  // throws Tool.HeaderParameter.InvalidAnnotation
+    let parameters = try tool.headerParameters()  // throws Tool.HeaderParameter.AnnotationError
     for parameter in parameters {
         print("\(parameter.headerName) (\(parameter.type)) <- \(parameter.path.joined(separator: "."))")
     }
