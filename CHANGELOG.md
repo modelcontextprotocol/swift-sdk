@@ -3,7 +3,7 @@
 Release notes, newest first. Each release lists breaking changes, features, fixes, dependency
 changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
-## 1.0.0 (unreleased)
+## 1.0.0
 
 The first release with the 1.x stability promise ([VERSIONING.md](VERSIONING.md)). It adds the
 2026-07-28 revision of MCP next to the `initialize`-based revisions (2024-11-05 through

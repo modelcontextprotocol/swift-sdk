@@ -1,9 +1,8 @@
 // HelloClient: starts the HelloServer example as a subprocess, connects to
 // it over stdio, lists its tools and calls `greet`.
 //
-//   swift build --product HelloServer
-//   swift build --product HelloClient
-//   $(swift build --show-bin-path)/HelloClient [path/to/HelloServer]
+//   swift build --target HelloServer --target HelloClient
+//   "$(swift build --show-bin-path)/HelloClient" [path/to/HelloServer]
 //
 // Without an argument, the client starts the HelloServer executable in its
 // own directory. It exits with status 0 when the call succeeds. iOS, tvOS,
@@ -58,6 +57,7 @@
     // snippet: hello-client-exit
     await client.disconnect()
     try toServer.fileHandleForWriting.close()  // EOF on the server's stdin: it exits.
+    try fromServer.fileHandleForReading.close()
     process.waitUntilExit()
     exit(result.isError ? 1 : 0)
     // endsnippet

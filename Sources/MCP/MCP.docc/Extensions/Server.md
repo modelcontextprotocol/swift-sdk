@@ -55,22 +55,18 @@ await server.serveSkills(packages)
 await server.serveAppResources([dashboardView])
 ```
 
-- ``serveTasks(with:)``, ``serveSkills(_:listsInResources:)``, and ``serveSkills(from:listsInResources:)`` must be called **before** ``start(transport:)``.
-- ``serveAppResources(_:listsInResources:)`` must also be called before ``start(transport:)``.
+- ``serveTasks(with:)``, ``serveSkills(_:listsInResources:)``, ``serveSkills(from:listsInResources:)``, and ``serveAppResources(_:listsInResources:)`` must all be called **before** ``start(transport:)``.
 - All three `serve*` APIs always advertise their extension, even when you pass explicit
   `capabilities:` to the initializer.
-- ``Configuration/maximumSubscriptionsPerStream`` caps resource URIs and task IDs separately.
 - ``Server/AdmissionCheck`` runs for both handshake `initialize` requests and stateless `2026-07-28` requests.
+- ``Server/configuration`` is `nonisolated let`, and ``Configuration/maximumSubscriptionsPerStream`` caps resource URIs and task IDs separately on `subscriptions/listen` streams.
 
 ### Serve Over Streamable HTTP
 
-The HTTP server transports are framework-neutral: convert your framework's request to ``HTTPRequest``, pass it to ``StatelessHTTPServerTransport/handleRequest(_:)`` (one shared `Server` for `2026-07-28`) or a per-session ``StatefulHTTPServerTransport`` (for `initialize` clients), and write the returned ``HTTPResponse``.
+The HTTP server transports are framework-neutral: convert your framework's request to ``HTTPRequest``, pass it to ``StatelessHTTPServerTransport/handleRequest(_:)`` (one shared `Server` for `2026-07-28`) or a per-session ``StatefulHTTPServerTransport`` (for `initialize` clients), and write the returned ``HTTPResponse`` (or construct JSON-RPC error replies with ``HTTPResponse/error(statusCode:_:id:sessionID:headers:)``).
+
+- Both ``StatefulHTTPServerTransport`` (``StatefulHTTPServerTransport/keepAliveInterval``) and ``StatelessHTTPServerTransport`` (``StatelessHTTPServerTransport/keepAliveInterval``) send SSE keep-alive comments every 15 seconds by default; pass `keepAliveInterval: nil` (or a non-positive duration) to disable them.
+- Calling ``StatefulHTTPServerTransport/prepare(servingProtocolVersions:)`` (called automatically by ``start(transport:)``) filters configured versions to handshake revisions.
+- After disconnect, both HTTP transports still run validators and responders first; serve public discovery routes via ``ServerCardResponder/response(to:)`` and ``ProtectedResourceMetadataResponder/response(to:)`` in your router before session dispatch. Both responders return empty bodies for `HEAD` and `OPTIONS` (and `304 Not Modified` on ``ServerCardResponder``), and ``ProtectedResourceMetadataResponder`` encodes sorted JSON and returns HTTP 500 on encoding failure.
 
 For complete end-to-end walkthroughs, see <doc:StdioServerAndClient>, <doc:HTTPPromptsAndSkills>, <doc:MCPApps>, <doc:LongRunningTasks>, and <doc:LiveResourcesAndSubscriptions>.
-
-Stateful HTTP GET and POST SSE streams send keep-alive comments every 15 seconds by
-default; `keepAliveInterval: nil` disables them. Preparing a stateful transport filters
-configured versions to handshake revisions. After disconnect, both HTTP transports
-still run validators and responders first; serve public card and OAuth
-metadata responders in the router first. Metadata supports GET, HEAD and OPTIONS, with sorted JSON and empty HEAD
-and OPTIONS bodies; encoding failures return HTTP 500.

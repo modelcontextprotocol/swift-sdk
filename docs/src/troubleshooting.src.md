@@ -335,16 +335,20 @@ The previous release accepted such metadata; see
 
 ### Timeouts
 
-`Client` has no request timeout: a request waits for its response, for
-`cancelRequest(_:reason:)`, or for `disconnect()`. To bound a call, cancel it
-after a deadline:
+`Client` has no request timeout by default: a request waits for its response, for
+cancellation, or for `disconnect()`. Configure client-wide deadlines with
+`Client.Configuration.connectTimeout` and `Client.Configuration.requestTimeout`
+(see [client.md](client.md#timeouts-and-retries)), or bound a single call with
+`RequestHandle.value(timeout:)`:
 
 %include Examples/Snippets/Guides/Troubleshooting.swift timeout
 
-`cancelRequest` makes the waiting call throw `CancellationError` and tells the
-server: it sends `notifications/cancelled`, or at 2026-07-28 over HTTP closes
-the request's response stream. The server cancels the handler's task. For a
-request with input-required rounds, it cancels the current round.
+When `value(timeout:)` expires, the client throws `RequestTimeoutError` and
+cancels the request on the server: it sends `notifications/cancelled`, or at
+2026-07-28 over HTTP closes the request's response stream. The server cancels
+the handler's task. For a request with input-required rounds, it cancels the
+current round. Calling `await request.cancel(reason:)` directly makes the
+waiting call throw `CancellationError`.
 
 Other causes of requests that do not complete:
 
@@ -354,9 +358,9 @@ Other causes of requests that do not complete:
 - `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests
   (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
   and SSE GET streams, preserving larger finite values), and
-  `HTTPClientTransport(sessionIDWaitTimeout:)` (10 seconds) bounds the
-  wait for a session ID after a handshake revision is known. Its default is 10 seconds;
-  negative values clamp to zero. With the default `protocolVersion: nil`, no
+  `HTTPClientTransport(sessionIDWaitTimeout:)` (default 10 seconds; negative
+  values clamp to zero) bounds the wait for a session ID after a handshake
+  revision is known. With the default `protocolVersion: nil`, no
   standalone GET task exists during discovery. A raw initialize response does not
   negotiate the transport: direct callers must pass a handshake `protocolVersion:`
   or call `didNegotiate(protocolVersion:)` themselves.

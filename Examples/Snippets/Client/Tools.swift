@@ -55,7 +55,7 @@ struct Weather: Codable, Equatable {
     var conditions: String
 }
 
-/// Reads `structuredContent`, which the `callTool` tuple does not return.
+/// Calls `weather` and decodes `structuredContent` from the `CallTool.Result`.
 func callStructuredTool(_ client: Client) async throws -> Weather? {
     // snippet: call-structured
     let result = try await client.callTool(name: "weather", arguments: ["city": "Paris"])

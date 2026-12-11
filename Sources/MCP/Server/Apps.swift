@@ -152,7 +152,7 @@ struct AppResourceCatalog: Sendable {
 }
 
 extension Server {
-    /// Serves the views `resources` (SEP-1865); a later call replaces them.
+    /// Serves the views `resources` (SEP-1865). Call before ``start(transport:)``; a later call before startup replaces them.
     ///
     /// The server declares the `io.modelcontextprotocol/ui` extension and the
     /// `resources` capability. A `resources/read` of a view is answered

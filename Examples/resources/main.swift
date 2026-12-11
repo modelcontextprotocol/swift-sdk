@@ -141,7 +141,7 @@ func runWalkthrough() async throws {
         content: #"{"theme":"dark","refreshSeconds":10}"#,
         notify: server)
 
-    let deadline = ContinuousClock.now + .seconds(3)
+    let deadline = ContinuousClock.now + .seconds(30)
     while await inbox.snapshots.isEmpty && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(20))
     }

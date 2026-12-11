@@ -11,7 +11,7 @@ Both sides read and write the **same JSON file**, so tasks created locally with 
                        │    (@Generable args & structured out) │
                        └───────────┬──────────────┬───────────┘
                                    │              │
-          local on-device model    │              │  MCP.Tool(_:) + tool.call(_:)
+          local on-device model    │              │  server.addTool(_:annotations:)
                                    ▼              ▼
                        ┌───────────────┐      ┌───────────────────────────────┐
                        │ LanguageModel │      │ MCP Server (--mcp over stdio) │
@@ -160,5 +160,5 @@ npx @modelcontextprotocol/inspector "$BIN" --mcp --store /tmp/checklist.json
 | `TaskPriority`, `ChecklistTask`, `ChecklistReport` | `@Generable` models used as both Foundation Models structured outputs and MCP `outputSchema` / `structuredContent`. |
 | `AddTaskTool`, `CompleteTaskTool`, `ListTasksTool` | Standard `FoundationModels.Tool` types with `@Generable` `Arguments` and `@Guide` descriptions/constraints. |
 | `ChecklistToolset.localTools` | Passes `[addTask, completeTask, listTasks]` directly to `LanguageModelSession(tools:instructions:)`. |
-| `ChecklistToolset.makeMCPServer()` | Publishes each tool with `try MCP.Tool(tool, annotations: ...)` and dispatches `CallTool` with `try await tool.call(params)` — turning `LocalizedError` failures into `isError: true` tool results automatically. |
+| `ChecklistToolset.makeMCPServer()` | Registers each tool with `try await server.addTool(tool, annotations: ...)` — deriving the `tools` capability, generating JSON schemas, dispatching `tools/list` and `tools/call`, and turning `LocalizedError` failures into `isError: true` tool results automatically. |
 | `runWalkthrough` Step 3 | Uses `try await client.listLanguageModelTools { tool, args in ... }` to wrap remote MCP tools back into `[Client.LanguageModelTool]` for a client-side `LanguageModelSession`. |

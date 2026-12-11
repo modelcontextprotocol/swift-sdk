@@ -54,6 +54,9 @@ targets: [
 ]
 ```
 
+> To test the `1.0.0` release candidate before the final `1.0.0` release, pin it explicitly (SwiftPM excludes prerelease tags from `.upToNextMajor`):
+> `.package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "1.0.0-rc.1")`
+
 ## A server in 30 lines
 
 This server has one tool and runs over stdio

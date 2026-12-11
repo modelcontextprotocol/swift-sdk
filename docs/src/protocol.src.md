@@ -136,7 +136,7 @@ Stateless results are annotated before they are sent: `resultType: "complete"` u
 
 ### Unsupported protocol version (-32022)
 
-A stateless request for a version the server does not serve fails with -32022 `MCPError.unsupportedProtocolVersion(supported:requested:)`. The error's `data` is `{"supported": [...], "requested": "..."}`. Over HTTP the status is 400. `.automatic` and `.stateless` clients retry once with the first stateless version in `supported`. When no retry is possible, `.automatic` falls back to `initialize` if `supported` is empty or lists a handshake revision; otherwise the client throws the error.
+A stateless request for a version the server does not serve fails with -32022 `MCPError.unsupportedProtocolVersion(supported:requested:)`. The error's `data` is `{"supported": [...], "requested": "..."}`. Over HTTP the status is 400. `.automatic` clients retry once with the first stateless version in `supported` (`.stateless` clients do not retry and throw the error). When no retry is possible, `.automatic` falls back to `initialize` if `supported` is empty or lists a handshake revision; otherwise the client throws the error.
 
 %include Examples/Snippets/Protocol/Lifecycle.swift lifecycle-unsupported-version
 
@@ -514,9 +514,9 @@ Build an `OAuthConfiguration` with a grant factory, then adjust optional propert
 |---|---|---|
 | `.clientCredentials(authentication:)` (`.clientCredentials`) | Services without a user | Needs a confidential `authentication`. |
 | `.authorizationCode(authentication:redirectURI:delegate:)` (`.authorizationCode`) | Apps with a user | PKCE with S256 is required; the flow fails with `pkceS256NotSupported` when the server advertises other methods only. The `authorizationDelegate` shows the URL (with `redirectURI`) and returns the redirect. |
-| `.jwtBearer(assertionProvider:authentication:)` (`.jwtBearer`) | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. No client registration. See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
+| `.jwtBearer(assertionProvider:authentication:)` (`.jwtBearer`) | Enterprise-managed authorization, workload identity | RFC 7523: presents the JWT that `assertionProvider` returns. `authentication` defaults to `.unauthenticated` (no client credentials and no dynamic registration). See [Enterprise-managed authorization](#enterprise-managed-authorization) and [Workload identity](#workload-identity). |
 
-`TokenEndpointAuthentication`: `.clientSecretBasic(clientID:clientSecret:)`, `.clientSecretPost(clientID:clientSecret:)`, `.publicClient(clientID:)`, `.dynamicRegistration`, `.unauthenticated`, `.clientIDMetadataDocument(_:)` for public clients, and `.privateKeyJWT(clientID:key:lifetime:)` (signed with an ES256 `OAuthSigningKey`, setting `aud` to the authorization server's issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)` (taking a `ClientAssertionProvider` with a `ClientAssertionContext`).
+`TokenEndpointAuthentication`: `.clientSecretBasic(clientID:clientSecret:)`, `.clientSecretPost(clientID:clientSecret:)`, `.publicClient(clientID:)`, `.dynamicRegistration`, and `.clientIDMetadataDocument(_:)` for public clients; `.unauthenticated` for token requests with no client credentials or dynamic registration (the default for `.jwtBearer`); and `.privateKeyJWT(clientID:key:lifetime:)` (signed with an ES256 `OAuthSigningKey`, setting `aud` to the authorization server's issuer when known) or `.privateKeyJWT(clientID:assertionProvider:)` (taking a `ClientAssertionProvider` with a `ClientAssertionContext`).
 
 An interactive client:
 
@@ -595,7 +595,7 @@ In an enterprise that manages access to MCP servers (SEP-990), the user signs in
 
 #### Workload identity
 
-A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `OAuthConfiguration.jwtBearer(assertionProvider:)` and return the JWT from `assertionProvider`:
+A workload with a platform identity, such as a Kubernetes service account or a cloud workload identity, authenticates with a JWT its platform issued (SEP-1933). Use `OAuthConfiguration.jwtBearer(assertionProvider:)` (whose `authentication` defaults to `.unauthenticated`) and return the JWT from `assertionProvider`:
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-workload-identity
 
@@ -622,7 +622,7 @@ With `dpop` set, tokens are sender-constrained (RFC 9449, SEP-1932): the authori
 
 A protected server puts two validators in front of its transport's other validators:
 
-- `ProtectedResourceMetadataResponder` answers GET and HEAD for `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document, OPTIONS with 204, and other methods with 405 and `Allow`; an encoding failure is a 500. Put it first, so discovery needs no token.
+- `ProtectedResourceMetadataResponder` answers GET and HEAD for `/.well-known/oauth-protected-resource` (and paths below it) with an `OAuthProtectedResourceMetadata` document, OPTIONS with 204, and other methods with 405 and `Allow`; an encoding failure is a 500. Put it first in the transport's validators, or call `response(to:)` directly in your HTTP router before session lookup, so discovery needs no token.
 - `BearerTokenValidator` requires `Authorization: Bearer`. Your `tokenVerifier` closure verifies the token (signature, introspection) and returns a `BearerTokenValidator.Result`. All three validator closures (`tokenVerifier`, `challengeScopeProvider`, and `requiresAuthentication`) are `async` (synchronous closures also convert): they can call an introspection endpoint (RFC 7662) or look up policy state without blocking a thread, and the transport handles other requests while they wait. `tokenVerifier` does not throw: map a failed call to a result, usually `.invalidToken`. With `.valid(BearerTokenInfo)` the validator also rejects an `expiresAt` in the past and an `audience` that does not match `resourceIdentifier`; set both fields. Pass `requiresAuthentication:` to exempt requests.
 
 %include Examples/Snippets/Protocol/Authorization.swift auth-server-pipeline

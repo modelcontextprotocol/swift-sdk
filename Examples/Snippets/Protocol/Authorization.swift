@@ -236,7 +236,7 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
 func authorizationLimitedConfiguration() -> OAuthConfiguration {
     // snippet: auth-authorization-limits
     var configuration = OAuthConfiguration.clientCredentials(
-        authentication: .publicClient(clientID: "example-client"))
+        authentication: .clientSecretBasic(clientID: "example-client", clientSecret: "example-secret"))
     configuration.authorizationLimits = .init(
         maximumAuthorizationAttempts: 4, maximumScopeUpgradeAttempts: 2)
     // endsnippet

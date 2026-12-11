@@ -74,7 +74,7 @@ let client = Client(
     ])
 ```
 
-Timed-out connections and requests throw ``RequestTimeoutError`` (excluding time ``HTTPClientTransport`` spends authorizing a request). By default, automatic retries only retry idempotent read and discovery methods; non-idempotent methods such as `tools/call` are not retried automatically while ``RetryPolicy/retriesNonIdempotentMethods`` is `false`.
+Timed-out connections and requests throw ``RequestTimeoutError`` (excluding time ``HTTPClientTransport`` spends authorizing or modifying a request). By default, automatic retries only retry idempotent read and discovery methods; non-idempotent methods such as `tools/call` are not retried automatically while ``RetryPolicy/retriesNonIdempotentMethods`` is `false`.
 
 For per-request control, await a ``RequestHandle`` from ``send(_:)`` with a timeout, or wrap one-off operations—such as an idempotent tool call—in ``withTimeout(_:operation:)`` and ``withRetry(policy:shouldRetry:operation:)``:
 
@@ -95,26 +95,17 @@ Once connected, use `Client`'s typed helpers for every MCP feature:
 
 - **Tools**: ``listTools(cursor:)``, ``callTool(name:arguments:meta:)``, ``submitToolCall(name:arguments:meta:)``, ``startToolCall(name:arguments:meta:)``
 - **Prompts**: ``listPrompts(cursor:)``, ``getPrompt(name:arguments:)``
-- **Resources & subscriptions**: ``listResources(cursor:)``, ``listResourceTemplates(cursor:)``, ``readResource(uri:)``, ``subscribeToResource(uri:)``, ``listen(for:)``
+- **Resources & subscriptions**: ``listResources(cursor:)``, ``listResourceTemplates(cursor:)``, ``readResource(uri:)``, ``readResourceDirectory(uri:cursor:)``, ``subscribeToResource(uri:)``, ``unsubscribeFromResource(uri:)``, ``listen(for:)``
 - **Skills**: ``listSkills(cursor:)``, ``loadSkill(_:options:)``, ``getSkill(uri:)``
 - **MCP Apps**: ``readAppResource(uri:listing:)``
-- **Long-running tasks**: ``submitToolCall(name:arguments:meta:)``, ``taskHandle(for:)``, ``taskHandle(id:)``
+- **Long-running tasks**: ``submitToolCall(name:arguments:meta:)``, ``taskHandle(for:)``, ``taskHandle(id:)``, ``cancelTask(id:)``
 - **Timeouts & retries**: ``RequestTimeout``, ``RetryPolicy``, ``RequestTimeoutError``, ``withTimeout(_:operation:)``, ``withRetry(policy:shouldRetry:operation:)``
 - **Discovery & raw requests**: ``discoverServer(meta:)``, ``perform(_:)``, ``send(_:)``
 
+### Configuration Persistence and Transport Behavior
+
+- **Saved ``Configuration`` JSON**: preserves the `"strict"` key and uses `maximum*` keys for count and context-inclusion fields. Missing fields take their Swift defaults, while missing ``RequestTimeout`` `durationMs` throws `DecodingError.keyNotFound` and out-of-range counts or negative/non-finite millisecond values throw `DecodingError.dataCorrupted`. ``Configuration/MultiRoundTripOptions/maximumInputRequests`` preserves `0` as none allowed; ``Configuration/MultiRoundTripOptions/maximumRounds``, ``Configuration/maximumConcurrentServerRequests``, and ``RetryPolicy/maximumAttempts`` require at least `1`.
+- **``HTTPClientTransport``**: defaults to `protocolVersion: nil` and `maximumMessageLength` of 16 MiB (with an optional `requestModifier` defaulting to `nil`). Only handshake negotiation starts a standalone GET SSE stream; direct transport callers pass `protocolVersion:` or call ``HTTPClientTransport/didNegotiate(protocolVersion:)``. HTTP status, authorizer, and modifier failures are wrapped in ``MCPError/transportError(_:)``, while `URLSession` network failures remain unwrapped `URLError` values.
+- **`NetworkTransport`**: wraps connect and send network failures in ``MCPError/transportError(_:)`` (preserving the underlying `NWError`), while letting cancellation and existing ``MCPError`` values pass through unchanged.
+
 For complete end-to-end walkthroughs, see <doc:StdioServerAndClient>, <doc:HTTPPromptsAndSkills>, <doc:MCPApps>, <doc:LongRunningTasks>, and <doc:LiveResourcesAndSubscriptions>.
-
-Saved configurations preserve the 0.12 `strict` key and use `maximum*` names for the
-prerelease count and context fields. Missing fields take defaults; invalid counts or
-negative/non-finite milliseconds throw `DecodingError.dataCorrupted`.
-`RequestTimeout.durationMs` remains required.
-
-`maximumInputRequests` preserves zero as none allowed; round and concurrency counts require at least one.
-
-With ``HTTPClientTransport``, the default initial revision is `nil`. The client
-reports the negotiated revision; only handshake negotiation starts a standalone GET.
-Direct transport users pass `protocolVersion:` or call `didNegotiate(protocolVersion:)`.
-HTTP status, authorizer and modifier failures are wrapped in ``MCPError/transportError(_:)``;
-URLSession network failures remain unwrapped `URLError` values. NetworkTransport wraps
-connect/send network failures in `MCPError.transportError`, preserving cancellation and
-existing MCP errors.

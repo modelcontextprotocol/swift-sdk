@@ -16,7 +16,7 @@
 
         @Steps {
             @Step {
-                Gate the code with `#if canImport(FoundationModels)` and define the `@Generable` checklist domain types (`TaskPriority`, `ChecklistTask`, `ChecklistReport`) alongside a shared actor `ChecklistStore` that persists tasks to a JSON file.
+                Gate the code with `#if canImport(FoundationModels) && !os(tvOS) && !os(watchOS)` and define the `@Generable` checklist domain types (`TaskPriority`, `ChecklistTask`, `ChecklistReport`) alongside a shared actor `ChecklistStore` that persists tasks to a JSON file.
 
                 @Code(name: "ChecklistModels.swift", file: "fm-models-01.swift")
             }

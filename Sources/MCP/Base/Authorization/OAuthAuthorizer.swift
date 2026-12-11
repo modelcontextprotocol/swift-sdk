@@ -32,7 +32,9 @@ import Synchronization
 /// and the method of the redirected request, while the request is in flight; the
 /// redirected request has no `Authorization` when that call returns none. That call
 /// is part of the request: its time counts against
-/// ``Client/Configuration/discoveryTimeout``, and cancelling the request cancels it.
+/// ``Client/Configuration/discoveryTimeout``, ``Client/Configuration/connectTimeout``,
+/// ``Client/Configuration/requestTimeout``, and `RequestHandle.value(timeout:)`, and
+/// cancelling the request cancels it.
 /// An error it throws stops the redirect and fails the request like any other error
 /// of the authorizer. A redirect to another origin gets no credentials, and neither
 /// does any later hop, one back to the origin included; a `401` or `403` it leads to
@@ -341,10 +343,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///
     /// - Parameters:
     ///   - configuration: OAuth 2.1 configuration controlling the grant type, authentication method,
-    ///     endpoint discovery overrides, and retry policy.
+    ///     endpoint discovery overrides, and authorization limits.
     ///   - tokenStorage: Stores acquired access tokens, one per resource. Defaults to
-    ///     ``InMemoryOAuthTokenStorage``, which loses tokens when the process exits. Supply a
-    ///     Keychain-backed implementation to persist tokens across sessions.
+    ///     ``InMemoryOAuthTokenStorage``, which loses tokens when the process exits. On Apple
+    ///     platforms, pass `KeychainOAuthTokenStorage` (or another persistent ``OAuthTokenStorage``)
+    ///     to persist tokens across sessions.
     ///   - scopeSelector: Strategy for selecting OAuth scopes from challenge and metadata hints.
     ///     Defaults to ``DefaultOAuthScopeSelector``.
     ///   - metadataDiscovery: Constructs well-known discovery URLs and validates resource URI matching.
@@ -634,11 +637,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///
     /// A challenge for a token that another challenge has already replaced
     /// retries with the new token. The result is
-    /// ``HTTPChallengeResult/retryWithDPoPNonce`` when the challenge, read with
-    /// the authorizer's challenge parser, is a `401` with a `use_dpop_nonce`
-    /// error and a `DPoP-Nonce` header, and a valid token bound to the
-    /// configured DPoP key is stored (RFC 9449 §9). Of a `Bearer` and a `DPoP`
-    /// challenge, the one for the scheme of
+    /// ``HTTPChallengeResult/retryWithDPoPNonce`` when the `DPoP` challenge is
+    /// a `401` with a `use_dpop_nonce` error and a `DPoP-Nonce` header, and a
+    /// valid token bound to the configured DPoP key is stored (RFC 9449 §9). Of a
+    /// `Bearer` and a `DPoP` challenge, the one for the scheme of
     /// ``HTTPAuthorizationChallenge/sentAuthorization`` is answered (RFC 9449 §7.2).
     ///
     /// Step-up attempts per resource, operation and scope set are limited by
