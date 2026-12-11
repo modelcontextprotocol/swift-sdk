@@ -41,7 +41,6 @@
 //   curl -s http://127.0.0.1:3000/mcp/server-card -H 'Accept: application/mcp-server-card+json'
 
 import Foundation
-import Logging
 import MCP
 @preconcurrency import NIOCore
 @preconcurrency import NIOHTTP1
@@ -233,7 +232,7 @@ actor Router {
             return .error(statusCode: 500, .internalError("\(error)"))
         }
         let response = await transport.handleRequest(request)
-        // A refused `initialize` (an initialize hook threw) is a stream with
+        // A refused `initialize` (an admission check threw) is a stream with
         // the header too: the transport refuses later requests with its ID,
         // and the reaper closes the session once its stream has ended.
         if let id = response.headers[HTTPHeaderName.sessionID], case .stream = response.body {

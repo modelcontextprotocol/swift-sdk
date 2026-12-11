@@ -5,9 +5,8 @@
 // with status 1 when reading it fails.
 // Run it through the HelloClient example, which starts it as a subprocess:
 //
-//   swift build --product HelloServer
-//   swift build --product HelloClient
-//   $(swift build --show-bin-path)/HelloClient $(swift build --show-bin-path)/HelloServer
+//   swift build --target HelloServer --target HelloClient
+//   "$(swift build --show-bin-path)/HelloClient" "$(swift build --show-bin-path)/HelloServer"
 
 // snippet: hello-server
 import Foundation

@@ -52,10 +52,12 @@ import MCP
         init(fileURL: URL) { self.fileURL = fileURL }
 
         func add(title: String, priority: TaskPriority, notes: String?) throws -> ChecklistTask {
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw ChecklistError.emptyTitle }
             var tasks = try load()
             let created = ChecklistTask(
                 id: (tasks.map(\.id).max() ?? 0) + 1,
-                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                title: trimmed,
                 priority: priority,
                 notes: notes,
                 isCompleted: false)
@@ -65,6 +67,7 @@ import MCP
         }
 
         func complete(id: Int) throws -> ChecklistTask {
+            guard id >= 1 else { throw ChecklistError.invalidID(id) }
             var tasks = try load()
             guard let index = tasks.firstIndex(where: { $0.id == id }) else {
                 throw ChecklistError.taskNotFound(id)

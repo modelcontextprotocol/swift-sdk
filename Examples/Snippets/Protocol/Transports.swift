@@ -12,7 +12,7 @@ import MCP
 
 // Snippets for docs/protocol.md, section "Transports".
 
-#if canImport(System)
+#if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
     /// Serves a server over the process's stdin and stdout until the client goes away, and
     /// throws when reading stdin fails.
     func runStdioServer() async throws {
@@ -97,7 +97,7 @@ actor SessionRouter {
             return .error(statusCode: 500, .internalError("\(error)"))
         }
         let response = await transport.handleRequest(request)
-        // A refused `initialize` (an initialize hook threw) carries the header
+        // A refused `initialize` (an admission check threw) carries the header
         // too: the transport refuses later requests with its ID, and the entry
         // stays until the session is deleted.
         if let id = response.headers[HTTPHeaderName.sessionID] {

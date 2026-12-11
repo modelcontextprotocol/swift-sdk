@@ -741,7 +741,7 @@ struct GuidesSnippetTests {
             return []
         }
         let client = try await connectInMemory(to: server)
-        await #expect(throws: CancellationError.self) {
+        await #expect(throws: RequestTimeoutError.self) {
             try await callTool("slow", on: client, timeout: .milliseconds(100))
         }
         await client.disconnect()

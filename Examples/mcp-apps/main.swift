@@ -61,7 +61,7 @@ func currentWeather(for city: String) -> WeatherReading {
 func makeWeatherAppServer() async throws -> Server {
     let server = Server(name: "weather-app-server", version: "1.0.0")
 
-    // 1. Register the HTML view at a `ui://` URI with its CSP metadata.
+    // 1. Register the HTML view at a `ui://` URI with its CSP metadata (before calling `start(transport:)`).
     let dashboard = try UIResource(
         uri: "ui://weather/dashboard.html",
         name: "dashboard",

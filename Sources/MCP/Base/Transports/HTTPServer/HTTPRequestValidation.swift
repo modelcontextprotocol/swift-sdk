@@ -38,8 +38,8 @@ public protocol HTTPRequestValidator: Sendable {
     ///
     /// A synchronous implementation satisfies this requirement. The transport awaits
     /// validators in order; while one suspends, the transport can handle other requests.
-    /// The built-in validators other than ``BearerTokenValidator``, which awaits its
-    /// token verifier, run without suspending.
+    /// The built-in validators other than ``BearerTokenValidator`` (which awaits its
+    /// requirement predicate, token verifier, and challenge scope provider) run without suspending.
     ///
     /// - Parameters:
     ///   - request: The HTTP request.
@@ -500,7 +500,8 @@ public struct OriginValidator: HTTPRequestValidator {
 /// authorization server endpoints automatically.
 ///
 /// Place this responder **before** ``BearerTokenValidator`` in a transport's validators so
-/// that unauthenticated metadata discovery requests succeed.
+/// that unauthenticated metadata discovery requests succeed, or call ``response(to:)``
+/// directly in your HTTP router before session lookup.
 ///
 /// ```swift
 /// let prmResponder = ProtectedResourceMetadataResponder(

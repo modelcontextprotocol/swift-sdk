@@ -89,18 +89,13 @@ func listPromptsReportingErrors(_ client: Client) async -> String {
 // endsnippet
 
 // snippet: timeout
-/// Calls a tool, and cancels the request when it takes longer than `limit`.
-/// A cancelled call throws `CancellationError`.
+/// Calls a tool with a per-request timeout.
+/// When `limit` elapses, the client cancels the request and throws `RequestTimeoutError`.
 func callTool(
     _ name: String, on client: Client, timeout limit: Duration
 ) async throws -> CallTool.Result {
     let request = try await client.startToolCall(name: name)
-    let timer = Task {
-        try await Task.sleep(for: limit)
-        try await client.cancelRequest(request.id, reason: "Timed out after \(limit)")
-    }
-    defer { timer.cancel() }
-    return try await request.value
+    return try await request.value(timeout: limit)
 }
 // endsnippet
 

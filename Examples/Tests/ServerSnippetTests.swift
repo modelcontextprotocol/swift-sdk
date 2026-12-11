@@ -113,7 +113,7 @@ struct ServerSnippetTests {
         #expect(try headerFields(of: [weatherTool, queryTool]) == ["get_weather": [], "run_query": ["Mcp-Param-Region"]])
 
         let invalid = Tool(
-            name: "bad", description: nil,
+            name: "bad",
             inputSchema: ["type": "object", "properties": ["x": ["type": "object", "x-mcp-header": "X"]]])
         #expect(throws: Tool.HeaderParameter.AnnotationError.self) { try headerFields(of: [invalid]) }
 
@@ -488,7 +488,7 @@ struct ServerSnippetTests {
     @Test("Pagination", arguments: eras)
     func pagination(mode: Client.ProtocolMode) async throws {
         let server = makeServer()
-        let tools = (0..<120).map { Tool(name: "tool\($0)", description: nil, inputSchema: ["type": "object"]) }
+        let tools = (0..<120).map { Tool(name: "tool\($0)") }
         await registerPagedTools(on: server, tools: tools)
         let client = try await connect(server, mode: mode)
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -582,7 +582,7 @@ struct ServerSnippetTests {
         let server = Server(name: "jobs", version: "1", capabilities: [.tools])
         await server.serveTasks(with: jobs)
         await server.setHandler(for: ListTools.self) { _, _ in
-            [Tool(name: "export", description: nil, inputSchema: [:], execution: .taskRequired)]
+            [Tool(name: "export", inputSchema: [:], execution: .taskRequired)]
         }
         await server.setHandler(for: CallTool.self) { params, context in
             try await startExternalJob(params.name, context: context, manager: jobs) { name, done in

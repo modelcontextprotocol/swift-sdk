@@ -40,7 +40,7 @@ func makeResourcesServer(store: ConfigStore) async throws -> Server {
         Resource.Template(
             uriTemplate: "config://env/{name}",
             name: "environment-config",
-            description: "Environment variables for a named deployment.",
+            description: "Environment variables for a named deployment (staging or production).",
             mimeType: "text/plain")
     ) { uri, variables, _ in
         guard let name = variables["name"], let text = await store.read("config://env/\(name)") else {

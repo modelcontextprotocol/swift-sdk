@@ -1,7 +1,54 @@
 # Roadmap
 
-Status of the MCP Swift SDK against the MCP specification and what is deferred. Design background: [design/design.md](design/design.md). Versioning rules:
+What is planned next for the MCP Swift SDK, followed by what shipped in 1.0.0, full SEP coverage,
+and conformance status. Design background: [design/design.md](design/design.md). Versioning rules:
 [VERSIONING.md](VERSIONING.md).
+
+## Planned
+
+Work beyond 1.0.0 is tracked in GitHub milestones ([1.1.0](https://github.com/modelcontextprotocol/swift-sdk/milestone/1),
+[1.2.0](https://github.com/modelcontextprotocol/swift-sdk/milestone/2)) and the rows marked Planned
+or Partial in [SEP coverage](#sep-coverage).
+
+### 1.1.0
+
+- **Events extension** (SEP-3415, `io.modelcontextprotocol/events`, Beta): `events/list`, and poll,
+  push, and webhook delivery on the server and the client ([#376](https://github.com/modelcontextprotocol/swift-sdk/issues/376)).
+- **MCP Apps View-Host bridge** (SEP-1865): `ui/initialize` and the host context,
+  `ui/notifications/*`, the view's `tools/call` with visibility enforced, sampling through the host,
+  size and display modes, and app-provided tools, with a `WKWebView` transport (Apple platforms) and
+  sandbox proxy for web hosts ([#232](https://github.com/modelcontextprotocol/swift-sdk/issues/232),
+  [design/apps.md](design/apps.md)).
+- **Beta extension `revision` negotiation** (SEP-3392): send the revision of the specification the
+  SDK implements in each extension's settings object, and do not enable an extension whose peer
+  declares an unknown `revision` ([VERSIONING.md](VERSIONING.md#extensions)).
+- **Authorization and OAuth**:
+  - Custom-scheme redirect URIs ([#272](https://github.com/modelcontextprotocol/swift-sdk/issues/272)).
+  - Static (pre-shared) Bearer token validator for local servers without OAuth protected resource
+    metadata ([#284](https://github.com/modelcontextprotocol/swift-sdk/issues/284)).
+  - OIDC refresh token guidance / `offline_access` (SEP-2207, [#236](https://github.com/modelcontextprotocol/swift-sdk/issues/236)),
+    configurable dynamic client registration `grant_types` ([#222](https://github.com/modelcontextprotocol/swift-sdk/issues/222)),
+    and remaining authorization server binding follow-ups (SEP-2352, [#241](https://github.com/modelcontextprotocol/swift-sdk/issues/241)).
+- **Server, schema, and transport enhancements**:
+  - Opt-in server request admission and response budgets ([#319](https://github.com/modelcontextprotocol/swift-sdk/issues/319)).
+  - Repeat `initialize` on a persistent stdio connection for cloud bridges ([#317](https://github.com/modelcontextprotocol/swift-sdk/issues/317)).
+  - JSON Schema 2020-12 tooling and validation follow-ups (SEP-2106, [#233](https://github.com/modelcontextprotocol/swift-sdk/issues/233)).
+  - Transport ergonomics: `with`-style accessors ([#126](https://github.com/modelcontextprotocol/swift-sdk/issues/126))
+    and substituting `receive()` with a custom `AsyncSequence` ([#127](https://github.com/modelcontextprotocol/swift-sdk/issues/127)).
+  - Lifecycle fix for stale `listenRequests` entries across stop/restart ([#424](https://github.com/modelcontextprotocol/swift-sdk/issues/424)).
+
+### 1.2.0
+
+- **Consistent SDK extension points** (SEP-3371): uniform extension registration and middleware
+  hooks across `Client` and `Server`, building on the actor-isolated `Client.capabilities`,
+  `Client.HandlerContext`, and `_meta` preservation prepared in 1.0.0
+  ([#399](https://github.com/modelcontextprotocol/swift-sdk/issues/399)).
+
+The conformance harness exercises extensions only in the default leg, as scenarios that do not
+count toward a tier; their failing checks would be entries in
+[conformance/baseline.yml](conformance/baseline.yml).
+
+Other known gaps are listed under "Open questions" in each design note.
 
 ## Specification revisions
 
@@ -92,7 +139,7 @@ The wire is the one of `io.modelcontextprotocol/ui` at `ext-apps` `v2.0.4` (`7af
 | 2025-03-26 default endpoints | 2025-03-26 spec | fallback in `OAuthAuthorizer` |
 | JWT bearer grant | RFC 7523 | `OAuthConfiguration.jwtBearer(...)` |
 | Enterprise-managed authorization | SEP-990, RFC 8693 | `OAuthConfiguration.enterpriseManaged(...)`, `OAuthTokenExchange` |
-| Workload identity | SEP-1933 | `OAuthConfiguration.jwtBearer(...)` with a public client |
+| Workload identity | SEP-1933 | `OAuthConfiguration.jwtBearer(...)` (defaults to `.unauthenticated`) |
 | DPoP-bound access tokens | RFC 9449, SEP-1932 | `OAuthConfiguration.dpop`, `HTTPClientAuthorizer.authorizationHeaders(for:method:)` |
 
 Details: [design/auth.md](design/auth.md).
@@ -101,29 +148,6 @@ Details: [design/auth.md](design/auth.md).
 
 - Notifications and server-to-client requests from a handler travel on the stream of the request
   that caused them (`TransportSendOptions.relatedRequestID`).
-
-## Planned
-
-The SEPs marked Planned in [SEP coverage](#sep-coverage), and:
-
-- The MCP Apps View-Host bridge (SEP-1865): `ui/initialize` and the host context,
-  `ui/notifications/*`, the view's `tools/call` with visibility enforced, sampling through the
-  host, size and display modes, and app-provided tools. It needs a `WKWebView` transport (Apple
-  platforms only) and, for web hosts, the sandbox proxy ([design/apps.md](design/apps.md)).
-- The Events extension (SEP-3415, `io.modelcontextprotocol/events`, Beta): `events/list`, and
-  poll, push and webhook delivery, on the server and the client. Tracked in
-  [#376](https://github.com/modelcontextprotocol/swift-sdk/issues/376). The goal is 1.0.0 if it
-  is ready in time, 1.1.0 otherwise.
-- The `revision` setting of Beta extensions (SEP-3392): send the revision of the specification
-  the SDK implements in each extension's settings object, and do not enable an extension whose
-  peer declares a `revision` the SDK does not know. Today the SDK neither sends nor checks it
-  ([VERSIONING.md](VERSIONING.md#extensions)).
-
-The conformance harness exercises extensions only in the default leg, as scenarios that do not
-count toward a tier; their failing checks would be entries in
-[conformance/baseline.yml](conformance/baseline.yml).
-
-Other known gaps are listed under "Open questions" in each design note.
 
 ## SEP coverage
 
@@ -191,10 +215,10 @@ A change that implements a SEP updates its row.
 | 2596 | Feature lifecycle and deprecation policy | Process | Implemented | The policy needs no code; its Tier 1 SDK obligations are met as for SEP-2577. The `includeContext` values `thisServer` and `allServers` are `@available(*, deprecated)`. HTTP+SSE was never implemented. [Deprecated by the specification](docs/rough_edges.md#deprecated-by-the-specification) |
 | 2640 | Skills | Extensions | Implemented | [Skills](#skills) |
 | 2663 | Tasks extension | Extensions | Implemented | [Tasks](#tasks) |
-| 3371 | Consistent SDK extension points | Standards | Planned | Scheduled for 1.1.0; 1.0.0 prepares actor-isolated `Client.capabilities`, `Client.HandlerContext` peer context, and `_meta` preservation ([#399](https://github.com/modelcontextprotocol/swift-sdk/issues/399)) |
+| 3371 | Consistent SDK extension points | Standards | Planned | Scheduled for 1.2.0; 1.0.0 prepares actor-isolated `Client.capabilities`, `Client.HandlerContext` peer context, and `_meta` preservation ([#399](https://github.com/modelcontextprotocol/swift-sdk/issues/399)) |
 | 3392 | Extension lifecycle | Process | Partial | Extensions are opt-in, and [VERSIONING.md](VERSIONING.md#extensions) ties the wire promise of each to its stage. The SDK neither sends nor checks the `revision` setting, so it does not detect peers on different revisions of a Beta extension ([Planned](#planned)). |
 | 3398 | Release cycle updates (Accepted) | Process | Not applicable | Process. |
-| 3415 | Events | Extensions | Planned | [#376](https://github.com/modelcontextprotocol/swift-sdk/issues/376): the goal is 1.0.0 if it is ready in time, 1.1.0 otherwise ([Planned](#planned)) |
+| 3415 | Events | Extensions | Planned | Scheduled for 1.1.0 ([#376](https://github.com/modelcontextprotocol/swift-sdk/issues/376), [Planned](#planned)) |
 
 ## Conformance
 
