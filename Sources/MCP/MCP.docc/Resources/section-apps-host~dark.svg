@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Host client separating Model Tools (get_weather) and App-Only tools (refresh) above a green CSP verified badge for ui://weather">
+  <defs>
+    <linearGradient id="apps-host-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="apps-host-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#apps-host-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Host Client Card -->
+  <rect x="16" y="16" width="208" height="172" rx="24" fill="url(#apps-host-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Host Client Header -->
+  <rect x="28" y="27" width="26" height="26" rx="8" fill="#2997FF" fill-opacity="0.22" stroke="#2997FF" stroke-opacity="0.48" stroke-width="1.3"/>
+  <g stroke="#2997FF" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="34" y="33" width="14" height="14" rx="3"/>
+    <line x1="34" y1="38" x2="48" y2="38"/>
+  </g>
+  <text x="64" y="46" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16.5" font-weight="700" fill="#F5F5F7">Host Client</text>
+  <line x1="26" y1="62" x2="214" y2="62" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Model Tools Partition -->
+  <rect x="26" y="72" width="188" height="50" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#2997FF" stroke-opacity="0.45" stroke-width="1.4"/>
+  <circle cx="39" cy="87" r="4" fill="#2997FF"/>
+  <text x="49" y="91" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#64D2FF">Model Tools</text>
+  <text x="36" y="112" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12.5" font-weight="600" fill="#F5F5F7">get_weather</text>
+  <!-- Visible Eye Glyph -->
+  <g stroke="#2997FF" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M183 97 C186 92 190.5 90 195 90 C199.5 90 204 92 207 97 C204 102 199.5 104 195 104 C190.5 104 186 102 183 97 Z"/>
+    <circle cx="195" cy="97" r="2.6" fill="#2997FF" stroke="none"/>
+  </g>
+
+  <!-- App-Only Partition -->
+  <rect x="26" y="130" width="188" height="50" rx="14" fill="#FFFFFF" fill-opacity="0.06" stroke="#BF5AF2" stroke-opacity="0.48" stroke-width="1.4"/>
+  <circle cx="39" cy="145" r="4" fill="#BF5AF2"/>
+  <text x="49" y="149" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="12.5" font-weight="700" fill="#DA8FFF">App-Only</text>
+  <text x="36" y="170" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12.5" font-weight="600" fill="#F5F5F7">refresh</text>
+  <!-- App-Only Hidden Eye-Slash Glyph -->
+  <g stroke="#BF5AF2" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M184 155 C187 150.5 191 148.5 195 148.5 C199 148.5 203 150.5 206 155 C203 159.5 199 161.5 195 161.5 C191 161.5 187 159.5 184 155 Z"/>
+    <line x1="186" y1="163" x2="204" y2="147"/>
+  </g>
+
+  <!-- Bottom CSP Verified Badge Banner -->
+  <rect x="16" y="198" width="208" height="50" rx="18" fill="url(#apps-host-card-d)" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.6"/>
+  <rect x="26" y="209" width="68" height="28" rx="14" fill="#30D158" fill-opacity="0.22" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.3"/>
+  <g stroke="#30D158" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M41 216 L47 218.2 V222.8 C47 226.4 44.4 229.2 41 230.5 C37.6 229.2 35 226.4 35 222.8 V218.2 Z"/>
+    <path d="M38.5 223 L40.5 225 L44 221"/>
+  </g>
+  <text x="69" y="227.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12.5" font-weight="700" fill="#30D158">CSP</text>
+  <text x="103" y="227" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#E5E5EA">ui://weather</text>
+  <circle cx="206" cy="223" r="9" fill="#30D158" fill-opacity="0.22"/>
+  <path d="M202 223 L204.8 225.8 L210.5 220" fill="none" stroke="#30D158" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

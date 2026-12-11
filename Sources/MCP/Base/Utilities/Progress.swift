@@ -5,34 +5,45 @@ import Foundation
 /// The sender (either client or server) that issued the original request may
 /// include a progress token in the request's `_meta` field. If the receiver
 /// supports progress reporting, it can send progress notifications
-/// containing that token to indicate how the operation is proceeding.
+/// containing that token to indicate how the operation is proceeding. At
+/// 2026-07-28, which has no server-to-client requests, only the server sends
+/// them, for requests the client issued.
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
-public struct ProgressNotification: Notification {
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/progress
+public enum ProgressNotification: Notification {
     public static let name: String = "notifications/progress"
 
+    /// The parameters of `notifications/progress`.
     public struct Parameters: Hashable, Codable, Sendable {
         /// The progress token from the original request.
         ///
         /// This is used to associate the progress notification with its
         /// originating request.
-        public let progressToken: ProgressToken
+        public var progressToken: ProgressToken
 
         /// The current progress value.
         ///
         /// This should increase monotonically as the operation proceeds.
         /// It represents the amount of work completed so far.
-        public let progress: Double
+        public var progress: Double
 
         /// The total expected progress value, if known.
         ///
         /// When provided, `progress / total` can be used to calculate
         /// a percentage completion.
-        public let total: Double?
+        public var total: Double?
 
         /// An optional human-readable message describing the current progress.
-        public let message: String?
+        public var message: String?
 
+        /// Creates progress parameters.
+        ///
+        /// - Parameters:
+        ///   - progressToken: See ``progressToken``.
+        ///   - progress: See ``progress``.
+        ///   - total: See ``total``.
+        ///   - message: See ``message``.
         public init(
             progressToken: ProgressToken,
             progress: Double,
@@ -49,18 +60,50 @@ public struct ProgressNotification: Notification {
 
 /// A token used to associate progress notifications with their originating request.
 ///
-/// Progress tokens can be either strings or integers.
-/// Progress tokens MUST be unique across all active requests.
-public enum ProgressToken: Hashable, Codable, Sendable {
+/// Progress tokens can be either strings or integers, chosen by the sender
+/// of the request, and MUST be unique across all active requests; the
+/// receiver sends them back unchanged. Two tokens are the same token when
+/// their JSON values are: `.string("1")` and `.number(1)` differ, and so do
+/// two strings with different Unicode scalars. Equality and hashing compare
+/// a string's scalars exactly, as ``ID`` does, unlike Swift `String`
+/// equality, which treats canonically equivalent spellings such as
+/// `"\u{E9}"` and `"e\u{301}"` as equal.
+///
+/// Frozen: no case is added in 1.x (a progress token is a string or an integer).
+///
+/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
+public enum ProgressToken: Hashable, Codable, Sendable,
+    ExpressibleByStringLiteral, ExpressibleByIntegerLiteral
+{
+    /// A string token.
     case string(String)
-    case integer(Int)
+    /// An integer token.
+    case number(Int)
+
+    /// Creates a string progress token from a string literal.
+    ///
+    /// - Parameter value: The string token value.
+    public init(stringLiteral value: String) {
+        self = .string(value)
+    }
+
+    /// Creates a numeric progress token from an integer literal.
+    ///
+    /// - Parameter value: The integer token value.
+    public init(integerLiteral value: Int) {
+        self = .number(value)
+    }
+
+    /// Renamed to ``number(_:)``.
+    @available(*, unavailable, renamed: "number")
+    public static func integer(_ value: Int) -> ProgressToken { fatalError() }
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if let stringValue = try? container.decode(String.self) {
             self = .string(stringValue)
         } else if let intValue = try? container.decode(Int.self) {
-            self = .integer(intValue)
+            self = .number(intValue)
         } else {
             throw DecodingError.dataCorruptedError(
                 in: container,
@@ -74,80 +117,52 @@ public enum ProgressToken: Hashable, Codable, Sendable {
         switch self {
         case .string(let value):
             try container.encode(value)
-        case .integer(let value):
+        case .number(let value):
             try container.encode(value)
         }
     }
 
-    /// Creates a unique progress token using UUID.
-    public static func unique() -> ProgressToken {
+    /// A random progress token generated from a UUID.
+    public static var random: ProgressToken {
         .string(UUID().uuidString)
     }
-}
 
-/// Metadata that can be included in request parameters.
-///
-/// This structure represents the `_meta` field in MCP request parameters,
-/// which can contain a progress token for receiving progress notifications.
-///
-/// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress
-public struct Metadata: Hashable, Codable, Sendable {
-    public subscript(_ key: String) -> Value? {
-        fields[key]
-    }
+    /// Replaced by ``random``.
+    @available(*, unavailable, message: "Use ProgressToken.random")
+    public static func unique() -> ProgressToken { fatalError() }
 
-    /// The underlying fields dictionary.
-    public var fields: [String: Value]
-
-    /// The progress token for receiving progress notifications.
-    ///
-    /// If specified, the caller is requesting out-of-band progress notifications
-    /// for this request. The value of this parameter is an opaque token that will
-    /// be attached to any subsequent notifications. The receiver is not obligated
-    /// to provide these notifications.
-    public var progressToken: ProgressToken? {
-        get {
-            guard let value = fields["progressToken"] else { return nil }
-            if let stringValue = value.stringValue {
-                return .string(stringValue)
-            } else if let intValue = value.intValue {
-                return .integer(intValue)
-            }
-            return nil
-        }
-        set {
-            if let token = newValue {
-                switch token {
-                case .string(let s):
-                    fields["progressToken"] = .string(s)
-                case .integer(let i):
-                    fields["progressToken"] = .int(i)
-                }
-            } else {
-                fields.removeValue(forKey: "progressToken")
-            }
-        }
-    }
-
-    /// Creates request metadata.
+    /// Returns whether two tokens are the same token: integers that are
+    /// equal, or strings with the same Unicode scalars.
     ///
     /// - Parameters:
-    ///   - progressToken: Optional progress token for receiving progress notifications.
-    ///     If specified, the caller is requesting out-of-band progress notifications for this request.
-    ///   - additionalFields: Optional dictionary of additional metadata fields.
-    ///     These fields will be included in the `_meta` object alongside the progress token.
-    public init(progressToken: ProgressToken? = nil, additionalFields: [String: Value] = [:]) {
-        self.fields = additionalFields
-        self.progressToken = progressToken
+    ///   - lhs: A progress token to compare.
+    ///   - rhs: Another progress token to compare.
+    /// - Returns: `true` if both tokens are equal integers or strings with the
+    ///   same Unicode scalars; otherwise, `false`.
+    /// - Complexity: O(*n*), where *n* is the length of the strings in UTF-8.
+    public static func == (lhs: ProgressToken, rhs: ProgressToken) -> Bool {
+        switch (lhs, rhs) {
+        case (.number(let lhs), .number(let rhs)):
+            return lhs == rhs
+        case (.string(let lhs), .string(let rhs)):
+            return lhs.isExactly(rhs)
+        case (.number, .string), (.string, .number):
+            return false
+        }
     }
 
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        self.fields = try container.decode([String: Value].self)
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(fields)
+    /// Hashes the case and the integer, or the string's UTF-8 bytes, so
+    /// tokens that are equal hash alike.
+    ///
+    /// - Parameter hasher: The hasher to use when combining the components of this token.
+    public func hash(into hasher: inout Hasher) {
+        switch self {
+        case .number(let integer):
+            hasher.combine(0)
+            hasher.combine(integer)
+        case .string(let string):
+            hasher.combine(1)
+            string.hashExactly(into: &hasher)
+        }
     }
 }

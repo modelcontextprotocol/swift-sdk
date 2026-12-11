@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Streamable HTTP server exposing tools, prompts, and verified skills">
+  <defs>
+    <linearGradient id="http-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#BF5AF2" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="http-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#http-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top Streamable HTTP Hub Card -->
+  <rect x="16" y="16" width="208" height="82" rx="22" fill="url(#http-card)" stroke="#2997FF" stroke-opacity="0.38" stroke-width="1.5"/>
+  <circle cx="58" cy="57" r="28" fill="#0A84FF" fill-opacity="0.18" stroke="#2997FF" stroke-opacity="0.48" stroke-width="1.5"/>
+  <g stroke="#2997FF" stroke-width="2.4" fill="none">
+    <circle cx="58" cy="57" r="18"/>
+    <ellipse cx="58" cy="57" rx="9" ry="18"/>
+    <line x1="40" y1="57" x2="76" y2="57"/>
+    <path d="M44 47 Q58 52 72 47"/>
+    <path d="M44 67 Q58 62 72 67"/>
+  </g>
+  <text x="102" y="55" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="24" font-weight="700" fill="#F5F5F7">HTTP</text>
+  <rect x="102" y="65" width="66" height="18" rx="9" fill="#2997FF" fill-opacity="0.20"/>
+  <text x="135" y="78" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#64D2FF">/mcp</text>
+
+  <!-- Stacked Capability Rows -->
+  <!-- Tools -->
+  <rect x="16" y="110" width="208" height="42" rx="15" fill="url(#http-card)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.4"/>
+  <rect x="24" y="117" width="28" height="28" rx="9" fill="#2997FF" fill-opacity="0.24"/>
+  <path d="M40.5 123 L33 133 L39 133 L35.5 140.5 L44 130.5 L38 130.5 Z" fill="#2997FF"/>
+  <text x="64" y="138" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="19" font-weight="600" fill="#F5F5F7">Tools</text>
+  <circle cx="204" cy="131" r="4" fill="#2997FF" fill-opacity="0.80"/>
+
+  <!-- Prompts -->
+  <rect x="16" y="158" width="208" height="42" rx="15" fill="url(#http-card)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.4"/>
+  <rect x="24" y="165" width="28" height="28" rx="9" fill="#BF5AF2" fill-opacity="0.24"/>
+  <path d="M30.5 174 C30.5 171.5 32.8 170.5 38 170.5 C43.2 170.5 45.5 171.5 45.5 174 V181 C45.5 183.5 43.2 184.5 38 184.5 H35 L31.5 187.5 V183.8 C30.8 183 30.5 182 30.5 181 Z" fill="none" stroke="#BF5AF2" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="64" y="186" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="19" font-weight="600" fill="#F5F5F7">Prompts</text>
+  <circle cx="204" cy="179" r="4" fill="#BF5AF2" fill-opacity="0.80"/>
+
+  <!-- Skills -->
+  <rect x="16" y="206" width="208" height="42" rx="15" fill="url(#http-card)" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.4"/>
+  <rect x="24" y="213" width="28" height="28" rx="9" fill="#30D158" fill-opacity="0.24"/>
+  <g stroke="#30D158" stroke-width="2.3" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M38 218.5 L45.5 221.5 V227.5 C45.5 232 42.2 235.5 38 237 C33.8 235.5 30.5 232 30.5 227.5 V221.5 Z"/>
+    <path d="M34.5 227.5 L37 230 L42 225"/>
+  </g>
+  <text x="64" y="234" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="19" font-weight="600" fill="#F5F5F7">Skills</text>
+  <circle cx="204" cy="227" r="4" fill="#30D158" fill-opacity="0.80"/>
+</svg>

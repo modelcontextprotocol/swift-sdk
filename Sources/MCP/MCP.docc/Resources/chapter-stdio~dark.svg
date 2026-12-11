@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Stdio MCP client and server communicating over stdin and stdout pipes">
+  <defs>
+    <linearGradient id="stdio-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0.16"/>
+    </linearGradient>
+    <linearGradient id="stdio-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#stdio-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top Terminal Client Window -->
+  <rect x="16" y="16" width="208" height="104" rx="22" fill="url(#stdio-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <circle cx="38" cy="36" r="5" fill="#FF5F57" fill-opacity="0.90"/>
+  <circle cx="55" cy="36" r="5" fill="#FEBC2E" fill-opacity="0.90"/>
+  <circle cx="72" cy="36" r="5" fill="#28C840" fill-opacity="0.90"/>
+  <rect x="148" y="27" width="60" height="18" rx="9" fill="#0A84FF" fill-opacity="0.20"/>
+  <text x="178" y="40" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#5AC8FA">stdio</text>
+  <line x1="16" y1="53" x2="224" y2="53" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Bold Terminal Prompt Glyph -->
+  <g stroke="#2997FF" stroke-width="6" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M40 70 L62 85 L40 100"/>
+    <line x1="74" y1="100" x2="104" y2="100"/>
+  </g>
+  <rect x="122" y="74" width="80" height="11" rx="5.5" fill="#FFFFFF" fill-opacity="0.20"/>
+  <rect x="122" y="93" width="54" height="11" rx="5.5" fill="#2997FF" fill-opacity="0.45"/>
+
+  <!-- Bidirectional stdin / stdout Pipe Arrows -->
+  <g fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="84" y1="126" x2="84" y2="152" stroke="#2997FF"/>
+    <path d="M73 142 L84 153 L95 142" stroke="#2997FF"/>
+    <line x1="156" y1="154" x2="156" y2="128" stroke="#30D158"/>
+    <path d="M145 138 L156 127 L167 138" stroke="#30D158"/>
+  </g>
+
+  <!-- Bottom MCP Server Card -->
+  <rect x="16" y="160" width="208" height="88" rx="22" fill="url(#stdio-card-d)" stroke="#30D158" stroke-opacity="0.40" stroke-width="1.5"/>
+  <rect x="30" y="175" width="58" height="58" rx="16" fill="#30D158" fill-opacity="0.18" stroke="#30D158" stroke-opacity="0.45" stroke-width="1.5"/>
+  <g stroke="#30D158" stroke-width="3.2" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="43" y="188" width="32" height="12" rx="4"/>
+    <rect x="43" y="208" width="32" height="12" rx="4"/>
+    <circle cx="51" cy="194" r="2.2" fill="#30D158" stroke="none"/>
+    <circle cx="51" cy="214" r="2.2" fill="#30D158" stroke="none"/>
+  </g>
+  <text x="104" y="203" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="22" font-weight="700" fill="#F5F5F7">Server</text>
+  <rect x="104" y="215" width="96" height="11" rx="5.5" fill="#30D158" fill-opacity="0.38"/>
+</svg>

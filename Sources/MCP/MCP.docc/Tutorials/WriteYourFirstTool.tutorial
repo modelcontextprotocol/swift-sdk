@@ -1,0 +1,53 @@
+@Tutorial(time: 5) {
+    @Intro(title: "Write your first MCP tool") {
+        Define a tool with JSON Schema, strongly typed arguments, and behavior hints, register it on an MCP ``Server`` with `addTool`, and call it right away in the same process with ``InMemoryTransport``.
+
+        Once your tool works in memory, move on to <doc:StdioServerAndClient> to serve it to external clients over standard input and output.
+    }
+
+    @Section(title: "Define the server and advertise a tool") {
+        @ContentAndMedia {
+            A ``Server`` holds its name, version, and registered tools, prompts, and resources. When you omit `capabilities:`, registering a tool with ``Server/addTool(_:handler:)`` automatically derives the `tools` capability (`listChanged: true`) and wires up ``ListTools`` and ``CallTool``.
+
+            When you need custom pagination, dynamic catalogs, or custom routing, you can still install low-level method handlers directly with ``Server/setHandler(for:_:)``.
+
+            @Image(source: "chapter-first-tool", alt: "An MCP server exposing a greet tool with JSON Schema input and read-only annotations.")
+        }
+
+        @Steps {
+            @Step {
+                Create a ``Server`` without explicit capabilities and register the `greet` ``Tool`` with ``Server/addTool(_:handler:)``. The server automatically enables `tools`, answers `tools/list`, dispatches `tools/call` by name, and rejects unknown tools with ``MCPError/invalidParams(_:)``.
+
+                @Code(name: "FirstTool.swift", file: "tool-server-01.swift")
+            }
+
+            @Step {
+                Add behavioral hint annotations (`annotations: [.readOnly, .idempotent]`) and decode incoming arguments into a strongly typed `Decodable` struct with ``Server/addTool(_:arguments:handler:)``. Decoding failures automatically return a tool error result (`isError: true`) so the model can recover, or you can return `.error(...)` yourself.
+
+                @Code(name: "FirstTool.swift", file: "tool-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Call the tool in-process") {
+        @ContentAndMedia {
+            Before wiring up pipes or HTTP sockets, test your tool directly in memory. ``InMemoryTransport/makePair(logger:)`` returns a matched client and server transport so both actors communicate over real JSON-RPC inside the same process.
+
+            @Image(source: "section-first-tool-test", alt: "A Swift Client connected to Server in one process via InMemoryTransport, calling greet and printing Hello, Swift!")
+        }
+
+        @Steps {
+            @Step {
+                Start the server on one end of ``InMemoryTransport``, connect a ``Client`` to the other, list the tools, call `greet`, and read the text blocks with ``ContentBlock/textValue``.
+
+                @Code(name: "FirstTool.swift", file: "tool-test-01.swift")
+            }
+
+            @Step {
+                Review the expected console output. Next, continue to <doc:StdioServerAndClient> to serve this tool over standard input and output and spawn it from a separate client executable.
+
+                @Code(name: "Output.txt", file: "tool-output.txt")
+            }
+        }
+    }
+}

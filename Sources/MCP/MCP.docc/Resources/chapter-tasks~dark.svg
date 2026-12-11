@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Long-running MCP task with circular progress ring and mid-task elicitation prompt">
+  <defs>
+    <linearGradient id="tasks-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FF9F0A" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#0A84FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="tasks-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+    <linearGradient id="tasks-sheet-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#343438"/>
+      <stop offset="100%" stop-color="#26262A"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#tasks-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Upper Circular Progress Card -->
+  <rect x="16" y="16" width="208" height="142" rx="24" fill="url(#tasks-card-d)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+  <circle cx="120" cy="84" r="48" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="13"/>
+  <circle cx="120" cy="84" r="48" fill="none" stroke="#2997FF" stroke-width="13" stroke-linecap="round" stroke-dasharray="205 302" transform="rotate(-90 120 84)"/>
+  <text x="120" y="93" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="27" font-weight="700" fill="#F5F5F7">2 / 3</text>
+
+  <!-- Overlapping Mid-Task Elicitation Sheet -->
+  <rect x="20" y="144" width="200" height="104" rx="22" fill="url(#tasks-sheet-d)" stroke="#FF9F0A" stroke-opacity="0.60" stroke-width="1.8"/>
+  <circle cx="48" cy="176" r="15" fill="#FF9F0A" fill-opacity="0.24"/>
+  <text x="48" y="182" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="18" font-weight="700" fill="#FF9F0A">?</text>
+  <text x="74" y="183" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="21" font-weight="600" fill="#F5F5F7">Confirm</text>
+
+  <!-- Elicitation Action Buttons -->
+  <rect x="34" y="204" width="76" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.11"/>
+  <g stroke="#AEAEB2" stroke-width="2.6" stroke-linecap="round">
+    <line x1="66" y1="214" x2="78" y2="226"/>
+    <line x1="78" y1="214" x2="66" y2="226"/>
+  </g>
+  <rect x="120" y="204" width="86" height="32" rx="16" fill="#2997FF"/>
+  <path d="M153 220 L160 227 L174 213" fill="none" stroke="#FFFFFF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

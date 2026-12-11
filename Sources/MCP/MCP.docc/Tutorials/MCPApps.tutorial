@@ -1,0 +1,78 @@
+@Tutorial(time: 15) {
+    @Intro(title: "Build MCP Apps with HTML views") {
+        Serve an interactive HTML view alongside tools using the MCP Apps extension (SEP-1865), separate model-visible tools from app-only tools, and read the view and its Content Security Policy from a host client.
+
+        The complete runnable target lives in `Examples/mcp-apps` (`MCPAppsExample`).
+    }
+
+    @Section(title: "Serve an HTML view and attach UI metadata") {
+        @ContentAndMedia {
+            An MCP App server pairs a ``UIResource`` (served at a `ui://` URI with MIME type `text/html;profile=mcp-app`) with one or more tools that reference it via ``UIToolMetadata``.
+
+            The server returns both plain text (for hosts without HTML view support) and `structuredContent` (for the view to render).
+
+            @Image(source: "chapter-mcp-apps", alt: "An MCP App host client rendering HTML views and CSP metadata alongside model-visible and app-only tools.")
+        }
+
+        @Steps {
+            @Step {
+                Create a ``UIResource`` at `ui://weather/dashboard.html` with ``UIResourceMetadata`` declaring its Content Security Policy domains and border preference, then register it with ``Server/serveAppResources(_:listsInResources:)`` before starting the server.
+
+                @Code(name: "WeatherAppServer.swift", file: "apps-server-01.swift")
+            }
+
+            @Step {
+                Attach ``UIToolMetadata`` to both `get_weather` (visible to the model and the view) and `refresh_dashboard` (`visibility: [.app]`, which instructs hosts to hide the tool from the model and expose it only to the view—visibility is a host-enforced boundary, not server-side access control). Register both tools with ``Server/addTool(_:arguments:handler:)``, decoding `WeatherArguments` and returning both a human-readable text fallback and `Encodable` `structuredContent`. (When a JSON text fallback is sufficient, ``Server/addTool(_:arguments:output:handler:)`` encodes `Encodable` results automatically.)
+
+                @Code(name: "WeatherAppServer.swift", file: "apps-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Discover views and call tools from a host client") {
+        @ContentAndMedia {
+            A host ``Client`` advertises ``UIExtensionSettings`` in its capabilities, filters tools with ``Tool/isVisibleToModel`` before offering them to a language model (and ``Tool/isCallableFromApp`` for view-callable tools), and fetches each view with ``Client/readAppResource(uri:listing:)`` to obtain both the HTML and its effective ``AppResourceContents/contentSecurityPolicy``. Hosts connecting to untrusted servers must restrict or filter server-declared CSP domains before applying `contentSecurityPolicy` to a sandboxed frame.
+
+            @Image(source: "section-apps-host", alt: "Host client separating model-visible tools (get_weather) and app-only tools (refresh) above a verified CSP badge for ui://weather.")
+        }
+
+        @Steps {
+            @Step {
+                Pass `capabilities: [.ui]` to ``Client``, connect to the server, separate model-visible tools (`isVisibleToModel`) and app-only tools (`!isVisibleToModel && isCallableFromApp`), and load the HTML view and its resolved CSP string via ``Client/readAppResource(uri:listing:)``.
+
+                @Code(name: "WeatherAppHost.swift", file: "apps-client-01.swift")
+            }
+
+            @Step {
+                Invoke `get_weather` to inspect both the text fallback and `structuredContent`, invoke the app-only `refresh_dashboard` tool on behalf of the view, and disconnect cleanly.
+
+                @Code(name: "WeatherAppHost.swift", file: "apps-client-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Run the walkthrough or stdio server") {
+        @ContentAndMedia {
+            Run the built-in walkthrough or launch the server over stdio for an MCP Apps host:
+
+            ```bash
+            # Run the in-process server + host walkthrough
+            swift run MCPAppsExample
+
+            # Serve over stdio for an external MCP Apps host
+            swift build --target MCPAppsExample
+            "$(swift build --show-bin-path)/MCPAppsExample" --mcp
+            ```
+
+            @Image(source: "section-apps-run", alt: "Terminal and weather preview stack displaying Cork 21 degrees alongside a verified JSON structuredContent badge.")
+        }
+
+        @Steps {
+            @Step {
+                Review the expected console output showing model-visible vs. app-only tools, the loaded HTML view, its effective CSP header, and both tool calls.
+
+                @Code(name: "Output.txt", file: "apps-output.txt")
+            }
+        }
+    }
+}

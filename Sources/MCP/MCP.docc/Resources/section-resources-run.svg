@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Terminal window listing config://app and config://env/{name} resources with a live emerald indicator dot">
+  <defs>
+    <linearGradient id="res-run-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#64D2FF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="res-run-card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#res-run-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Terminal Window Card -->
+  <rect x="16" y="16" width="208" height="232" rx="24" fill="url(#res-run-card)" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5"/>
+
+  <!-- Titlebar + Live Emerald Indicator -->
+  <circle cx="34" cy="35" r="4.5" fill="#FF5F57" fill-opacity="0.90"/>
+  <circle cx="49" cy="35" r="4.5" fill="#FEBC2E" fill-opacity="0.90"/>
+  <circle cx="64" cy="35" r="4.5" fill="#28C840" fill-opacity="0.90"/>
+  <rect x="148" y="25" width="64" height="20" rx="10" fill="#30D158" fill-opacity="0.20" stroke="#30D158" stroke-opacity="0.50" stroke-width="1.2"/>
+  <circle cx="162" cy="35" r="5.5" fill="#30D158" fill-opacity="0.30"/>
+  <circle cx="162" cy="35" r="3.4" fill="#30D158"/>
+  <text x="173" y="39" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="11.5" font-weight="700" fill="#30D158">Live</text>
+  <line x1="16" y1="52" x2="224" y2="52" stroke="#FFFFFF" stroke-opacity="0.10" stroke-width="1.2"/>
+
+  <!-- Command Prompt -->
+  <path d="M29 68 L36 73.5 L29 79" fill="none" stroke="#30D158" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="44" y="78" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#D1D1D6">ResourcesExample</text>
+
+  <!-- Concrete Resource Row: config://app -->
+  <rect x="26" y="94" width="188" height="56" rx="15" fill="#FFFFFF" fill-opacity="0.06" stroke="#30D158" stroke-opacity="0.48" stroke-width="1.4"/>
+  <circle cx="40" cy="111" r="6.5" fill="#30D158" fill-opacity="0.22"/>
+  <circle cx="40" cy="111" r="3.8" fill="#30D158"/>
+  <text x="53" y="115" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.5" fill="#30D158">RESOURCE</text>
+  <text x="36" y="137" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="13" font-weight="600" fill="#F5F5F7">config://app</text>
+
+  <!-- URI Template Row: config://env/{name} -->
+  <rect x="26" y="160" width="188" height="56" rx="15" fill="#FFFFFF" fill-opacity="0.06" stroke="#64D2FF" stroke-opacity="0.45" stroke-width="1.4"/>
+  <circle cx="40" cy="177" r="3.8" fill="#64D2FF"/>
+  <text x="52" y="181" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.5" fill="#64D2FF">TEMPLATE</text>
+  <text x="36" y="203" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="12" font-weight="600" fill="#F5F5F7">config://env/{name}</text>
+
+  <!-- Footer Status -->
+  <circle cx="34" cy="233" r="3.4" fill="#30D158"/>
+  <text x="44" y="236.5" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#AEAEB2">Subscribed · stdio</text>
+</svg>

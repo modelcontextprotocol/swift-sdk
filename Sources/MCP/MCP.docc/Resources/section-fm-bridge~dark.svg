@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Remote MCP tools passing through a Host Approval shield gate into an on-device LanguageModelSession">
+  <defs>
+    <linearGradient id="sfb-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.32"/>
+      <stop offset="50%" stop-color="#BF5AF2" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF375F" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="sfb-spark-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6E6CFF"/>
+      <stop offset="50%" stop-color="#BF5AF2"/>
+      <stop offset="100%" stop-color="#FF6482"/>
+    </linearGradient>
+    <radialGradient id="sfb-glow-d" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#30D158" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sfb-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed Backdrop -->
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#sfb-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Top Card: Remote MCP Tools -->
+  <rect x="16" y="16" width="208" height="58" rx="18" fill="url(#sfb-card-d)" stroke="#2997FF" stroke-opacity="0.44" stroke-width="1.5"/>
+  <rect x="26" y="26" width="38" height="38" rx="11" fill="#2997FF" fill-opacity="0.20" stroke="#2997FF" stroke-opacity="0.45" stroke-width="1.3"/>
+  <path d="M47.5 34.5 L39.5 45.5 L45.5 45.5 L42.5 55 L51.5 43.5 L45.5 43.5 Z" fill="#2997FF"/>
+  <text x="74" y="43.5" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16" font-weight="700" fill="#F5F5F7">Remote Tools</text>
+  <rect x="74" y="49.5" width="44" height="16" rx="8" fill="#2997FF" fill-opacity="0.22"/>
+  <text x="96" y="61" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#64D2FF">MCP</text>
+  <rect x="124" y="49.5" width="54" height="16" rx="8" fill="#FFFFFF" fill-opacity="0.09"/>
+  <text x="151" y="61" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="600" fill="#AEAEB2">Client</text>
+
+  <!-- Arrow Down to Gate -->
+  <g fill="none" stroke="#2997FF" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="120" y1="74" x2="120" y2="91"/>
+    <path d="M114 86 L120 92 L126 86"/>
+  </g>
+
+  <!-- Prominent Center Gate: Host Approval -->
+  <rect x="16" y="96" width="208" height="72" rx="22" fill="url(#sfb-card-d)" stroke="#30D158" stroke-opacity="0.65" stroke-width="1.8"/>
+  <circle cx="54" cy="132" r="30" fill="url(#sfb-glow-d)"/>
+  <circle cx="54" cy="132" r="23" fill="#30D158" fill-opacity="0.16" stroke="#30D158" stroke-opacity="0.65" stroke-width="1.7"/>
+  <path d="M54 117 L65.5 121.5 V131 C65.5 138 60.5 143.5 54 146 C47.5 143.5 42.5 138 42.5 131 V121.5 Z" fill="#30D158" fill-opacity="0.20" stroke="#30D158" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M48.5 131.5 L52.5 135.5 L60 127.5" fill="none" stroke="#30D158" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="88" y="128" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="16.5" font-weight="700" fill="#F5F5F7">Host Approval</text>
+  <rect x="88" y="137" width="76" height="18" rx="9" fill="#30D158" fill-opacity="0.22" stroke="#30D158" stroke-opacity="0.45" stroke-width="1"/>
+  <text x="126" y="149.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="700" fill="#30D158">approved</text>
+
+  <!-- Arrow Down to Session -->
+  <g fill="none" stroke="#30D158" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="120" y1="168" x2="120" y2="185"/>
+    <path d="M114 180 L120 186 L126 180"/>
+  </g>
+
+  <!-- Bottom Card: On-Device Session -->
+  <rect x="16" y="190" width="208" height="58" rx="18" fill="url(#sfb-card-d)" stroke="url(#sfb-spark-d)" stroke-opacity="0.78" stroke-width="1.6"/>
+  <circle cx="45" cy="219" r="19" fill="#232328" stroke="url(#sfb-spark-d)" stroke-width="2.5"/>
+  <path d="M45 206 C46 214, 50 218, 58 219 C50 220, 46 224, 45 232 C44 224, 40 220, 32 219 C40 218, 44 214, 45 206 Z" fill="url(#sfb-spark-d)"/>
+  <text x="74" y="217" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="17" font-weight="700" fill="#F5F5F7">Session</text>
+  <rect x="74" y="224" width="76" height="16" rx="8" fill="#8E8CFF" fill-opacity="0.20"/>
+  <text x="112" y="235.5" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" font-weight="600" fill="#D5D4FF">on-device</text>
+</svg>
