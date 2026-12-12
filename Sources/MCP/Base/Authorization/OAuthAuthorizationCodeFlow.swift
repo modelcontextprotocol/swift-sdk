@@ -56,7 +56,35 @@ struct AuthorizationCodeFlow: Sendable {
         }
     }
 
+    /// OAuth 2.0/2.1 and OIDC authorization request parameter names owned by
+    /// the flow or able to override flow-supplied parameters (RFC 6749 §3.1,
+    /// §4.1.1; RFC 7636; RFC 8707; RFC 9101 §5, §6.3; RFC 9126; RFC 9396;
+    /// RFC 9449 §10).
+    private static let reservedAuthorizationParameters: Set<String> = [
+        OAuthParameterName.responseType,
+        OAuthParameterName.clientID,
+        OAuthParameterName.redirectURI,
+        OAuthParameterName.state,
+        OAuthParameterName.resource,
+        OAuthParameterName.codeChallenge,
+        OAuthParameterName.codeChallengeMethod,
+        OAuthParameterName.scope,
+        OAuthParameterName.codeVerifier,
+        OAuthParameterName.request,
+        OAuthParameterName.requestURI,
+        OAuthParameterName.responseMode,
+        OAuthParameterName.authorizationDetails,
+        OAuthParameterName.dpopJKT,
+    ]
+
+    private static let whitespaceAndNewlineScalars = CharacterSet.whitespacesAndNewlines
+    private static let maxReservedParameterUTF8Length =
+        reservedAuthorizationParameters.map(\.utf8.count).max() ?? 0
+
     /// Builds the authorization request URL.
+    ///
+    /// Retains any pre-existing query parameters on `authorizationEndpoint` (RFC 6749 §3.1),
+    /// dropping any that collide with OAuth authorization request parameters.
     ///
     /// - Parameters:
     ///   - authorizationEndpoint: The AS authorization endpoint.
@@ -88,7 +116,7 @@ struct AuthorizationCodeFlow: Sendable {
                 url: OAuthURLPolicy.redacted(authorizationEndpoint))
         }
 
-        var queryItems: [URLQueryItem] = [
+        var sdkQueryItems: [URLQueryItem] = [
             .init(name: OAuthParameterName.responseType, value: OAuthParameterName.code),
             .init(name: OAuthParameterName.clientID, value: clientID),
             .init(name: OAuthParameterName.redirectURI, value: redirectURI.absoluteString),
@@ -100,10 +128,22 @@ struct AuthorizationCodeFlow: Sendable {
         ]
 
         if let scope = scopes.flatMap(scopeSerializer.serialize) {
-            queryItems.append(.init(name: OAuthParameterName.scope, value: scope))
+            sdkQueryItems.append(.init(name: OAuthParameterName.scope, value: scope))
         }
 
-        components.queryItems = queryItems
+        // RFC 6749 §3.1, §4.1.1, Appendix B: retain pre-existing endpoint query items
+        // in their original percent-encoding, drop reserved OAuth parameters to avoid
+        // duplicates or shadowing, and form-encode the SDK's own parameters.
+        let existingItems = (components.percentEncodedQueryItems ?? []).filter(
+            Self.shouldRetainEndpointQueryItem)
+        let encodedSDKItems = sdkQueryItems.map {
+            URLQueryItem(
+                name: $0.name.rfc6749PercentEncoded(),
+                value: $0.value?.rfc6749PercentEncoded()
+            )
+        }
+        components.percentEncodedQueryItems = existingItems + encodedSDKItems
+
         guard let url = components.url else {
             throw OAuthAuthorizationError.makeAuthorizationEndpointInvalid(
                 url: OAuthURLPolicy.redacted(authorizationEndpoint))
@@ -260,6 +300,115 @@ struct AuthorizationCodeFlow: Sendable {
     }
 
     // MARK: - Private Helpers
+
+    /// Returns whether a pre-existing percent-encoded query item from
+    /// `authorizationEndpoint` should be retained ahead of the SDK's parameters.
+    private static func shouldRetainEndpointQueryItem(_ item: URLQueryItem) -> Bool {
+        // Drop empty separator artifacts from leading, consecutive, or trailing `&`.
+        guard !(item.name.isEmpty && item.value == nil) else { return false }
+
+        // Check the primary parameter name and, when the raw pair contains literal `;`,
+        // each `;`-separated segment key (for parsers that split on `;` as well as `&`).
+        let rawPair = item.value.map { "\(item.name)=\($0)" } ?? item.name
+        let segments = rawPair.split(separator: ";", omittingEmptySubsequences: false)
+        for (index, segment) in segments.enumerated() {
+            // Apply `?? segment` on `index > 0` too so valueless `;param` segments
+            // (which semicolon-splitting parsers treat as separate parameters) are
+            // rejected when reserved or disallowed (e.g. `foo;state`), while benign
+            // valueless segments (e.g. `semicolon=a;b`) remain retained.
+            let rawKey = segment.firstIndex(of: "=").map { segment[..<$0] } ?? segment
+            if index > 0 && rawKey.isEmpty { continue }
+            guard isAllowedEndpointParameterName(rawKey) else { return false }
+        }
+        return true
+    }
+
+    private static func isAllowedEndpointParameterName(_ rawName: Substring) -> Bool {
+        // Form-decode `+` as space, percent-decode UTF-8, and reject invalid UTF-8,
+        // C0/C1 control scalars (including NUL and NEL), DEL, and Unicode default-ignorable
+        // scalars (including U+FEFF BOM, soft hyphen, zero-width controls, word joiner,
+        // and variation selectors).
+        let formDecoded = rawName.replacingOccurrences(of: "+", with: " ")
+        guard let decodedName = formDecoded.removingPercentEncoding else { return false }
+        guard
+            !decodedName.unicodeScalars.contains(where: { scalar in
+                scalar.value < 0x20
+                    || (0x7F...0x9F).contains(scalar.value)
+                    || scalar.properties.isDefaultIgnorableCodePoint
+            })
+        else { return false }
+
+        // Normalize for case-insensitive and mangling query parsers (ASP.NET / Azure AD B2C,
+        // PHP `parse_str`, Rack/qs, WHATWG URLSearchParams / QueryHelpers leading-`?` strip):
+        // drop leading `?` and whitespace/newlines, trim trailing whitespace/newlines, fold
+        // whitespace/`.`/`[` to `_`, and check both the full folded name and any bracketed
+        // base name before `[` (using unicodeScalars so a combining mark after `[` cannot
+        // coalesce into a grapheme cluster).
+        let strippedScalars = decodedName.unicodeScalars.drop {
+            $0 == "?" || Self.whitespaceAndNewlineScalars.contains($0)
+        }
+        let trimmed = String(strippedScalars).trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
+        if isReservedNormalizedName(trimmed) { return false }
+        if let bracket = trimmed.unicodeScalars.firstIndex(of: "[") {
+            let base = String(trimmed.unicodeScalars[..<bracket])
+                .trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
+            if isReservedNormalizedName(base) { return false }
+        }
+        return true
+    }
+
+    private static func isReservedNormalizedName(_ name: String) -> Bool {
+        var folded = String()
+        folded.reserveCapacity(min(name.utf8.count, Self.maxReservedParameterUTF8Length))
+        var previousWasI = false
+        for scalar in name.unicodeScalars {
+            if previousWasI && scalar.value == 0x0307 {
+                // Skip COMBINING DOT ABOVE after ASCII 'I' or 'i' (NFD decomposition
+                // and full Unicode case folding of U+0130 'İ').
+                previousWasI = false
+                continue
+            }
+            previousWasI = (scalar.value == 0x49 || scalar.value == 0x69)
+            switch scalar.value {
+            case 0x41...0x5A:  // ASCII 'A'...'Z'
+                folded.unicodeScalars.append(UnicodeScalar(UInt8(scalar.value + 0x20)))
+            case 0x2E, 0x5B:  // '.', '['
+                folded.append("_")
+            case 0x21...0x7E:  // Other printable non-whitespace ASCII
+                folded.unicodeScalars.append(scalar)
+            case 0x0130, 0x0131:  // İ, ı -> i
+                folded.append("i")
+            case 0x017F:  // ſ -> s
+                folded.append("s")
+            case 0x212A:  // K -> k
+                folded.append("k")
+            case 0x00DF, 0x1E9E:  // ß, ẞ -> ss
+                folded.append("ss")
+            case 0xFB00:  // ﬀ -> ff
+                folded.append("ff")
+            case 0xFB01:  // ﬁ -> fi
+                folded.append("fi")
+            case 0xFB02:  // ﬂ -> fl
+                folded.append("fl")
+            case 0xFB03:  // ﬃ -> ffi
+                folded.append("ffi")
+            case 0xFB04:  // ﬄ -> ffl
+                folded.append("ffl")
+            case 0xFB05, 0xFB06:  // ﬅ, ﬆ -> st
+                folded.append("st")
+            default:
+                if Self.whitespaceAndNewlineScalars.contains(scalar) {
+                    folded.append("_")
+                } else {
+                    folded.unicodeScalars.append(scalar)
+                }
+            }
+            if folded.utf8.count > Self.maxReservedParameterUTF8Length {
+                return false
+            }
+        }
+        return Self.reservedAuthorizationParameters.contains(folded)
+    }
 
     private func normalizedRedirectBase(_ components: URLComponents) -> String {
         let scheme = components.scheme?.lowercased() ?? ""

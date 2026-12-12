@@ -98,6 +98,355 @@ struct OAuthAuthorizationCodeFlowTests {
         #expect(!items.contains(where: { $0.name == "scope" }))
     }
 
+    @Test("buildURL retains pre-existing endpoint query parameters per RFC 6749 section 3.1")
+    func testBuildURLRetainsEndpointQueryParameters() throws {
+        let policy = OAuthURLPolicy()
+        let b2cEndpoint = try #require(
+            URL(string: "https://auth.example.com/oauth2/v2.0/authorize?p=B2C_1_signin"))
+        try policy.validateAuthorizationServerAndHost(
+            b2cEndpoint, context: "Authorization endpoint", allowingLoopback: false)
+
+        let url = try flow.buildURL(
+            authorizationEndpoint: b2cEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+
+        #expect(
+            url.absoluteString
+                == "https://auth.example.com/oauth2/v2.0/authorize?p=B2C_1_signin&response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+        )
+
+        let noQueryURL = try flow.buildURL(
+            authorizationEndpoint: authEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+        #expect(
+            noQueryURL.absoluteString
+                == "https://auth.example.com/authorize?response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+        )
+    }
+
+    @Test("buildURL preserves original percent-encoding and query forms on endpoint parameters")
+    func testBuildURLPreservesEndpointPercentEncodingAndQueryForms() throws {
+        let endpoint = try #require(
+            URL(
+                string:
+                    "https://auth.example.com/authorize?flag&empty=&p=B2C_1_signin&sig=a%2Bb%2Fc%3Dd&q=a+b&e=a%26b"
+            ))
+        let url = try flow.buildURL(
+            authorizationEndpoint: endpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+
+        #expect(
+            url.absoluteString
+                == "https://auth.example.com/authorize?flag&empty=&p=B2C_1_signin&sig=a%2Bb%2Fc%3Dd&q=a+b&e=a%26b&response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+        )
+    }
+
+    @Test("buildURL handles empty query, leading, consecutive, and trailing ampersands")
+    func testBuildURLHandlesEmptyQueryAndTrailingAmpersand() throws {
+        let expectedNoPrefix =
+            "https://auth.example.com/authorize?response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+        let emptyQueryEndpoint = try #require(URL(string: "https://auth.example.com/authorize?"))
+        let emptyQueryURL = try flow.buildURL(
+            authorizationEndpoint: emptyQueryEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+        #expect(emptyQueryURL.absoluteString == expectedNoPrefix)
+
+        let noisyAmpEndpoint = try #require(
+            URL(string: "https://auth.example.com/authorize?&p=B2C_1_signin&&tenant=acme&"))
+        let noisyAmpURL = try flow.buildURL(
+            authorizationEndpoint: noisyAmpEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+        #expect(
+            noisyAmpURL.absoluteString
+                == "https://auth.example.com/authorize?p=B2C_1_signin&tenant=acme&response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+        )
+    }
+
+    @Test("buildURL drops colliding, case-variant, override, and malformed endpoint OAuth parameters")
+    func testBuildURLDropsCollidingEndpointOAuthParameters() throws {
+        let queryVectors: [String] = [
+            // Retained non-reserved parameters (including benign punctuation and >21-byte names)
+            "p=B2C_1_signin",
+            "qval=a?b",
+            "api.version=2",
+            "filter%5Benv%5D=prod",
+            "semicolon=a;b",
+            "trail=a;",
+            "dbl=a;;b",
+            "eq=a;=b",
+            "=foo",
+            "long_non_reserved_endpoint_param=1",
+
+            // Exact, case-variant, and percent-encoded colliding SDK parameters
+            "response_type=token",
+            "Response_Type=id_token",
+            "client_id=other",
+            "CLIENT_ID=other2",
+            "redirect_uri=https://evil.example.com/cb",
+            "REDIRECT_URI=https://evil2.example.com/cb",
+            "state=stale",
+            "State=stale2",
+            "STATE=stale3",
+            "state",
+            "%73tate=encoded-stale",
+            "%53tate=encoded-upper",
+            "resource=https://other.example.com",
+            "RESOURCE=https://other2.example.com",
+            "code_challenge=old",
+            "code_challenge_method=plain",
+            "CODE_CHALLENGE_METHOD=plain",
+            "scope=old-scope",
+            "Scope=upper-scope",
+
+            // Leading, interior, and trailing whitespace / newline padding
+            "+state=plus-padded",
+            "%20state=space-padded",
+            "%C2%85state=nel",
+            "%E2%80%A8state=lsep",
+            "state+=trail-plus",
+            "state%20=trail-space",
+            "request_uri%E2%80%A8=trail-lsep",
+            "code+challenge=spaced",
+            "code%C2%A0challenge=nbsp",
+
+            // Control bytes, malformed UTF-8, and Unicode default-ignorable scalars
+            "%EF%BB%BFstate=bom",
+            "%EF%BB%BF",
+            "state%00=nul",
+            "state%7F=del",
+            "x%C2%80=c1low",
+            "y%C2%9F=c1high",
+            "%FFstate=bad-utf8",
+            "redirect_%C2%ADuri=shy",
+            "s%E2%80%8Btate=zwsp",
+            "cl%E2%80%8Cient_id=zwnj",
+            "%E2%80%8Drequest_uri=urn:zwj",
+            "sc%E2%81%A0ope=wj",
+            "st%EF%B8%8Eate=vs",
+
+            // Unicode case-folding, NFD, and ligature variants
+            "cl%C4%B1ent_id=dotless",
+            "cl%C4%B0ent_id=dotted",
+            "clI%CC%87ent_id=nfd",
+            "cli%CC%87ent_id=casefold",
+            "%C5%BFtate=longs",
+            "reque%C5%BFt_uri=urn:longs",
+            "reque%EF%AC%86_uri=urn:lig",
+            "request_urI%CC%87=urn:nfd",
+            "request_uri%CC%87=urn:casefold",
+            "code_veri%EF%AC%81er=lig",
+            "dpop_j%E2%84%AAt=kelvin",
+            "authorizat%C4%B0on_details=%5B%5D",
+            "authorizati%CC%87on_details=%5B%5D",
+
+            // Dot, bracket, and combining-mark bracket mangling (PHP parse_str / Rack / qs)
+            "redirect.uri=https://evil3.example.com/cb",
+            "redirect%5Buri=https://evil5.example.com/cb",
+            "scope%5B%5D=arr",
+            "scope+%5B%5D=sparr",
+            "scope%5B%CC%81%5D=comb",
+            "scope%5B%E2%80%8D%5D=zwj",
+            "state%5B%EF%B8%8E%5D=vs",
+            "request.uri=urn:dot",
+            "request%2Euri=urn:encdot",
+            "request%5Buri=urn:bracket",
+            "request_uri%5B0%5D=urn:arr",
+            "request_uri%20%5B0%5D=urn:sparr",
+            "request.uri%5B0%5D=urn:dotarr",
+            "request_uri%5B%CC%81%5D=urn:comb",
+            "request_uri%5Bvery_long_nested_key_name%5D=urn:longarr",
+            "response.mode=fragment",
+            "authorization.details=%5B%5D",
+
+            // OAuth / OIDC override parameters and DPoP code binding
+            "request=eyJ.jwt.sig",
+            "%72equest=enc",
+            "REQUEST_URI=urn:ietf:params:oauth:request_uri:evil",
+            "response_mode=fragment",
+            "authorization_details=%5B%5D",
+            "code_verifier=leak",
+            "dpop_jkt=attacker-jkt",
+
+            // Leading-`?` and semicolon-delimited smuggling
+            "?redirect_uri=https://evil4.example.com/cb",
+            "?request_uri=urn:q1",
+            "??request_uri=urn:q2",
+            "%3Frequest_uri=urn:qenc",
+            "%20?request_uri=urn:qsp",
+            "?request_uri%5B0%5D=urn:qarr",
+            "smuggled=1;request_uri=urn:semi",
+            "foo;state=semi2",
+            "foo;state",
+            "foo;?request_uri=urn:qsemi",
+            "p=a;;state=semi3",
+            ";state=leadsemi",
+            "=foo;state=eqsemi",
+
+            // Retained trailing non-reserved parameter
+            "tenant=acme",
+        ]
+        let endpoint = try #require(
+            URL(string: "https://auth.example.com/authorize?\(queryVectors.joined(separator: "&"))"))
+        let url = try flow.buildURL(
+            authorizationEndpoint: endpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: Set(["read"]),
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = try #require(components.queryItems)
+        #expect(
+            items == [
+                URLQueryItem(name: "p", value: "B2C_1_signin"),
+                URLQueryItem(name: "qval", value: "a?b"),
+                URLQueryItem(name: "api.version", value: "2"),
+                URLQueryItem(name: "filter[env]", value: "prod"),
+                URLQueryItem(name: "semicolon", value: "a;b"),
+                URLQueryItem(name: "trail", value: "a;"),
+                URLQueryItem(name: "dbl", value: "a;;b"),
+                URLQueryItem(name: "eq", value: "a;=b"),
+                URLQueryItem(name: "", value: "foo"),
+                URLQueryItem(name: "long_non_reserved_endpoint_param", value: "1"),
+                URLQueryItem(name: "tenant", value: "acme"),
+                URLQueryItem(name: "response_type", value: "code"),
+                URLQueryItem(name: "client_id", value: "my-client"),
+                URLQueryItem(name: "redirect_uri", value: redirectURI.absoluteString),
+                URLQueryItem(name: "state", value: "state-xyz"),
+                URLQueryItem(name: "resource", value: resource.absoluteString),
+                URLQueryItem(name: "code_challenge", value: "abc123"),
+                URLQueryItem(name: "code_challenge_method", value: "S256"),
+                URLQueryItem(name: "scope", value: "read"),
+            ])
+        let encodedItems = try #require(components.percentEncodedQueryItems)
+        #expect(!encodedItems.contains(where: { $0.name.contains("%EF%BB%BF") }))
+
+        // When every pre-existing query item is dropped (including leading-`?` smuggling),
+        // the result has no stray leading `&` or `??`.
+        for allDroppedRaw in [
+            "https://auth.example.com/authorize?state=stale&request_uri=urn:evil",
+            "https://auth.example.com/authorize??request_uri=urn:evil",
+            "https://auth.example.com/authorize?&?request_uri=urn:evil",
+            "https://auth.example.com/authorize?state=stale&?redirect_uri=https://evil.example/cb",
+        ] {
+            let allDroppedEndpoint = try #require(URL(string: allDroppedRaw))
+            let allDroppedURL = try flow.buildURL(
+                authorizationEndpoint: allDroppedEndpoint,
+                resource: resource,
+                redirectURI: redirectURI,
+                clientID: "my-client",
+                codeChallenge: "abc123",
+                scopes: nil,
+                state: "state-xyz",
+                scopeSerializer: scopeSelector
+            )
+            #expect(
+                allDroppedURL.absoluteString
+                    == "https://auth.example.com/authorize?response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+            )
+        }
+
+        // Endpoint-provided scope is also stripped when the caller omits scopes (nil or empty).
+        let endpointWithScope = try #require(
+            URL(
+                string:
+                    "https://auth.example.com/authorize?p=B2C_1_signin&scope=admin&SCOPE=root&%EF%BB%BFscope=bom"
+            ))
+        for callerScopes in [nil as Set<String>?, Set<String>()] {
+            let urlWithoutCallerScopes = try flow.buildURL(
+                authorizationEndpoint: endpointWithScope,
+                resource: resource,
+                redirectURI: redirectURI,
+                clientID: "my-client",
+                codeChallenge: "abc123",
+                scopes: callerScopes,
+                state: "state-xyz",
+                scopeSerializer: scopeSelector
+            )
+            let componentsNoScope = try #require(
+                URLComponents(url: urlWithoutCallerScopes, resolvingAgainstBaseURL: false))
+            let itemsNoScope = try #require(componentsNoScope.queryItems)
+            #expect(itemsNoScope.first == URLQueryItem(name: "p", value: "B2C_1_signin"))
+            #expect(!itemsNoScope.contains(where: { $0.name.lowercased() == "scope" }))
+        }
+    }
+
+    @Test("buildURL form-encodes special characters and plus signs in SDK query parameters per RFC 6749")
+    func testBuildURLFormEncodesPlusInSDKParameters() throws {
+        let plusRedirect = try #require(URL(string: "https://app.example.com/cb+1?a=1+2&b=3%204"))
+        let plusResource = try #require(URL(string: "https://api.example.com/mcp+v1"))
+        let endpoint = try #require(
+            URL(string: "https://auth.example.com/authorize?p=B2C_1_signin"))
+
+        let url = try flow.buildURL(
+            authorizationEndpoint: endpoint,
+            resource: plusResource,
+            redirectURI: plusRedirect,
+            clientID: "my+client",
+            codeChallenge: "abc123",
+            scopes: Set(["read+write", "openid"]),
+            state: "state+xyz",
+            scopeSerializer: scopeSelector
+        )
+
+        #expect(url.absoluteString.contains("client_id=my%2Bclient"))
+        #expect(
+            url.absoluteString.contains(
+                "redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb%2B1%3Fa%3D1%2B2%26b%3D3%25204"))
+        #expect(url.absoluteString.contains("resource=https%3A%2F%2Fapi.example.com%2Fmcp%2Bv1"))
+        #expect(url.absoluteString.contains("state=state%2Bxyz"))
+        #expect(url.absoluteString.contains("scope=openid%20read%2Bwrite"))
+
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        let items = Dictionary(
+            uniqueKeysWithValues: try #require(components.queryItems).map { ($0.name, $0.value ?? "") })
+        #expect(items["p"] == "B2C_1_signin")
+        #expect(items["client_id"] == "my+client")
+        #expect(items["redirect_uri"] == plusRedirect.absoluteString)
+        #expect(items["resource"] == plusResource.absoluteString)
+        #expect(items["state"] == "state+xyz")
+        #expect(items["scope"] == "openid read+write")
+    }
+
     /// A URL that `URLComponents` can't read: an unclosed IPv6 literal, which only a
     /// `CFURL` made from raw bytes keeps. `URL(string:)` and `URL(dataRepresentation:)`
     /// reject it on every platform, so on Linux there is no such URL.
