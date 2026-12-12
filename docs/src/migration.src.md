@@ -2049,7 +2049,7 @@ counter `0` is rejected with HTTP 400.
 The package requires Swift 6.2.3 tools (Xcode 26.2 or later):
 `Package@swift-6.0.swift` is removed.
 
-The `MCP` target depends on swift-crypto (`3.0.0..<6.0.0`). It seals
+The `MCP` target depends on swift-crypto (`4.0.0..<6.0.0`). It seals
 `requestState` with AES-GCM, computes PKCE challenges and signs
 `private_key_jwt` assertions. It depends on Yams (`from: "6.0.0"`), which
 parses the YAML frontmatter of skills. It no longer depends on eventsource:
