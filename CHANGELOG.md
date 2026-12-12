@@ -686,7 +686,7 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Dependencies
 
-- Added swift-crypto (`3.0.0..<5.0.0`): `requestState` sealing, PKCE and `private_key_jwt`, also
+- Added swift-crypto (`4.0.0..<6.0.0`): `requestState` sealing, PKCE and `private_key_jwt`, also
   on Linux.
 - Added Yams (`from: "6.0.0"`): the YAML frontmatter of skills (SEP-2640).
 - Removed eventsource: `HTTPClientTransport` parses server-sent events itself.
