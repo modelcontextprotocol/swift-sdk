@@ -204,7 +204,11 @@ struct OAuthAuthorizationCodeFlowTests {
             "p=B2C_1_signin",
             "qval=a?b",
             "api.version=2",
+            ".foo=bar",
             "filter%5Benv%5D=prod",
+            "tag%5b0%5d=v1",
+            "caf%c3%a9=1",
+            "rawval=%FF",
             "semicolon=a;b",
             "trail=a;",
             "dbl=a;;b",
@@ -247,7 +251,13 @@ struct OAuthAuthorizationCodeFlowTests {
             // Control bytes, malformed UTF-8, and Unicode default-ignorable scalars
             "%EF%BB%BFstate=bom",
             "%EF%BB%BF",
+            "%EF%BB%BFp=bom-nonreserved",
+            "%ef%bb%bf=bom-lower",
             "state%00=nul",
+            "%09state=tab",
+            "%09p=tab-nonreserved",
+            "%0Astate=lf",
+            "%0Dstate=cr",
             "state%7F=del",
             "x%C2%80=c1low",
             "y%C2%9F=c1high",
@@ -266,6 +276,7 @@ struct OAuthAuthorizationCodeFlowTests {
             "cli%CC%87ent_id=casefold",
             "%C5%BFtate=longs",
             "reque%C5%BFt_uri=urn:longs",
+            "reque%EF%AC%85_uri=urn:lig-longs",
             "reque%EF%AC%86_uri=urn:lig",
             "request_urI%CC%87=urn:nfd",
             "request_uri%CC%87=urn:casefold",
@@ -290,6 +301,26 @@ struct OAuthAuthorizationCodeFlowTests {
             "request.uri%5B0%5D=urn:dotarr",
             "request_uri%5B%CC%81%5D=urn:comb",
             "request_uri%5Bvery_long_nested_key_name%5D=urn:longarr",
+            "%5Brequest_uri%5D=urn:wrap",
+            "%5B%5Brequest_uri%5D%5D=urn:dblwrap",
+            "request_uri%5D=urn:close",
+            "%5Drequest_uri=urn:leadclose",
+            "%5Brequest_uri=urn:leadopen",
+            "request_uri%5D%5B0%5D=urn:closearr",
+            "%5B+request_uri+%5D=urn:spwrap",
+            ".request_uri=urn:dotwrap",
+            "%2Erequest_uri=urn:encdotwrap",
+            ".request_uri%5B0%5D=urn:dotwraparr",
+            ".request_uri.=urn:dottrail",
+            "%2Erequest_uri%2E=urn:encdottrail",
+            ".request_uri.%5B0%5D=urn:dottrailarr",
+            ".request_uri.0=urn:dotdotarr",
+            "request_uri.0=urn:dotarr2",
+            "request_uri%2E0=urn:encdotarr",
+            "request_uri.0%5B0%5D=urn:dotbracketarr",
+            "redirect_uri.0=https://evil6.example.com/cb",
+            "state.0=dotstate",
+            "redirect.uri%5B0%5D=https://evil7.example.com/cb",
             "response.mode=fragment",
             "authorization.details=%5B%5D",
 
@@ -314,6 +345,7 @@ struct OAuthAuthorizationCodeFlowTests {
             "foo;state",
             "foo;?request_uri=urn:qsemi",
             "p=a;;state=semi3",
+            "p=a;%FF=1",
             ";state=leadsemi",
             "=foo;state=eqsemi",
 
@@ -334,13 +366,17 @@ struct OAuthAuthorizationCodeFlowTests {
         )
 
         let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let items = try #require(components.queryItems)
+        let encodedItems = try #require(components.percentEncodedQueryItems)
         #expect(
-            items == [
+            encodedItems == [
                 URLQueryItem(name: "p", value: "B2C_1_signin"),
                 URLQueryItem(name: "qval", value: "a?b"),
                 URLQueryItem(name: "api.version", value: "2"),
-                URLQueryItem(name: "filter[env]", value: "prod"),
+                URLQueryItem(name: ".foo", value: "bar"),
+                URLQueryItem(name: "filter%5Benv%5D", value: "prod"),
+                URLQueryItem(name: "tag%5b0%5d", value: "v1"),
+                URLQueryItem(name: "caf%c3%a9", value: "1"),
+                URLQueryItem(name: "rawval", value: "%FF"),
                 URLQueryItem(name: "semicolon", value: "a;b"),
                 URLQueryItem(name: "trail", value: "a;"),
                 URLQueryItem(name: "dbl", value: "a;;b"),
@@ -350,15 +386,13 @@ struct OAuthAuthorizationCodeFlowTests {
                 URLQueryItem(name: "tenant", value: "acme"),
                 URLQueryItem(name: "response_type", value: "code"),
                 URLQueryItem(name: "client_id", value: "my-client"),
-                URLQueryItem(name: "redirect_uri", value: redirectURI.absoluteString),
+                URLQueryItem(name: "redirect_uri", value: "https%3A%2F%2Fapp.example.com%2Fcallback"),
                 URLQueryItem(name: "state", value: "state-xyz"),
-                URLQueryItem(name: "resource", value: resource.absoluteString),
+                URLQueryItem(name: "resource", value: "https%3A%2F%2Fapi.example.com"),
                 URLQueryItem(name: "code_challenge", value: "abc123"),
                 URLQueryItem(name: "code_challenge_method", value: "S256"),
                 URLQueryItem(name: "scope", value: "read"),
             ])
-        let encodedItems = try #require(components.percentEncodedQueryItems)
-        #expect(!encodedItems.contains(where: { $0.name.contains("%EF%BB%BF") }))
 
         // When every pre-existing query item is dropped (including leading-`?` smuggling),
         // the result has no stray leading `&` or `??`.
@@ -402,15 +436,14 @@ struct OAuthAuthorizationCodeFlowTests {
                 state: "state-xyz",
                 scopeSerializer: scopeSelector
             )
-            let componentsNoScope = try #require(
-                URLComponents(url: urlWithoutCallerScopes, resolvingAgainstBaseURL: false))
-            let itemsNoScope = try #require(componentsNoScope.queryItems)
-            #expect(itemsNoScope.first == URLQueryItem(name: "p", value: "B2C_1_signin"))
-            #expect(!itemsNoScope.contains(where: { $0.name.lowercased() == "scope" }))
+            #expect(
+                urlWithoutCallerScopes.absoluteString
+                    == "https://auth.example.com/authorize?p=B2C_1_signin&response_type=code&client_id=my-client&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback&state=state-xyz&resource=https%3A%2F%2Fapi.example.com&code_challenge=abc123&code_challenge_method=S256"
+            )
         }
     }
 
-    @Test("buildURL form-encodes special characters and plus signs in SDK query parameters per RFC 6749")
+    @Test("buildURL percent-encodes special characters and plus signs in SDK query parameters per RFC 3986")
     func testBuildURLFormEncodesPlusInSDKParameters() throws {
         let plusRedirect = try #require(URL(string: "https://app.example.com/cb+1?a=1+2&b=3%204"))
         let plusResource = try #require(URL(string: "https://api.example.com/mcp+v1"))

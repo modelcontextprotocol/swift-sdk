@@ -131,9 +131,10 @@ struct AuthorizationCodeFlow: Sendable {
             sdkQueryItems.append(.init(name: OAuthParameterName.scope, value: scope))
         }
 
-        // RFC 6749 §3.1, §4.1.1, Appendix B: retain pre-existing endpoint query items
-        // in their original percent-encoding, drop reserved OAuth parameters to avoid
-        // duplicates or shadowing, and form-encode the SDK's own parameters.
+        // RFC 6749 §3.1, §4.1.1: retain pre-existing endpoint query items in their
+        // original percent-encoding, drop reserved OAuth parameters to avoid duplicates
+        // or shadowing, and percent-encode the SDK's own parameters using RFC 3986
+        // unreserved characters (`+` as `%2B`, space as `%20`).
         let existingItems = (components.percentEncodedQueryItems ?? []).filter(
             Self.shouldRetainEndpointQueryItem)
         let encodedSDKItems = sdkQueryItems.map {
@@ -324,12 +325,13 @@ struct AuthorizationCodeFlow: Sendable {
     }
 
     private static func isAllowedEndpointParameterName(_ rawName: Substring) -> Bool {
-        // Form-decode `+` as space, percent-decode UTF-8, and reject invalid UTF-8,
-        // C0/C1 control scalars (including NUL and NEL), DEL, and Unicode default-ignorable
-        // scalars (including U+FEFF BOM, soft hyphen, zero-width controls, word joiner,
-        // and variation selectors).
-        let formDecoded = rawName.replacingOccurrences(of: "+", with: " ")
-        guard let decodedName = formDecoded.removingPercentEncoding else { return false }
+        // Form-decode `+` as space and percent-decode UTF-8 without stripping a leading
+        // UTF-8 BOM (Foundation's `removingPercentEncoding` strips U+FEFF on Swift 6.2
+        // platforms), rejecting malformed percent-escapes, invalid UTF-8, C0/C1 control
+        // scalars (including NUL and NEL), DEL, and Unicode default-ignorable scalars
+        // (including U+FEFF BOM, soft hyphen, zero-width controls, word joiner, and
+        // variation selectors).
+        guard let decodedName = percentDecodeFormUTF8(rawName) else { return false }
         guard
             !decodedName.unicodeScalars.contains(where: { scalar in
                 scalar.value < 0x20
@@ -341,20 +343,71 @@ struct AuthorizationCodeFlow: Sendable {
         // Normalize for case-insensitive and mangling query parsers (ASP.NET / Azure AD B2C,
         // PHP `parse_str`, Rack/qs, WHATWG URLSearchParams / QueryHelpers leading-`?` strip):
         // drop leading `?` and whitespace/newlines, trim trailing whitespace/newlines, fold
-        // whitespace/`.`/`[` to `_`, and check both the full folded name and any bracketed
-        // base name before `[` (using unicodeScalars so a combining mark after `[` cannot
-        // coalesce into a grapheme cluster).
+        // whitespace/`.`/`[` to `_`, and check both the full folded name and any bracket-
+        // wrapped, bracketed, or dot-delimited base name (using unicodeScalars so a combining
+        // mark after a delimiter cannot coalesce into a grapheme cluster).
         let strippedScalars = decodedName.unicodeScalars.drop {
             $0 == "?" || Self.whitespaceAndNewlineScalars.contains($0)
         }
         let trimmed = String(strippedScalars).trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
         if isReservedNormalizedName(trimmed) { return false }
-        if let bracket = trimmed.unicodeScalars.firstIndex(of: "[") {
-            let base = String(trimmed.unicodeScalars[..<bracket])
-                .trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
+        let bracketStripped = trimmed.unicodeScalars.drop {
+            $0 == "[" || $0 == "]" || $0 == "." || Self.whitespaceAndNewlineScalars.contains($0)
+        }
+        let hadLeadingWrapper = bracketStripped.startIndex != trimmed.unicodeScalars.startIndex
+        let bracket = bracketStripped.firstIndex(where: { $0 == "[" || $0 == "]" })
+        let baseSlice = bracket.map { bracketStripped[..<$0] } ?? bracketStripped
+        if hadLeadingWrapper || bracket != nil {
+            let base = String(baseSlice).trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
             if isReservedNormalizedName(base) { return false }
         }
+        if let dot = baseSlice.firstIndex(of: ".") {
+            let beforeDot = String(baseSlice[..<dot])
+                .trimmingCharacters(in: Self.whitespaceAndNewlineScalars)
+            if isReservedNormalizedName(beforeDot) { return false }
+        }
         return true
+    }
+
+    private static func percentDecodeFormUTF8(_ raw: Substring) -> String? {
+        let utf8 = raw.utf8
+        if !utf8.contains(UInt8(ascii: "+")) && !utf8.contains(UInt8(ascii: "%")) {
+            return String(raw)
+        }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(utf8.count)
+        var index = utf8.startIndex
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte == UInt8(ascii: "+") {
+                bytes.append(UInt8(ascii: " "))
+                index = utf8.index(after: index)
+            } else if byte == UInt8(ascii: "%") {
+                let highIndex = utf8.index(after: index)
+                guard highIndex < utf8.endIndex else { return nil }
+                let lowIndex = utf8.index(after: highIndex)
+                guard lowIndex < utf8.endIndex else { return nil }
+                guard
+                    let high = hexValue(utf8[highIndex]),
+                    let low = hexValue(utf8[lowIndex])
+                else { return nil }
+                bytes.append((high << 4) | low)
+                index = utf8.index(after: lowIndex)
+            } else {
+                bytes.append(byte)
+                index = utf8.index(after: index)
+            }
+        }
+        return String(validating: bytes, as: UTF8.self)
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0")...UInt8(ascii: "9"): byte - UInt8(ascii: "0")
+        case UInt8(ascii: "A")...UInt8(ascii: "F"): byte - UInt8(ascii: "A") + 10
+        case UInt8(ascii: "a")...UInt8(ascii: "f"): byte - UInt8(ascii: "a") + 10
+        default: nil
+        }
     }
 
     private static func isReservedNormalizedName(_ name: String) -> Bool {
