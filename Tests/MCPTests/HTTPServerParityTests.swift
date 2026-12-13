@@ -310,14 +310,20 @@ struct HTTPServerParityTests {
             let initialized = await transport.handleRequest(post(Self.initializeBody))
             #expect(initialized.statusCode == 200)
             // Reading past the priming event starts the keep-alive timer with this interval.
-            if case .stream(let stream) = initialized.body {
-                let reader = Task {
-                    for try await _ in stream {}
-                }
-                try await Task.sleep(for: .milliseconds(50))
-                reader.cancel()
-                _ = try? await reader.value
+            guard case .stream(let stream) = initialized.body else {
+                Issue.record("Expected SSE stream")
+                return
             }
+            let received = Mutex(0)
+            let reader = Task {
+                for try await _ in stream {
+                    received.withLock { $0 += 1 }
+                }
+            }
+            #expect(await eventually { received.withLock { $0 } >= 1 })
+            reader.cancel()
+            _ = try? await reader.value
+            #expect(received.withLock { $0 } == 1)
         } cleanup: {
             await transport.disconnect()
         }

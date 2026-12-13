@@ -2949,6 +2949,25 @@ struct StatelessHTTPServerTransportTests {
         await open.disconnect()
     }
 
+    @Test("Pre-connect initialize returns 503 without invoking sessionPrincipal", .timeLimit(.minutes(2)))
+    func testPreConnectInitializeSkipsSessionPrincipal() async throws {
+        let principalCalls = Locked(0)
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            sessionPrincipal: { _ in
+                principalCalls.withLock { $0 += 1 }
+                return "alice"
+            })
+        let early = await transport.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "i1")))
+        #expect(early.statusCode == 503)
+        #expect(principalCalls.withLock { $0 } == 0)
+
+        let sessionID = try await initializeSession(transport: transport)
+        #expect(!sessionID.isEmpty)
+        #expect(principalCalls.withLock { $0 } == 1)
+        await transport.disconnect()
+    }
+
     @Test("StatefulHTTPServerTransport normalizes non-positive keepAliveInterval to nil", .timeLimit(.minutes(2)))
     func testStatefulKeepAliveIntervalNormalization() async {
         #expect(await StatefulHTTPServerTransport().keepAliveInterval == .seconds(15))
@@ -3017,6 +3036,88 @@ struct StatelessHTTPServerTransportTests {
         }
         #expect(sawPostKeepAlive)
         #expect(sawPostResponse)
+    }
+
+    @Test(
+        "Standalone and resumed GET streams unregister and can reopen after keep-alive comments fire",
+        .timeLimit(.minutes(2)))
+    func testStatefulGetStreamReopensAfterKeepAlive() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
+        let sessionID = try await initializeSession(transport: transport)
+
+        // 1. Standalone GET stream: cancel reader after receiving a keep-alive comment.
+        let firstGet = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        #expect(firstGet.statusCode == 200)
+        guard case .stream(let firstStream) = firstGet.body else {
+            Issue.record("Expected first standalone GET SSE stream")
+            await transport.disconnect()
+            return
+        }
+        let firstSawKeepAlive = Locked(false)
+        let firstReader = Task {
+            for try await chunk in firstStream {
+                if String(decoding: chunk, as: UTF8.self).contains(": keep-alive") {
+                    firstSawKeepAlive.withLock { $0 = true }
+                }
+            }
+        }
+        #expect(await eventually { firstSawKeepAlive.withLock { $0 } })
+        firstReader.cancel()
+        _ = try? await firstReader.value
+
+        // A subsequent non-resumed GET must succeed with 200 rather than staying wedged at 409.
+        let reopened = Locked<AsyncThrowingStream<Data, Swift.Error>?>(nil)
+        let didReopenAfterStandalone = await eventually {
+            let response = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+            guard response.statusCode == 200, case .stream(let stream) = response.body else {
+                return false
+            }
+            reopened.withLock { $0 = stream }
+            return true
+        }
+        #expect(didReopenAfterStandalone)
+
+        // Send two standalone notifications to record replayable standalone event IDs, then drop the stream.
+        try await transport.send(makeNotificationBody(method: "test_notice_1"))
+        let resumeFromID = try #require(await transport.storedEventIDs.last)
+        try await transport.send(makeNotificationBody(method: "test_notice_2"))
+        reopened.withLock { $0 = nil }
+
+        // 2. Resumed Last-Event-ID GET stream (replaying stored events, then live keep-alives):
+        // cancel reader after both a replayed event and a keep-alive arrive.
+        let resumedGet = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: resumeFromID))
+        #expect(resumedGet.statusCode == 200)
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected resumed GET SSE stream")
+            await transport.disconnect()
+            return
+        }
+        let resumedState = Locked((sawReplayed: false, sawKeepAlive: false))
+        let resumedReader = Task {
+            for try await chunk in resumedStream {
+                let text = String(decoding: chunk, as: UTF8.self)
+                if text.contains("test_notice_2") {
+                    resumedState.withLock { $0.sawReplayed = true }
+                } else if text.contains(": keep-alive") {
+                    resumedState.withLock { $0.sawKeepAlive = true }
+                }
+            }
+        }
+        #expect(await eventually {
+            let s = resumedState.withLock { $0 }
+            return s.sawReplayed && s.sawKeepAlive
+        })
+        resumedReader.cancel()
+        _ = try? await resumedReader.value
+
+        // Reopen a fresh non-resumed GET after the resumed stream disconnects post-keep-alive.
+        let didReopenAfterResume = await eventually {
+            let response = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+            return response.statusCode == 200
+        }
+        #expect(didReopenAfterResume)
+        await transport.disconnect()
     }
 
     @Test("A keep-alive comment carries no event ID and is not stored for replay", .timeLimit(.minutes(2)))
@@ -3188,7 +3289,8 @@ struct StatelessHTTPServerTransportTests {
     func testStatefulDeinitWithKeepAlive() async throws {
         let weakTransport = Locked(WeakBox<StatefulHTTPServerTransport>())
         let incoming: AsyncThrowingStream<Data, Swift.Error>
-        let standaloneSSE: AsyncThrowingStream<Data, Swift.Error>
+        let sawKeepAlive = Locked(false)
+        let readerTask: Task<Void, Swift.Error>
 
         do {
             let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
@@ -3204,10 +3306,18 @@ struct StatelessHTTPServerTransportTests {
                 Issue.record("Expected standalone GET SSE stream")
                 return
             }
-            standaloneSSE = getStream
+            // Start iterating before transport leaves scope so the keep-alive heartbeat is active.
+            readerTask = Task {
+                for try await chunk in getStream {
+                    if String(decoding: chunk, as: UTF8.self).contains(": keep-alive") {
+                        sawKeepAlive.withLock { $0 = true }
+                    }
+                }
+            }
+            #expect(await eventually { sawKeepAlive.withLock { $0 } })
         }
 
-        // Transport dropped without disconnect(): off-actor heartbeat must not retain self.
+        // Transport dropped without disconnect(): active off-actor heartbeat must not retain self.
         #expect(await eventually { weakTransport.withLock { $0.value == nil } })
 
         let incomingResult = await outcome(within: .seconds(30)) {
@@ -3217,7 +3327,7 @@ struct StatelessHTTPServerTransportTests {
         #expect(incomingResult.error == nil)
 
         let getResult = await outcome(within: .seconds(30)) {
-            for try await _ in standaloneSSE {}
+            try await readerTask.value
         }
         #expect(!getResult.didTimeOut)
         #expect(getResult.error == nil)

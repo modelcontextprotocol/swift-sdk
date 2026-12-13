@@ -948,7 +948,11 @@ public actor HTTPClientTransport: Transport {
     /// Runs an authorizer or `requestModifier` call for the POST of `message`,
     /// recording its end timestamp and `[start, end]` interval for
     /// ``authorizationEnd(of:)`` and ``authorizationDuration(of:since:)``.
-    private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async rethrows -> T {
+    private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async throws -> T {
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
         guard let id = message.requestID, let token = beginAuthorization(for: id) else {
             return try await body()
         }
@@ -964,7 +968,8 @@ public actor HTTPClientTransport: Transport {
         _ reference: WeakReference,
         requestID: ID?,
         _ body: () async throws -> T
-    ) async rethrows -> T {
+    ) async throws -> T {
+        try Task.checkCancellation()
         guard let requestID,
             let token = await reference.transport?.beginAuthorization(for: requestID)
         else {
@@ -993,6 +998,7 @@ public actor HTTPClientTransport: Transport {
         guard isConnected else {
             throw notConnectedError
         }
+        try Task.checkCancellation()
 
         if let authorizer {
             try Self.requireAuthorizableEndpoint(endpoint)
@@ -1012,6 +1018,10 @@ public actor HTTPClientTransport: Transport {
         let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
 
         while true {
+            guard isConnected else {
+                throw notConnectedError
+            }
+            try Task.checkCancellation()
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.addValue(
@@ -1056,6 +1066,7 @@ public actor HTTPClientTransport: Transport {
             guard isConnected else {
                 throw notConnectedError
             }
+            try Task.checkCancellation()
             setSessionHeader(on: &request)
             HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
             // What the server answers about.
@@ -1066,6 +1077,10 @@ public actor HTTPClientTransport: Transport {
             var redirectChain = HTTPRedirectChain()
             do {
                 let (body, response) = try await session.responseBody(for: request, streaming: streamingSession)
+                if Task.isCancelled {
+                    body.cancel()
+                    throw CancellationError()
+                }
                 respondedURL = response.url
                 redirectChain = body.redirectChain
                 if let failure = redirectChain.failure {
@@ -1094,6 +1109,10 @@ public actor HTTPClientTransport: Transport {
                     operationKey: operationKey,
                     sentAuthorization: redirectChain.sentAuthorization
                         ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
+                guard isConnected else {
+                    throw notConnectedError
+                }
+                try Task.checkCancellation()
                 let handled: HTTPChallengeResult
                 do {
                     handled = try await authorizing(message) {
@@ -1132,6 +1151,10 @@ public actor HTTPClientTransport: Transport {
         acceptSessionID: Bool
     ) async throws {
         defer { body.cancel() }
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MCPError.internalError("Invalid HTTP response")
         }
@@ -1158,6 +1181,7 @@ public actor HTTPClientTransport: Transport {
             // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
             if httpResponse.expectedContentLength <= Int64(errorLimit) {
                 let errorBody = try await body.collect(limit: errorLimit + 1)
+                try Task.checkCancellation()
                 if errorBody.count <= errorLimit,
                     deliverErrorResponse(
                         errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
@@ -1168,6 +1192,7 @@ public actor HTTPClientTransport: Transport {
             }
             body.cancel()
         }
+        try Task.checkCancellation()
         try processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
         guard case 200..<300 = httpResponse.statusCode else { return }
 
@@ -1200,6 +1225,7 @@ public actor HTTPClientTransport: Transport {
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             let buffer = try await body.collect(limit: maximumMessageLength == .max ? .max : maximumMessageLength + 1)
+            try Task.checkCancellation()
             guard buffer.count <= maximumMessageLength else {
                 body.cancel()
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))

@@ -518,6 +518,344 @@ struct HTTPClientConnectionLimitTests {
             await transport.disconnect()
         }
 
+        @Test(
+            "Cancelled POST does not run subsequent authorization closures or yield stale JSON",
+            .timeLimit(.minutes(2)))
+        func cancelledPostSkipsAuthorizationAndStaleJSON() async throws {
+            final class GateAuthorizer: HTTPClientAuthorizer, Sendable {
+                var maximumAuthorizationAttempts: Int { 3 }
+                let prepareEntered = Mutex(false)
+                let headerCalls = Mutex(0)
+                let gate: AsyncStream<Void>
+                let release: AsyncStream<Void>.Continuation
+
+                init() {
+                    let (stream, continuation) = AsyncStream<Void>.makeStream()
+                    self.gate = stream
+                    self.release = continuation
+                }
+
+                func prepare(for endpoint: URL, session: URLSession) async throws {
+                    let shouldWait = prepareEntered.withLock { entered -> Bool in
+                        if entered { return false }
+                        entered = true
+                        return true
+                    }
+                    if shouldWait {
+                        // Return normally after cancellation so post() reaches the next step
+                        // while Task.isCancelled is true.
+                        for await _ in gate { break }
+                    }
+                }
+
+                func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+                    headerCalls.withLock { $0 += 1 }
+                    return ["Authorization": "Bearer tok"]
+                }
+
+                func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+                    -> HTTPChallengeResult
+                {
+                    .unhandled
+                }
+            }
+
+            // Part 1: cancelled POST must not run requestModifier or authorizationHeaders untracked.
+            do {
+                let key = UUID().uuidString
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+                configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+                configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
+                let authorizer = GateAuthorizer()
+                let modifierCalls = Mutex(0)
+                let transport = HTTPClientTransport(
+                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                    sessionIDWaitTimeout: .milliseconds(50),
+                    authorizer: authorizer,
+                    requestModifier: { _ in
+                        modifierCalls.withLock { $0 += 1 }
+                    })
+                let response = response
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    sse("data: \(response)\n\n")
+                }
+                try await transport.connect()
+
+                let first = Task { [request] () -> String in
+                    do {
+                        try await transport.send(request)
+                        return "returned"
+                    } catch is CancellationError {
+                        return "cancelled"
+                    } catch {
+                        return "\(error)"
+                    }
+                }
+                #expect(await eventually { authorizer.prepareEntered.withLock { $0 } })
+                // Supersede the first POST while it is in prepare(); second completes normally.
+                try await transport.send(request)
+                // Now let the cancelled first POST return from prepare().
+                authorizer.release.yield()
+                authorizer.release.finish()
+
+                let firstOutcome = try await finishes(within: .seconds(30)) { await first.value }
+                #expect(firstOutcome == "cancelled")
+                // Only the second (non-cancelled) POST should have invoked requestModifier and headers.
+                #expect(modifierCalls.withLock { $0 } == 1)
+                #expect(authorizer.headerCalls.withLock { $0 } == 1)
+                await transport.disconnect()
+            }
+
+            // Part 2: cancelled POST must not mutate sessionID or yield a stale JSON response
+            // even when cancellation lands after response headers arrive (in didReceiveResponse/processResponse).
+            do {
+                final class ResponseGateAuthorizer: HTTPClientAuthorizer, Sendable {
+                    var maximumAuthorizationAttempts: Int { 3 }
+                    let responseReceived = Mutex(false)
+                    let gate: AsyncStream<Void>
+                    let release: AsyncStream<Void>.Continuation
+
+                    init() {
+                        let (stream, continuation) = AsyncStream<Void>.makeStream()
+                        self.gate = stream
+                        self.release = continuation
+                    }
+
+                    func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+                        ["Authorization": "Bearer tok"]
+                    }
+
+                    func didReceiveResponse(headers: [String: String], for url: URL) async {
+                        let shouldWait = responseReceived.withLock { seen -> Bool in
+                            if seen { return false }
+                            seen = true
+                            return true
+                        }
+                        if shouldWait {
+                            for await _ in gate { break }
+                        }
+                    }
+
+                    func handleChallenge(_ challenge: HTTPAuthorizationChallenge, session: URLSession) async throws
+                        -> HTTPChallengeResult
+                    {
+                        .unhandled
+                    }
+                }
+
+                let authorizer = ResponseGateAuthorizer()
+                let (transport, key) = makeTransport(authorizer: authorizer)
+                let requestCount = Mutex(0)
+                let endpoint = self.endpoint
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    let call = requestCount.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if call == 1 {
+                        let staleResponse = HTTPURLResponse(
+                            url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                "Content-Type": "application/json",
+                                "Mcp-Session-Id": "stale-session",
+                            ])!
+                        return (staleResponse, Data(#"{"jsonrpc":"2.0","id":"r1","result":{"from":"stale"}}"#.utf8))
+                    }
+                    let freshResponse = HTTPURLResponse(
+                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "Mcp-Session-Id": "fresh-session",
+                        ])!
+                    return (freshResponse, Data(#"{"jsonrpc":"2.0","id":"r1","result":{"from":"fresh"}}"#.utf8))
+                }
+                try await transport.connect()
+
+                let received = Mutex<[String]>([])
+                let receiver = Task {
+                    for try await data in await transport.receive() {
+                        received.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+                    }
+                }
+
+                let first = Task { [request] () -> String in
+                    do {
+                        try await transport.send(request)
+                        return "returned"
+                    } catch is CancellationError {
+                        return "cancelled"
+                    } catch {
+                        return "\(error)"
+                    }
+                }
+                // Wait until call 1 has already received its HTTP 200 JSON response and is paused
+                // in noteResponse (just before processResponse).
+                #expect(await eventually { authorizer.responseReceived.withLock { $0 } })
+                // Supersede call 1 with call 2; call 2 delivers "fresh" and sets "fresh-session".
+                try await transport.send(request)
+                // Release call 1 into processResponse while its task is cancelled.
+                authorizer.release.yield()
+                authorizer.release.finish()
+
+                let firstOutcome = try await finishes(within: .seconds(30)) { await first.value }
+                #expect(firstOutcome == "cancelled")
+                #expect(await eventually { received.withLock { !$0.isEmpty } })
+                await transport.disconnect()
+                _ = try? await receiver.value
+
+                let messages = received.withLock { $0 }
+                #expect(messages.count == 1)
+                #expect(messages.first?.contains("\"fresh\"") == true)
+                #expect(messages.allSatisfy { !$0.contains("\"stale\"") })
+                #expect(await transport.sessionID == "fresh-session")
+            }
+        }
+
+        @Test(
+            "Reusing a completed request ID clears its stale completed authorization record",
+            .timeLimit(.minutes(2)))
+        func reusedRequestIDClearsStaleCompletedAuthorization() async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
+
+            let base = ContinuousClock.now
+            let clock = Mutex(base)
+            let calls = Mutex(0)
+            let secondEntered = Mutex(false)
+            let (secondGate, releaseSecond) = AsyncStream<Void>.makeStream()
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                sessionIDWaitTimeout: .milliseconds(50),
+                requestModifier: { _ in
+                    let call = calls.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if call == 1 {
+                        clock.withLock { $0 = $0.advanced(by: .seconds(5)) }
+                    } else {
+                        secondEntered.withLock { $0 = true }
+                        for await _ in secondGate { break }
+                        clock.withLock { $0 = $0.advanced(by: .seconds(2)) }
+                    }
+                })
+            await transport.setClock { clock.withLock { $0 } }
+            let response = response
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                sse("data: \(response)\n\n")
+            }
+            try await transport.connect()
+
+            // First POST completes and populates completedAuthorizations["r1"].
+            try await transport.send(request)
+            let firstEnd = await transport.authorizationEnd(of: .string("r1"))
+            #expect(firstEnd == base.advanced(by: .seconds(5)))
+
+            // Start a second POST reusing "r1" and hold it inside requestModifier.
+            let second = Task { [request] in try await transport.send(request) }
+            #expect(await eventually { secondEntered.withLock { $0 } })
+
+            // Inspect authorizationEnd without waiting: authorizations["r1"].lastEnded is nil
+            // while call 2 is in progress, so any stale completedAuthorizations entry would leak here.
+            let staleCheck = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await transport.authorizationEnd(of: .string("r1"))
+            }
+            #expect(await staleCheck.value == nil)
+
+            releaseSecond.yield()
+            releaseSecond.finish()
+            try await second.value
+            #expect(await transport.authorizationEnd(of: .string("r1")) == base.advanced(by: .seconds(7)))
+            await transport.disconnect()
+        }
+
+        @Test(
+            "Superseded POST unwinding endAuthorization does not disturb replacement's active waiter or intervals",
+            .timeLimit(.minutes(2)))
+        func supersededEndAuthorizationRespectsGenerationGuard() async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
+
+            let base = ContinuousClock.now
+            let clock = Mutex(base)
+            let calls = Mutex(0)
+            let firstEntered = Mutex(false)
+            let secondEntered = Mutex(false)
+            let (firstGate, releaseFirst) = AsyncStream<Void>.makeStream()
+            let (secondGate, releaseSecond) = AsyncStream<Void>.makeStream()
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                sessionIDWaitTimeout: .milliseconds(50),
+                requestModifier: { _ in
+                    let call = calls.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if call == 1 {
+                        firstEntered.withLock { $0 = true }
+                        for await _ in firstGate { break }
+                        clock.withLock { $0 = $0.advanced(by: .seconds(10)) }
+                    } else {
+                        secondEntered.withLock { $0 = true }
+                        for await _ in secondGate { break }
+                        clock.withLock { $0 = $0.advanced(by: .seconds(3)) }
+                    }
+                })
+            await transport.setClock { clock.withLock { $0 } }
+            let response = response
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                sse("data: \(response)\n\n")
+            }
+            try await transport.connect()
+
+            // Start first POST (generation 1) and hold it inside requestModifier.
+            let first = Task { [request] () -> String in
+                do {
+                    try await transport.send(request)
+                    return "returned"
+                } catch is CancellationError {
+                    return "cancelled"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            #expect(await eventually { firstEntered.withLock { $0 } })
+
+            // Supersede with second POST (generation 2) and hold it inside requestModifier too.
+            let second = Task { [request] in try await transport.send(request) }
+            #expect(await eventually { secondEntered.withLock { $0 } })
+
+            // Park a waiter on generation 2's active authorization.
+            let replacementWaiter = Task { await transport.authorizationEnd(of: .string("r1")) }
+            #expect(await eventually { await transport.authorizationWaiterCount == 1 })
+
+            // Unwind generation 1 while generation 2 is still active: its defer endAuthorization
+            // must ignore generation 2's entry, keeping the waiter parked and intervals empty.
+            releaseFirst.yield()
+            releaseFirst.finish()
+            let firstOutcome = try await finishes(within: .seconds(30)) { await first.value }
+            #expect(firstOutcome == "cancelled")
+            #expect(await transport.authorizationWaiterCount == 1)
+            #expect(await transport.authorizationIntervalCount(for: .string("r1")) == 0)
+
+            // Now let generation 2 finish and verify the waiter observes generation 2's end time.
+            releaseSecond.yield()
+            releaseSecond.finish()
+            try await second.value
+            let recordedEnd = try await finishes(within: .seconds(30)) { await replacementWaiter.value }
+            #expect(recordedEnd == base.advanced(by: .seconds(13)))
+            #expect(await transport.authorizationIntervalCount(for: .string("r1")) == 1)
+            await transport.disconnect()
+        }
+
         @Test("Repeated GET stream failures back off")
         func getStreamBacksOff() async throws {
             let (transport, key) = makeTransport(opensStandaloneStream: true)

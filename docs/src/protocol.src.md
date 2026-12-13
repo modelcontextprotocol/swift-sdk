@@ -312,7 +312,7 @@ Validation errors:
 - A POSTed `notifications/cancelled` is honored only when it carries the same `Authorization` header as exactly one request in flight with that id (compared by value: `1` and `"1"` differ). The cancelled request's HTTP response then ends without a JSON-RPC response: 202 Accepted when no reply was sent yet, or the end of its SSE stream.
 - An open SSE reply carries a `: keep-alive` comment every `keepAliveInterval` (15 seconds; `nil` turns it off), so that idle listen streams survive client and proxy timeouts.
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
-- After `disconnect()`, validators and responders still run first, and their rejection wins, also when the transport stops while they run; a request they let through gets 404. A request already in flight at that moment gets 503.
+- Before `connect()`, a POST that passes validation gets 503. After `disconnect()`, validators and responders still run first, and their rejection wins, also when the transport stops while they run; a request they let through gets 404. A request already in flight at that moment gets 503.
 
 The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
 
