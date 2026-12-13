@@ -226,6 +226,10 @@ import Logging
             public static let disabled = ReconnectionConfiguration(isEnabled: false)
 
             /// Returns `initialDelay * multiplier^(attempt - 1)`, capped at ``maximumDelay``.
+            ///
+            /// The result is deterministic. The transport's reconnect sleeps apply equal jitter to
+            /// it, so they last between half this delay and all of it.
+            ///
             /// - Parameter attempt: The retry's one-based index; lower values use the first delay.
             /// - Returns: The bounded delay before the next dial attempt.
             public func backoffDelay(forAttempt attempt: Int) -> Duration {
@@ -237,6 +241,31 @@ import Logging
                 let seconds = base * pow(multiplier, Double(attempt - 1))
                 guard seconds.isFinite, seconds < cap else { return maximumDelay }
                 return min(.seconds(seconds), maximumDelay)
+            }
+
+            /// ``backoffDelay(forAttempt:)`` with equal jitter: from half the
+            /// delay up to all of it, so clients reconnecting after a server
+            /// outage do not retry in lockstep.
+            ///
+            /// - Parameter randomUnit: A value in `0...1`; injected by tests.
+            func jitteredBackoffDelay(
+                forAttempt attempt: Int,
+                randomUnit: () -> Double = { Double.random(in: 0.0...1.0) }
+            ) -> Duration {
+                let base = backoffDelay(forAttempt: attempt)
+                guard base > .zero else { return .zero }
+                let rawUnit = randomUnit()
+                let unit = rawUnit.isFinite ? min(max(rawUnit, 0.0), 1.0) : 1.0
+                let scale = 0.5 + 0.5 * unit
+                let (seconds, attoseconds) = base.components
+                let totalSeconds = Double(seconds) + Double(attoseconds) * 1e-18
+                let jittered = totalSeconds * scale
+                guard jittered.isFinite, jittered > 0 else { return .zero }
+                let maxTimeoutSeconds = Double(NetworkTransport.maxTimeoutDuration.components.seconds)
+                guard jittered < maxTimeoutSeconds else {
+                    return min(base, NetworkTransport.maxTimeoutDuration)
+                }
+                return min(.seconds(jittered), base)
             }
 
             /// Renamed to ``multiplier``.
@@ -565,7 +594,7 @@ import Logging
                             "attempt": "\(failedAttempts)/\(reconnection.maximumAttempts)",
                         ])
                     try await backOff(
-                        reconnection.backoffDelay(forAttempt: failedAttempts),
+                        reconnection.jitteredBackoffDelay(forAttempt: failedAttempts),
                         until: deadline)
                     guard ContinuousClock.now < deadline else {
                         throw giveUp(lastError: lastError)
@@ -980,7 +1009,7 @@ import Logging
 
             let deadline = Self.deadline(after: connectTimeout)
             logger.warning("Connection lost; reconnecting", metadata: ["error": "\(error)"])
-            try await backOff(reconnection.backoffDelay(forAttempt: 1), until: deadline)
+            try await backOff(reconnection.jitteredBackoffDelay(forAttempt: 1), until: deadline)
             guard ContinuousClock.now < deadline else {
                 throw giveUp(lastError: error as? NWError)
             }

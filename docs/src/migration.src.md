@@ -1832,7 +1832,8 @@ counter `0` is rejected with HTTP 400.
   `httpMaximumConnectionsPerHost` is 64 instead of the system's 6. The old
   limit deadlocked five or more concurrent calls that each waited for a
   server-to-client request. A configuration you pass is used as is; raise its
-  limit the same way.
+  limit the same way. The default configuration also turns the URL cache off
+  (`urlCache` is `nil`), so JSON-RPC traffic does no on-disk cache I/O.
 - A POST response stream that ends before its response is resumed with a GET
   carrying that stream's `Last-Event-ID`. When it cannot be resumed, the
   request fails with -32603. The previous release restarted the GET session

@@ -379,7 +379,8 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// suspend. After ``disconnect()``, validators and responders still run
     /// first, as on ``StatefulHTTPServerTransport``, so a rejected caller can't
     /// tell a stopped transport from a live one; a request they let through gets
-    /// 404, also when the transport stops while they run.
+    /// 404, also when the transport stops while they run. A POST that passes
+    /// validation before ``connect()`` gets 503.
     ///
     /// - Parameter request: The incoming HTTP request from the framework adapter.
     /// - Returns: The HTTP response to write back to the client.
@@ -507,6 +508,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         // below may reach the server then. The 404 echoes the id, as every
         // POST error does.
         guard !terminated else { return Self.terminatedResponse.withRequestID(requestID) }
+        guard started else {
+            return .error(statusCode: 503, .notConnected, id: requestID)
+        }
 
         guard let body, !body.isEmpty else {
             return .error(statusCode: 400, .parseError("Empty request body"))

@@ -237,7 +237,7 @@ On handshake connections with `opensStandaloneStream: true`, the GET task starts
 
 When a POST's SSE stream ends before the response to its request, a handshake connection resumes that stream: after the stream's `retry:` interval the transport sends a GET with `Last-Event-ID` set to the stream's own last event ID, and reads the replay until the response arrives. It repeats this while the server closes the stream again, up to 10 times in a row without a new message and at most 1000 resumptions in total for the request: a resumed stream that delivers a message, such as a progress notification, under an event ID the transport has not seen starts the consecutive count again. The transport remembers the most recent 2048 distinct event IDs (evicting oldest first) for replay detection, so a message under an event ID it has recently seen, which a server that ignores `Last-Event-ID` replays, does not reset the consecutive count. A resumption GET that fails to connect is retried within the same counts. When the stream had no event ID, the server refuses the GET (the Go SDK's server keeps no events and answers 400), or either resumption limit runs out, the request fails with -32603 ("The server closed the response stream without a response or an event ID to resume from", or "The response stream could not be resumed") instead of waiting. At 2026-07-28 there is no resumption: the request fails at once ("The server closed the response stream without a response").
 
-`HTTPClientTransport.defaultConfiguration` is `URLSessionConfiguration.default` with `httpMaximumConnectionsPerHost` raised to 64. Over HTTP/1.1 each request in flight holds a connection until its response ends, and the GET stream holds one more. A server-to-client request (sampling, elicitation, roots) arrives on one of those streams, and the client's reply needs a connection of its own, so with the system's limit (6 per host on Apple platforms) five concurrent calls that each wait for a reply deadlock. A custom configuration needs a limit above the number of concurrent requests plus one.
+`HTTPClientTransport.defaultConfiguration` is `URLSessionConfiguration.default` with `httpMaximumConnectionsPerHost` raised to 64 and the URL cache turned off (`urlCache` is `nil`, `requestCachePolicy` is `reloadIgnoringLocalCacheData`; JSON-RPC responses are never cacheable, and cookies are unchanged). Over HTTP/1.1 each request in flight holds a connection until its response ends, and the GET stream holds one more. A server-to-client request (sampling, elicitation, roots) arrives on one of those streams, and the client's reply needs a connection of its own, so with the system's limit (6 per host on Apple platforms) five concurrent calls that each wait for a reply deadlock. A custom configuration needs a limit above the number of concurrent requests plus one.
 
 HTTP errors map as follows. At 2026-07-28 a server answers protocol errors with a 4xx status and a JSON-RPC error body; the transport delivers that body, so the caller sees the `MCPError` (-32601, -32602, -32020, -32021, -32022), not an HTTP error. Only an `error` whose ID is the request's ID is delivered. A `result`, an error with another ID (such as a placeholder), a batch, or the reply to a notification gives the status error below. A 404 to a POST that carried the session ID ends the session in both cases.
 
@@ -267,9 +267,10 @@ Requests whose `MCP-Protocol-Version` is a stateless revision get 400 with -3202
 
 Open GET and POST SSE streams send `: keep-alive` comments every 15 seconds by default.
 Set `keepAliveInterval:` to another positive duration, or `nil` (also zero or a negative
-value) to disable them. Comments carry no event ID and are not kept for replay; they use
-the same bounded live-stream buffer as messages. Negative `retryInterval:` values omit
-the SSE retry field; zero requests immediate reconnection.
+value) to disable them. Comments carry no event ID, are not kept for replay, and are
+emitted only while a consumer is waiting on an idle stream (they do not occupy the bounded
+live-stream buffer). Negative `retryInterval:` values omit the SSE retry field; zero
+requests immediate reconnection.
 
 `Server.start(transport:)` calls `prepare(servingProtocolVersions:)` with the configured
 revisions. The stateful transport filters these to `Version.handshake` revisions; validators
@@ -296,7 +297,7 @@ Validation errors:
 | 403, 421 | `Origin` or `Host` not allowed by `OriginValidator`. |
 | 406 | POST `Accept` lacks `application/json` or `text/event-stream`; GET `Accept` lacks `text/event-stream`. |
 | 415 | `Content-Type` is not `application/json`. |
-| 503 | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
+| 503 | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators; a POST, GET or DELETE that passes its validators before `connect()`. |
 
 ### Stateless HTTP server
 

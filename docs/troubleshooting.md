@@ -289,8 +289,8 @@ Server transports:
 | 409 | stateful | A second GET stream for the session. |
 | 415 | both | A POST whose `Content-Type` is not `application/json`. |
 | 421 | both | A `Host` header that the `OriginValidator` does not allow. |
-| 503 | stateless | The transport stopped before the server answered. |
-| 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators. |
+| 503 | stateless | The transport stopped before the server answered, or a POST that passed its validators before `connect()`. |
+| 503 | stateful | A POST, GET or DELETE whose session was created, or dropped by a refused `initialize`, during each of three runs of its validators, or that passed them before `connect()`. |
 
 The stateless transport's default validators are `OriginValidator.localhost()`,
 `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()` and

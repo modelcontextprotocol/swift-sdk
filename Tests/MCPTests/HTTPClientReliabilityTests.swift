@@ -57,6 +57,38 @@ struct HTTPClientRetryBoundsTests {
         }
     }
 
+    @Test("Jittered reconnection waits honor retry: on the first reconnect and use equal jitter after")
+    func jitteredBackoff() {
+        // First reconnect honors the server's retry: interval regardless of randomUnit.
+        for failures in [0, 1] {
+            for unit in [0.0, 0.5, 1.0] {
+                #expect(
+                    HTTPClientTransport.jitteredReconnectDelay(
+                        retryInterval: 3000, consecutiveFailures: failures, randomUnit: { unit }) == 3000)
+            }
+        }
+        // Subsequent failures apply equal jitter in [0.5 * base, base].
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 2, randomUnit: { 0.0 }) == 3000)
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 2, randomUnit: { 0.5 }) == 4500)
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 2, randomUnit: { 1.0 }) == 6000)
+        // Out-of-range randomUnit is clamped to 0...1 and never exceeds maxReconnectDelay.
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 10, randomUnit: { -1.0 }) == 30_000)
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 10, randomUnit: { 2.0 }) == 60_000)
+        #expect(
+            HTTPClientTransport.jitteredReconnectDelay(
+                retryInterval: 3000, consecutiveFailures: 2, randomUnit: { .nan }) == 6000)
+    }
+
     @Test("The requestId of notifications/cancelled is read as a typed routing key")
     func cancelledRequestID() {
         func id(_ json: String) -> ID? { JSONRPCMessageKind.cancelledRequestID(in: Data(json.utf8)) }
@@ -380,6 +412,109 @@ struct HTTPClientConnectionLimitTests {
             }
             #expect(outcome == "cancelled")
             #expect(await requests.gets.isEmpty)
+            await transport.disconnect()
+        }
+
+        @Test("A second send with the same request ID cancels the first and remains cancellable", .timeLimit(.minutes(2)))
+        func duplicateRequestIDCancelsFirstAndKeepsSecondTracked() async throws {
+            let (transport, key, logs) = makeLoggingTransport()
+            let postCount = Mutex(0)
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                guard request.httpMethod == "POST" else {
+                    return sse("", status: 405)
+                }
+                let n = postCount.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                return sse("id: e\(n)\nretry: 60000\ndata: \n\n")
+            }
+            try await transport.connect()
+            let first = Task { [request] in try await transport.send(request) }
+            await waitForStreamEnd(logs)
+
+            // Sending the same request ID again cancels the first POST instead of orphaning it.
+            let second = Task { [request] in try await transport.send(request) }
+            let firstOutcome = try await finishes(within: .seconds(30)) { () -> String in
+                do {
+                    try await first.value
+                    return "returned"
+                } catch is CancellationError {
+                    return "cancelled"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            #expect(firstOutcome == "cancelled")
+
+            // Wait until the second POST also enters resumption wait, then cancel it by ID:
+            // the first send's cleanup must not have cleared the second's tracking entry.
+            await waitForStreamEnd(logs)
+            await transport.cancelRequest(.string("r1"))
+            let secondOutcome = try await finishes(within: .seconds(30)) { () -> String in
+                do {
+                    try await second.value
+                    return "returned"
+                } catch is CancellationError {
+                    return "cancelled"
+                } catch {
+                    return "\(error)"
+                }
+            }
+            #expect(secondOutcome == "cancelled")
+            await transport.disconnect()
+        }
+
+        @Test(
+            "A superseded POST's authorization releases its waiters and leaves the replacement's record intact",
+            .timeLimit(.minutes(2)))
+        func duplicateRequestIDSupersedesAuthorization() async throws {
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
+            let modifierCalls = Mutex(0)
+            let transport = HTTPClientTransport(
+                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
+                sessionIDWaitTimeout: .milliseconds(50),
+                requestModifier: { _ in
+                    let call = modifierCalls.withLock { calls -> Int in
+                        calls += 1
+                        return calls
+                    }
+                    // The first send's authorization stays in progress until it is cancelled.
+                    if call == 1 { try await Task.sleep(for: .seconds(600)) }
+                })
+            let response = response
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                sse("data: \(response)\n\n")
+            }
+            try await transport.connect()
+
+            let first = Task { [request] () -> String in
+                do {
+                    try await transport.send(request)
+                    return "returned"
+                } catch {
+                    return "threw"
+                }
+            }
+            #expect(await eventually { modifierCalls.withLock { $0 } >= 1 })
+            let waiter = Task { await transport.authorizationEnd(of: .string("r1")) }
+            #expect(await eventually { await transport.authorizationWaiterCount == 1 })
+
+            // The second send supersedes the first while its authorization is in progress.
+            try await transport.send(request)
+
+            let firstOutcome = try await finishes(within: .seconds(30)) { await first.value }
+            #expect(firstOutcome == "threw")
+            // The waiter is released when the first authorization is superseded. It may see no
+            // record yet if it resumes before the replacement has recorded its own end.
+            let released = try await finishes(within: .seconds(30)) { _ = await waiter.value; return true }
+            #expect(released == true, "a waiter on the superseded authorization was not released")
+            #expect(await transport.authorizationEnd(of: .string("r1")) != nil)
+            #expect(modifierCalls.withLock { $0 } == 2)
             await transport.disconnect()
         }
 

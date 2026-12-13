@@ -418,6 +418,31 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test("ReconnectionConfiguration.jitteredBackoffDelay applies equal jitter and preserves bounds")
+        func testReconnectionJitteredBackoffDelay() {
+            let config = NetworkTransport.ReconnectionConfiguration(
+                isEnabled: true, maximumAttempts: 5, multiplier: 2.0)
+            // Attempt 2 base is 1.0s -> equal jitter in [0.5s, 1.0s].
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 0.0 }) == .milliseconds(500))
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 0.5 }) == .milliseconds(750))
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 1.0 }) == .seconds(1))
+            // Out-of-range randomUnit is clamped to 0...1.
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { -1.0 }) == .milliseconds(500))
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 2.0 }) == .seconds(1))
+            // The first attempt is jittered too: attempt 1 waits `initialDelay` before jitter.
+            let first = config.backoffDelay(forAttempt: 1)
+            #expect(config.jitteredBackoffDelay(forAttempt: 1, randomUnit: { 1.0 }) == first)
+            #expect(config.jitteredBackoffDelay(forAttempt: 1, randomUnit: { 0.0 }) == first / 2)
+            // A non-finite randomUnit falls back to the full delay, not zero.
+            #expect(config.jitteredBackoffDelay(forAttempt: 2, randomUnit: { .nan }) == .seconds(1))
+            // Non-positive base stays .zero; huge base never traps or exceeds base.
+            let zeroConfig = NetworkTransport.ReconnectionConfiguration(isEnabled: true, initialDelay: .zero)
+            #expect(zeroConfig.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 0.5 }) == .zero)
+            let hugeConfig = NetworkTransport.ReconnectionConfiguration(
+                isEnabled: true, initialDelay: .seconds(Int64.max), maximumDelay: .seconds(Int64.max))
+            #expect(hugeConfig.jitteredBackoffDelay(forAttempt: 2, randomUnit: { 1.0 }) <= hugeConfig.backoffDelay(forAttempt: 2))
+        }
+
         @Test("ReconnectionConfiguration.enabled.backoffDelay(forAttempt:) returns Durations and clamps non-finite/huge multipliers")
         func testReconnectionConfigurationBackoffDelayDurationAndClamping() {
             let enabled = NetworkTransport.ReconnectionConfiguration.enabled
@@ -1337,8 +1362,8 @@ import Testing
             #expect(result.error == nil, "connect() should succeed on the third connection")
             #expect(made.count == 3)
             #expect(made.all.prefix(2).allSatisfy { $0.isCancelRequested })
-            // 0.5 s, then 1.0 s, between the attempts
-            #expect(elapsed >= .seconds(1.5), "the retries did not back off: \(elapsed)")
+            // Equal jitter over 0.5 s, then 1.0 s: at least 0.75 s between the attempts
+            #expect(elapsed >= .milliseconds(750), "the retries did not back off: \(elapsed)")
             try await transport.send(Data(#"{"k":"v"}"#.utf8))
             #expect(made.latest?.getSentData().count == 1)
 

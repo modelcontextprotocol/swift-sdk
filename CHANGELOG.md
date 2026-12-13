@@ -3,6 +3,26 @@
 Release notes, newest first. Each release lists breaking changes, features, fixes, dependency
 changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
+## Unreleased
+
+### Fixes
+
+- `HTTPClientTransport.defaultConfiguration` sets `urlCache = nil` and
+  `requestCachePolicy = .reloadIgnoringLocalCacheData`, avoiding on-disk `URLCache` I/O for
+  uncacheable JSON-RPC traffic while leaving cookies unchanged.
+- `HTTPClientTransport.send(_:options:)` cancels any superseded in-flight POST with the same
+  request ID, preserves the replacement's tracking entry on cleanup, and clears stale completed
+  authorization records for the reused ID.
+- `StatefulHTTPServerTransport.handleRequest(_:)` and
+  `StatelessHTTPServerTransport.handleRequest(_:)` return HTTP 503 (`MCPError.notConnected`) for
+  MCP requests that pass validation before `connect()`.
+- `StatefulHTTPServerTransport` emits `: keep-alive` SSE comments on the consumer side while a
+  caller waits on an idle stream, so keep-alives never enter the bounded live-stream buffer or
+  detach slow/replaying streams.
+- `HTTPClientTransport` SSE reconnection backoff (after the first retry) and `NetworkTransport`
+  reconnection backoff apply equal jitter at the sleep sites while keeping `reconnectDelay` and
+  `ReconnectionConfiguration.backoffDelay(forAttempt:)` deterministic.
+
 ## 1.0.0
 
 The first release with the 1.x stability promise ([VERSIONING.md](VERSIONING.md)). It adds the

@@ -2876,6 +2876,353 @@ struct StatelessHTTPServerTransportTests {
         await transport.disconnect()
     }
 
+    @Test("HTTP server transports reject MCP requests with 503 before connect()", .timeLimit(.minutes(2)))
+    func testHandleRequestBeforeConnectReturns503() async throws {
+        func expectNotConnected503(_ response: HTTPResponse, id: Value) throws {
+            #expect(response.statusCode == 503)
+            let data = try #require(response.bodyData)
+            let json = try JSONDecoder().decode(Value.self, from: data)
+            expectWire(
+                json,
+                matches: [
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": ["code": .int(MCPError.notConnected.code.rawValue)],
+                ])
+        }
+
+        let stateless = StatelessHTTPServerTransport(validators: [])
+        let statelessPost = await stateless.handleRequest(
+            makeStatelessPOSTRequest(body: makeRequestBody(id: "s1", method: "ping")))
+        try expectNotConnected503(statelessPost, id: "s1")
+
+        let stateful = StatefulHTTPServerTransport(validators: [])
+        let statefulInit = await stateful.handleRequest(
+            makeStatefulPOSTRequest(body: makeInitializeBody(id: "i1")))
+        try expectNotConnected503(statefulInit, id: "i1")
+        #expect(statefulInit.headers[HTTPHeaderName.sessionID] == nil)
+
+        let statefulStatelessPost = await stateful.handleRequest(
+            makeStatelessPOSTRequest(body: makeRequestBody(id: "u1", method: "ping")))
+        try expectNotConnected503(statefulStatelessPost, id: "u1")
+
+        let statefulGet = await stateful.handleRequest(makeGETRequest(sessionID: "any"))
+        try expectNotConnected503(statefulGet, id: .null)
+
+        let statefulDelete = await stateful.handleRequest(makeDELETERequest(sessionID: "any"))
+        try expectNotConnected503(statefulDelete, id: .null)
+
+        // Neither transport queued messages on its receive stream before connect().
+        await stateless.disconnect()
+        await stateful.disconnect()
+        var received: [Data] = []
+        for try await data in await stateless.receive() { received.append(data) }
+        for try await data in await stateful.receive() { received.append(data) }
+        #expect(received.isEmpty)
+    }
+
+    @Test("A validator's refusal wins over the 503 before connect(), and the transport serves after connect()", .timeLimit(.minutes(2)))
+    func testPreConnectValidatorPrecedenceAndRecovery() async throws {
+        // With the default validators a POST without a JSON Content-Type is refused (415) before connect().
+        let transport = StatefulHTTPServerTransport()
+        let refused = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: ["Content-Type": "text/plain", "Accept": "application/json, text/event-stream"],
+                body: makeInitializeBody(id: "i1")))
+        #expect(refused.statusCode == 415)
+
+        let stateless = StatelessHTTPServerTransport()
+        let statelessRefused = await stateless.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: ["Content-Type": "text/plain", "Accept": "application/json"],
+                body: makeRequestBody(id: "s1", method: "ping")))
+        #expect(statelessRefused.statusCode == 415)
+
+        // A request that passes the validators is turned away with 503 until connect(), then served.
+        let open = StatefulHTTPServerTransport(validators: [])
+        let early = await open.handleRequest(makeStatefulPOSTRequest(body: makeInitializeBody(id: "i2")))
+        #expect(early.statusCode == 503)
+        let sessionID = try await initializeSession(transport: open)
+        #expect(!sessionID.isEmpty)
+        await open.disconnect()
+    }
+
+    @Test("StatefulHTTPServerTransport normalizes non-positive keepAliveInterval to nil", .timeLimit(.minutes(2)))
+    func testStatefulKeepAliveIntervalNormalization() async {
+        #expect(await StatefulHTTPServerTransport().keepAliveInterval == .seconds(15))
+        #expect(await StatefulHTTPServerTransport(keepAliveInterval: .zero).keepAliveInterval == nil)
+        #expect(await StatefulHTTPServerTransport(keepAliveInterval: .seconds(-1)).keepAliveInterval == nil)
+        #expect(
+            await StatefulHTTPServerTransport(keepAliveInterval: .milliseconds(50)).keepAliveInterval
+                == .milliseconds(50))
+    }
+
+    @Test("StatefulHTTPServerTransport sends keep-alive comments on idle standalone and POST streams", .timeLimit(.minutes(2)))
+    func testStatefulKeepAliveOnIdleStream() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
+        let sessionID = try await initializeSession(transport: transport)
+
+        let getResponse = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        guard case .stream(let getSSE) = getResponse.body else {
+            Issue.record("Expected GET SSE stream")
+            await transport.disconnect()
+            return
+        }
+
+        let getResult = await outcome(within: .seconds(30)) {
+            for try await chunk in getSSE where String(decoding: chunk, as: UTF8.self).contains(": keep-alive") {
+                return true
+            }
+            return false
+        }
+        guard case .returned(let sawGetKeepAlive) = getResult else {
+            await transport.disconnect()
+            Issue.record("No keep-alive comment arrived on GET stream: \(getResult)")
+            return
+        }
+        #expect(sawGetKeepAlive)
+
+        let postResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: makeRequestBody(id: "req-ka", method: "tools/call"),
+                sessionID: sessionID
+            ))
+        guard case .stream(let postSSE) = postResponse.body else {
+            Issue.record("Expected POST SSE stream")
+            await transport.disconnect()
+            return
+        }
+
+        let postResult = await outcome(within: .seconds(30)) {
+            var sawKeepAlive = false
+            var sawResponse = false
+            for try await chunk in postSSE {
+                let text = String(decoding: chunk, as: UTF8.self)
+                if !sawKeepAlive, text.contains(": keep-alive") {
+                    sawKeepAlive = true
+                    try await transport.send(makeResponseBody(id: "req-ka"))
+                } else if text.contains("\"req-ka\"") {
+                    sawResponse = true
+                }
+            }
+            return (sawKeepAlive, sawResponse)
+        }
+        await transport.disconnect()
+
+        guard case .returned(let (sawPostKeepAlive, sawPostResponse)) = postResult else {
+            Issue.record("POST stream did not complete cleanly after keep-alive: \(postResult)")
+            return
+        }
+        #expect(sawPostKeepAlive)
+        #expect(sawPostResponse)
+    }
+
+    @Test("A keep-alive comment carries no event ID and is not stored for replay", .timeLimit(.minutes(2)))
+    func testStatefulKeepAliveIsNotStored() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
+        let sessionID = try await initializeSession(transport: transport)
+        let storedBefore = await transport.storedEventIDs
+
+        let response = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+        guard case .stream(let sse) = response.body else {
+            Issue.record("Expected SSE stream")
+            await transport.disconnect()
+            return
+        }
+        let result = await outcome(within: .seconds(30)) {
+            for try await chunk in sse where String(decoding: chunk, as: UTF8.self).contains("keep-alive") {
+                return String(decoding: chunk, as: UTF8.self)
+            }
+            return ""
+        }
+        let storedAfter = await transport.storedEventIDs
+        await transport.disconnect()
+
+        guard case .returned(let comment) = result else {
+            Issue.record("No keep-alive comment arrived: \(result)")
+            return
+        }
+        #expect(comment == ": keep-alive\n\n")
+        #expect(storedAfter == storedBefore)
+    }
+
+    @Test("A paused consumer does not lose its POST response to keep-alives", .timeLimit(.minutes(2)))
+    func testStatefulKeepAliveDoesNotFillBufferForPausedConsumer() async throws {
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            keepAliveInterval: .milliseconds(1),
+            eventStoreCapacity: StatefulHTTPServerTransport.maximumBufferedSSEEvents + 16
+        )
+        let sessionID = try await initializeSession(transport: transport)
+
+        // 2024-11-05 sends no priming event, so every slot of the bounded SSE queue is free.
+        let requestID = "paused-ka"
+        let postResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: "2024-11-05",
+                ],
+                body: makeRequestBody(id: requestID, method: "tools/call")
+            ))
+        guard case .stream(let postSSE) = postResponse.body else {
+            Issue.record("Expected POST SSE stream")
+            await transport.disconnect()
+            return
+        }
+
+        // Pause before reading while filling the entire bounded queue with real events + final response.
+        try await Task.sleep(for: .milliseconds(30))
+        let notificationCount = StatefulHTTPServerTransport.maximumBufferedSSEEvents - 1
+        let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}"#.utf8)
+        for _ in 0..<notificationCount {
+            try await transport.send(
+                notification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
+        }
+        try await transport.send(makeResponseBody(id: requestID))
+
+        let result = await outcome(within: .seconds(30)) {
+            var notifications = 0
+            var sawResponse = false
+            for try await chunk in postSSE {
+                let text = String(decoding: chunk, as: UTF8.self)
+                if text.contains("notifications/progress") {
+                    notifications += 1
+                } else if text.contains("\"\(requestID)\"") {
+                    sawResponse = true
+                }
+            }
+            return (notifications, sawResponse)
+        }
+        await transport.disconnect()
+
+        // Every real event arriving proves no keep-alive took a slot of the full queue while the
+        // consumer paused: one would have made the final response drop and detach the stream.
+        guard case .returned(let (notifications, sawResponse)) = result else {
+            Issue.record("Paused POST stream did not finish cleanly: \(result)")
+            return
+        }
+        #expect(notifications == notificationCount)
+        #expect(sawResponse)
+    }
+
+    @Test("A resumed Last-Event-ID stream delivers replayed events, keep-alives, and live events", .timeLimit(.minutes(2)))
+    func testStatefulKeepAliveOnResumedStream() async throws {
+        let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestID = "resume-ka"
+        let postResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: makeRequestBody(id: requestID, method: "tools/call"),
+                sessionID: sessionID
+            ))
+        guard case .stream(let postStream) = postResponse.body else {
+            Issue.record("Expected POST SSE stream")
+            await transport.disconnect()
+            return
+        }
+        var primingID: String?
+        for try await chunk in postStream {
+            let text = String(decoding: chunk, as: UTF8.self)
+            if let line = text.split(separator: "\n").first(where: { $0.hasPrefix("id:") }) {
+                primingID = line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                break
+            }
+        }
+        let resumeID = try #require(primingID)
+        await transport.closeSSEStream(forRequestID: .string(requestID))
+
+        let replayedNotification = Data(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"replayed-before-ka"}}"#
+                .utf8)
+        try await transport.send(
+            replayedNotification, options: TransportSendOptions(relatedRequestID: .string(requestID)))
+        let resumed = await transport.handleRequest(makeGETRequest(sessionID: sessionID, lastEventID: resumeID))
+        guard case .stream(let resumedSSE) = resumed.body else {
+            Issue.record("Expected resumed SSE stream")
+            await transport.disconnect()
+            return
+        }
+        let storedAtResume = await transport.storedEventIDs
+
+        let result = await outcome(within: .seconds(30)) {
+            var sawReplay = false
+            var sawKeepAlive = false
+            var sawLiveResponse = false
+            var storedWhenKeepAliveArrived: [String]?
+            for try await chunk in resumedSSE {
+                let text = String(decoding: chunk, as: UTF8.self)
+                if text.contains("replayed-before-ka") {
+                    sawReplay = true
+                } else if !sawKeepAlive, text.contains(": keep-alive") {
+                    sawKeepAlive = true
+                    storedWhenKeepAliveArrived = await transport.storedEventIDs
+                    try await transport.send(makeResponseBody(id: requestID))
+                } else if text.contains("\"\(requestID)\"") {
+                    sawLiveResponse = true
+                }
+            }
+            return (sawReplay, sawKeepAlive, sawLiveResponse, storedWhenKeepAliveArrived)
+        }
+        await transport.disconnect()
+
+        guard case .returned(let (sawReplay, sawKeepAlive, sawLiveResponse, storedWhenKeepAliveArrived)) = result else {
+            Issue.record("Resumed stream did not complete cleanly: \(result)")
+            return
+        }
+        #expect(sawReplay)
+        #expect(sawKeepAlive)
+        #expect(sawLiveResponse)
+        #expect(storedWhenKeepAliveArrived == storedAtResume)
+    }
+
+    @Test(
+        "StatefulHTTPServerTransport deinit finishes streams without retaining self when keepAliveInterval is set",
+        .timeLimit(.minutes(2)))
+    func testStatefulDeinitWithKeepAlive() async throws {
+        let weakTransport = Locked(WeakBox<StatefulHTTPServerTransport>())
+        let incoming: AsyncThrowingStream<Data, Swift.Error>
+        let standaloneSSE: AsyncThrowingStream<Data, Swift.Error>
+
+        do {
+            let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(25))
+            weakTransport.withLock { $0.value = transport }
+            try await transport.connect()
+            incoming = await transport.receive()
+
+            let initResponse = await transport.handleRequest(
+                makeStatefulPOSTRequest(body: makeInitializeBody()))
+            let sessionID = try #require(initResponse.headers[HTTPHeaderName.sessionID])
+            let getResponse = await transport.handleRequest(makeGETRequest(sessionID: sessionID))
+            guard case .stream(let getStream) = getResponse.body else {
+                Issue.record("Expected standalone GET SSE stream")
+                return
+            }
+            standaloneSSE = getStream
+        }
+
+        // Transport dropped without disconnect(): off-actor heartbeat must not retain self.
+        #expect(await eventually { weakTransport.withLock { $0.value == nil } })
+
+        let incomingResult = await outcome(within: .seconds(30)) {
+            for try await _ in incoming {}
+        }
+        #expect(!incomingResult.didTimeOut)
+        #expect(incomingResult.error == nil)
+
+        let getResult = await outcome(within: .seconds(30)) {
+            for try await _ in standaloneSSE {}
+        }
+        #expect(!getResult.didTimeOut)
+        #expect(getResult.error == nil)
+    }
+
     @Test(
         "StatelessHTTPServerTransport deinit finishes receive() and open SSE streams without retaining self",
         .timeLimit(.minutes(2)))
