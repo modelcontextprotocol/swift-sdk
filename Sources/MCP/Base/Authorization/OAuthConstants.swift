@@ -36,6 +36,11 @@ enum OAuthParameterName {
     static let subjectTokenType = "subject_token_type"
     static let requestedTokenType = "requested_token_type"
     static let audience = "audience"
+    static let request = "request"
+    static let requestURI = "request_uri"
+    static let responseMode = "response_mode"
+    static let authorizationDetails = "authorization_details"
+    static let dpopJKT = "dpop_jkt"
 }
 
 // MARK: - OAuth Well-Known Paths
