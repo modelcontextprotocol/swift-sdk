@@ -6,6 +6,8 @@ A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io/doc
 (MCP): clients, servers and transports for building tools, prompts and
 resources that language-model applications can use.
 
+[![Swift Version Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk) [![Platform Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk)
+
 ## Protocol versions
 
 The SDK serves two protocol eras at once:
