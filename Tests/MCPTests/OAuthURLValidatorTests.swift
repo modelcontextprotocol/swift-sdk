@@ -83,6 +83,19 @@ struct OAuthURLValidatorTests {
         }
     }
 
+    @Test("Accepts authorization endpoint with query and rejects fragment")
+    func testValidateAuthorizationServerQueryAndFragment() throws {
+        let policy = OAuthURLPolicy()
+        let queryEndpoint = try #require(
+            URL(string: "https://auth.example.com/oauth2/v2.0/authorize?p=B2C_1_signin"))
+        let fragmentEndpoint = try #require(
+            URL(string: "https://auth.example.com/oauth2/v2.0/authorize?p=B2C_1_signin#frag"))
+        try policy.validateAuthorizationServer(queryEndpoint, context: "Authorization endpoint")
+        #expect(throws: OAuthAuthorizationError.self) {
+            try policy.validateAuthorizationServer(fragmentEndpoint, context: "Authorization endpoint")
+        }
+    }
+
     // MARK: - validateRedirectURI
 
     @Test("Accepts HTTPS redirect URI")

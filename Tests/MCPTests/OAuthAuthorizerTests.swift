@@ -1226,6 +1226,59 @@ struct OAuthAuthorizerTests {
         #expect(tokenClient.capturedParameters?["code"] == "factory-code")
         #expect(tokenClient.capturedIssuer == "https://auth.example.com")
     }
+
+    @Test("Authorization code flow preserves authorization_endpoint query parameters end-to-end")
+    func testAuthorizationCodeFlowPreservesEndpointQueryParametersEndToEnd() async throws {
+        actor DelegateCapture: OAuthAuthorizationDelegate {
+            var capturedURL: URL?
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                capturedURL = url
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let state = components?.queryItems?.first(where: { $0.name == "state" })?.value ?? ""
+                return try #require(URL(string: "\(redirectURI.absoluteString)?code=b2c-code&state=\(state)"))
+            }
+        }
+        let redirectURI = try #require(URL(string: "https://app.example.com/callback"))
+        let delegate = DelegateCapture()
+        let tokenClient = MockTokenClient()
+        let discovery = MockDiscoveryClient()
+        discovery.authorizationServerMetadataResult.metadata = OAuthAuthorizationServerMetadata(
+            issuer: URL(string: "https://auth.example.com"),
+            authorizationEndpoint: URL(
+                string:
+                    "https://auth.example.com/oauth2/v2.0/authorize?p=B2C_1_signin&State=stale&request_uri=urn:evil"
+            ),
+            tokenEndpoint: URL(string: "https://auth.example.com/token"),
+            registrationEndpoint: nil,
+            codeChallengeMethodsSupported: ["S256"],
+            tokenEndpointAuthMethodsSupported: nil,
+            clientIDMetadataDocumentSupported: nil
+        )
+        let config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: redirectURI,
+            delegate: delegate
+        )
+        let authorizer = OAuthAuthorizer(
+            configuration: config,
+            urlValidator: OAuthURLPolicy(),
+            discoveryClient: discovery,
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: AuthorizationCodeFlow()
+        )
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared))
+        let presentedURL = try #require(await delegate.capturedURL)
+        let components = try #require(URLComponents(url: presentedURL, resolvingAgainstBaseURL: false))
+        let items = try #require(components.queryItems)
+        #expect(items.first == URLQueryItem(name: "p", value: "B2C_1_signin"))
+        #expect(items.filter { $0.name.lowercased() == "state" }.count == 1)
+        #expect(!items.contains(where: { $0.name.lowercased() == "request_uri" }))
+        #expect(tokenClient.capturedParameters?["code"] == "b2c-code")
+    }
 }
 
 #if swift(>=6.1)
