@@ -283,6 +283,30 @@ The client rejects undeclared form or URL modes with `MCPError.invalidParams` (-
 
 The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`, and `meta`. The two eras differ as for [Roots](#roots).
 
+### Form fields
+
+`requestedSchema.properties` maps each field name to a JSON Schema fragment. The SDK keeps each fragment as a `Value` and passes it through unchanged. `requiredProperties` lists the fields the user must fill in. A form is a flat object: its fields are the primitive kinds below, not nested objects or arrays of objects.
+
+| Field | Schema fragment | Answer in `content` |
+| --- | --- | --- |
+| Text | `{"type": "string"}`, with optional `minLength`, `maxLength`, `pattern`, and a `format` of `email`, `uri`, `date` or `date-time` | A string |
+| Number | `{"type": "number"}` or `{"type": "integer"}`, with optional `minimum` and `maximum` | A number |
+| Yes or no | `{"type": "boolean"}` | A boolean |
+| One choice | `{"type": "string", "enum": [...]}`, or `"oneOf": [{"const": ..., "title": ...}]` to give each value a title | One of the values |
+| Several choices | `{"type": "array", "items": {"type": "string", "enum": [...]}}`, or `"items": {"anyOf": [{"const": ..., "title": ...}]}` for titles, with optional `minItems` and `maxItems` | An array of values |
+
+Any field can also have a `title` and a `description`.
+
+**Default values.** Any field can carry a `default`. The specification asks a client that supports defaults to pre-populate the form with them. The SDK has no form UI and never fills in an answer for you, so your handler returns the complete `content`. Start from the server's values and let the user change them:
+
+%include Examples/Snippets/Client/Features.swift elicitation-defaults
+
+**Enum values.** A choice lists its options in `enum` (plain values), or in `oneOf` as `const` and `title` pairs (values with display titles). A server can still send the deprecated `enumNames` array, which holds the titles for `enum`. The answer for a choice is the value, not its title. For several choices, the answer is an array of values, and the options are listed under `items`; the snippet reads both shapes. The titles of the deprecated `enumNames` go by position, so a title that is not a string leaves the other titles on their own values.
+
+%include Examples/Snippets/Client/Features.swift elicitation-choices
+
+**Validation.** The SDK does not validate a schema, and it does not check an answer against it, on the client or the server. The specification says a client SHOULD validate responses against the schema and a server SHOULD validate what it receives. Check the user's input in your form against `minLength`, `maximum`, the enum values and the other bounds before you return it. The server checks again ([Form fields](server.md#form-fields) in the server guide).
+
 ### URL elicitation required
 
 On 2025-11-25 connections, a server can refuse a request until the user completes URL elicitations. It answers with -32042 and `data.elicitations`. The SDK decodes it as `urlElicitationRequired` only when `data` contains an `elicitations` array and no other fields, and every item has `mode: "url"` and only the wire fields `URLElicitationInfo` decodes (`mode`, `elicitationId`, `url`, `message`). Otherwise, including missing fields or extra fields such as `_meta` or `task`, it decodes as `serverError` so the data remains available. Match `code` to handle both cases. The SDK neither opens the URLs nor retries.
