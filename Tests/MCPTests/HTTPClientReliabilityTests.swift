@@ -992,6 +992,12 @@ struct HTTPClientConnectionLimitTests {
                         Data()
                     )
                 }
+                if body.contains("notifications/initialized") {
+                    return (
+                        HTTPURLResponse(url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!,
+                        Data()
+                    )
+                }
                 return (
                     HTTPURLResponse(
                         url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
@@ -1005,6 +1011,7 @@ struct HTTPClientConnectionLimitTests {
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":"d1","method":"server/discover"}"#.utf8))
             }
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"i1","method":"initialize"}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
             #expect(await requests.receivesGET(within: .seconds(10)))
             #expect(await requests.gets.first?.value(forHTTPHeaderField: "Mcp-Session-Id") == "s1")
             await transport.disconnect()
@@ -1072,9 +1079,15 @@ struct HTTPClientConnectionLimitTests {
                 // Without the stop, the GET stream reconnects after 10 s.
                 if request.httpMethod == "GET" { return sse("id: g1\nretry: 10000\ndata: \n\n") }
                 let body = request.httpBodyStreamData().map { String(decoding: $0, as: UTF8.self) } ?? ""
+                if body.contains("notifications/initialized") {
+                    return (
+                        HTTPURLResponse(url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!,
+                        Data()
+                    )
+                }
                 if body.contains("initialize") { return initializeReply() }
                 // The server forgot the session; it answers once both calls are in flight.
-                await requests.waitFor(3, "POST")
+                await requests.waitFor(4, "POST")
                 guard withErrorBody else {
                     return (
                         HTTPURLResponse(url: endpoint, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: [:])!,
@@ -1091,6 +1104,7 @@ struct HTTPClientConnectionLimitTests {
             }
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"i1","method":"initialize"}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
             await requests.waitFor(1, "GET")
 
             let calls = ["r1", "r2"].map { id in
@@ -1109,7 +1123,7 @@ struct HTTPClientConnectionLimitTests {
             for call in calls {
                 #expect(await call.value == (withErrorBody ? "delivered" : "expired"))
             }
-            let sent = await requests.all.filter { $0.httpMethod == "POST" }.dropFirst()
+            let sent = await requests.all.filter { $0.httpMethod == "POST" }.dropFirst(2)
             #expect(sent.map { $0.value(forHTTPHeaderField: "Mcp-Session-Id") } == ["s1", "s1"])
             #expect(await transport.sessionID == nil)
             let stopped = try await finishes(within: .seconds(5)) {

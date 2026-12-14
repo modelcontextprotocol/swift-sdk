@@ -2793,6 +2793,63 @@ import Testing
                 await transport.disconnect()
             }
 
+            @Test(
+                "Cross-origin redirect reply to notifications/initialized does not wake standalone GET",
+                .httpClientTransportSetup)
+            func testCrossOriginRedirectOnInitializedDoesNotWakeStandaloneGET() async throws {
+                let foreignEndpoint = URL(string: "https://other.example.com/mcp")!
+                let foreignReached = Mutex(false)
+                let gets = Mutex(0)
+                await MockURLProtocol.requestHandlerStorage.simulateRedirects()
+                await MockURLProtocol.setHandler { request in
+                    let url = try #require(request.url)
+                    if request.httpMethod == "GET" {
+                        gets.withLock { $0 += 1 }
+                        return (HTTPURLResponse(
+                            url: url, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
+                    }
+                    if url == foreignEndpoint {
+                        foreignReached.withLock { $0 = true }
+                        return (HTTPURLResponse(
+                            url: url, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!, Data())
+                    }
+                    let body = request.readBody() ?? Data()
+                    let text = String(decoding: body, as: UTF8.self)
+                    if text.contains("notifications/initialized") {
+                        return (HTTPURLResponse(
+                            url: url, statusCode: 307, httpVersion: "HTTP/1.1",
+                            headerFields: ["Location": foreignEndpoint.absoluteString])!, Data())
+                    }
+                    let reply = Data(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#.utf8)
+                    return (HTTPURLResponse(
+                        url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            HTTPHeaderName.sessionID: "origin-session",
+                        ])!, reply)
+                }
+
+                let log = CapturingLogHandler(minimumLevel: .warning)
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [MockURLProtocol.self]
+                let transport = HTTPClientTransport(
+                    endpoint: testEndpoint,
+                    configuration: configuration,
+                    opensStandaloneStream: true,
+                    sessionIDWaitTimeout: .seconds(60),
+                    logger: Logger(label: "mcp.test.redirect-initialized-mock") { _ in log })
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(foreignReached.withLock { $0 })
+                #expect(
+                    log.messages.contains(
+                        "Ignoring notifications/initialized on a response redirected across origins"))
+                #expect(gets.withLock { $0 } == 0)
+                await transport.disconnect()
+            }
+
             /// A transport with a ``CredentialHeadersAuthorizer`` and its
             /// `requestModifier`.
             private func redirectTestTransport(opensStandaloneStream: Bool) -> HTTPClientTransport {
@@ -3668,6 +3725,53 @@ import Testing
                     "cookie": crossOrigin ? nil : "sid=user",
                     "dpop": nil,
                 ], in: landed.headers, sourceLocation: #_sourceLocation)
+            await transport.disconnect()
+        }
+
+        @Test("Cross-origin redirect reply to notifications/initialized logs a warning and does not wake standalone GET")
+        func crossOriginRedirectOnInitializedDoesNotWakeStandaloneGET() async throws {
+            let server = try LoopbackHTTPServer()
+            defer { server.stop() }
+            let other = try LoopbackHTTPServer()
+            defer { other.stop() }
+            let gets = Mutex(0)
+            let initReply = Data(
+                #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                    .utf8)
+            server.respond = { request in
+                if request.method == "GET" {
+                    gets.withLock { $0 += 1 }
+                    return (405, [:], Data())
+                }
+                let text = String(decoding: request.body, as: UTF8.self)
+                if text.contains("notifications/initialized") {
+                    return (307, ["Location": "\(other.baseURL)/landed"], Data())
+                }
+                return (
+                    200,
+                    ["Content-Type": "application/json", HTTPHeaderName.sessionID: "origin-session"],
+                    initReply
+                )
+            }
+            other.routes["/landed"] = (202, [:], Data())
+
+            let log = CapturingLogHandler(minimumLevel: .warning)
+            let transport = HTTPClientTransport(
+                endpoint: URL(string: "\(server.baseURL)/mcp")!,
+                configuration: .ephemeral,
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.redirect-initialized-loopback") { _ in log })
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+            #expect(other.requests.map(\.path) == ["/landed"])
+            #expect(
+                log.messages.contains(
+                    "Ignoring notifications/initialized on a response redirected across origins"))
+            #expect(gets.withLock { $0 } == 0)
             await transport.disconnect()
         }
     }
@@ -4728,6 +4832,8 @@ import Testing
         enum Reply {
             /// An empty reply with this status.
             case status(Int)
+            /// A JSON reply with custom headers and body.
+            case json(status: Int = 200, headers: [String: String] = [:], body: Data)
             /// A 200 SSE stream with this body, then the end of the stream.
             case events(String)
             /// A 200 SSE stream that stays open; ``write(_:)`` sends on it.
@@ -4739,6 +4845,7 @@ import Testing
 
         let key = UUID().uuidString
         private let postStatus: Int
+        private let postReply: (@Sendable (URLRequest) -> Reply)?
         private let getReply: @Sendable (Int) -> Reply
         private let lock = NSLock()
         private var gets = 0
@@ -4747,8 +4854,13 @@ import Testing
         private var streams: [ObjectIdentifier: ReleaseTestProtocol] = [:]
         private var closed = 0
 
-        init(postStatus: Int = 202, getReply: @escaping @Sendable (Int) -> Reply) {
+        init(
+            postStatus: Int = 202,
+            postReply: (@Sendable (URLRequest) -> Reply)? = nil,
+            getReply: @escaping @Sendable (Int) -> Reply
+        ) {
             self.postStatus = postStatus
+            self.postReply = postReply
             self.getReply = getReply
             ReleaseTestProtocol.register(self)
         }
@@ -4780,18 +4892,23 @@ import Testing
         }
 
         fileprivate func start(_ loading: ReleaseTestProtocol) {
-            guard loading.request.httpMethod == "GET" else {
-                loading.reply(status: postStatus, contentType: "application/json", body: nil)
-                return
-            }
-            let reply = lock.withLock { () -> Reply in
-                gets += 1
-                eventIDs.append(loading.request.value(forHTTPHeaderField: "Last-Event-ID"))
-                return getReply(gets)
+            let reply: Reply
+            if loading.request.httpMethod == "GET" {
+                reply = lock.withLock { () -> Reply in
+                    gets += 1
+                    eventIDs.append(loading.request.value(forHTTPHeaderField: "Last-Event-ID"))
+                    return getReply(gets)
+                }
+            } else if let postReply {
+                reply = postReply(loading.request)
+            } else {
+                reply = .status(postStatus)
             }
             switch reply {
             case .status(let status):
                 loading.reply(status: status, contentType: "application/json", body: nil)
+            case .json(let status, let headers, let body):
+                loading.reply(status: status, contentType: "application/json", headers: headers, body: body)
             case .events(let body):
                 loading.reply(status: 200, contentType: "text/event-stream", body: Data(body.utf8))
             case .open:
@@ -4845,10 +4962,14 @@ import Testing
             stateLock.withLock { server }?.stopped(self)
         }
 
-        func reply(status: Int, contentType: String, body: Data?, finish: Bool = true) {
+        func reply(
+            status: Int, contentType: String, headers: [String: String] = [:], body: Data?, finish: Bool = true
+        ) {
+            var allHeaders = headers
+            allHeaders["Content-Type"] = contentType
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": contentType])!
+                headerFields: allHeaders)!
             stop.ifLoading(self) { [self] in client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed) }
             if let body { write(body) }
             guard finish else { return }
@@ -5046,6 +5167,53 @@ import Testing
             let released = WeakReference(client)
             client = nil
             #expect(await released.isReleased())
+        }
+
+        @Test("A 200 SSE response to notifications/initialized does not stall opening the standalone GET stream")
+        func sseResponseToInitializedNotificationDoesNotStallStandaloneGET() async throws {
+            let initBody = Data(
+                #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                    .utf8)
+            let server = ReleaseTestServer(
+                postReply: { request in
+                    let body = request.readBody() ?? Data()
+                    if String(decoding: body, as: UTF8.self).contains("notifications/initialized") {
+                        return .open
+                    }
+                    return .json(headers: [HTTPHeaderName.sessionID: "sse-init-session"], body: initBody)
+                },
+                getReply: { _ in .open }
+            )
+            let transport = server.makeTransport(opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(60))
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            let sendInitialized = Task {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            }
+            // Standalone GET must open while the notifications/initialized SSE response body is still open.
+            #expect(await eventually { server.getCount == 1 })
+            await transport.disconnect()
+            _ = await sendInitialized.result
+        }
+
+        @Test("A transport parked on awaitingInitializedSignal is released without disconnect() and sends no GET")
+        func releasedWhileAwaitingInitializedNotification() async throws {
+            let initBody = Data(
+                #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                    .utf8)
+            let server = ReleaseTestServer(
+                postReply: { _ in .json(headers: [HTTPHeaderName.sessionID: "leak-init-session"], body: initBody) },
+                getReply: { _ in .status(405) }
+            )
+            var transport: HTTPClientTransport? = server.makeTransport(
+                opensStandaloneStream: true, sessionIDWaitTimeout: .seconds(60))
+            try await transport?.connect()
+            try await transport?.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            let reference = WeakReference(transport)
+            transport = nil
+
+            #expect(await reference.isReleased())
+            #expect(server.getCount == 0)
         }
     }
 #endif  // swift(>=6.1)
