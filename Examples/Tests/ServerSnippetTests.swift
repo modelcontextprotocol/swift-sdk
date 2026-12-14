@@ -47,6 +47,12 @@ private actor Inbox<T: Sendable> {
     func add(_ item: T) { items.append(item) }
 }
 
+/// The answer a test client gives to the next elicitation.
+private actor ElicitationAnswer {
+    private(set) var result: CreateElicitation.Result = .decline
+    func set(_ result: CreateElicitation.Result) { self.result = result }
+}
+
 @Suite("Server snippets")
 struct ServerSnippetTests {
     @Test("Tools: list, call, isError, protocol errors and structured content", arguments: eras)
@@ -349,6 +355,53 @@ struct ServerSnippetTests {
         } else {
             #expect(text(try await client.callTool(name: "clean").content) == "true")
         }
+    }
+
+    @Test("Form elicitation snippet checks the answer", arguments: eras)
+    func reportToolElicitation(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "reports", version: "1.0", capabilities: [.tools])
+        await registerReportTool(on: server)
+        let answer = ElicitationAnswer()
+        let client = try await connect(server, mode: mode, capabilities: [.elicitation]) { client in
+            await client.setElicitationHandler { _, _ in await answer.result }
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        if await client.connectionInfo?.isStateless == true {
+            #expect(await code { _ = try await client.callTool(name: "report") } == -32600)
+            return
+        }
+
+        await answer.set(.accept(["title": "Q4 Report", "pages": 12]))
+        #expect(text(try await client.callTool(name: "report").content) == "Q4 Report: 12 pages as pdf")
+        await answer.set(.accept(["title": "Q4 Report", "pages": 12, "format": "html"]))
+        #expect(text(try await client.callTool(name: "report").content) == "Q4 Report: 12 pages as html")
+
+        let invalid: [[String: Value]] = [
+            ["title": "Q", "pages": 12],  // shorter than `minLength`
+            ["title": "Q4 Report", "pages": 99],  // above `maximum`
+            ["title": "Q4 Report"],  // a required field is missing
+            ["title": "Q4 Report", "pages": 12, "format": "docx"],  // not in `enum`
+            ["title": "Q4 Report", "pages": 12, "format": 123],  // not a string
+        ]
+        for content in invalid {
+            await answer.set(.accept(content))
+            #expect(try await client.callTool(name: "report").isError, "\(content)")
+        }
+
+        await answer.set(.decline)
+        #expect(text(try await client.callTool(name: "report").content) == "Cancelled")
+    }
+
+    @Test("A JSON Schema 2020-12 tool is listed unchanged", arguments: eras)
+    func jsonSchemaTool(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "orders", version: "1.0", capabilities: [.tools])
+        await server.setHandler(for: ListTools.self) { _, _ in [orderTool] }
+        let client = try await connect(server, mode: mode)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let listed = try await client.listTools().tools
+        #expect(listed.map(\.name) == ["create_order"])
+        // `$schema`, `$defs` and `$ref` arrive as written.
+        #expect(listed.first?.inputSchema == orderTool.inputSchema)
     }
 
     @Test("Roots are fetched once in a handler, and again after they changed")

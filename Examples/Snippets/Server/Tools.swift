@@ -25,6 +25,30 @@ func registerToolList(on server: Server) async {
 }
 // endsnippet
 
+// snippet: tools-json-schema
+/// A tool whose schema names its dialect and reuses a definition. The SDK
+/// sends the schema as written and does not resolve `$ref`.
+let orderTool = Tool(
+    name: "create_order",
+    description: "Creates an order",
+    inputSchema: [
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": [
+            "shipping": ["$ref": "#/$defs/address"],
+            "billing": ["$ref": "#/$defs/address"],
+        ],
+        "$defs": [
+            "address": [
+                "type": "object",
+                "properties": ["street": ["type": "string"], "city": ["type": "string"]],
+                "required": ["street", "city"],
+            ]
+        ],
+        "required": ["shipping"],
+    ])
+// endsnippet
+
 // snippet: tools-call
 func registerToolCall(on server: Server) async {
     await server.setHandler(for: CallTool.self) { params, _ in

@@ -115,6 +115,56 @@ func registerCleanTool(on server: Server) async {
 }
 // endsnippet
 
+// snippet: elicitation-form
+/// Asks for a report's settings with defaults and choices, then checks the answer.
+/// 2025-11-25 and earlier only: at 2026-07-28 return the same schema in an input request.
+func registerReportTool(on server: Server) async {
+    await server.setHandler(for: CallTool.self) { _, context in
+        let answer = try await context.requestElicitation(
+            message: "Report settings",
+            requestedSchema: Elicitation.RequestedSchema(
+                properties: [
+                    "title": ["type": "string", "minLength": 3, "default": "Quarterly report"],
+                    "pages": ["type": "integer", "minimum": 1, "maximum": 50, "default": 10],
+                    "draft": ["type": "boolean", "default": false],
+                    "format": ["type": "string", "enum": ["pdf", "html"], "default": "pdf"],
+                    "audience": [
+                        "type": "string",
+                        "oneOf": [
+                            ["const": "internal", "title": "Internal"],
+                            ["const": "public", "title": "Public"],
+                        ],
+                    ],
+                    "sections": [
+                        "type": "array",
+                        "items": ["type": "string", "enum": ["summary", "details", "appendix"]],
+                    ],
+                ],
+                requiredProperties: ["title", "pages"]))
+        guard answer.action == .accept, let content = answer.content else {
+            return .text("Cancelled")
+        }
+        // The SDK does not check `content` against the schema. Check it here.
+        guard let title = content["title"]?.stringValue, title.count >= 3,
+            let pages = content["pages"]?.intValue, (1...50).contains(pages)
+        else {
+            return .error("Invalid settings")
+        }
+        // A choice must be one of the `enum` values. An absent field takes its default.
+        let format: String
+        if let raw = content["format"] {
+            guard let value = raw.stringValue, ["pdf", "html"].contains(value) else {
+                return .error("Invalid settings")
+            }
+            format = value
+        } else {
+            format = "pdf"
+        }
+        return .text("\(title): \(pages) pages as \(format)")
+    }
+}
+// endsnippet
+
 // snippet: server-roots
 /// Reports the client's roots while it handles `roots`, from the cache.
 @available(*, deprecated, message: "Uses the deprecated roots API (SEP-2577)")

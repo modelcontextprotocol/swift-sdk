@@ -299,6 +299,39 @@ struct ClientSnippetTests {
 
     // MARK: Client features
 
+    @Test("elicitation form helpers: defaults and choices")
+    func elicitationFormHelpers() {
+        let schema = Elicitation.RequestedSchema(properties: [
+            "title": ["type": "string", "default": "Quarterly report"],
+            "pages": ["type": "integer", "default": 10],
+            "note": ["type": "string", "default": .null],
+            "empty": ["type": "string"],
+        ])
+        // A `null` default is not an answer, and a field without a default has none.
+        #expect(initialAnswers(for: schema) == ["title": "Quarterly report", "pages": 10])
+
+        let titled = choices(of: ["oneOf": [["const": "#FF0000", "title": "Red"], ["const": "#00FF00"]]])
+        #expect(titled.map(\.value) == ["#FF0000", "#00FF00"])
+        #expect(titled.map(\.title) == ["Red", "#00FF00"])
+
+        let plain = choices(of: ["enum": ["r", "g"], "enumNames": ["Red"]])
+        #expect(plain.map(\.title) == ["Red", "g"])
+
+        // A title that is not a string must not shift the others onto the wrong values.
+        let misaligned = choices(of: ["enum": ["r", "g", "b"], "enumNames": [.null, "Green", "Blue"]])
+        #expect(misaligned.map(\.value) == ["r", "g", "b"])
+        #expect(misaligned.map(\.title) == ["r", "Green", "Blue"])
+
+        // A multi-select field lists its options under `items`.
+        let plainMulti = choices(of: ["type": "array", "items": ["type": "string", "enum": ["a", "b"]]])
+        #expect(plainMulti.map(\.title) == ["a", "b"])
+        let titledMulti = choices(of: ["type": "array", "items": ["anyOf": [["const": "x", "title": "Ex"]]]])
+        #expect(titledMulti.map(\.value) == ["x"])
+        #expect(titledMulti.map(\.title) == ["Ex"])
+
+        #expect(choices(of: "not-an-object").isEmpty)
+    }
+
     @Test("roots at 2025-11-25: server request and list-changed notification")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func rootsHandshake() async throws {

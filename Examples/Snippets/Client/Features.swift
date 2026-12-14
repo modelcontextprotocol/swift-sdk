@@ -109,6 +109,45 @@ func connectWithElicitation(transport: any Transport) async throws -> Client {
     return client
 }
 
+// snippet: elicitation-defaults
+/// Starting values for a form: each field's `default`, if the server sent one.
+func initialAnswers(for schema: Elicitation.RequestedSchema) -> [String: Value] {
+    var answers: [String: Value] = [:]
+    for (name, field) in schema.properties {
+        // A `null` default is not an answer: `content` has no null values.
+        if let value = field.objectValue?["default"], !value.isNull {
+            answers[name] = value
+        }
+    }
+    return answers
+}
+// endsnippet
+
+// snippet: elicitation-choices
+/// The options of a single-select or multi-select field, with the title to show for each.
+func choices(of field: Value) -> [(value: Value, title: String)] {
+    guard let raw = field.objectValue else { return [] }
+    // A multi-select field lists its options under `items`.
+    let schema = (raw["type"]?.stringValue == "array" ? raw["items"]?.objectValue : nil) ?? raw
+    if let options = (schema["oneOf"] ?? schema["anyOf"])?.arrayValue {
+        // Titled options: [{"const": "#FF0000", "title": "Red"}, ...]
+        return options.compactMap { option in
+            guard let value = option.objectValue?["const"] else { return nil }
+            let title = option.objectValue?["title"]?.stringValue
+            return (value: value, title: title ?? value.stringValue ?? "\(value)")
+        }
+    }
+    // Plain options: "enum": ["Red", "Green"]. The deprecated "enumNames" holds the
+    // titles by position, so a title that is not a string must not shift the others.
+    let values = schema["enum"]?.arrayValue ?? []
+    let names = schema["enumNames"]?.arrayValue ?? []
+    return values.enumerated().map { index, value in
+        let title = index < names.count ? names[index].stringValue : nil
+        return (value: value, title: title ?? value.stringValue ?? "\(value)")
+    }
+}
+// endsnippet
+
 /// Handles -32042: the server needs URL elicitations completed first.
 func callAfterURLElicitation(_ client: Client) async throws -> [URLElicitationInfo] {
     // snippet: url-elicitation-required
