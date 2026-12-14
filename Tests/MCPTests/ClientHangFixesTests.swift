@@ -271,13 +271,16 @@ private actor ScriptedClientTransport: Transport {
 private func connectStateless(
     _ transport: ScriptedClientTransport,
     capabilities: String = #"{"tools":{"listChanged":true},"resources":{"subscribe":true}}"#,
+    clientCapabilities: Client.Capabilities = .init(),
     configuration: Client.Configuration = .init(protocolMode: .automatic, discoveryTimeout: .seconds(30))
 ) async throws -> Client {
     var configuration = configuration
     if configuration.discoveryTimeout == Client.Configuration.default.discoveryTimeout {
         configuration.discoveryTimeout = .seconds(30)
     }
-    let client = Client(info: .init(name: "hang-fix-test", version: "1.0"), configuration: configuration)
+    let client = Client(
+        info: .init(name: "hang-fix-test", version: "1.0"),
+        capabilities: clientCapabilities, configuration: configuration)
     let connecting = Task { try await client.connect(transport: transport) }
     let discover = try await transport.message(1)
     try await transport.reply(
@@ -291,9 +294,12 @@ private func connectStateless(
 private func connectHandshake(
     _ transport: ScriptedClientTransport,
     capabilities: String = #"{"tools":{},"resources":{"subscribe":true}}"#,
+    clientCapabilities: Client.Capabilities = .init(),
     configuration: Client.Configuration = .handshake
 ) async throws -> Client {
-    let client = Client(info: .init(name: "hang-fix-test", version: "1.0"), configuration: configuration)
+    let client = Client(
+        info: .init(name: "hang-fix-test", version: "1.0"),
+        capabilities: clientCapabilities, configuration: configuration)
     let connecting = Task { try await client.connect(transport: transport) }
     let initReq = try await transport.message(1)
     try await transport.reply(
@@ -857,6 +863,7 @@ struct ClientHangFixesTests {
         let client = try await connectStateless(
             transport,
             capabilities: #"{"tools":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}"#,
+            clientCapabilities: [.elicitation],
             configuration: .init(
                 protocolMode: .automatic,
                 tasks: .init(minimumPollInterval: .milliseconds(10), defaultPollInterval: .milliseconds(10))
@@ -939,6 +946,7 @@ struct ClientHangFixesTests {
         let client = try await connectStateless(
             transport,
             capabilities: #"{"tools":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}"#,
+            clientCapabilities: [.elicitation],
             configuration: .init(
                 protocolMode: .automatic,
                 tasks: .init(minimumPollInterval: .milliseconds(10), defaultPollInterval: .milliseconds(10))
@@ -1372,7 +1380,7 @@ struct ClientHangFixesTests {
     @Test("F8/F10: duplicate ID is rejected during active multi-round-trip exchange and immediately reusable after cancel")
     func duplicateIDRejectedDuringActiveRoundTripsAndReusableImmediatelyAfterCancel() async throws {
         let transport = ScriptedClientTransport()
-        let client = try await connectStateless(transport)
+        let client = try await connectStateless(transport, clientCapabilities: [.elicitation])
         defer { Task { await client.disconnect() } }
 
         let elicitationEntered = Flag()
@@ -1632,6 +1640,7 @@ struct ClientHangFixesTests {
         let client = try await connectStateless(
             transport,
             capabilities: #"{"tools":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}"#,
+            clientCapabilities: [.elicitation],
             configuration: .init(
                 protocolMode: .automatic,
                 tasks: .init(minimumPollInterval: .milliseconds(10), defaultPollInterval: .milliseconds(10))
@@ -2636,7 +2645,7 @@ struct ClientHangFixesTests {
         }
 
         let transport = ScriptedClientTransport()
-        let client = try await connectStateless(transport)
+        let client = try await connectStateless(transport, clientCapabilities: [.elicitation])
         let inputGate = UncancellableGate()
         defer {
             Task {
@@ -2920,7 +2929,7 @@ struct ClientHangFixesTests {
     @Test("Late RequestHandle.cancel() after completion or cancellation does not cancel a reused ID or emit stray notifications/cancelled")
     func lateHandleCancelDoesNotCancelReusedID() async throws {
         let transport = ScriptedClientTransport()
-        let client = try await connectHandshake(transport)
+        let client = try await connectHandshake(transport, clientCapabilities: [.elicitation])
         defer { Task { await client.disconnect() } }
 
         // Part A: handle1 completed normally, then handle2 reuses the same explicit ID.
