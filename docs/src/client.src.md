@@ -277,6 +277,8 @@ Elicitation lets the server ask the user for input. There are two modes:
 
 Declare elicitation modes using array-literal capability descriptors: `[.elicitation]` enables form mode only, `[.elicitation(form: true, url: true)]` enables both modes, and `[.elicitation(url: true)]` enables URL mode only (note that `form:` and `url:` both default to `false` on `.elicitation(form:url:)`). When constructing `Client.Capabilities.Elicitation()` directly, form mode is enabled by default; when a peer sends an empty `elicitation` object on the wire, it decodes as form only.
 
+The client rejects undeclared form or URL modes with `MCPError.invalidParams` (-32602) before invoking the handler, for both server requests and input requests.
+
 %include Examples/Snippets/Client/Features.swift elicitation
 
 The result's `action` is `.accept`, `.decline` or `.cancel`, with static result factories `.accept`, `.accept(_:)`, `.decline`, and `.cancel`. Only a form `.accept` carries `content`. The handler registered with `setElicitationHandler(_:)` (or `setHandler(for:_:)`) receives a `Client.HandlerContext` as its second parameter, with the request's `origin` (`.request`, `.inputRequest` or `.taskInput`), `requestID`, `method`, `protocolVersion`, `profile`, `serverCapabilities`, `serverInfo`, and `meta`. The two eras differ as for [Roots](#roots).

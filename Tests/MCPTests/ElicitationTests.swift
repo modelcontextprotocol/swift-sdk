@@ -546,7 +546,7 @@ struct ElicitationIntegrationTests {
         }
     }
 
-    @Test("Non-strict mode succeeds even without client capability declaration")
+    @Test("Client refuses undeclared elicitation even with a non-strict server")
     func testElicitationNonStrictCapabilities() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
@@ -562,25 +562,19 @@ struct ElicitationIntegrationTests {
             configuration: .handshake
         )
 
-        // Register elicitation handler anyway
+        let calls = Counter()
         await client.setElicitationHandler { _, _ in
-            CreateElicitation.Result(
-                action: .accept,
-                content: ["response": "non-strict mode success"]
-            )
+            await calls.increment()
+            return .accept
         }
 
         try await server.start(transport: serverTransport)
         try await client.connect(transport: clientTransport)
 
-        // Should succeed because server is in non-strict mode
-        let result = try await server.requestElicitation(
-            message: "Test message",
-            requestedSchema: .init()
-        )
-
-        #expect(result.action == .accept)
-        #expect(result.content?["response"]?.stringValue == "non-strict mode success")
+        await #expect(throws: MCPError.invalidParams("The client did not declare elicitation mode 'form'")) {
+            _ = try await server.requestElicitation(message: "Test message", requestedSchema: .init())
+        }
+        #expect(await calls.value == 0)
 
         await server.stop()
         await client.disconnect()

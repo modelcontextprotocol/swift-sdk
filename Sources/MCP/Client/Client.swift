@@ -1996,6 +1996,17 @@ public actor Client {
                     params = capped
                 }
             }
+            if let elicitation = params as? CreateElicitation.Parameters,
+                let capabilities = await self?.capabilities,
+                !InputRequest.elicitation(elicitation).isSupported(by: capabilities)
+            {
+                let mode = switch elicitation {
+                case .form(let params): params.mode ?? .form
+                case .url(let params): params.mode
+                case .unknown(let mode, _): mode
+                }
+                throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
+            }
             let result = try await handler(params, context)
             return Response(id: request.id, result: result)
         }
@@ -2825,6 +2836,14 @@ public actor Client {
         for (key, request) in requests {
             guard let handler = methodHandlers[ExactString(request.method)] else {
                 throw MCPError.methodNotFound("No handler registered for \(request.method)")
+            }
+            if case .elicitation(let elicitation) = request, !request.isSupported(by: capabilities) {
+                let mode = switch elicitation {
+                case .form(let params): params.mode ?? .form
+                case .url(let params): params.mode
+                case .unknown(let mode, _): mode
+                }
+                throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
             }
             let paramsValue = try request.params()
             let meta: Metadata? = paramsValue.objectValue?["_meta"].flatMap { value in

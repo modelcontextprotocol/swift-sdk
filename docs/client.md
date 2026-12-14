@@ -501,6 +501,8 @@ Elicitation lets the server ask the user for input. There are two modes:
 
 Declare elicitation modes using array-literal capability descriptors: `[.elicitation]` enables form mode only, `[.elicitation(form: true, url: true)]` enables both modes, and `[.elicitation(url: true)]` enables URL mode only (note that `form:` and `url:` both default to `false` on `.elicitation(form:url:)`). When constructing `Client.Capabilities.Elicitation()` directly, form mode is enabled by default; when a peer sends an empty `elicitation` object on the wire, it decodes as form only.
 
+The client rejects undeclared form or URL modes with `MCPError.invalidParams` (-32602) before invoking the handler, for both server requests and input requests.
+
 ```swift
 let client = Client(
     name: "my-client",
