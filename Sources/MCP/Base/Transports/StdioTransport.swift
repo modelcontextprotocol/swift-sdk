@@ -32,14 +32,27 @@ import Synchronization
     /// - Writing JSON-RPC messages to standard output
     /// - Using newline characters as message delimiters
     ///
-    /// The transport never changes the descriptors' flags: it works with blocking and
-    /// non-blocking descriptors alike. On a pipe, a socket or a terminal it waits until the
-    /// descriptor is ready before each read and write; the wait blocks no thread, and
-    /// ``disconnect()`` ends a read or a send that is waiting. A regular file, or a device
-    /// such as `/dev/null`, is read and written directly. The read or write itself runs on the
-    /// transport's actor, so on a blocking descriptor that another process reads or writes too,
-    /// or on a terminal that reports room for less than `PIPE_BUF` bytes, one call can block,
-    /// and the transport waits for it.
+    /// The transport never changes the descriptors' status flags (such as `O_NONBLOCK`): it
+    /// works with blocking and non-blocking descriptors alike. It suppresses `SIGPIPE` on
+    /// writes so sending after the peer closes its read end throws
+    /// ``MCPError/transportError(_:)`` with `EPIPE` instead of terminating the process. On
+    /// Apple platforms, ``connect()`` enables `F_SETNOSIGPIPE` on a pipe, socket, or terminal
+    /// `output`'s open file description (for a socket, the socket itself), which is shared
+    /// with duplicated and inherited descriptors, and leaves it enabled on ``disconnect()``;
+    /// if `F_SETNOSIGPIPE` fails on a socket (for example when the peer closed before
+    /// ``connect()``), writes fall back to `send` / `sendmsg` with `MSG_NOSIGNAL`. On Linux,
+    /// each synchronous write burst to a pipe, socket, or terminal masks `SIGPIPE` on the
+    /// calling thread, drains a `SIGPIPE` raised by `EPIPE` or a partial pipe write
+    /// (preserving any `SIGPIPE` already pending), and restores the thread's signal mask
+    /// without changing process-wide signal handlers. On a pipe, a socket or a terminal it
+    /// waits until the descriptor is ready before each read and write; the wait blocks no
+    /// Swift concurrency thread (on Linux, a single shared background thread watches
+    /// descriptors with `poll(2)`), and ``disconnect()`` ends a read or a send that is
+    /// waiting. A regular file, or
+    /// a device such as `/dev/null`, is read and written directly. The read or write itself
+    /// runs on the transport's actor, so on a blocking descriptor that another process reads
+    /// or writes too, or on a terminal that reports room for less than `PIPE_BUF` bytes, one
+    /// call can block, and the transport waits for it.
     ///
     /// This transport is the recommended option for most MCP applications due to its
     /// simplicity and broad platform support.
@@ -79,6 +92,11 @@ import Synchronization
         private var isConnected = false
         /// Whether ``disconnect()`` ran: the transport cannot connect again.
         private var isClosed = false
+        #if canImport(Darwin)
+            /// Whether writes to `output` fall back to `send`/`sendmsg` with `MSG_NOSIGNAL`
+            /// because `F_SETNOSIGPIPE` failed on a socket descriptor in ``connect()``.
+            private(set) var usesSendNoSignal = false
+        #endif
         private var readTask: Task<Void, Never>?
         private var disconnectTask: Task<Void, Never>?
         /// The queue the readiness sources of both descriptors run their handlers on.
@@ -171,7 +189,10 @@ import Synchronization
         /// Establishes connection with the transport.
         ///
         /// This method checks both file descriptors and starts the background message
-        /// reading loop. It doesn't change the descriptors' flags.
+        /// reading loop. It leaves the descriptors' status flags unchanged and, on Apple
+        /// platforms, enables `F_SETNOSIGPIPE` on a pipe, socket, or terminal `output`
+        /// (falling back to `send` / `sendmsg` with `MSG_NOSIGNAL` if `F_SETNOSIGPIPE` fails
+        /// on a socket) so writes throw `EPIPE` instead of raising `SIGPIPE`.
         ///
         /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open,
         ///   ``MCPError/alreadyConnected`` when the transport is already connected, and
@@ -194,6 +215,29 @@ import Synchronization
             }
             self.readable = readable
             self.writable = writable
+
+            #if canImport(Darwin)
+                // Disable SIGPIPE on output's open file description (or socket) without
+                // altering process-wide signal handlers or F_GETFL status flags. Left enabled
+                // across disconnect() so overlapping, duplicated, or inherited descriptors
+                // sharing the open file description cannot have SIGPIPE re-enabled mid-write.
+                // When F_SETNOSIGPIPE fails on a socket (for example EINVAL on a pre-closed
+                // AF_UNIX socketpair or reset TCP socket), fall back to send/sendmsg with
+                // MSG_NOSIGNAL so the kernel reports the real errno without raising SIGPIPE.
+                if writable.waitsForReadiness, fcntl(output.rawValue, F_SETNOSIGPIPE, 1) == -1 {
+                    let error = Errno(rawValue: errno)
+                    if writable.isSocket {
+                        usesSendNoSignal = true
+                        logger.debug(
+                            "F_SETNOSIGPIPE failed on socket output; falling back to MSG_NOSIGNAL",
+                            metadata: ["error": "\(error)"])
+                    } else {
+                        logger.warning(
+                            "Failed to enable F_SETNOSIGPIPE on output descriptor",
+                            metadata: ["error": "\(error)"])
+                    }
+                }
+            #endif
 
             isConnected = true
             logger.debug("Transport connected successfully")
@@ -348,8 +392,9 @@ import Synchronization
         ///
         /// This stops the message reading loop, ends the sends in progress, releases
         /// associated resources and finishes the stream ``receive()`` returns. It leaves
-        /// the descriptors open, with their flags unchanged. Calling it again, or before
-        /// ``connect()``, leaves the transport closed.
+        /// the descriptors open, with their status flags unchanged; on Apple platforms,
+        /// `F_SETNOSIGPIPE` enabled by ``connect()`` remains enabled. Calling it again,
+        /// or before ``connect()``, leaves the transport closed.
         public func disconnect() async {
             if let disconnectTask {
                 await disconnectTask.value
@@ -481,41 +526,67 @@ import Synchronization
                     }
                     isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
                 }
+                #if canImport(Darwin)
+                    let useSendNoSignal = usesSendNoSignal
+                #else
+                    let useSendNoSignal = false
+                #endif
                 do {
-                    let remainingMessage = messageCount - messageOffset
-                    let written: Int
-                    if remainingMessage == 0 {
-                        var newline: UInt8 = UInt8(ascii: "\n")
-                        written = try withUnsafeBytes(of: &newline) { buffer in
-                            try output.write(buffer)
+                    // Batch synchronous chunks up to `bytesBetweenYields` under a single
+                    // thread-local SIGPIPE mask on Linux (no-op on Darwin or unwatched fds).
+                    try Self.suppressingSIGPIPE(if: writable.waitsForReadiness) { sawShortWrite in
+                        while !newlineWritten && bytesSinceYield < Self.bytesBetweenYields {
+                            let remainingMessage = messageCount - messageOffset
+                            let requested: Int
+                            let written: Int
+                            if remainingMessage == 0 {
+                                requested = 1
+                                var newline: UInt8 = UInt8(ascii: "\n")
+                                written = try withUnsafeBytes(of: &newline) { buffer in
+                                    try Self.writeBytes(
+                                        buffer, to: output, useSendNoSignal: useSendNoSignal)
+                                }
+                                if written > 0 {
+                                    newlineWritten = true
+                                }
+                            } else if !isBlocking || remainingMessage + 1 <= Self.blockingWriteLength {
+                                requested = remainingMessage + 1
+                                written = try Self.writeWithNewline(
+                                    to: output, message: message, offset: messageOffset,
+                                    useSendNoSignal: useSendNoSignal)
+                                if written > remainingMessage {
+                                    messageOffset = messageCount
+                                    newlineWritten = true
+                                } else {
+                                    messageOffset += written
+                                }
+                            } else {
+                                requested = Self.blockingWriteLength
+                                let start = message.startIndex + messageOffset
+                                let end = start + Self.blockingWriteLength
+                                written = try message[start..<end].withUnsafeBytes { buffer in
+                                    try Self.writeBytes(
+                                        buffer, to: output, useSendNoSignal: useSendNoSignal)
+                                }
+                                messageOffset += written
+                            }
+                            if written < requested {
+                                sawShortWrite = true
+                            }
+                            if written == 0 {
+                                wouldBlock = true
+                                isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
+                                break
+                            }
+                            bytesSinceYield += written
+                            wouldBlock = false
+                            if !newlineWritten && bytesSinceYield < Self.bytesBetweenYields
+                                && isBlocking && !writable.isReadyNow()
+                            {
+                                break
+                            }
                         }
-                        if written > 0 {
-                            newlineWritten = true
-                        }
-                    } else if !isBlocking || remainingMessage + 1 <= Self.blockingWriteLength {
-                        written = try Self.writeWithNewline(
-                            to: output, message: message, offset: messageOffset)
-                        if written > remainingMessage {
-                            messageOffset = messageCount
-                            newlineWritten = true
-                        } else {
-                            messageOffset += written
-                        }
-                    } else {
-                        let start = message.startIndex + messageOffset
-                        let end = start + Self.blockingWriteLength
-                        written = try message[start..<end].withUnsafeBytes { buffer in
-                            try output.write(buffer)
-                        }
-                        messageOffset += written
                     }
-                    if written == 0 {
-                        wouldBlock = true
-                        isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
-                        continue
-                    }
-                    bytesSinceYield += written
-                    wouldBlock = false
                 } catch let error where Self.wouldBlock(error) {
                     wouldBlock = true
                     isBlocking = writable.waitsForReadiness && !Self.isNonBlocking(output)
@@ -525,12 +596,41 @@ import Synchronization
             }
         }
 
+        /// Writes `buffer` to `descriptor`, using `send(..., MSG_NOSIGNAL)` on Darwin when
+        /// `useSendNoSignal` is enabled for a socket where `F_SETNOSIGPIPE` failed.
+        private static func writeBytes(
+            _ buffer: UnsafeRawBufferPointer,
+            to descriptor: FileDescriptor,
+            useSendNoSignal: Bool
+        ) throws -> Int {
+            #if canImport(Darwin)
+                if useSendNoSignal {
+                    guard let base = buffer.baseAddress, !buffer.isEmpty else { return 0 }
+                    while true {
+                        let written = Darwin.send(
+                            descriptor.rawValue, base, buffer.count, MSG_NOSIGNAL)
+                        if written >= 0 {
+                            return written
+                        }
+                        let err = Errno(rawValue: errno)
+                        if err == .interrupted {
+                            continue
+                        }
+                        throw err
+                    }
+                }
+            #endif
+            return try descriptor.write(buffer)
+        }
+
         /// Writes `message[offset...]` followed by `\n` in a single scatter-gather `writev`
-        /// call, avoiding copying `message`. Retries on `EINTR` like `FileDescriptor.write`.
+        /// (or `sendmsg` with `MSG_NOSIGNAL` on Darwin sockets where `F_SETNOSIGPIPE` failed),
+        /// avoiding copying `message`. Retries on `EINTR` like `FileDescriptor.write`.
         private static func writeWithNewline(
             to descriptor: FileDescriptor,
             message: Data,
-            offset: Int
+            offset: Int,
+            useSendNoSignal: Bool = false
         ) throws -> Int {
             var newline: UInt8 = UInt8(ascii: "\n")
             return try message.withUnsafeBytes { rawBuffer in
@@ -545,7 +645,20 @@ import Synchronization
                     return try withUnsafeMutablePointer(to: &iovecs) { iovPtr in
                         try iovPtr.withMemoryRebound(to: iovec.self, capacity: 2) { ptr in
                             while true {
-                                let written = writev(descriptor.rawValue, ptr, 2)
+                                let written: Int
+                                #if canImport(Darwin)
+                                    if useSendNoSignal {
+                                        var header = msghdr()
+                                        header.msg_iov = ptr
+                                        header.msg_iovlen = 2
+                                        written = Darwin.sendmsg(
+                                            descriptor.rawValue, &header, MSG_NOSIGNAL)
+                                    } else {
+                                        written = writev(descriptor.rawValue, ptr, 2)
+                                    }
+                                #else
+                                    written = writev(descriptor.rawValue, ptr, 2)
+                                #endif
                                 if written >= 0 {
                                     return written
                                 }
@@ -559,6 +672,61 @@ import Synchronization
                     }
                 }
             }
+        }
+
+        /// Executes synchronous writes while ensuring `SIGPIPE` does not terminate the process.
+        ///
+        /// On Darwin, `F_SETNOSIGPIPE` (or `MSG_NOSIGNAL` fallback for sockets) suppresses
+        /// `SIGPIPE`, so writes run directly. On Linux (glibc and musl), when `enabled` is
+        /// `true` (pipes, sockets, and terminals), `SIGPIPE` is blocked on the calling thread
+        /// for the duration of `body`, any thread-pending `SIGPIPE` generated by an `EPIPE`
+        /// failure or a partial pipe write (signaled via `sawShortWrite`) is drained with
+        /// `sigtimedwait`, and the thread's previous signal mask is restored before returning.
+        /// Because `sigtimedwait` dequeues from either the thread-pending or process-pending
+        /// set, a concurrent process-directed `SIGPIPE` arriving in the same drain window can
+        /// share that dequeue, which is benign for `SIGPIPE`.
+        static func suppressingSIGPIPE<T>(
+            if enabled: Bool = true,
+            _ body: (_ sawShortWrite: inout Bool) throws -> T
+        ) throws -> T {
+            #if canImport(Darwin)
+                var sawShortWrite = false
+                return try body(&sawShortWrite)
+            #else
+                guard enabled else {
+                    var sawShortWrite = false
+                    return try body(&sawShortWrite)
+                }
+                var pipeSet = sigset_t()
+                _ = sigemptyset(&pipeSet)
+                _ = sigaddset(&pipeSet, SIGPIPE)
+                var oldSet = sigset_t()
+                let masked = pthread_sigmask(SIG_BLOCK, &pipeSet, &oldSet) == 0
+                let wasBlocked = masked && sigismember(&oldSet, SIGPIPE) == 1
+                var wasPending = false
+                if wasBlocked {
+                    var pending = sigset_t()
+                    if sigpending(&pending) == 0 {
+                        wasPending = sigismember(&pending, SIGPIPE) == 1
+                    }
+                }
+                var shouldDrain = false
+                defer {
+                    if shouldDrain && masked && !wasPending {
+                        var timeout = timespec()
+                        while sigtimedwait(&pipeSet, nil, &timeout) < 0 && errno == EINTR {}
+                    }
+                    if masked && !wasBlocked {
+                        _ = pthread_sigmask(SIG_SETMASK, &oldSet, nil)
+                    }
+                }
+                do {
+                    return try body(&shouldDrain)
+                } catch let error as Errno where error == .brokenPipe {
+                    shouldDrain = true
+                    throw error
+                }
+            #endif
         }
 
         /// Whether `descriptor` is in non-blocking mode. Reads its flags without changing them.
@@ -625,24 +793,335 @@ import Synchronization
         }
     }
 
+    // MARK: - PollReadinessMonitor
+
+    /// Shared background `poll(2)` loop used by ``DescriptorReadiness`` on Linux.
+    ///
+    /// On Linux, `swift-corelibs-libdispatch` (`event_epoll.c`) dispatches `EPOLLIN`,
+    /// `EPOLLOUT`, and `EPOLLHUP` for descriptor sources but ignores `EPOLLERR`, which
+    /// Linux's `pipe_poll` reports without `EPOLLOUT` or `EPOLLHUP` when the read end of a
+    /// full pipe closes. Watching descriptors with `poll(2)` wakes immediately on `POLLERR`
+    /// as well as `POLLIN`, `POLLOUT`, `POLLHUP`, and `POLLNVAL`, and keeps idle transports
+    /// unpolled until a caller actually waits.
+    final class PollReadinessMonitor: Sendable {
+        private struct Registration: Sendable {
+            let fd: Int32
+            let events: Int16
+            let onReady: @Sendable () -> Void
+        }
+
+        private struct State: Sendable {
+            var nextID: UInt64 = 1
+            var registrations: [UInt64: Registration] = [:]
+            var inFlightIDs: Set<UInt64> = []
+            var releaseWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
+        }
+
+        private final class ThreadBox: @unchecked Sendable {
+            // @unchecked Sendable: read once by the newly spawned monitor thread.
+            let body: @Sendable () -> Void
+            init(_ body: @escaping @Sendable () -> Void) { self.body = body }
+        }
+
+        private static let sharedInstance = Mutex<PollReadinessMonitor?>(nil)
+
+        static func shared() throws -> PollReadinessMonitor {
+            do {
+                return try sharedInstance.withLock { instance in
+                    if let instance {
+                        return instance
+                    }
+                    let created = try PollReadinessMonitor()
+                    instance = created
+                    return created
+                }
+            } catch {
+                throw MCPError.transportError(error)
+            }
+        }
+
+        private let wakeReadFD: Int32
+        private let wakeWriteFD: Int32
+        private let state = Mutex(State())
+
+        private init() throws {
+            let (readEnd, writeEnd) = try FileDescriptor.pipe()
+            do {
+                try Self.configureWakeDescriptor(readEnd.rawValue)
+                try Self.configureWakeDescriptor(writeEnd.rawValue)
+            } catch {
+                try? readEnd.close()
+                try? writeEnd.close()
+                throw error
+            }
+            self.wakeReadFD = readEnd.rawValue
+            self.wakeWriteFD = writeEnd.rawValue
+
+            let status = Self.spawnMonitorThread { [self] in
+                self.runLoop()
+            }
+            if status != 0 {
+                _ = close(wakeReadFD)
+                _ = close(wakeWriteFD)
+                throw Errno(rawValue: status)
+            }
+        }
+
+        private static func configureWakeDescriptor(_ fd: Int32) throws {
+            guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
+                throw Errno(rawValue: errno)
+            }
+            let flags = fcntl(fd, F_GETFL)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                throw Errno(rawValue: errno)
+            }
+        }
+
+        private static func spawnMonitorThread(_ body: @escaping @Sendable () -> Void) -> Int32 {
+            var attr = pthread_attr_t()
+            let initStatus = pthread_attr_init(&attr)
+            guard initStatus == 0 else { return initStatus }
+            defer { _ = pthread_attr_destroy(&attr) }
+
+            let detachStatus = pthread_attr_setdetachstate(&attr, Int32(PTHREAD_CREATE_DETACHED))
+            guard detachStatus == 0 else { return detachStatus }
+
+            let box = Unmanaged.passRetained(ThreadBox(body))
+            let opaque = box.toOpaque()
+            let status: Int32
+            #if canImport(Darwin)
+                var thread: pthread_t?
+                status = pthread_create(
+                    &thread,
+                    &attr,
+                    { raw in
+                        pthread_setname_np("mcp.stdio.readiness")
+                        let box = Unmanaged<ThreadBox>.fromOpaque(raw).takeRetainedValue()
+                        box.body()
+                        return nil
+                    },
+                    opaque
+                )
+            #else
+                #if canImport(Musl)
+                    var thread: OpaquePointer? = nil
+                #else
+                    var thread = pthread_t()
+                #endif
+                status = pthread_create(
+                    &thread,
+                    &attr,
+                    { raw in
+                        guard let raw else { return nil }
+                        let box = Unmanaged<ThreadBox>.fromOpaque(raw).takeRetainedValue()
+                        box.body()
+                        return nil
+                    },
+                    opaque
+                )
+            #endif
+            if status != 0 {
+                box.release()
+            }
+            return status
+        }
+
+        func allocateID() -> UInt64 {
+            state.withLock { state in
+                defer { state.nextID &+= 1 }
+                return state.nextID
+            }
+        }
+
+        /// Registers a one-shot readiness notification for `fd`.
+        func register(
+            id: UInt64,
+            fd: Int32,
+            events: Int16,
+            onReady: @escaping @Sendable () -> Void
+        ) {
+            state.withLock { state in
+                state.registrations[id] = Registration(fd: fd, events: events, onReady: onReady)
+            }
+            signalWake()
+        }
+
+        /// Removes any active registration for `id` and wakes the poll loop if needed.
+        func unregister(id: UInt64) {
+            let needsWake = state.withLock { state in
+                let removed = state.registrations.removeValue(forKey: id) != nil
+                let inFlight = state.inFlightIDs.contains(id)
+                return removed || inFlight
+            }
+            if needsWake {
+                signalWake()
+            }
+        }
+
+        /// Whether `id` is currently included in an active `poll(2)` call. Tests wait on it
+        /// to synchronize deterministically without fixed sleeps.
+        func isPolling(id: UInt64) -> Bool {
+            state.withLock { $0.inFlightIDs.contains(id) }
+        }
+
+        /// Waits until `id` is no longer being watched by an active `poll(2)` call.
+        /// Callers must call ``unregister(id:)`` before calling this method.
+        func waitUntilReleased(id: UInt64) async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                let inFlight = state.withLock { state -> Bool in
+                    if state.inFlightIDs.contains(id) {
+                        state.releaseWaiters[id, default: []].append(continuation)
+                        return true
+                    }
+                    return false
+                }
+                if inFlight {
+                    signalWake()
+                } else {
+                    continuation.resume()
+                }
+            }
+        }
+
+        private func signalWake() {
+            var byte: UInt8 = 1
+            while true {
+                let written = write(wakeWriteFD, &byte, 1)
+                if written >= 0 { return }
+                if Errno(rawValue: errno) == .interrupted { continue }
+                return
+            }
+        }
+
+        private func drainWakePipe() {
+            var scratch: (UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64, UInt64) =
+                (0, 0, 0, 0, 0, 0, 0, 0)
+            withUnsafeMutableBytes(of: &scratch) { raw in
+                guard let base = raw.baseAddress else { return }
+                while true {
+                    let count = read(wakeReadFD, base, raw.count)
+                    if count > 0 { continue }
+                    if count < 0 && Errno(rawValue: errno) == .interrupted { continue }
+                    return
+                }
+            }
+        }
+
+        private func runLoop() {
+            var entries: [pollfd] = []
+            var polledIDs: [UInt64] = []
+            var consecutiveErrors = 0
+
+            while true {
+                let released: [CheckedContinuation<Void, Never>] = state.withLock { state in
+                    state.inFlightIDs.removeAll(keepingCapacity: true)
+                    entries.removeAll(keepingCapacity: true)
+                    polledIDs.removeAll(keepingCapacity: true)
+                    entries.append(pollfd(fd: wakeReadFD, events: Int16(POLLIN), revents: 0))
+                    for (id, registration) in state.registrations {
+                        entries.append(
+                            pollfd(fd: registration.fd, events: registration.events, revents: 0))
+                        polledIDs.append(id)
+                        state.inFlightIDs.insert(id)
+                    }
+                    var drained: [CheckedContinuation<Void, Never>] = []
+                    for id in Array(state.releaseWaiters.keys) where !state.inFlightIDs.contains(id) {
+                        if let waiters = state.releaseWaiters.removeValue(forKey: id) {
+                            drained.append(contentsOf: waiters)
+                        }
+                    }
+                    return drained
+                }
+                for waiter in released {
+                    waiter.resume()
+                }
+
+                let result = entries.withUnsafeMutableBufferPointer { buffer in
+                    poll(buffer.baseAddress, nfds_t(buffer.count), -1)
+                }
+                if result < 0 {
+                    if Errno(rawValue: errno) == .interrupted {
+                        continue
+                    }
+                    consecutiveErrors += 1
+                    if consecutiveErrors >= 5 {
+                        consecutiveErrors = 0
+                        let callbacks: [@Sendable () -> Void] = state.withLock { state in
+                            state.inFlightIDs.removeAll(keepingCapacity: true)
+                            let active = Array(state.registrations.values.map(\.onReady))
+                            state.registrations.removeAll(keepingCapacity: true)
+                            return active
+                        }
+                        for callback in callbacks {
+                            callback()
+                        }
+                    }
+                    var delay = timespec(tv_sec: 0, tv_nsec: 1_000_000)
+                    _ = nanosleep(&delay, nil)
+                    continue
+                }
+                consecutiveErrors = 0
+
+                if entries[0].revents != 0 {
+                    drainWakePipe()
+                }
+
+                var readyIDs: [UInt64] = []
+                for index in polledIDs.indices where entries[index + 1].revents != 0 {
+                    readyIDs.append(polledIDs[index])
+                }
+
+                let (callbacks, postPollReleased) = state.withLock {
+                    state -> ([@Sendable () -> Void], [CheckedContinuation<Void, Never>]) in
+                    state.inFlightIDs.removeAll(keepingCapacity: true)
+                    var callbacks: [@Sendable () -> Void] = []
+                    for id in readyIDs {
+                        if let registration = state.registrations.removeValue(forKey: id) {
+                            callbacks.append(registration.onReady)
+                        }
+                    }
+                    var drained: [CheckedContinuation<Void, Never>] = []
+                    for id in Array(state.releaseWaiters.keys) where state.registrations[id] == nil {
+                        if let waiters = state.releaseWaiters.removeValue(forKey: id) {
+                            drained.append(contentsOf: waiters)
+                        }
+                    }
+                    return (callbacks, drained)
+                }
+                for callback in callbacks {
+                    callback()
+                }
+                for waiter in postPollReleased {
+                    waiter.resume()
+                }
+            }
+        }
+    }
+
     // MARK: - DescriptorReadiness
 
     /// Waits until a descriptor can be read or written, without changing its flags.
     ///
-    /// A pipe, a socket or a terminal is watched by a dispatch source, created once and kept
-    /// suspended while nobody waits, so an idle descriptor costs no wake-ups. A `poll` that
-    /// doesn't wait checks the descriptor before each wait and after each wake-up. Other
-    /// descriptors are always ready: POSIX `select` reports a regular file ready, kqueue never
-    /// reports one at its end ready, and epoll refuses regular files and devices such as
-    /// /dev/null, whose reads and writes don't block.
-    // @unchecked Sendable: `source` is a dispatch source, which libdispatch lets any thread
-    // resume, suspend and cancel; this class calls those only while it holds `state`, so the
-    // source's suspend count stays balanced. Every mutable field is in `state`, behind a Mutex.
+    /// A pipe, a socket or a terminal is watched while a caller waits (by a dispatch source on
+    /// Darwin and by ``PollReadinessMonitor`` on Linux), so an idle descriptor costs no
+    /// wake-ups. A `poll` that doesn't wait checks the descriptor before each wait and after
+    /// each wake-up. Other descriptors are always ready: POSIX `select` reports a regular file
+    /// ready, kqueue never reports one at its end ready, and epoll refuses regular files and
+    /// devices such as /dev/null, whose reads and writes don't block.
+    // @unchecked Sendable: `backend` holds either a dispatch source (which libdispatch lets any
+    // thread resume, suspend, and cancel; this class calls those only while it holds `state`,
+    // keeping its suspend count balanced) or a `Sendable` `PollReadinessMonitor`. Every mutable
+    // field is in `state`, behind a Mutex.
     final class DescriptorReadiness: @unchecked Sendable {
         /// Whether to wait until the descriptor can be read, or written.
         enum Direction {
             case read
             case write
+        }
+
+        private enum Backend {
+            case dispatchSource(any DispatchSourceProtocol)
+            case poll(PollReadinessMonitor, UInt64)
         }
 
         private struct Waiter {
@@ -654,11 +1133,13 @@ import Synchronization
         private struct State {
             var waiters: [Waiter] = []
             var nextWaiterID: UInt64 = 0
-            /// Whether the source is resumed. A new source is inactive, which `resume()` ends
-            /// as it ends a suspension.
+            /// Monotonic counter invalidating stale one-shot readiness callbacks.
+            var armGeneration: UInt64 = 0
+            /// Whether the backend is currently armed. For a dispatch source, a new source is
+            /// inactive, which `resume()` ends as it ends a suspension.
             var isRunning = false
             var isClosed = false
-            /// Whether the source no longer watches the descriptor: its cancel handler ran.
+            /// Whether the dispatch source no longer watches the descriptor: its cancel handler ran.
             var isReleased = false
             var releaseWaiters: [CheckedContinuation<Void, Never>] = []
         }
@@ -666,52 +1147,111 @@ import Synchronization
         private let descriptor: FileDescriptor
         private let direction: Direction
         private let queue: DispatchQueue
-        /// The source, or `nil` for a descriptor that is always ready.
-        private let source: (any DispatchSourceProtocol)?
+        /// The readiness backend, or `nil` for a descriptor that is always ready.
+        private let backend: Backend?
         private let state = Mutex(State())
 
+        /// Whether the descriptor is a socket (`S_IFSOCK`).
+        let isSocket: Bool
         /// Whether the descriptor is watched for readiness, rather than always ready.
-        var waitsForReadiness: Bool { source != nil }
+        var waitsForReadiness: Bool { backend != nil }
+
+        /// Whether this readiness waiter is currently inside an active `PollReadinessMonitor`
+        /// `poll(2)` call. Tests use it to synchronize without fixed sleeps.
+        var isPollingInMonitor: Bool {
+            guard case .poll(let monitor, let id) = backend else { return false }
+            return monitor.isPolling(id: id)
+        }
+
+        private var pollEvents: Int16 {
+            Int16(direction == .read ? POLLIN : POLLOUT)
+        }
 
         /// Creates a waiter for `descriptor`, whose source runs its handlers on `queue`.
         ///
         /// - Throws: ``MCPError/transportError(_:)`` when the descriptor is not open.
-        init(_ descriptor: FileDescriptor, for direction: Direction, queue: DispatchQueue) throws {
+        convenience init(
+            _ descriptor: FileDescriptor,
+            for direction: Direction,
+            queue: DispatchQueue
+        ) throws {
+            #if canImport(Darwin)
+                try self.init(descriptor, for: direction, queue: queue, usePollMonitor: false, pollMonitor: nil)
+            #else
+                try self.init(descriptor, for: direction, queue: queue, usePollMonitor: true, pollMonitor: nil)
+            #endif
+        }
+
+        /// Creates a waiter using `pollMonitor` so tests can exercise the Linux
+        /// `PollReadinessMonitor` backend on every platform.
+        convenience init(
+            _ descriptor: FileDescriptor,
+            for direction: Direction,
+            queue: DispatchQueue,
+            pollMonitor: PollReadinessMonitor
+        ) throws {
+            try self.init(descriptor, for: direction, queue: queue, usePollMonitor: true, pollMonitor: pollMonitor)
+        }
+
+        private init(
+            _ descriptor: FileDescriptor,
+            for direction: Direction,
+            queue: DispatchQueue,
+            usePollMonitor: Bool,
+            pollMonitor: PollReadinessMonitor?
+        ) throws {
             var status = stat()
             guard fstat(descriptor.rawValue, &status) == 0 else {
                 throw MCPError.transportError(Errno(rawValue: errno))
             }
             let type = status.st_mode & mode_t(S_IFMT)
+            let isSocket = type == mode_t(S_IFSOCK)
             let watched =
-                type == mode_t(S_IFIFO) || type == mode_t(S_IFSOCK) || isatty(descriptor.rawValue) == 1
+                type == mode_t(S_IFIFO) || isSocket || isatty(descriptor.rawValue) == 1
             self.descriptor = descriptor
             self.direction = direction
             self.queue = queue
+            self.isSocket = isSocket
             guard watched else {
-                self.source = nil
+                self.backend = nil
                 state.withLock { $0.isReleased = true }
                 return
             }
-            let source: any DispatchSourceProtocol =
-                switch direction {
-                case .read: DispatchSource.makeReadSource(fileDescriptor: descriptor.rawValue, queue: queue)
-                case .write: DispatchSource.makeWriteSource(fileDescriptor: descriptor.rawValue, queue: queue)
-                }
-            self.source = source
-            source.setEventHandler { [weak self] in self?.descriptorIsReady() }
-            source.setCancelHandler { [weak self] in self?.sourceIsReleased() }
+            if usePollMonitor {
+                let monitor = try pollMonitor ?? PollReadinessMonitor.shared()
+                self.backend = .poll(monitor, monitor.allocateID())
+            } else {
+                let source: any DispatchSourceProtocol =
+                    switch direction {
+                    case .read:
+                        DispatchSource.makeReadSource(fileDescriptor: descriptor.rawValue, queue: queue)
+                    case .write:
+                        DispatchSource.makeWriteSource(fileDescriptor: descriptor.rawValue, queue: queue)
+                    }
+                self.backend = .dispatchSource(source)
+                source.setEventHandler { [weak self] in self?.descriptorIsReady() }
+                source.setCancelHandler { [weak self] in self?.sourceIsReleased() }
+            }
         }
 
         deinit {
-            // `close()` normally ran. A source must not be released while inactive or
-            // suspended, so end both.
+            // `close()` normally ran. A dispatch source must not be released while inactive or
+            // suspended, so end both; a poll registration must be removed.
             state.withLock { state in
                 guard !state.isClosed else { return }
                 state.isClosed = true
-                source?.cancel()
-                if !state.isRunning {
-                    state.isRunning = true
-                    source?.resume()
+                state.armGeneration &+= 1
+                switch backend {
+                case .dispatchSource(let source):
+                    source.cancel()
+                    if !state.isRunning {
+                        state.isRunning = true
+                        source.resume()
+                    }
+                case .poll(let monitor, let id):
+                    monitor.unregister(id: id)
+                case nil:
+                    break
                 }
             }
         }
@@ -730,12 +1270,12 @@ import Synchronization
         /// - Throws: ``MCPError/connectionClosed`` after ``close()``; `CancellationError` when
         ///   `cancellable` and the task is cancelled while the descriptor isn't ready.
         func wait(cancellable: Bool, afterWouldBlock: Bool = false) async throws {
-            guard source != nil else {
+            guard backend != nil else {
                 try state.withLock { state in
                     if state.isClosed { throw MCPError.connectionClosed }
                 }
                 if afterWouldBlock {
-                    // An unwatched non-blocking descriptor returning EAGAIN has no dispatch
+                    // An unwatched non-blocking descriptor returning EAGAIN has no readiness
                     // source to wake us; pace retries briefly instead of spinning at 100% CPU.
                     if cancellable {
                         try await Task.sleep(for: .milliseconds(1))
@@ -775,7 +1315,7 @@ import Synchronization
             }
         }
 
-        /// Returns at the source's next event.
+        /// Returns at the backend's next readiness event.
         private func nextEvent(cancellable: Bool) async throws {
             let id = state.withLock { state in
                 defer { state.nextWaiterID &+= 1 }
@@ -790,7 +1330,22 @@ import Synchronization
                             Waiter(id: id, continuation: continuation, isCancellable: cancellable))
                         if !state.isRunning {
                             state.isRunning = true
-                            source?.resume()
+                            state.armGeneration &+= 1
+                            let generation = state.armGeneration
+                            switch backend {
+                            case .dispatchSource(let source):
+                                source.resume()
+                            case .poll(let monitor, let registrationID):
+                                monitor.register(
+                                    id: registrationID,
+                                    fd: descriptor.rawValue,
+                                    events: pollEvents
+                                ) { [weak self] in
+                                    self?.descriptorIsReady(generation: generation)
+                                }
+                            case nil:
+                                break
+                            }
                         }
                         return nil
                     }
@@ -803,7 +1358,15 @@ import Synchronization
                     let waiter = state.waiters.remove(at: index)
                     if state.waiters.isEmpty && state.isRunning && !state.isClosed {
                         state.isRunning = false
-                        source?.suspend()
+                        state.armGeneration &+= 1
+                        switch backend {
+                        case .dispatchSource(let source):
+                            source.suspend()
+                        case .poll(let monitor, let registrationID):
+                            monitor.unregister(id: registrationID)
+                        case nil:
+                            break
+                        }
                     }
                     return waiter
                 }
@@ -815,14 +1378,13 @@ import Synchronization
         /// is, and a watched one when a `poll` that doesn't wait says so. Callers that get
         /// `false` call ``wait(cancellable:)``.
         func isReadyNow() -> Bool {
-            source == nil || readinessNow() == true
+            backend == nil || readinessNow() == true
         }
 
         /// Whether the descriptor is ready now, from a `poll` that doesn't wait; `nil` when
         /// `poll` can't tell.
         private func readinessNow() -> Bool? {
-            let events = direction == .read ? POLLIN : POLLOUT
-            var entry = pollfd(fd: descriptor.rawValue, events: Int16(events), revents: 0)
+            var entry = pollfd(fd: descriptor.rawValue, events: pollEvents, revents: 0)
             var result: CInt
             repeat {
                 result = poll(&entry, 1, 0)
@@ -833,17 +1395,26 @@ import Synchronization
             return result == 1
         }
 
-        /// Wakes every waiter with ``MCPError/connectionClosed``, and returns once the source
+        /// Wakes every waiter with ``MCPError/connectionClosed``, and returns once the backend
         /// no longer watches the descriptor, so its owner may close it.
         func close() async {
             let waiters = state.withLock { state -> [Waiter] in
                 guard !state.isClosed else { return [] }
                 state.isClosed = true
-                source?.cancel()
-                if !state.isRunning {
-                    // The cancel handler of an inactive or suspended source runs once resumed.
-                    state.isRunning = true
-                    source?.resume()
+                state.armGeneration &+= 1
+                switch backend {
+                case .dispatchSource(let source):
+                    source.cancel()
+                    if !state.isRunning {
+                        // The cancel handler of an inactive or suspended source runs once resumed.
+                        state.isRunning = true
+                        source.resume()
+                    }
+                case .poll(let monitor, let registrationID):
+                    state.isRunning = false
+                    monitor.unregister(id: registrationID)
+                case nil:
+                    break
                 }
                 defer { state.waiters = [] }
                 return state.waiters
@@ -851,23 +1422,34 @@ import Synchronization
             for waiter in waiters {
                 waiter.continuation.resume(throwing: MCPError.connectionClosed)
             }
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                let isReleased = state.withLock { state in
-                    if !state.isReleased { state.releaseWaiters.append(continuation) }
-                    return state.isReleased
+            switch backend {
+            case .dispatchSource:
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    let isReleased = state.withLock { state in
+                        if !state.isReleased { state.releaseWaiters.append(continuation) }
+                        return state.isReleased
+                    }
+                    if isReleased { continuation.resume() }
                 }
-                if isReleased { continuation.resume() }
+            case .poll(let monitor, let registrationID):
+                await monitor.waitUntilReleased(id: registrationID)
+            case nil:
+                break
             }
         }
 
-        /// The source's event handler: resumes the waiters and suspends the source until the
-        /// next wait.
-        private func descriptorIsReady() {
+        /// The readiness callback: resumes the waiters and disarms until the next wait.
+        private func descriptorIsReady(generation: UInt64? = nil) {
             let waiters = state.withLock { state -> [Waiter] in
                 guard !state.isClosed else { return [] }
+                if let generation, state.armGeneration != generation {
+                    return []
+                }
                 if state.isRunning {
                     state.isRunning = false
-                    source?.suspend()
+                    if case .dispatchSource(let source) = backend {
+                        source.suspend()
+                    }
                 }
                 defer { state.waiters = [] }
                 return state.waiters
@@ -877,7 +1459,7 @@ import Synchronization
             }
         }
 
-        /// The source's cancel handler.
+        /// The dispatch source's cancel handler.
         private func sourceIsReleased() {
             let waiters = state.withLock { state in
                 state.isReleased = true

@@ -17,19 +17,20 @@ import Foundation
 /// TCP sockets on the loopback interface (`127.0.0.1`), shared by loopback test
 /// servers and transport disconnect tests (`ECONNRESET` via ``reset(_:)``).
 enum LoopbackTCP {
-    /// Creates an IPv4 TCP stream socket portably across Darwin, Glibc, and Musl.
+    /// Creates an IPv4 TCP stream socket with close-on-exec set portably across Darwin, Glibc,
+    /// and Musl.
     static func makeStreamSocket() -> Int32 {
         #if canImport(Glibc)
-            let stream = Int32(SOCK_STREAM.rawValue)
-        #else
-            let stream = SOCK_STREAM
-        #endif
-        #if canImport(Darwin)
-            return Darwin.socket(AF_INET, stream, 0)
-        #elseif canImport(Glibc)
+            let stream =
+                Int32(SOCK_STREAM.rawValue) | Int32(bitPattern: Glibc.SOCK_CLOEXEC.rawValue)
             return Glibc.socket(AF_INET, stream, 0)
-        #else
+        #elseif canImport(Musl)
+            let stream = SOCK_STREAM | Musl.SOCK_CLOEXEC
             return Musl.socket(AF_INET, stream, 0)
+        #else
+            let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            CloseOnExec.mark(fd)
+            return fd
         #endif
     }
 
@@ -80,12 +81,16 @@ enum LoopbackTCP {
         _ = close(wake)
     }
 
-    /// Accepts one connection on `listener`, retrying on `EINTR` and disabling `SIGPIPE` on Darwin.
+    /// Accepts one connection on `listener`, retrying on `EINTR`, marking `FD_CLOEXEC`, and
+    /// disabling `SIGPIPE` on Darwin.
     static func acceptConnection(on listener: Int32) -> Int32 {
         var connection: Int32
         repeat {
             connection = accept(listener, nil, nil)
         } while connection < 0 && errno == EINTR
+        // Swift's Glibc overlay does not export `accept4` without a C shim; mark close-on-exec
+        // immediately after `accept`.
+        CloseOnExec.mark(connection)
         #if canImport(Darwin)
             if connection >= 0 {
                 var noSigPipe: Int32 = 1
@@ -154,6 +159,7 @@ enum LoopbackTCP {
             _ = close(client)
             throw error
         }
+        CloseOnExec.mark(server)
         return (client, server)
     }
 
