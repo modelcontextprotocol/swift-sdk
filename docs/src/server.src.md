@@ -106,6 +106,16 @@ A tool is a function the client's model can call. You can register tools individ
 - `annotations` are hints for clients (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `title`). Clients must not trust them from untrusted servers.
 - The SDK does not validate arguments against `inputSchema`. Check them in the handler.
 
+### JSON Schema
+
+`inputSchema` and `outputSchema` are JSON Schema documents. The specification makes JSON Schema 2020-12 the default dialect: a schema without `$schema` is a 2020-12 schema, and a schema can name another dialect with `$schema` (SEP-1613, SEP-2106). The SDK keeps `inputSchema` and `outputSchema` as `Value`, so each keyword reaches the client unchanged, including `$schema`, `$defs`, `$ref`, `anyOf` and `oneOf`.
+
+%include Examples/Snippets/Server/Tools.swift tools-json-schema
+
+- The SDK does not interpret `$schema`: it supports no dialect itself, and it preserves tool schemas from any dialect. Declare a dialect with `$schema` when you do not mean 2020-12.
+- The SDK does not validate a schema, and it does not validate arguments or structured output against one. The wire layer does not resolve `$ref` or `$defs`, and a Swift client never fetches a `$ref` from the network. Outside `GenerationSchema(jsonSchema:name:)` (which resolves local `#/...` references), a consumer that needs to follow them must do it.
+- Elicitation uses a narrower, flat subset of JSON Schema, and `Elicitation.RequestedSchema` keeps only `title`, `description`, `properties`, `required` and `type` at the top level: see [Form fields](#form-fields).
+
 ### Calling tools
 
 There is one handler per method. A server with several tools switches on `params.name`. `params.arguments` is a `[String: Value]?`; read it with `stringValue`, `intValue`, `doubleValue`, `numberValue` (an integer or a double, as `Double`), `boolValue`, `arrayValue` and `objectValue`.
@@ -585,6 +595,18 @@ Handshake clients accept requests from the server. Inside a handler, call them o
 - `requestSampling` with `tools` or `toolChoice` fails with -32601 when the client did not declare `sampling.tools`, also when the server is not strict: the specification forbids the request. It fails with -32602 when the messages break the rules in [Sampling with tools](#sampling-with-tools). It checks both before it sends the request.
 - At 2026-07-28 they throw -32600 "... cannot be sent at protocol version 2026-07-28". Use [multi round-trip requests](#multi-round-trip-requests), which serve both eras. On `Server` (outside a handler), the connection decides: a request throws once the connection has served a stateless request, or when the server serves no handshake revision.
 - Behind a `StatelessHTTPServerTransport`, calling `Server.requestSampling`, `Server.requestElicitation` or `Server.listRoots` throws -32600 "... cannot be sent outside a client request": the transport has no stream for it.
+
+### Form fields
+
+A form elicitation sends `requestedSchema`: a flat object whose `properties` are the fields. The field kinds, `default` values, choices (`enum`, or `oneOf` with titles) and multi-select arrays are listed in [Form fields](client.md#form-fields) in the client guide. The SDK sends the schema as you write it and returns the user's answer as received.
+
+%include Examples/Snippets/Server/MultiRoundTrip.swift elicitation-form
+
+- The SDK does not validate the schema, and it does not check `content` against it. The specification says a server SHOULD validate what it receives, so check the types and bounds in the handler, as the snippet does. A client can return a value outside the schema, such as a choice that is not in `enum`.
+- `action` is `.accept`, `.decline` or `.cancel`. Only a form `.accept` is expected to carry `content`, though the SDK decodes whatever the client sends; always check `answer.action == .accept` before reading `content`.
+- A field with a `default` is a suggestion for the form. Do not rely on the answer to include it: read each field with a fallback.
+- Do not ask for secrets such as passwords or API keys in a form. The specification forbids it. Use URL elicitation instead.
+- The snippet serves handshake clients. At 2026-07-28, return the same schema in an input request: see [multi round-trip requests](#multi-round-trip-requests).
 
 ### Roots
 
