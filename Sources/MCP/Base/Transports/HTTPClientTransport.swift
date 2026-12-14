@@ -179,11 +179,26 @@ public actor HTTPClientTransport: Transport {
     private var activeInitializedInFlightTokens: Set<UInt64> = []
     /// Signal active while `activeInitializedInFlightTokens` is non-empty.
     private var initializedInFlightSignal: SessionIDSignal?
-    /// Generation of the current `streamingTask`, whether it exited on its own, and whether
-    /// it dispatched a standalone GET before the session was ready.
+    /// Generation of the current `streamingTask`, whether it exited on its own, whether
+    /// it has dispatched a standalone GET, whether an accepted 200 stream is currently open,
+    /// and the `(handshakeGeneration, sessionID)` accepted by its active same-origin 200 stream.
     private(set) var standaloneStreamGeneration: UInt64 = 0
     private var standaloneStreamExited = false
-    private var standaloneStreamDispatchedBeforeReady = false
+    private var standaloneStreamHasDispatchedGET = false
+    private var standaloneStreamOpen = false
+    private var acceptedStandaloneStreamBinding: (handshakeGeneration: UInt64, sessionID: String?)?
+
+    /// Internal sleep seam for deterministic timeout and reconnect-backoff tests.
+    var sleeper: AsyncSleeper = .live
+
+    func setSleeper(_ sleeper: AsyncSleeper) {
+        self.sleeper = sleeper
+    }
+
+    /// Number of standalone-stream waiters currently suspended on `initializedInFlightSignal`.
+    var initializedInFlightWaitingCount: Int {
+        initializedInFlightSignal?.waitingCount ?? 0
+    }
 
     /// The last event ID received from the server for SSE stream resumability
     private var lastEventID: String?
@@ -552,7 +567,7 @@ public actor HTTPClientTransport: Transport {
 
         /// Waits for ``signal()``, optionally bounded by `timeout`.
         /// Waiter cancellation or timeout ends only that waiter without signalling others.
-        func wait(timeout: Duration? = nil) async -> Outcome {
+        func wait(timeout: Duration? = nil, sleeper: AsyncSleeper = .live) async -> Outcome {
             enum Entry {
                 case immediate(Outcome)
                 case registered(UInt64)
@@ -574,7 +589,8 @@ public actor HTTPClientTransport: Transport {
             let timer: Task<Void, any Error>? = timeout.map { timeout in
                 Task { [self] in
                     // Clamped so a huge timeout, such as `.seconds(.max)`, can't overflow the clock.
-                    try await Task.sleep(for: AsyncSleeper.clamp(timeout))
+                    try await sleeper.sleepFor(AsyncSleeper.clamp(timeout))
+                    try Task.checkCancellation()
                     finishWaiter(waiterID, outcome: .timedOut)
                 }
             }
@@ -651,9 +667,11 @@ public actor HTTPClientTransport: Transport {
     /// the standalone GET task. Otherwise it waits for `didNegotiate(protocolVersion:)`
     /// to report a handshake revision. It opens once the session is ready
     /// (`notifications/initialized` has been accepted after `initialize`, or a session ID
-    /// has been assigned when `initialize` is not sent), or after ``sessionIDWaitTimeout``
-    /// from that task's start (while letting an already in-flight `POST notifications/initialized`
-    /// complete through its response status when the timeout is positive; zero opens immediately).
+    /// has been assigned when `initialize` is not sent). Otherwise ``sessionIDWaitTimeout``
+    /// bounds the initial wait from that task's start and, once an `initialize` reply arrives,
+    /// bounds the subsequent wait for `notifications/initialized` (while letting an already
+    /// in-flight `POST notifications/initialized` complete through its response status when
+    /// the timeout is positive; zero opens immediately).
     /// Call ``disconnect()`` to end the
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
@@ -713,16 +731,19 @@ public actor HTTPClientTransport: Transport {
         standaloneStreamGeneration &+= 1
         let generation = standaloneStreamGeneration
         standaloneStreamExited = false
-        standaloneStreamDispatchedBeforeReady = false
+        standaloneStreamHasDispatchedGET = false
+        standaloneStreamOpen = false
+        acceptedStandaloneStreamBinding = nil
         let reference = WeakReference(self)
         let signal = sessionIDSignal
         let timeout = sessionIDWaitTimeout
+        let sleeper = sleeper
         let maximumMessageLength = maximumMessageLength
         let logger = logger
         streamingTask = Task {
             await HTTPClientTransport.listenForServerEvents(
                 reference, generation: generation, sessionIDSignal: signal, timeout: timeout,
-                maximumMessageLength: maximumMessageLength, logger: logger)
+                sleeper: sleeper, maximumMessageLength: maximumMessageLength, logger: logger)
         }
     }
 
@@ -815,7 +836,10 @@ public actor HTTPClientTransport: Transport {
         awaitingInitializedSignal = nil
         clearInitializedInFlight()
         standaloneStreamExited = false
-        standaloneStreamDispatchedBeforeReady = false
+        standaloneStreamHasDispatchedGET = false
+        standaloneStreamOpen = false
+        acceptedStandaloneStreamBinding = nil
+        lastEventID = nil
         streamingTask?.cancel()
         streamingTask = nil
     }
@@ -908,9 +932,23 @@ public actor HTTPClientTransport: Transport {
         if let cancelled = message.cancelledRequestID {
             inFlightPosts[cancelled]?.task.cancel()
         }
+        let isInitializedNotification =
+            message.method == InitializedNotification.name && message.requestID == nil
+        let sentHandshakeGeneration: UInt64? = isInitializedNotification ? handshakeGeneration : nil
+        let initializedInFlightToken: UInt64? = isInitializedNotification ? beginInitializedInFlight() : nil
+        defer {
+            if let initializedInFlightToken {
+                endInitializedInFlight(initializedInFlightToken)
+            }
+        }
         // In a task of its own, so that disconnect() can end it.
         let key = UUID()
-        let task = Task { try await self.post(message, headers: headers) }
+        let task = Task {
+            try await self.post(
+                message, headers: headers,
+                sentHandshakeGeneration: sentHandshakeGeneration,
+                initializedInFlightToken: initializedInFlightToken)
+        }
         otherPosts[key] = task
         defer { otherPosts[key] = nil }
         try await withTaskCancellationHandler {
@@ -1151,16 +1189,17 @@ public actor HTTPClientTransport: Transport {
         streamingSession.lifetime.isInvalidated ? .connectionClosed : .notConnected
     }
 
-    private func post(_ message: OutgoingMessage, headers: [String: String]) async throws {
+    private func post(
+        _ message: OutgoingMessage,
+        headers: [String: String],
+        sentHandshakeGeneration: UInt64? = nil,
+        initializedInFlightToken: UInt64? = nil
+    ) async throws {
         guard isConnected else {
             throw notConnectedError
         }
         try Task.checkCancellation()
 
-        let isInitializedNotification =
-            message.method == InitializedNotification.name && message.requestID == nil
-        let sentHandshakeGeneration: UInt64? = isInitializedNotification ? handshakeGeneration : nil
-        let initializedInFlightToken: UInt64? = isInitializedNotification ? beginInitializedInFlight() : nil
         defer {
             if let initializedInFlightToken {
                 endInitializedInFlight(initializedInFlightToken)
@@ -1355,21 +1394,28 @@ public actor HTTPClientTransport: Transport {
 
         let contentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType) ?? ""
 
+        var replaceOpenStreamAfterInitialize = false
         if acceptSessionID,
             message.method == Initialize.name,
             message.requestID != nil,
             (200..<300).contains(httpResponse.statusCode),
             acceptsSessionID(inReplyTo: message)
         {
+            replaceOpenStreamAfterInitialize =
+                standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
             handshakeGeneration &+= 1
             handshakeState = .awaitingInitialized
             awaitingInitializedTimedOut = false
             awaitingInitializedSignal?.signal()
             awaitingInitializedSignal = SessionIDSignal()
             clearInitializedInFlight()
-            // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
-            // directly to awaitingInitializedSignal with a single timeout.
-            sessionIDSignal.signal()
+            acceptedStandaloneStreamBinding = nil
+            lastEventID = nil
+            if !replaceOpenStreamAfterInitialize {
+                // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
+                // directly to awaitingInitializedSignal with a single timeout.
+                sessionIDSignal.signal()
+            }
         }
 
         let isStaleInitialized =
@@ -1394,7 +1440,21 @@ public actor HTTPClientTransport: Transport {
             }
         }
 
-        if Self.mayCarryPeerError(httpResponse.statusCode), contentType.contains(ContentType.json) {
+        if replaceOpenStreamAfterInitialize {
+            // Stop an open standalone stream from a superseded session immediately so it
+            // cannot deliver events for the old session while awaiting notifications/initialized.
+            streamingTask?.cancel()
+            streamingTask = nil
+            standaloneStreamExited = false
+            standaloneStreamHasDispatchedGET = false
+            standaloneStreamOpen = false
+            acceptedStandaloneStreamBinding = nil
+            startStreamingIfNeeded()
+        }
+
+        if message.requestID != nil, Self.mayCarryPeerError(httpResponse.statusCode),
+            contentType.contains(ContentType.json)
+        {
             let errorLimit = min(maximumMessageLength, 1 << 20)
             // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
             if httpResponse.expectedContentLength <= Int64(errorLimit) {
@@ -1430,13 +1490,20 @@ public actor HTTPClientTransport: Transport {
             if !wasReady {
                 triggerSessionReadySignal()
             }
+            let streamMatchesCurrentSession =
+                acceptedStandaloneStreamBinding.map {
+                    $0.handshakeGeneration == handshakeGeneration && $0.sessionID == self.sessionID
+                } == true
             if streamingTask == nil || streamingTask?.isCancelled == true || standaloneStreamExited
-                || standaloneStreamDispatchedBeforeReady
+                || (standaloneStreamHasDispatchedGET && !streamMatchesCurrentSession)
             {
                 streamingTask?.cancel()
                 streamingTask = nil
                 standaloneStreamExited = false
-                standaloneStreamDispatchedBeforeReady = false
+                standaloneStreamHasDispatchedGET = false
+                standaloneStreamOpen = false
+                acceptedStandaloneStreamBinding = nil
+                lastEventID = nil
                 startStreamingIfNeeded()
             }
         } else if !acceptSessionID,
@@ -1446,6 +1513,8 @@ public actor HTTPClientTransport: Transport {
             usesSessions || handshakeState == .awaitingInitialized
         {
             logger.warning("Ignoring notifications/initialized on a response redirected across origins")
+        } else if isStaleInitialized, !isStateless {
+            logger.debug("Ignoring stale notifications/initialized reply from an earlier handshake")
         }
         // Release in-flight tracking once the 2xx response status has been processed so an SSE
         // response body to notifications/initialized cannot keep the standalone GET stalled.
@@ -1508,6 +1577,11 @@ public actor HTTPClientTransport: Transport {
     private func acceptsSessionID(inReplyTo message: OutgoingMessage) -> Bool {
         guard !isStateless else { return false }
         if message.method == Initialize.name, message.protocolVersion == nil { return true }
+        if message.method == InitializedNotification.name, message.requestID == nil,
+            message.protocolVersion == nil, handshakeState == .awaitingInitialized
+        {
+            return true
+        }
         return (message.protocolVersion ?? protocolVersion).map { Version.profile(for: $0).usesSessions } ?? true
     }
 
@@ -1736,13 +1810,22 @@ public actor HTTPClientTransport: Transport {
         return initializedInFlightSignal
     }
 
-    private func markAwaitingInitializedTimedOut(matching signal: SessionIDSignal?, generation: UInt64) {
-        guard standaloneStreamGeneration == generation, let signal, awaitingInitializedSignal === signal else { return }
+    private func markAwaitingInitializedTimedOut(matching signal: SessionIDSignal?, generation: UInt64) -> Bool {
+        guard standaloneStreamGeneration == generation, let signal, awaitingInitializedSignal === signal else {
+            return false
+        }
         awaitingInitializedTimedOut = true
+        return handshakeState != .initialized && !activeInitializedInFlightTokens.isEmpty
+    }
+
+    private func markStandaloneStreamClosed(generation: UInt64) {
+        guard standaloneStreamGeneration == generation else { return }
+        standaloneStreamOpen = false
     }
 
     private func markStandaloneStreamExited(generation: UInt64) {
         guard standaloneStreamGeneration == generation else { return }
+        standaloneStreamOpen = false
         standaloneStreamExited = true
     }
 
@@ -1750,7 +1833,7 @@ public actor HTTPClientTransport: Transport {
     /// `POST notifications/initialized`). Returns the current `listenState`, or `nil` when
     /// cancelled, disconnected, switched to stateless, or superseded by a newer generation.
     private static func waitForPendingInitialization(
-        _ reference: WeakReference, generation: UInt64, timeout: Duration, logger: Logger
+        _ reference: WeakReference, generation: UInt64, timeout: Duration, sleeper: AsyncSleeper, logger: Logger
     ) async -> (isReady: Bool, retryInterval: Int, awaitingSignal: SessionIDSignal?)? {
         while !Task.isCancelled {
             guard let state = await reference.transport?.listenState(generation: generation) else {
@@ -1758,15 +1841,25 @@ public actor HTTPClientTransport: Transport {
             }
             if timeout > .zero {
                 if let awaiting = state.awaitingSignal {
-                    if await awaiting.wait(timeout: timeout) == .timedOut {
-                        await reference.transport?.markAwaitingInitializedTimedOut(
-                            matching: awaiting, generation: generation)
-                        logger.warning("⏱️ Timeout waiting for notifications/initialized (\(timeout)). SSE stream will proceed anyway.")
+                    if await awaiting.wait(timeout: timeout, sleeper: sleeper) == .timedOut {
+                        let hasInFlight =
+                            await reference.transport?.markAwaitingInitializedTimedOut(
+                                matching: awaiting, generation: generation) ?? false
+                        if hasInFlight {
+                            logger.debug(
+                                "⏱️ Timeout waiting for notifications/initialized (\(timeout)); waiting for in-flight notifications/initialized to complete"
+                            )
+                        } else {
+                            logger.warning(
+                                "⏱️ Timeout waiting for notifications/initialized (\(timeout)). SSE stream will proceed anyway."
+                            )
+                        }
                     }
                     continue
                 }
                 if let inFlight = await reference.transport?.initializedInFlightWaiter(generation: generation) {
-                    _ = await inFlight.wait(timeout: nil)
+                    logger.debug("⏳ Waiting for in-flight notifications/initialized response before opening standalone GET")
+                    _ = await inFlight.wait(timeout: nil, sleeper: sleeper)
                     continue
                 }
             }
@@ -1783,7 +1876,7 @@ public actor HTTPClientTransport: Transport {
     /// released; the loop then ends.
     private static func listenForServerEvents(
         _ reference: WeakReference, generation: UInt64, sessionIDSignal: SessionIDSignal, timeout: Duration,
-        maximumMessageLength: Int, logger: Logger
+        sleeper: AsyncSleeper, maximumMessageLength: Int, logger: Logger
     ) async {
         guard let initial = await reference.transport?.listenState(generation: generation) else {
             await reference.transport?.markStandaloneStreamExited(generation: generation)
@@ -1794,7 +1887,7 @@ public actor HTTPClientTransport: Transport {
             logger.debug("⏳ Waiting for session initialization (timeout: \(timeout))...")
 
             let startTime = Date()
-            if await sessionIDSignal.wait(timeout: timeout) == .timedOut {
+            if await sessionIDSignal.wait(timeout: timeout, sleeper: sleeper) == .timedOut {
                 logger.warning("⏱️ Timeout waiting for session initialization (\(timeout)). SSE stream will proceed anyway.")
             } else if await reference.transport?.listenState(generation: generation)?.isReady == true {
                 let elapsed = Date().timeIntervalSince(startTime)
@@ -1817,7 +1910,7 @@ public actor HTTPClientTransport: Transport {
 
         while !Task.isCancelled,
             let currentState = await waitForPendingInitialization(
-                reference, generation: generation, timeout: timeout, logger: logger)
+                reference, generation: generation, timeout: timeout, sleeper: sleeper, logger: logger)
         {
             attemptCount += 1
             logger.debug("🔄 SSE retry loop iteration", metadata: [
@@ -1830,11 +1923,11 @@ public actor HTTPClientTransport: Transport {
                     let delayMs = jitteredReconnectDelay(
                         retryInterval: currentState.retryInterval, consecutiveFailures: consecutiveFailures)
                     logger.debug("⏳ Waiting before SSE reconnection", metadata: ["retryMs": "\(delayMs)"])
-                    try await Task.sleep(for: .milliseconds(delayMs))
+                    try await sleeper.sleepFor(.milliseconds(delayMs))
                     logger.debug("✓ Wait complete, reconnecting now")
                     // Re-check after backoff sleep in case `initialize` completed during the wait.
                     guard await waitForPendingInitialization(
-                        reference, generation: generation, timeout: timeout, logger: logger) != nil
+                        reference, generation: generation, timeout: timeout, sleeper: sleeper, logger: logger) != nil
                     else {
                         break
                     }
@@ -1930,27 +2023,37 @@ public actor HTTPClientTransport: Transport {
         } catch is ServerSentEventParser.LineTooLong {
             // A resumption would replay the same event: the next connection
             // opens a fresh stream instead, and the event is lost.
+            await reference.transport?.markStandaloneStreamClosed(generation: generation)
             await reference.transport?.dropStandaloneResumePoint(generation: generation)
             throw MCPError.internalError(Self.sizeError(.sseLine, limit: maximumMessageLength))
         } catch is ServerSentEventParser.EventTooLong {
+            await reference.transport?.markStandaloneStreamClosed(generation: generation)
             await reference.transport?.dropStandaloneResumePoint(generation: generation)
             throw MCPError.internalError(Self.sizeError(.sseEventData, limit: maximumMessageLength))
+        } catch {
+            await reference.transport?.markStandaloneStreamClosed(generation: generation)
+            throw error
         }
 
+        await reference.transport?.markStandaloneStreamClosed(generation: generation)
         logger.debug("✓ SSE event stream completed", metadata: ["eventsProcessed": "\(eventCount)"])
         return eventCount > 0
     }
 
     /// Opens the standalone GET stream: its body once the server accepted
     /// it, `nil` when the transport is not connected, serves a revision
-    /// without sessions, or was released. It holds `reference`'s transport
-    /// only while it reads or records state, not while it waits for the
-    /// authorizer or the response headers.
+    /// without sessions, has superseded `generation`, or was released.
+    /// It holds `reference`'s transport only while it reads or records state,
+    /// not while it waits for the authorizer or the response headers.
     private static func openStandaloneStream(
         _ reference: WeakReference, generation: UInt64, logger: Logger
     ) async throws -> ResponseBody? {
         guard let resumeFrom = await reference.transport?.standaloneStreamStart(generation: generation) else {
-            logger.debug("⚠️ Skipping connectToEventStream - transport not connected")
+            if reference.transport == nil {
+                logger.debug("⚠️ Skipping connectToEventStream - transport released")
+            } else {
+                logger.debug("⚠️ Skipping connectToEventStream - standalone stream no longer active")
+            }
             return nil
         }
         guard
@@ -1983,7 +2086,9 @@ public actor HTTPClientTransport: Transport {
     /// Records the reply to the standalone GET: its session ID, or why the
     /// server refused the stream, which it throws. Cancels `reply.stream` and
     /// throws `CancellationError` if the transport disconnected, serves a
-    /// revision without sessions, or the calling stream task was cancelled.
+    /// revision without sessions, was superseded by a newer stream generation,
+    /// or the calling stream task was cancelled. Throws `DeferredForInitialization`
+    /// if a newer handshake began while this GET was in flight.
     func acceptStandaloneStream(_ reply: EventStreamReply, generation: UInt64? = nil) throws {
         // A cancelled or superseded stream task must not touch the state of a newer stream.
         guard isConnected, usesSessions, !Task.isCancelled,
@@ -1991,6 +2096,14 @@ public actor HTTPClientTransport: Transport {
         else {
             reply.stream.cancel()
             throw CancellationError()
+        }
+        // A pre-initialize GET whose reply arrived after a newer initialize began must not
+        // clobber the new session ID or suppress stream replacement.
+        if let sentHandshakeGeneration = reply.sentHandshakeGeneration,
+            sentHandshakeGeneration != handshakeGeneration
+        {
+            reply.stream.cancel()
+            throw DeferredForInitialization()
         }
         guard reply.statusCode == 200 else {
             reply.stream.cancel()
@@ -2027,11 +2140,11 @@ public actor HTTPClientTransport: Transport {
             }
         }
 
-        if handshakeState == .awaitingInitialized,
-            reply.acceptSessionID,
-            (reply.sessionID ?? reply.sentSessionID) == self.sessionID
-        {
-            standaloneStreamDispatchedBeforeReady = false
+        standaloneStreamOpen = true
+        if reply.acceptSessionID {
+            acceptedStandaloneStreamBinding = (handshakeGeneration, reply.sessionID ?? reply.sentSessionID)
+        } else {
+            acceptedStandaloneStreamBinding = nil
         }
     }
 
@@ -2082,6 +2195,8 @@ public actor HTTPClientTransport: Transport {
         let sentSessionID: String?
         /// Whether `sessionID` may update the transport's session (false after a cross-origin redirect).
         let acceptSessionID: Bool
+        /// The `handshakeGeneration` captured when a standalone GET was dispatched, or `nil` for non-standalone streams.
+        let sentHandshakeGeneration: UInt64?
 
         init(
             stream: ResponseBody,
@@ -2089,7 +2204,8 @@ public actor HTTPClientTransport: Transport {
             headers: [String: String],
             sessionID: String?,
             sentSessionID: String?,
-            acceptSessionID: Bool = true
+            acceptSessionID: Bool = true,
+            sentHandshakeGeneration: UInt64? = nil
         ) {
             self.stream = stream
             self.statusCode = statusCode
@@ -2097,6 +2213,7 @@ public actor HTTPClientTransport: Transport {
             self.sessionID = sessionID
             self.sentSessionID = sentSessionID
             self.acceptSessionID = acceptSessionID
+            self.sentHandshakeGeneration = sentHandshakeGeneration
         }
 
         /// The ``HTTPStatusError`` of the reply, as the transport throws it.
@@ -2136,7 +2253,7 @@ public actor HTTPClientTransport: Transport {
     /// it: with the session ID current now.
     private func finishEventStreamRequest(
         _ request: URLRequest, isStandalone: Bool, generation: UInt64?
-    ) throws -> URLRequest {
+    ) throws -> (request: URLRequest, handshakeGeneration: UInt64) {
         // disconnect() may have run, and the session ID may have changed,
         // while the modifier and the authorizer were awaited.
         guard isConnected else {
@@ -2155,14 +2272,12 @@ public actor HTTPClientTransport: Transport {
             {
                 throw DeferredForInitialization()
             }
-            if !isReadyForStandaloneStream {
-                standaloneStreamDispatchedBeforeReady = true
-            }
+            standaloneStreamHasDispatchedGET = true
         }
         var request = request
         setSessionHeader(on: &request)
         HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
-        return request
+        return (request, handshakeGeneration)
     }
 
     /// Sends a GET for an SSE stream, resuming after `lastEventID` when
@@ -2228,11 +2343,13 @@ public actor HTTPClientTransport: Transport {
             }
             // Back on the transport: still connected, with which session ID?
             guard
-                let request = try await reference.transport?.finishEventStreamRequest(
+                let finished = try await reference.transport?.finishEventStreamRequest(
                     request, isStandalone: requestID == nil, generation: generation)
             else {
                 return nil
             }
+            request = finished.request
+            let sentHandshakeGeneration: UInt64? = requestID == nil ? finished.handshakeGeneration : nil
             let (stream, response) = try await inputs.session.responseBody(
                 for: request, streaming: inputs.streamingSession)
             if let failure = stream.redirectChain.failure {
@@ -2254,7 +2371,8 @@ public actor HTTPClientTransport: Transport {
                     sessionID: httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
                     sentSessionID: stream.redirectChain.sentSessionID
                         ?? request.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
-                    acceptSessionID: stream.redirectChain.leftOrigin == nil)
+                    acceptSessionID: stream.redirectChain.leftOrigin == nil,
+                    sentHandshakeGeneration: sentHandshakeGeneration)
             }
             stream.cancel()
             if let respondedURL = httpResponse.url, let error = Self.redirectedChallengeError(

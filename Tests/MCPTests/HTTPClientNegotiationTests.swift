@@ -27,6 +27,79 @@ struct HTTPClientNegotiationTests {
         return configuration
     }
 
+    /// Keyed `URLProtocol` that can deliver response headers immediately and keep
+    /// a response body open until cancelled by the client (`stopLoading()`).
+    private final class KeyedStreamingURLProtocol: URLProtocol {
+        enum Action: Sendable {
+            case complete(HTTPURLResponse, Data)
+            /// Sends headers and optional initial bytes, then holds the response open
+            /// until `stopLoading()` invokes `onStop`.
+            case holdOpen(HTTPURLResponse, Data, onStop: @Sendable () -> Void)
+        }
+
+        static let sessionKeyHeader = "X-MCP-Streaming-Test-Key"
+        private static let handlers = Mutex<[String: @Sendable (URLRequest) -> Action]>([:])
+
+        static func setHandler(key: String, handler: @escaping @Sendable (URLRequest) -> Action) {
+            handlers.withLock { $0[key] = handler }
+        }
+
+        static func clearHandler(key: String) {
+            _ = handlers.withLock { $0.removeValue(forKey: key) }
+        }
+
+        private let stop = URLProtocolStop()
+        private let onStop = Mutex<(@Sendable () -> Void)?>(nil)
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            let key = request.value(forHTTPHeaderField: Self.sessionKeyHeader)
+            let handler = key.flatMap { k in Self.handlers.withLock { $0[k] } }
+            guard let handler else {
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+                }
+                return
+            }
+            switch handler(request) {
+            case .complete(let response, let data):
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    if !data.isEmpty {
+                        client?.urlProtocol(self, didLoad: data)
+                    }
+                    client?.urlProtocolDidFinishLoading(self)
+                }
+            case .holdOpen(let response, let data, let stopCallback):
+                onStop.withLock { $0 = stopCallback }
+                stop.ifLoading(self) { [self] in
+                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    if !data.isEmpty {
+                        client?.urlProtocol(self, didLoad: data)
+                    }
+                }
+            }
+        }
+
+        override func stopLoading() {
+            stop.stop()
+            let callback = onStop.withLock { cb -> (@Sendable () -> Void)? in
+                defer { cb = nil }
+                return cb
+            }
+            callback?()
+        }
+    }
+
+    private func streamingConfiguration(key: String) -> URLSessionConfiguration {
+        let configuration = HTTPClientTransport.defaultConfiguration
+        configuration.protocolClasses = [KeyedStreamingURLProtocol.self]
+        configuration.httpAdditionalHeaders = [KeyedStreamingURLProtocol.sessionKeyHeader: key]
+        return configuration
+    }
+
     private static func body(of request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
@@ -743,11 +816,9 @@ struct HTTPClientNegotiationTests {
             // Wait until POST notifications/initialized is confirmed in flight inside requestModifier.
             #expect(await eventually { modifierEntered.withLock { $0 } })
             await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-            // Wait for sessionIDWaitTimeout to expire while notifications/initialized is still blocked.
-            #expect(
-                await eventually {
-                    log.messages.contains { $0.contains("Timeout waiting for notifications/initialized") }
-                })
+            // Wait until the GET task has actually suspended on initializedInFlightSignal.
+            #expect(await eventually { await transport.initializedInFlightWaitingCount == 1 })
+            #expect(!log.messages.contains { $0.contains("SSE stream will proceed anyway.") })
             #expect(gets.withLock { $0 }.isEmpty)
             await gate.open()
             try await sendInitialized?.value
@@ -1171,11 +1242,9 @@ struct HTTPClientNegotiationTests {
             }
             #expect(await eventually { firstModifierEntered.withLock { $0 } })
             await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-            // Park generation 1 on initializedInFlightSignal.
-            #expect(
-                await eventually {
-                    log.messages.contains { $0.contains("Timeout waiting for notifications/initialized") }
-                })
+            // Wait until generation 1 is actually suspended on initializedInFlightSignal.
+            #expect(await eventually { await transport.initializedInFlightWaitingCount == 1 })
+            #expect(!log.messages.contains { $0.contains("SSE stream will proceed anyway.") })
             // Cancel generation 1 via stateless switch and start generation 2 while firstInitialized is still blocked.
             await transport.didNegotiate(protocolVersion: Version.v2026_07_28)
             await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
@@ -1216,23 +1285,45 @@ struct HTTPClientNegotiationTests {
                 headers: [HTTPHeaderName.sessionID: "single-timeout-sess"])
         }
 
+        let sleepCount = Mutex(0)
+        let firstWaitEntered = Mutex(false)
+        let firstWaitGate = HTTPClientTransport.SessionIDSignal()
+        let sleeper = AsyncSleeper(
+            now: { ContinuousClock.now },
+            sleepUntil: { _ in },
+            sleepFor: { _ in
+                let call = sleepCount.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    // Hold the initial sessionIDSignal wait open until POST initialize wakes and cancels it.
+                    firstWaitEntered.withLock { $0 = true }
+                    if await firstWaitGate.wait(timeout: nil) == .cancelled {
+                        throw CancellationError()
+                    }
+                }
+                // Let the subsequent awaitingInitializedSignal wait expire deterministically.
+            },
+            wallClock: { Date() },
+            randomUnit: { 0.5 })
+
         let transport = HTTPClientTransport(
             endpoint: endpoint,
             configuration: configuration(key: key),
-            sessionIDWaitTimeout: .seconds(1),
+            sessionIDWaitTimeout: .seconds(60),
             protocolVersion: Version.v2025_11_25,
             logger: Logger(label: "mcp.test.single-timeout") { _ in log })
+        await transport.setSleeper(sleeper)
         try await withCleanup {
             try await transport.connect()
-            // Guarantee the pre-init GET task is waiting on sessionIDSignal before sending initialize.
-            #expect(
-                await eventually {
-                    log.messages.contains { $0.contains("Waiting for session initialization") }
-                })
+            // Guarantee the pre-init GET task is parked on sessionIDSignal before sending initialize.
+            #expect(await eventually { firstWaitEntered.withLock { $0 } })
             // Send initialize while parked on sessionIDSignal, then omit notifications/initialized.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
             #expect(await eventually { gets.withLock { $0.count == 1 } })
         } cleanup: {
+            firstWaitGate.signal()
             await transport.disconnect()
         }
 
@@ -1449,7 +1540,6 @@ struct HTTPClientNegotiationTests {
                     return $0
                 }
                 if n == 1 {
-                    // Close cleanly with a wide retry window so initialize finishes during backoff sleep under CI load.
                     return Self.reply(
                         request,
                         status: 200,
@@ -1482,22 +1572,39 @@ struct HTTPClientNegotiationTests {
             return Self.reply(request, status: 202)
         }
 
+        let backoffEntered = Mutex(false)
+        let backoffGate = HTTPClientTransport.SessionIDSignal()
+        let sleeper = AsyncSleeper(
+            now: { ContinuousClock.now },
+            sleepUntil: { _ in },
+            sleepFor: { duration in
+                if duration == .milliseconds(2000) {
+                    backoffEntered.withLock { $0 = true }
+                    if await backoffGate.wait(timeout: nil) == .cancelled {
+                        throw CancellationError()
+                    }
+                } else {
+                    try await Task.sleep(for: AsyncSleeper.clamp(duration))
+                }
+            },
+            wallClock: { Date() },
+            randomUnit: { 0.5 })
+
         let transport = HTTPClientTransport(
             endpoint: endpoint,
             configuration: configuration(key: key),
             sessionIDWaitTimeout: .seconds(60),
             protocolVersion: Version.v2025_11_25,
             logger: Logger(label: "mcp.test.backoff-wait") { _ in log })
+        await transport.setSleeper(sleeper)
         try await withCleanup {
             try await transport.connect()
             // Wake the first GET immediately via a non-initialize POST so it closes and enters reconnect backoff sleep.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#.utf8))
-            #expect(
-                await eventually {
-                    log.messages.contains { $0.contains("Waiting before SSE reconnection") }
-                })
-            // Complete initialize during backoff sleep; the post-backoff wait must hold GET until notifications/initialized.
+            #expect(await eventually { backoffEntered.withLock { $0 } })
+            // Complete initialize while deterministically paused in backoff sleep, then release backoff.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            backoffGate.signal()
             // Wait for the backoff sleep to finish ("Wait complete, reconnecting now").
             #expect(
                 await eventually {
@@ -1508,6 +1615,7 @@ struct HTTPClientNegotiationTests {
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
             #expect(await eventually { getCount.withLock { $0 == 2 } })
         } cleanup: {
+            backoffGate.signal()
             await transport.disconnect()
         }
 
@@ -1584,10 +1692,8 @@ struct HTTPClientNegotiationTests {
                 }
                 #expect(await eventually { modifierEntered.withLock { $0 } })
                 await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-                #expect(
-                    await eventually {
-                        log.messages.contains { $0.contains("Timeout waiting for notifications/initialized") }
-                    })
+                #expect(await eventually { await transport.initializedInFlightWaitingCount == 1 })
+                #expect(!log.messages.contains { $0.contains("SSE stream will proceed anyway.") })
                 await transport.disconnect()
                 #expect(await eventually { log.messages.contains { $0.contains("SSE retry loop exited") } })
             } cleanup: {
@@ -1748,7 +1854,10 @@ struct HTTPClientNegotiationTests {
                 if sentSession == "sess-1" {
                     staleInitEntered.withLock { $0 = true }
                     await staleInitGate.wait()
-                    return Self.reply(request, status: 202)
+                    return Self.reply(
+                        request,
+                        status: 202,
+                        headers: [HTTPHeaderName.sessionID: "stale-rotated-sess"])
                 }
                 newInitializedAccepted.withLock { $0 = true }
                 return Self.reply(request, status: 202)
@@ -1778,9 +1887,13 @@ struct HTTPClientNegotiationTests {
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#.utf8))
             await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
             #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
-            // Let the stale sess-1 notifications/initialized 202 arrive; it must not mark sess-2 initialized.
+            // Let the stale sess-1 notifications/initialized 202 arrive; it must not mark sess-2 initialized
+            // or overwrite sess-2 with the stale Mcp-Session-Id.
             await staleInitGate.open()
             try await staleInitialized?.value
+            #expect(await transport.sessionID == "sess-2")
+            #expect(log.messages.contains("Ignoring Mcp-Session-Id on a stale notifications/initialized reply"))
+            #expect(log.messages.contains("Ignoring stale notifications/initialized reply from an earlier handshake"))
             #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
             #expect(gets.withLock { $0 }.isEmpty)
             // Now complete sess-2's own notifications/initialized; standalone GET must open for sess-2.
@@ -2096,6 +2209,709 @@ struct HTTPClientNegotiationTests {
         }
 
         #expect(getSessions.withLock { $0 } == ["reinit-sess-2"])
+    }
+
+    @Test("Pre-initialization GET 404 carrying session ID recovers after notifications/initialized")
+    func standaloneGETRecoversAfterPreInitialization404WithSessionID() async throws {
+        let key = UUID().uuidString
+        let initializedAccepted = Mutex(false)
+        let preInitGetSessions = Mutex<[String?]>([])
+        let postInitGetSessions = Mutex<[String?]>([])
+        let listChangedReceived = Mutex(false)
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                let sentSession = request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
+                let ready = initializedAccepted.withLock { $0 }
+                if !ready {
+                    preInitGetSessions.withLock { $0.append(sentSession) }
+                    return Self.reply(request, status: 404)
+                }
+                postInitGetSessions.withLock { $0.append(sentSession) }
+                let notification = #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
+                return Self.reply(
+                    request,
+                    status: 200,
+                    data: Data("retry: 60000\ndata: \(notification)\n\n".utf8),
+                    headers: [HTTPHeaderName.contentType: "text/event-stream"])
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "recovered-404-session"])
+            }
+            if object["method"] == .string(InitializedNotification.name) {
+                initializedAccepted.withLock { $0 = true }
+                return Self.reply(request, status: 202)
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let log = CapturingLogHandler(minimumLevel: .debug)
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            sessionIDWaitTimeout: .zero,
+            logger: Logger(label: "mcp.test.preinit-404") { _ in log })
+        try await withCleanup {
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+            // Pre-initialized GET carries the initialize session ID, gets 404, and exits its loop.
+            #expect(
+                await eventually {
+                    preInitGetSessions.withLock { $0 == ["recovered-404-session"] }
+                        && log.messages.contains { $0.contains("SSE retry loop exited") }
+                })
+            // Completing notifications/initialized must reopen the standalone GET and deliver events.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            let stream = await transport.receive()
+            let reader = Task {
+                for try await data in stream {
+                    if String(decoding: data, as: UTF8.self).contains("notifications/tools/list_changed") {
+                        listChangedReceived.withLock { $0 = true }
+                        return
+                    }
+                }
+            }
+            defer { reader.cancel() }
+            #expect(await eventually { listChangedReceived.withLock { $0 } })
+            #expect(postInitGetSessions.withLock { $0 } == ["recovered-404-session"])
+        } cleanup: {
+            await transport.disconnect()
+        }
+    }
+
+    @Test("Session ID assignment or rotation on notifications/initialized replaces a pre-ready 200 OK standalone GET")
+    func sessionRotationOnInitializedReplacesPreReady200StandaloneGET() async throws {
+        // Case 1: Pre-ready GET accepted for s1, then notifications/initialized rotates to s2.
+        do {
+            let key = UUID().uuidString
+            let getSessions = Mutex<[String?]>([])
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    if count == 1 {
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "rotate-s1"])
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    return Self.reply(request, status: 202, headers: [HTTPHeaderName.sessionID: "rotate-s2"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .zero,
+                logger: Logger(label: "mcp.test.rotate-replaces-get") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting before SSE reconnection") } })
+                let generationBefore = await transport.standaloneStreamGeneration
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await transport.standaloneStreamGeneration > generationBefore)
+                #expect(await eventually { getSessions.withLock { $0 == ["rotate-s1", "rotate-s2"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+
+        // Case 2: Pre-ready GET accepted for nil (no session ID on initialize), then notifications/initialized assigns s1.
+        do {
+            let key = UUID().uuidString
+            let getSessions = Mutex<[String?]>([])
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    if count == 1 {
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult))
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    return Self.reply(request, status: 202, headers: [HTTPHeaderName.sessionID: "assigned-on-init"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .zero,
+                logger: Logger(label: "mcp.test.assign-replaces-get") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting before SSE reconnection") } })
+                let generationBefore = await transport.standaloneStreamGeneration
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await transport.standaloneStreamGeneration > generationBefore)
+                #expect(await eventually { getSessions.withLock { $0 == [nil, "assigned-on-init"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+    }
+
+    @Test("Direct re-initialization immediately stops an open standalone GET and replaces a backoff-sleeping GET")
+    func directReInitializeReplacesOpenAndBackoffStandaloneGET() async throws {
+        // Case 1: Active open standalone GET from session 1 is stopped on POST initialize for session 2.
+        do {
+            let key = UUID().uuidString
+            defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
+
+            let getSessions = Mutex<[String?]>([])
+            let firstStreamStopped = Mutex(false)
+            let sessionCounter = Mutex(0)
+            let initPayload = try Self.response(1, result: Self.initializeResult)
+            let initPayload2 = try Self.response(2, result: Self.initializeResult)
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            KeyedStreamingURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    if count == 1 {
+                        let response = HTTPURLResponse(
+                            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [HTTPHeaderName.contentType: "text/event-stream"])!
+                        return .holdOpen(response, Data("id: open-s1-evt\n\n".utf8)) {
+                            firstStreamStopped.withLock { $0 = true }
+                        }
+                    }
+                    let response = HTTPURLResponse(
+                        url: request.url!, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: nil)!
+                    return .complete(response, Data())
+                }
+                let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+                if bodyText.contains("\"initialize\"") {
+                    let n = sessionCounter.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    let response = HTTPURLResponse(
+                        url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            HTTPHeaderName.contentType: "application/json",
+                            HTTPHeaderName.sessionID: "reinit-open-s\(n)",
+                        ])!
+                    return .complete(response, n == 1 ? initPayload : initPayload2)
+                }
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return .complete(response, Data())
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: streamingConfiguration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.reinit-open-stream") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                // Wait until session 1's standalone GET is open and reading events.
+                #expect(
+                    await eventually {
+                        log.messages.contains { $0.contains("Stored event ID for resumability") }
+                    })
+                #expect(!firstStreamStopped.withLock { $0 })
+                let generationBefore = await transport.standaloneStreamGeneration
+                // Direct re-initialization without a 404 or stateless switch must immediately stop session 1's stream.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.utf8))
+                #expect(await transport.standaloneStreamGeneration > generationBefore)
+                #expect(await eventually { firstStreamStopped.withLock { $0 } })
+                // Session 2's GET must still wait until notifications/initialized.
+                #expect(getSessions.withLock { $0 } == ["reinit-open-s1"])
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getSessions.withLock { $0 == ["reinit-open-s1", "reinit-open-s2"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+
+        // Case 2: Backoff-sleeping standalone GET from session 1 is replaced on notifications/initialized for session 2.
+        do {
+            let key = UUID().uuidString
+            let getSessions = Mutex<[String?]>([])
+            let sessionCounter = Mutex(0)
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    if count == 1 {
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    let n = sessionCounter.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "reinit-backoff-s\(n)"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.reinit-backoff-stream") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting before SSE reconnection") } })
+                let generationBefore = await transport.standaloneStreamGeneration
+                // Direct re-initialization while session 1's GET is sleeping in 60s reconnect backoff.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.utf8))
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await transport.standaloneStreamGeneration > generationBefore)
+                #expect(await eventually { getSessions.withLock { $0 == ["reinit-backoff-s1", "reinit-backoff-s2"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+    }
+
+    @Test("Stale pre-initialize GET reply cannot overwrite sessionID or suppress stream replacement")
+    func stalePreInitializeGETReplyCannotOverwriteSessionIDOrSuppressReplacement() async throws {
+        // Case 1: Stale pre-initialize GET returns 200 with Mcp-Session-Id after POST initialize.
+        do {
+            let key = UUID().uuidString
+            let staleGetEntered = Mutex(false)
+            let staleGetGate = AuthorizerGate()
+            let getSessions = Mutex<[String?]>([])
+            let initializedSentSessions = Mutex<[String?]>([])
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    if count == 1 {
+                        staleGetEntered.withLock { $0 = true }
+                        await staleGetGate.wait()
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [
+                                HTTPHeaderName.contentType: "text/event-stream",
+                                HTTPHeaderName.sessionID: "stale-get-sess",
+                            ])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string("ping") {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: .object([:])),
+                        headers: [HTTPHeaderName.sessionID: "pre-init-sess"])
+                }
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "fresh-init-sess"])
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    initializedSentSessions.withLock {
+                        $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                    }
+                    return Self.reply(request, status: 202)
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                protocolVersion: Version.v2025_11_25,
+                logger: Logger(label: "mcp.test.stale-preinit-get") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                // Start GET #1 before initialize and hold its 200 OK reply in flight.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":0,"method":"ping"}"#.utf8))
+                #expect(await eventually { staleGetEntered.withLock { $0 } })
+                // Complete initialize while GET #1 is in flight.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                #expect(await transport.sessionID == "fresh-init-sess")
+                // Release the stale pre-initialize GET reply carrying a stale Mcp-Session-Id.
+                await staleGetGate.open()
+                #expect(
+                    await eventually {
+                        log.messages.contains { $0.contains("Deferring standalone GET until notifications/initialized completes") }
+                    })
+                #expect(await transport.sessionID == "fresh-init-sess")
+                #expect(getSessions.withLock { $0 } == ["pre-init-sess"])
+                // Completing notifications/initialized must carry fresh-init-sess and open GET #2 with it.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getSessions.withLock { $0 == ["pre-init-sess", "fresh-init-sess"] } })
+                #expect(initializedSentSessions.withLock { $0 } == ["fresh-init-sess"])
+            } cleanup: {
+                await staleGetGate.open()
+                await transport.disconnect()
+            }
+        }
+
+        // Case 2: Sessionless stale pre-initialize GET (nil == nil) arriving after POST initialize
+        // must still be rejected and replaced on notifications/initialized.
+        do {
+            let key = UUID().uuidString
+            let staleGetEntered = Mutex(false)
+            let staleGetGate = AuthorizerGate()
+            let getCount = Mutex(0)
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let n = getCount.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if n == 1 {
+                        staleGetEntered.withLock { $0 = true }
+                        await staleGetGate.wait()
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult))
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .zero,
+                protocolVersion: Version.v2025_11_25,
+                logger: Logger(label: "mcp.test.stale-preinit-sessionless") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                #expect(await eventually { staleGetEntered.withLock { $0 } })
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await staleGetGate.open()
+                #expect(
+                    await eventually {
+                        log.messages.contains { $0.contains("Deferring standalone GET until notifications/initialized completes") }
+                    })
+                let generationBefore = await transport.standaloneStreamGeneration
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await transport.standaloneStreamGeneration > generationBefore)
+                #expect(await eventually { getCount.withLock { $0 >= 2 } })
+            } cleanup: {
+                await staleGetGate.open()
+                await transport.disconnect()
+            }
+        }
+    }
+
+    @Test("Stale Last-Event-ID is cleared across handshake resets and pre-ready stream replacement")
+    func staleLastEventIDIsClearedAcrossHandshakeResetsAndStreamReplacement() async throws {
+        // Case 1: Session expiry (404) clears lastEventID before the new session opens GET.
+        do {
+            let key = UUID().uuidString
+            let getHeaders = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
+            let sessionCounter = Mutex(0)
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getHeaders.withLock { records -> Int in
+                        records.append((
+                            request.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
+                            request.value(forHTTPHeaderField: HTTPHeaderName.lastEventID),
+                        ))
+                        return records.count
+                    }
+                    if count == 1 {
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("id: stale-session-evt-1\nretry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    let n = sessionCounter.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "evt-sess-\(n)"])
+                }
+                if object["method"] == .string("ping") {
+                    return Self.reply(request, status: 404)
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.last-event-id-reset") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting before SSE reconnection") } })
+                // Expire session 1 via 404 and establish session 2.
+                await #expect(throws: MCPError.self) {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8))
+                }
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getHeaders.withLock { $0.count == 2 } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+
+            let recorded = getHeaders.withLock { $0 }
+            #expect(recorded.count == 2)
+            #expect(recorded[0].sessionID == "evt-sess-1")
+            #expect(recorded[0].lastEventID == nil)
+            #expect(recorded[1].sessionID == "evt-sess-2")
+            #expect(recorded[1].lastEventID == nil)
+        }
+
+        // Case 2: Pre-ready GET replaced on notifications/initialized session rotation clears lastEventID.
+        do {
+            let key = UUID().uuidString
+            let getHeaders = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getHeaders.withLock { records -> Int in
+                        records.append((
+                            request.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
+                            request.value(forHTTPHeaderField: HTTPHeaderName.lastEventID),
+                        ))
+                        return records.count
+                    }
+                    if count == 1 {
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("id: pre-ready-evt-1\nretry: 60000\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "evt-rot-s1"])
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    return Self.reply(request, status: 202, headers: [HTTPHeaderName.sessionID: "evt-rot-s2"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .zero,
+                logger: Logger(label: "mcp.test.last-event-id-replace") { _ in log })
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting before SSE reconnection") } })
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getHeaders.withLock { $0.count == 2 } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+
+            let recorded = getHeaders.withLock { $0 }
+            #expect(recorded.count == 2)
+            #expect(recorded[1].sessionID == "evt-rot-s2")
+            #expect(recorded[1].lastEventID == nil)
+        }
+    }
+
+    @Test("Pre-negotiation 2026-07-28 fallback records Mcp-Session-Id returned on notifications/initialized")
+    func preNegotiationFallbackRecordsSessionIDFromInitializedNotification() async throws {
+        let key = UUID().uuidString
+        let getSessions = Mutex<[String?]>([])
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                getSessions.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                return Self.reply(request, status: 405)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "fallback-s1"])
+            }
+            if object["method"] == .string(InitializedNotification.name) {
+                return Self.reply(request, status: 202, headers: [HTTPHeaderName.sessionID: "fallback-s2"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            sessionIDWaitTimeout: .seconds(60),
+            protocolVersion: Version.v2026_07_28)
+        try await withCleanup {
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            #expect(await transport.sessionID == "fallback-s2")
+            await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+            #expect(await eventually { getSessions.withLock { $0 == ["fallback-s2"] } })
+        } cleanup: {
+            await transport.disconnect()
+        }
+    }
+
+    @Test("Slow 4xx application/json body on notifications/initialized is not buffered and does not wedge standalone GET")
+    func slow4xxJSONBodyOnInitializedDoesNotWedgeStandaloneGET() async throws {
+        let key = UUID().uuidString
+        defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
+
+        let getSessions = Mutex<[String?]>([])
+        let errorBodyCancelled = Mutex(false)
+        let initPayload = try Self.response(1, result: Self.initializeResult)
+
+        KeyedStreamingURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                getSessions.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return .complete(response, Data())
+            }
+            let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+            if bodyText.contains("\"initialize\"") {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        HTTPHeaderName.contentType: "application/json",
+                        HTTPHeaderName.sessionID: "slow-4xx-sess",
+                    ])!
+                return .complete(response, initPayload)
+            }
+            // Reply to POST notifications/initialized with 400 + application/json headers and a stalled body.
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 400, httpVersion: "HTTP/1.1",
+                headerFields: [
+                    HTTPHeaderName.contentType: "application/json",
+                    "Content-Length": "100",
+                ])!
+            return .holdOpen(response, Data("{\"jsonrpc\":".utf8)) {
+                errorBodyCancelled.withLock { $0 = true }
+            }
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: streamingConfiguration(key: key),
+            sessionIDWaitTimeout: .milliseconds(30))
+        try await withCleanup {
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+            // notifications/initialized must fail immediately on 400 without buffering the stalled JSON body.
+            await #expect {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            } throws: { error in
+                guard case .transportError(let status as HTTPStatusError) = error as? MCPError else { return false }
+                return status.statusCode == 400
+            }
+            #expect(await eventually { errorBodyCancelled.withLock { $0 } })
+            // In-flight tracking must be released so the standalone GET opens once sessionIDWaitTimeout elapses.
+            #expect(await eventually { getSessions.withLock { $0 == ["slow-4xx-sess"] } })
+        } cleanup: {
+            await transport.disconnect()
+        }
     }
 
     @Test("URLSession network failures remain unwrapped URLError values")

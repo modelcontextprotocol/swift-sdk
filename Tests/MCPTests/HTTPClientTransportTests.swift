@@ -2829,7 +2829,7 @@ import Testing
                         ])!, reply)
                 }
 
-                let log = CapturingLogHandler(minimumLevel: .warning)
+                let log = CapturingLogHandler(minimumLevel: .debug)
                 let configuration = URLSessionConfiguration.ephemeral
                 configuration.protocolClasses = [MockURLProtocol.self]
                 let transport = HTTPClientTransport(
@@ -2841,11 +2841,13 @@ import Testing
                 try await transport.connect()
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
                 await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
                 #expect(foreignReached.withLock { $0 })
                 #expect(
                     log.messages.contains(
                         "Ignoring notifications/initialized on a response redirected across origins"))
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
                 #expect(gets.withLock { $0 } == 0)
                 await transport.disconnect()
             }
@@ -3755,7 +3757,7 @@ import Testing
             }
             other.routes["/landed"] = (202, [:], Data())
 
-            let log = CapturingLogHandler(minimumLevel: .warning)
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "\(server.baseURL)/mcp")!,
                 configuration: .ephemeral,
@@ -3765,12 +3767,14 @@ import Testing
             try await transport.connect()
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
             await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+            #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
 
             #expect(other.requests.map(\.path) == ["/landed"])
             #expect(
                 log.messages.contains(
                     "Ignoring notifications/initialized on a response redirected across origins"))
+            #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
             #expect(gets.withLock { $0 } == 0)
             await transport.disconnect()
         }
