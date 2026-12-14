@@ -501,6 +501,8 @@ Elicitation lets the server ask the user for input. There are two modes:
 
 Declare elicitation modes using array-literal capability descriptors: `[.elicitation]` enables form mode only, `[.elicitation(form: true, url: true)]` enables both modes, and `[.elicitation(url: true)]` enables URL mode only (note that `form:` and `url:` both default to `false` on `.elicitation(form:url:)`). When constructing `Client.Capabilities.Elicitation()` directly, form mode is enabled by default; when a peer sends an empty `elicitation` object on the wire, it decodes as form only.
 
+The client rejects undeclared form or URL modes with `MCPError.invalidParams` (-32602) before invoking the handler, for both server requests and input requests. Without an `elicitation` capability, every mode is rejected, including unknown modes. When `elicitation` is declared, unknown modes pass through to the handler.
+
 ```swift
 let client = Client(
     name: "my-client",
@@ -565,7 +567,8 @@ The server may send `notifications/elicitation/complete` with the `elicitationId
 
 Errors:
 
-- `missingRequiredClientCapabilities` (-32021) at 2026-07-28: a URL input request reached a client that declared only form mode, or an input request reached a client without `elicitation`.
+- `missingRequiredClientCapabilities` (-32021) at 2026-07-28: an SDK server refuses to send input requests requiring an undeclared elicitation mode or an absent `elicitation` capability.
+- `invalidParams` (-32602): the client receives a request or input request for an undeclared form or URL mode, or for any mode when `elicitation` is absent; the handler is not called.
 - No handler: as for [Roots](#roots), with `elicitation/create` as the method.
 
 ## Multi round-trip requests
