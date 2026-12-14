@@ -33,9 +33,17 @@ struct ElicitationModeTests {
         }
     }
 
-    private func parameters(_ mode: String) -> CreateElicitation.Parameters {
+    private static let modeCases = [
+        (mode: "form", includesMode: false),
+        (mode: "form", includesMode: true),
+        (mode: "url", includesMode: true),
+        (mode: "voice", includesMode: true),
+    ]
+
+    private func parameters(_ mode: String, includesMode: Bool = false) -> CreateElicitation.Parameters {
         switch mode {
-        case "form": return .form(.init(message: "Fill form", requestedSchema: .init()))
+        case "form":
+            return .form(.init(message: "Fill form", includesMode: includesMode, requestedSchema: .init()))
         case "url":
             return .url(.init(message: "Open URL", url: "https://example.com/auth", elicitationID: "probe"))
         default: return .unknown(mode: .init(rawValue: mode), ["mode": .string(mode), "message": "Future mode"])
@@ -43,8 +51,9 @@ struct ElicitationModeTests {
     }
 
     @Test("Request modes are checked before calling the handler",
-          arguments: Declaration.allCases, ["form", "url", "voice"])
-    func requestMode(declaration: Declaration, mode: String) async throws {
+          arguments: Declaration.allCases, Self.modeCases)
+    func requestMode(declaration: Declaration, modeCase: (mode: String, includesMode: Bool)) async throws {
+        let mode = modeCase.mode
         // Drive the peer directly: the Swift server checks client capabilities before sending.
         let (clientEnd, serverEnd) = InMemoryTransport.makePair()
         let client = Client(info: .init(name: "c", version: "1"),
@@ -69,7 +78,7 @@ struct ElicitationModeTests {
         _ = try await connecting.value
         _ = try await incoming.next() // notifications/initialized
 
-        let params = parameters(mode)
+        let params = parameters(mode, includesMode: modeCase.includesMode)
         let request: Value = ["jsonrpc": "2.0", "id": "probe", "method": "elicitation/create",
                               "params": try Value(encoding: params)]
         try await serverEnd.send(JSONEncoder().encode(request))
@@ -87,8 +96,9 @@ struct ElicitationModeTests {
     }
 
     @Test("Input-request modes are checked before calling the handler",
-          arguments: Declaration.allCases, ["form", "url", "voice"])
-    func inputRequestMode(declaration: Declaration, mode: String) async throws {
+          arguments: Declaration.allCases, Self.modeCases)
+    func inputRequestMode(declaration: Declaration, modeCase: (mode: String, includesMode: Bool)) async throws {
+        let mode = modeCase.mode
         // Bypass the server's capability validation, as a non-Swift peer could do.
         let client = Client(info: .init(name: "c", version: "1"), capabilities: declaration.capabilities)
         let received = Recorder<CreateElicitation.Parameters>()
@@ -96,7 +106,7 @@ struct ElicitationModeTests {
             await received.record(params)
             return .decline
         }
-        let params = parameters(mode)
+        let params = parameters(mode, includesMode: modeCase.includesMode)
         do {
             let responses = try await client.fulfillInputRequests(["probe": .elicitation(params)]) {
                 .inputRequest(key: $0, requestID: 1)
@@ -110,4 +120,30 @@ struct ElicitationModeTests {
             #expect(await received.values.isEmpty)
         }
     }
+
+    @Test("An unsupported input request rejects the entire batch before any handler runs")
+    func inputRequestBatchPreflight() async throws {
+        let client = Client(info: .init(name: "c", version: "1"), capabilities: [.elicitation, .roots])
+        let calls = Recorder<String>()
+        await client.setElicitationHandler { _, _ in
+            await calls.record("elicitation")
+            return .decline
+        }
+        await client.setHandler(for: ListRoots.self) { _, _ in
+            await calls.record("roots")
+            return .init(roots: [])
+        }
+        let requests: [String: InputRequest] = [
+            "form": .elicitation(parameters("form")),
+            "url": .elicitation(parameters("url")),
+            "roots": .listRoots(),
+        ]
+        await #expect(throws: MCPError.invalidParams("The client did not declare elicitation mode 'url'")) {
+            _ = try await client.fulfillInputRequests(requests) {
+                .inputRequest(key: $0, requestID: 1)
+            }
+        }
+        #expect(await calls.values.isEmpty)
+    }
+
 }

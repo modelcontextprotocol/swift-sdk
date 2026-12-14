@@ -1977,7 +1977,8 @@ public actor Client {
     /// refuses the request with -32602 when it has `tools` or `toolChoice` and
     /// ``capabilities`` has no `sampling.tools`, or when its messages break the
     /// rules for tool uses and tool results. It lowers an `includeContext`
-    /// above ``Configuration/maximumContextInclusion`` to that level.
+    /// above ``Configuration/maximumContextInclusion`` to that level. Elicitation requests
+    /// and input requests for undeclared modes are refused with -32602 before the handler runs.
     ///
     /// - Parameters:
     ///   - method: The request method type to handle.
@@ -1996,16 +1997,8 @@ public actor Client {
                     params = capped
                 }
             }
-            if let elicitation = params as? CreateElicitation.Parameters,
-                let capabilities = await self?.capabilities,
-                !InputRequest.elicitation(elicitation).isSupported(by: capabilities)
-            {
-                let mode = switch elicitation {
-                case .form(let params): params.mode ?? .form
-                case .url(let params): params.mode
-                case .unknown(let mode, _): mode
-                }
-                throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
+            if let elicitation = params as? CreateElicitation.Parameters {
+                try await self?.checkElicitationRequest(elicitation)
             }
             let result = try await handler(params, context)
             return Response(id: request.id, result: result)
@@ -2020,6 +2013,18 @@ public actor Client {
         handler: @escaping @Sendable (M.Parameters) async throws -> M.Result
     ) -> Self {
         fatalError()
+    }
+
+    /// Refuses elicitation modes the client did not declare, before any handler runs.
+    private func checkElicitationRequest(_ params: CreateElicitation.Parameters) throws {
+        guard InputRequest.elicitation(params).isSupported(by: capabilities) else {
+            let mode = switch params {
+            case .form(let params): params.mode ?? .form
+            case .url(let params): params.mode
+            case .unknown(let mode, _): mode
+            }
+            throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
+        }
     }
 
     /// Refuses a sampling request the client must not receive (SEP-1577).
@@ -2837,13 +2842,8 @@ public actor Client {
             guard let handler = methodHandlers[ExactString(request.method)] else {
                 throw MCPError.methodNotFound("No handler registered for \(request.method)")
             }
-            if case .elicitation(let elicitation) = request, !request.isSupported(by: capabilities) {
-                let mode = switch elicitation {
-                case .form(let params): params.mode ?? .form
-                case .url(let params): params.mode
-                case .unknown(let mode, _): mode
-                }
-                throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
+            if case .elicitation(let elicitation) = request {
+                try checkElicitationRequest(elicitation)
             }
             let paramsValue = try request.params()
             let meta: Metadata? = paramsValue.objectValue?["_meta"].flatMap { value in
@@ -5182,6 +5182,8 @@ public actor Client {
     /// The elicitation flow lets servers collect structured input from users during
     /// ongoing interactions. Clients remain in control by mediating the prompt,
     /// collecting the response, and returning the chosen action to the server.
+    /// Requests and input requests for undeclared elicitation modes are refused with -32602
+    /// before the handler runs. Declare the supported modes in ``capabilities``.
     ///
     /// - Parameter handler: A closure that processes elicitation requests and returns user actions.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
