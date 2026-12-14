@@ -501,6 +501,21 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
+- `HTTPClientTransport.defaultConfiguration` sets `urlCache = nil` and
+  `requestCachePolicy = .reloadIgnoringLocalCacheData`, avoiding on-disk `URLCache` I/O for
+  uncacheable JSON-RPC traffic while leaving cookies unchanged.
+- `HTTPClientTransport.send(_:options:)` cancels any superseded in-flight POST with the same
+  request ID, preserves the replacement's tracking entry on cleanup, and clears stale completed
+  authorization records for the reused ID.
+- `StatefulHTTPServerTransport.handleRequest(_:)` and
+  `StatelessHTTPServerTransport.handleRequest(_:)` return HTTP 503 (`MCPError.notConnected`) for
+  MCP requests that pass validation before `connect()`.
+- `StatefulHTTPServerTransport` emits `: keep-alive` SSE comments on the consumer side while a
+  caller waits on an idle stream, so keep-alives never enter the bounded live-stream buffer or
+  detach slow/replaying streams.
+- `HTTPClientTransport` SSE reconnection backoff (after the first retry) and `NetworkTransport`
+  reconnection backoff apply equal jitter at the sleep sites while keeping `reconnectDelay` and
+  `ReconnectionConfiguration.backoffDelay(forAttempt:)` deterministic.
 - Incoming server-to-client requests cancelled before dispatch begins on `Client` no longer send a
   `methodNotFound` reply.
 - HTTP server transports now return header validation errors before malformed-body errors.

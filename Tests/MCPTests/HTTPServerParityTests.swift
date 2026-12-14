@@ -43,6 +43,7 @@ struct HTTPServerParityTests {
     func prepareNarrowing() async throws {
         let transport = StatefulHTTPServerTransport(validators: [ProtocolVersionValidator()])
         await transport.prepare(servingProtocolVersions: [Version.v2026_07_28, Version.v2025_03_26])
+        try await transport.connect()
         for version in [Version.v2025_11_25, Version.v2026_07_28] {
             let request = post(#"{"jsonrpc":"2.0","id":42,"method":"tools/list","params":{}}"#, version: version)
             let response = await transport.handleRequest(request)
@@ -254,6 +255,7 @@ struct HTTPServerParityTests {
     @Test("Stateful keep-alives reach open, resumed GET and POST streams and are never stored")
     func keepAliveCadence() async throws {
         let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(20))
+        try await transport.connect()
         try await withCleanup {
             let initialized = await transport.handleRequest(post(Self.initializeBody))
             let session = try #require(initialized.headers[HTTPHeaderName.sessionID])
@@ -303,11 +305,25 @@ struct HTTPServerParityTests {
     func hugeKeepAlive() async throws {
         let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: .seconds(Int64.max))
         #expect(await transport.keepAliveInterval == .seconds(Int64.max))
+        try await transport.connect()
         try await withCleanup {
-            // Opening a stream starts the timer with this interval.
             let initialized = await transport.handleRequest(post(Self.initializeBody))
             #expect(initialized.statusCode == 200)
-            try await Task.sleep(for: .milliseconds(50))
+            // Reading past the priming event starts the keep-alive timer with this interval.
+            guard case .stream(let stream) = initialized.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+            let received = Mutex(0)
+            let reader = Task {
+                for try await _ in stream {
+                    received.withLock { $0 += 1 }
+                }
+            }
+            #expect(await eventually { received.withLock { $0 } >= 1 })
+            reader.cancel()
+            _ = try? await reader.value
+            #expect(received.withLock { $0 } == 1)
         } cleanup: {
             await transport.disconnect()
         }
@@ -320,6 +336,7 @@ struct HTTPServerParityTests {
             // 2024-11-05 has no priming events; the client asks for a newer revision.
             await transport.prepare(servingProtocolVersions: [Version.v2026_07_28, Version.v2024_11_05])
         }
+        try await transport.connect()
         let initialized = await transport.handleRequest(post(Self.initializeBody))
         let session = try #require(initialized.headers[HTTPHeaderName.sessionID])
         // No MCP-Protocol-Version header: the newest served revision applies.
@@ -343,6 +360,7 @@ struct HTTPServerParityTests {
             let transport = StatefulHTTPServerTransport(validators: [], keepAliveInterval: interval,
                 retryInterval: .seconds(-1))
             #expect(await transport.keepAliveInterval == nil)
+            try await transport.connect()
             let response = await transport.handleRequest(post(
                 #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#))
             guard case .stream(let stream) = response.body else { Issue.record("Expected SSE"); continue }
@@ -356,6 +374,7 @@ struct HTTPServerParityTests {
 
         // A zero retry interval is kept: it asks for immediate reconnection.
         let immediate = StatefulHTTPServerTransport(validators: [], keepAliveInterval: nil, retryInterval: .zero)
+        try await immediate.connect()
         let response = await immediate.handleRequest(post(Self.initializeBody))
         guard case .stream(let stream) = response.body else { Issue.record("Expected SSE"); return }
         var iterator = stream.makeAsyncIterator()

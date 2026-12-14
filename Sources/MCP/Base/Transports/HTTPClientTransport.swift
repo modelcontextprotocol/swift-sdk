@@ -158,9 +158,17 @@ public actor HTTPClientTransport: Transport {
     /// clamped to ``retryIntervalBounds``.
     private var retryInterval: Int = 3000  // Default 3000ms per SSE spec
 
+    private struct InFlightPost {
+        let generation: UInt64
+        let task: Task<Void, Swift.Error>
+    }
+
+    /// Monotonic counter distinguishing successive POSTs that reuse the same JSON-RPC ID.
+    private var inFlightPostGeneration: UInt64 = 0
+
     /// The POSTs of requests in flight, by JSON-RPC ID. Cancelled by
     /// ``disconnect()`` and by an outgoing `notifications/cancelled`.
-    private var inFlightPosts: [ID: Task<Void, Swift.Error>] = [:]
+    private var inFlightPosts: [ID: InFlightPost] = [:]
     /// The other POSTs in flight: notifications, and responses to server
     /// requests. Cancelled by ``disconnect()``.
     private var otherPosts: [UUID: Task<Void, Swift.Error>] = [:]
@@ -192,6 +200,8 @@ public actor HTTPClientTransport: Transport {
     static let maxCompletedAuthorizations = 64
 
     private struct Authorization {
+        /// Generation of the ``InFlightPost`` this record belongs to.
+        var generation: UInt64
         /// Authorizer or `requestModifier` calls in progress for the request's POST.
         var active = 0
         /// When the last one ended.
@@ -240,6 +250,23 @@ public actor HTTPClientTransport: Transport {
         return overflow ? maxReconnectDelay : min(delay, maxReconnectDelay)
     }
 
+    /// ``reconnectDelay(retryInterval:consecutiveFailures:)`` with equal
+    /// jitter: from half the delay up to all of it, so that clients that lost
+    /// a server together do not reconnect in lockstep. The first reconnect
+    /// waits exactly the server's `retry:` interval.
+    ///
+    /// - Parameter randomUnit: A value in `0...1`; injected by tests.
+    static func jitteredReconnectDelay(
+        retryInterval: Int, consecutiveFailures: Int,
+        randomUnit: () -> Double = { Double.random(in: 0.0...1.0) }
+    ) -> Int {
+        let delay = reconnectDelay(retryInterval: retryInterval, consecutiveFailures: consecutiveFailures)
+        guard consecutiveFailures > 1 else { return delay }
+        let rawUnit = randomUnit()
+        let unit = rawUnit.isFinite ? min(max(rawUnit, 0.0), 1.0) : 1.0
+        return Int(Double(delay) * (0.5 + 0.5 * unit))
+    }
+
     /// The per-host connection limit of ``defaultConfiguration``.
     public static let defaultMaximumConnectionsPerHost = 64
 
@@ -248,7 +275,13 @@ public actor HTTPClientTransport: Transport {
 
     /// The default URLSession configuration: `URLSessionConfiguration.default`
     /// with `httpMaximumConnectionsPerHost` raised to
-    /// ``defaultMaximumConnectionsPerHost``.
+    /// ``defaultMaximumConnectionsPerHost``, and with the URL cache turned off
+    /// (`urlCache` is `nil` and `requestCachePolicy` is
+    /// `reloadIgnoringLocalCacheData`).
+    ///
+    /// JSON-RPC responses are never cacheable, so the cache only costs the
+    /// host app disk reads and writes in the shared on-disk cache. Cookies
+    /// are left at the system defaults.
     ///
     /// Over HTTP/1.1 every request in flight holds a connection until its
     /// response ends, and the GET stream holds one more. A server-to-client
@@ -259,6 +292,8 @@ public actor HTTPClientTransport: Transport {
     public static var defaultConfiguration: URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         configuration.httpMaximumConnectionsPerHost = defaultMaximumConnectionsPerHost
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return configuration
     }
 
@@ -577,7 +612,7 @@ public actor HTTPClientTransport: Transport {
 
         // POSTs still in flight, including response streams waiting to
         // resume, end now instead of sleeping on a server-chosen delay.
-        for task in inFlightPosts.values { task.cancel() }
+        for post in inFlightPosts.values { post.task.cancel() }
         inFlightPosts.removeAll()
         // On Apple platforms a request keeps the sessions valid until its
         // response headers arrive, so end the other POSTs too.
@@ -670,18 +705,39 @@ public actor HTTPClientTransport: Transport {
                 cancelledBeforeSend.remove(at: cancelled)
                 throw CancellationError()
             }
+            // A second send with an id still in flight replaces the first, which
+            // is cancelled so that its POST is not orphaned beyond the reach of
+            // cancelRequest(_:) and disconnect().
+            inFlightPostGeneration &+= 1
+            let generation = inFlightPostGeneration
+            if let superseded = inFlightPosts[id] {
+                logger.warning(
+                    "Cancelling superseded in-flight POST for duplicate request ID",
+                    metadata: ["requestID": "\(id)"])
+                superseded.task.cancel()
+                var supersededAuth = authorizations.removeValue(forKey: id)
+                supersededAuth?.resumeWaiters()
+            }
+            // The id starts a new exchange: the record of an earlier POST that used it
+            // must not answer authorizationEnd(of:) while this one has none of its own.
+            if completedAuthorizations.removeValue(forKey: id) != nil {
+                completedAuthorizationOrder.removeAll { $0 == id }
+            }
             let task = Task { try await self.post(message, headers: headers) }
-            inFlightPosts[id] = task
+            inFlightPosts[id] = InFlightPost(generation: generation, task: task)
             defer {
-                inFlightPosts[id] = nil
-                var ended = authorizations.removeValue(forKey: id)
-                if let ended, let lastEnded = ended.lastEnded {
-                    recordCompletedAuthorization(
-                        CompletedAuthorization(lastEnded: lastEnded, intervals: ended.intervals),
-                        for: id
-                    )
+                // The first send's cleanup must not drop a superseding send's entry.
+                if inFlightPosts[id]?.generation == generation {
+                    inFlightPosts[id] = nil
+                    var ended = authorizations.removeValue(forKey: id)
+                    if let ended, let lastEnded = ended.lastEnded {
+                        recordCompletedAuthorization(
+                            CompletedAuthorization(lastEnded: lastEnded, intervals: ended.intervals),
+                            for: id
+                        )
+                    }
+                    ended?.resumeWaiters()
                 }
-                ended?.resumeWaiters()
             }
             try await withTaskCancellationHandler {
                 try await task.value
@@ -693,7 +749,7 @@ public actor HTTPClientTransport: Transport {
         // The client ignores a cancelled request's response: stop reading
         // and resuming its stream.
         if let cancelled = message.cancelledRequestID {
-            inFlightPosts[cancelled]?.cancel()
+            inFlightPosts[cancelled]?.task.cancel()
         }
         // In a task of its own, so that disconnect() can end it.
         let key = UUID()
@@ -720,7 +776,7 @@ public actor HTTPClientTransport: Transport {
     /// ids only.
     func cancelRequest(_ id: ID) {
         if let post = inFlightPosts[id] {
-            post.cancel()
+            post.task.cancel()
             return
         }
         guard !cancelledBeforeSend.contains(id) else { return }
@@ -846,15 +902,22 @@ public actor HTTPClientTransport: Transport {
         authorizations[id]?.intervals.count ?? completedAuthorizations[id]?.intervals.count ?? 0
     }
 
-    private func beginAuthorization(for id: ID) -> ContinuousClock.Instant? {
+    private func beginAuthorization(for id: ID) -> (started: ContinuousClock.Instant, generation: UInt64)? {
         guard isConnected, !Task.isCancelled, authorizer != nil || requestModifier != nil else { return nil }
-        authorizations[id, default: Authorization()].active += 1
-        return now()
+        let generation = inFlightPosts[id]?.generation ?? 0
+        var state = authorizations[id] ?? Authorization(generation: generation)
+        if state.generation != generation {
+            state.resumeWaiters()
+            state = Authorization(generation: generation)
+        }
+        state.active += 1
+        authorizations[id] = state
+        return (now(), generation)
     }
 
-    private func endAuthorization(for id: ID, started: ContinuousClock.Instant) {
+    private func endAuthorization(for id: ID, started: ContinuousClock.Instant, generation: UInt64) {
         let ended = max(started, now())
-        if var state = authorizations[id] {
+        if var state = authorizations[id], state.generation == generation {
             state.active -= 1
             state.lastEnded = ended
             if ended > started {
@@ -885,12 +948,16 @@ public actor HTTPClientTransport: Transport {
     /// Runs an authorizer or `requestModifier` call for the POST of `message`,
     /// recording its end timestamp and `[start, end]` interval for
     /// ``authorizationEnd(of:)`` and ``authorizationDuration(of:since:)``.
-    private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async rethrows -> T {
-        guard let id = message.requestID, let started = beginAuthorization(for: id) else {
+    private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async throws -> T {
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
+        guard let id = message.requestID, let token = beginAuthorization(for: id) else {
             return try await body()
         }
         defer {
-            endAuthorization(for: id, started: started)
+            endAuthorization(for: id, started: token.started, generation: token.generation)
         }
         return try await body()
     }
@@ -901,18 +968,21 @@ public actor HTTPClientTransport: Transport {
         _ reference: WeakReference,
         requestID: ID?,
         _ body: () async throws -> T
-    ) async rethrows -> T {
+    ) async throws -> T {
+        try Task.checkCancellation()
         guard let requestID,
-            let started = await reference.transport?.beginAuthorization(for: requestID)
+            let token = await reference.transport?.beginAuthorization(for: requestID)
         else {
             return try await body()
         }
         do {
             let result = try await body()
-            await reference.transport?.endAuthorization(for: requestID, started: started)
+            await reference.transport?.endAuthorization(
+                for: requestID, started: token.started, generation: token.generation)
             return result
         } catch {
-            await reference.transport?.endAuthorization(for: requestID, started: started)
+            await reference.transport?.endAuthorization(
+                for: requestID, started: token.started, generation: token.generation)
             throw error
         }
     }
@@ -928,6 +998,7 @@ public actor HTTPClientTransport: Transport {
         guard isConnected else {
             throw notConnectedError
         }
+        try Task.checkCancellation()
 
         if let authorizer {
             try Self.requireAuthorizableEndpoint(endpoint)
@@ -947,6 +1018,10 @@ public actor HTTPClientTransport: Transport {
         let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
 
         while true {
+            guard isConnected else {
+                throw notConnectedError
+            }
+            try Task.checkCancellation()
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.addValue(
@@ -991,6 +1066,7 @@ public actor HTTPClientTransport: Transport {
             guard isConnected else {
                 throw notConnectedError
             }
+            try Task.checkCancellation()
             setSessionHeader(on: &request)
             HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
             // What the server answers about.
@@ -1001,6 +1077,10 @@ public actor HTTPClientTransport: Transport {
             var redirectChain = HTTPRedirectChain()
             do {
                 let (body, response) = try await session.responseBody(for: request, streaming: streamingSession)
+                if Task.isCancelled {
+                    body.cancel()
+                    throw CancellationError()
+                }
                 respondedURL = response.url
                 redirectChain = body.redirectChain
                 if let failure = redirectChain.failure {
@@ -1029,6 +1109,10 @@ public actor HTTPClientTransport: Transport {
                     operationKey: operationKey,
                     sentAuthorization: redirectChain.sentAuthorization
                         ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
+                guard isConnected else {
+                    throw notConnectedError
+                }
+                try Task.checkCancellation()
                 let handled: HTTPChallengeResult
                 do {
                     handled = try await authorizing(message) {
@@ -1067,6 +1151,10 @@ public actor HTTPClientTransport: Transport {
         acceptSessionID: Bool
     ) async throws {
         defer { body.cancel() }
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
         guard let httpResponse = response as? HTTPURLResponse else {
             throw MCPError.internalError("Invalid HTTP response")
         }
@@ -1093,6 +1181,7 @@ public actor HTTPClientTransport: Transport {
             // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
             if httpResponse.expectedContentLength <= Int64(errorLimit) {
                 let errorBody = try await body.collect(limit: errorLimit + 1)
+                try Task.checkCancellation()
                 if errorBody.count <= errorLimit,
                     deliverErrorResponse(
                         errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
@@ -1103,6 +1192,7 @@ public actor HTTPClientTransport: Transport {
             }
             body.cancel()
         }
+        try Task.checkCancellation()
         try processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
         guard case 200..<300 = httpResponse.statusCode else { return }
 
@@ -1135,6 +1225,7 @@ public actor HTTPClientTransport: Transport {
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             let buffer = try await body.collect(limit: maximumMessageLength == .max ? .max : maximumMessageLength + 1)
+            try Task.checkCancellation()
             guard buffer.count <= maximumMessageLength else {
                 body.cancel()
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
@@ -1419,7 +1510,7 @@ public actor HTTPClientTransport: Transport {
 
             do {
                 if !isFirstAttempt {
-                    let delayMs = reconnectDelay(
+                    let delayMs = jitteredReconnectDelay(
                         retryInterval: state.retryInterval, consecutiveFailures: consecutiveFailures)
                     logger.debug("⏳ Waiting before SSE reconnection", metadata: ["retryMs": "\(delayMs)"])
                     try await Task.sleep(for: .milliseconds(delayMs))
@@ -1434,8 +1525,12 @@ public actor HTTPClientTransport: Transport {
                 consecutiveFailures = receivedEvents ? 0 : consecutiveFailures + 1
 
                 // `nil` once the transport is released or disconnected.
+                // From the second consecutive failure the sleep is jittered: report the
+                // upper bound, which is what `reconnectDelay` returns.
                 let willRetryAfter = await reference.transport?.listenState().map {
-                    "\(reconnectDelay(retryInterval: $0.retryInterval, consecutiveFailures: consecutiveFailures))ms"
+                    let delay = reconnectDelay(
+                        retryInterval: $0.retryInterval, consecutiveFailures: consecutiveFailures)
+                    return consecutiveFailures > 1 ? "up to \(delay)ms" : "\(delay)ms"
                 }
                 logger.info("🔌 SSE stream closed gracefully, will reconnect", metadata: [
                     "attempt": "\(attemptCount)",
