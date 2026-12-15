@@ -741,7 +741,7 @@ struct HTTPClientNegotiationTests {
         let initializedAccepted = Mutex(false)
         let preInitGetSeen = Mutex(false)
         let postInitGetSessions = Mutex<[String?]>([])
-        let listChangedReceived = Mutex(false)
+        let listChangedReceived = Locked(false)
 
         await IsolatedMockURLProtocol.setHandler(key: key) { request in
             if request.httpMethod == "GET" {
@@ -1172,7 +1172,7 @@ struct HTTPClientNegotiationTests {
         let preInitEntered = Mutex(false)
         let initializedAccepted = Mutex(false)
         let postInitSessions = Mutex<[String?]>([])
-        let listChangedReceived = Mutex(false)
+        let listChangedReceived = Locked(false)
 
         await IsolatedMockURLProtocol.setHandler(key: key) { request in
             if request.httpMethod == "GET" {
@@ -2276,7 +2276,7 @@ struct HTTPClientNegotiationTests {
         let initializedAccepted = Mutex(false)
         let preInitGetSessions = Mutex<[String?]>([])
         let postInitGetSessions = Mutex<[String?]>([])
-        let listChangedReceived = Mutex(false)
+        let listChangedReceived = Locked(false)
 
         await IsolatedMockURLProtocol.setHandler(key: key) { request in
             if request.httpMethod == "GET" {
@@ -3116,10 +3116,12 @@ struct HTTPClientNegotiationTests {
             let initPayload = try Self.response(1, result: Self.initializeResult)
             let reinitErrorPayload = Data(
                 #"{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"Already initialized"}}"#.utf8)
-            let oversizedPayload = Data(
-                #"{"jsonrpc":"2.0","id":4,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":""#.utf8
-                    + Data(repeating: UInt8(ascii: "x"), count: 1024)
-                    + Data(#"","version":"1"}}}"#.utf8))
+            let oversizedPayload =
+                Data(
+                    #"{"jsonrpc":"2.0","id":4,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":""#
+                        .utf8)
+                + Data(repeating: UInt8(ascii: "x"), count: 1024)
+                + Data(#"","version":"1"}}}"#.utf8)
 
             KeyedStreamingURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
