@@ -1864,7 +1864,7 @@ counter `0` is rejected with HTTP 400.
   stream. When a transport configured for 2026-07-28 falls back to `initialize`
   against a handshake-only server, it still records `Mcp-Session-Id` from the
   `initialize` reply and opens the GET stream once `didNegotiate` switches to
-  the handshake revision.
+  the handshake revision and `notifications/initialized` completes.
 - `HTTPClientAuthorizer.didReceiveResponse(headers:for:)` receives the URL that
   actually answered the request (after redirects), not the initial request URL.
 - Redirect handling:
