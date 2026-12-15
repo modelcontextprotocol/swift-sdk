@@ -740,8 +740,18 @@ package enum JSONRPCMessageKind: Decodable {
             } else if let id {
                 self = .request(id: id, method: method)
             } else {
-                // A number too large to decode as a `Value` is `nil` here.
-                let reason = InvalidRequestReason.id(try? container.decode(Value.self, forKey: .id))
+                // Reject object/array IDs directly without materializing a `Value` tree,
+                // so deeply nested container IDs report a type error rather than "out of range".
+                enum EmptyKey: CodingKey {}
+                let reason: String
+                if (try? container.nestedContainer(keyedBy: EmptyKey.self, forKey: .id)) != nil
+                    || (try? container.nestedUnkeyedContainer(forKey: .id)) != nil
+                {
+                    reason = InvalidRequestReason.id(.array([]))
+                } else {
+                    // A number too large to decode as a `Value` is `nil` here.
+                    reason = InvalidRequestReason.id(try? container.decode(Value.self, forKey: .id))
+                }
                 self = .invalid(method: method, id: nil, reason: reason)
             }
         } else if container.contains(.result) || container.contains(.error),
@@ -802,11 +812,19 @@ package enum JSONRPCMessageKind: Decodable {
     /// The `requestId` of a `notifications/cancelled` message, read like a
     /// request's ID, or `nil` for any other message.
     static func cancelledRequestID(in data: Data) -> ID? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            json["method"] as? String == CancelledNotification.name,
-            let params = json["params"] as? [String: Any]
+        struct Probe: Decodable {
+            struct Params: Decodable {
+                let requestId: ID?
+            }
+
+            let method: String
+            let params: Params?
+        }
+
+        guard let probe = try? JSONDecoder().decode(Probe.self, from: data),
+            probe.method == CancelledNotification.name
         else { return nil }
-        return extractID(from: ["id": params["requestId"] as Any])
+        return probe.params?.requestId
     }
 }
 

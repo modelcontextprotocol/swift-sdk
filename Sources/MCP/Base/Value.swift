@@ -6,6 +6,32 @@ import class Foundation.JSONEncoder
 ///
 /// Frozen: no case is added in 1.x (the cases are the JSON data model).
 public enum Value: Hashable, Sendable {
+    /// Maximum container nesting depth accepted when decoding or encoding a ``Value``.
+    ///
+    /// Keeps recursive `Codable` decoding and encoding well within 512 KiB
+    /// secondary and cooperative-pool thread stacks (including Debug and
+    /// sanitizer builds) while allowing deeply nested JSON schemas and tool payloads.
+    static let maximumCodingDepth = 80
+
+    /// Tracks active ``Value`` container nesting depth during `init(from:)` so
+    /// depth enforcement stays O(1) per nested level and still applies to custom
+    /// decoders that do not populate `codingPath`.
+    private static let decodingDepth = TaskLocal(wrappedValue: 0)
+
+    /// Enclosing container depth supplied by fast-path slice decoders (for example,
+    /// sliced `params._meta` or `result` buffers) so their nesting bound matches
+    /// full-envelope decoding.
+    private static let decodingDepthOffset = TaskLocal(wrappedValue: 0)
+
+    /// Tracks active ``Value`` container nesting depth during `encode(to:)`.
+    private static let encodingDepth = TaskLocal(wrappedValue: 0)
+
+    /// Runs `operation` with `offset` enclosing containers counted toward
+    /// ``maximumCodingDepth`` when decoding a ``Value`` from a JSON slice.
+    static func withDecodingDepthOffset<T>(_ offset: Int, operation: () throws -> T) rethrows -> T {
+        try decodingDepthOffset.withValue(offset, operation: operation)
+    }
+
     /// JSON `null`.
     case null
     /// A JSON boolean.
@@ -33,8 +59,14 @@ public enum Value: Hashable, Sendable {
         if let valueAsValue = value as? Value {
             self = valueAsValue
         } else {
-            let data = try MCPJSON.makeEncoder().encode(value)
-            self = try JSONDecoder().decode(Value.self, from: data)
+            let data = try Self.encodingDepth.withValue(0) {
+                try MCPJSON.makeEncoder().encode(value)
+            }
+            self = try Self.decodingDepth.withValue(0) {
+                try Self.decodingDepthOffset.withValue(0) {
+                    try JSONDecoder().decode(Value.self, from: data)
+                }
+            }
         }
     }
 
@@ -111,6 +143,273 @@ public enum Value: Hashable, Sendable {
     }
 }
 
+// MARK: - Equatable & Hashable
+
+extension Value {
+    public static func == (lhs: Value, rhs: Value) -> Bool {
+        equals(lhs, rhs, coerceNumbers: false)
+    }
+
+    static func equals(_ lhs: Value, _ rhs: Value, coerceNumbers: Bool) -> Bool {
+        enum EqualFrame {
+            case array([Value], [Value], Int)
+            case object([String: Value], [String: Value], Dictionary<String, Value>.Index)
+        }
+
+        enum PairResult {
+            case equal
+            case notEqual
+            case descend(EqualFrame)
+        }
+
+        @inline(__always)
+        func comparePair(_ left: Value, _ right: Value) -> PairResult {
+            switch (left, right) {
+            case (.null, .null):
+                return .equal
+            case (.bool(let l), .bool(let r)):
+                return l == r ? .equal : .notEqual
+            case (.int(let l), .int(let r)):
+                return l == r ? .equal : .notEqual
+            case (.double(let l), .double(let r)):
+                return l == r ? .equal : .notEqual
+            case (.int(let l), .double(let r)), (.double(let r), .int(let l)):
+                return coerceNumbers && Double(l) == r ? .equal : .notEqual
+            case (.string(let l), .string(let r)):
+                return l == r ? .equal : .notEqual
+            case (.array(let l), .array(let r)):
+                guard l.count == r.count else { return .notEqual }
+                return l.isEmpty ? .equal : .descend(.array(l, r, 0))
+            case (.object(let l), .object(let r)):
+                guard l.count == r.count else { return .notEqual }
+                return l.isEmpty ? .equal : .descend(.object(l, r, l.startIndex))
+            default:
+                return .notEqual
+            }
+        }
+
+        var frame: EqualFrame
+        switch comparePair(lhs, rhs) {
+        case .equal:
+            return true
+        case .notEqual:
+            return false
+        case .descend(let initial):
+            frame = initial
+        }
+
+        var stack: [EqualFrame] = []
+        while true {
+            switch frame {
+            case .array(let left, let right, var index):
+                var descended = false
+                while index < left.count {
+                    let lItem = left[index]
+                    let rItem = right[index]
+                    index += 1
+                    switch comparePair(lItem, rItem) {
+                    case .equal:
+                        continue
+                    case .notEqual:
+                        return false
+                    case .descend(let child):
+                        if index < left.count {
+                            stack.append(.array(left, right, index))
+                        }
+                        frame = child
+                        descended = true
+                    }
+                    if descended { break }
+                }
+                if descended { continue }
+
+            case .object(let left, let right, var index):
+                var descended = false
+                while index < left.endIndex {
+                    let (key, lItem) = left[index]
+                    left.formIndex(after: &index)
+                    guard let rItem = right[key] else { return false }
+                    switch comparePair(lItem, rItem) {
+                    case .equal:
+                        continue
+                    case .notEqual:
+                        return false
+                    case .descend(let child):
+                        if index < left.endIndex {
+                            stack.append(.object(left, right, index))
+                        }
+                        frame = child
+                        descended = true
+                    }
+                    if descended { break }
+                }
+                if descended { continue }
+            }
+
+            guard let next = stack.popLast() else {
+                return true
+            }
+            frame = next
+        }
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        enum HashFrame {
+            case array([Value], Int)
+            case object(
+                parentHasher: Hasher,
+                dict: [String: Value],
+                nextIndex: Dictionary<String, Value>.Index,
+                commutativeHash: Int
+            )
+        }
+
+        enum HashStep {
+            case done
+            case descendArray([Value])
+            case descendObject([String: Value])
+        }
+
+        @inline(__always)
+        func hashShallow(_ value: Value, into target: inout Hasher) -> HashStep {
+            switch value {
+            case .null:
+                target.combine(0 as UInt8)
+                return .done
+            case .bool(let v):
+                target.combine(1 as UInt8)
+                target.combine(v)
+                return .done
+            case .int(let v):
+                target.combine(2 as UInt8)
+                target.combine(v)
+                return .done
+            case .double(let v):
+                target.combine(3 as UInt8)
+                target.combine(v)
+                return .done
+            case .string(let v):
+                target.combine(4 as UInt8)
+                target.combine(v)
+                return .done
+            case .array(let items):
+                target.combine(5 as UInt8)
+                target.combine(items.count)
+                return items.isEmpty ? .done : .descendArray(items)
+            case .object(let dict):
+                target.combine(6 as UInt8)
+                target.combine(dict.count)
+                return dict.isEmpty ? .done : .descendObject(dict)
+            }
+        }
+
+        // Fast path for scalars and empty containers avoids allocating a work stack.
+        var frame: HashFrame
+        switch hashShallow(self, into: &hasher) {
+        case .done:
+            return
+        case .descendArray(let items):
+            frame = .array(items, 0)
+        case .descendObject(let dict):
+            frame = .object(
+                parentHasher: hasher,
+                dict: dict,
+                nextIndex: dict.startIndex,
+                commutativeHash: 0)
+        }
+
+        var currentHasher = hasher
+        var stack: [HashFrame] = []
+        while true {
+            switch frame {
+            case .array(let items, var index):
+                var descended = false
+                while index < items.count {
+                    let item = items[index]
+                    index += 1
+                    switch hashShallow(item, into: &currentHasher) {
+                    case .done:
+                        continue
+                    case .descendArray(let child):
+                        if index < items.count {
+                            stack.append(.array(items, index))
+                        }
+                        frame = .array(child, 0)
+                        descended = true
+                    case .descendObject(let child):
+                        if index < items.count {
+                            stack.append(.array(items, index))
+                        }
+                        frame = .object(
+                            parentHasher: currentHasher,
+                            dict: child,
+                            nextIndex: child.startIndex,
+                            commutativeHash: 0)
+                        descended = true
+                    }
+                    if descended { break }
+                }
+                if descended { continue }
+
+            case .object(let parentHasher, let dict, var index, var commutativeHash):
+                var descended = false
+                while index < dict.endIndex {
+                    let (key, item) = dict[index]
+                    dict.formIndex(after: &index)
+                    var entryHasher = Hasher()
+                    entryHasher.combine(key)
+                    switch hashShallow(item, into: &entryHasher) {
+                    case .done:
+                        commutativeHash ^= entryHasher.finalize()
+                    case .descendArray(let child):
+                        stack.append(
+                            .object(
+                                parentHasher: parentHasher,
+                                dict: dict,
+                                nextIndex: index,
+                                commutativeHash: commutativeHash))
+                        currentHasher = entryHasher
+                        frame = .array(child, 0)
+                        descended = true
+                    case .descendObject(let child):
+                        stack.append(
+                            .object(
+                                parentHasher: parentHasher,
+                                dict: dict,
+                                nextIndex: index,
+                                commutativeHash: commutativeHash))
+                        frame = .object(
+                            parentHasher: entryHasher,
+                            dict: child,
+                            nextIndex: child.startIndex,
+                            commutativeHash: 0)
+                        descended = true
+                    }
+                    if descended { break }
+                }
+                if descended { continue }
+                currentHasher = parentHasher
+                currentHasher.combine(commutativeHash)
+            }
+
+            guard let popped = stack.popLast() else {
+                hasher = currentHasher
+                return
+            }
+            if case .object(let parentHasher, let dict, let nextIndex, var commutativeHash) = popped {
+                commutativeHash ^= currentHasher.finalize()
+                frame = .object(
+                    parentHasher: parentHasher,
+                    dict: dict,
+                    nextIndex: nextIndex,
+                    commutativeHash: commutativeHash)
+            } else {
+                frame = popped
+            }
+        }
+    }
+}
+
 // MARK: - Codable
 
 extension Value: Codable {
@@ -124,9 +423,12 @@ extension Value: Codable {
     /// else a `Double`, so a very large or very precise number can change value,
     /// not only spelling.
     ///
+    /// Container nesting is bounded to 80 levels (including any enclosing
+    /// containers on `decoder.codingPath`).
+    ///
     /// - Parameter decoder: The decoder to read data from.
     /// - Throws: `DecodingError.dataCorrupted` if the decoded value does not
-    ///   match any JSON type.
+    ///   match any JSON type or exceeds the maximum nesting depth.
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
 
@@ -140,18 +442,69 @@ extension Value: Codable {
             self = .double(value)
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
-        } else if let value = try? container.decode([String: Value].self) {
-            self = .object(value)
-        } else if let value = try? container.decode([Value].self) {
-            self = .array(value)
         } else {
-            throw DecodingError.dataCorruptedError(
-                in: container, debugDescription: "Value type not found")
+            let current = Self.decodingDepth.get()
+            let nextDepth = (current > 0 ? current : (decoder.codingPath.count + Self.decodingDepthOffset.get())) + 1
+            guard nextDepth <= Self.maximumCodingDepth else {
+                throw DecodingError.dataCorrupted(
+                    DecodingError.Context(
+                        codingPath: decoder.codingPath,
+                        debugDescription:
+                            "Maximum JSON nesting depth of \(Self.maximumCodingDepth) exceeded"
+                    ))
+            }
+            self = try Self.decodingDepth.withValue(nextDepth) {
+                do {
+                    return .object(try container.decode([String: Value].self))
+                } catch DecodingError.typeMismatch(_, let context)
+                    where context.codingPath.count <= decoder.codingPath.count
+                {
+                    // Not a JSON object at this level; fall through to try an array.
+                }
+                do {
+                    return .array(try container.decode([Value].self))
+                } catch DecodingError.typeMismatch(_, let context)
+                    where context.codingPath.count <= decoder.codingPath.count
+                {
+                    // Neither an object nor an array.
+                }
+                throw DecodingError.dataCorruptedError(
+                    in: container, debugDescription: "Value type not found")
+            }
         }
     }
 
+    /// Encodes this value into the given encoder.
+    ///
+    /// Container nesting is bounded to 80 levels (including any enclosing
+    /// containers on `encoder.codingPath`).
+    ///
+    /// - Parameter encoder: The encoder to write data to.
+    /// - Throws: `EncodingError.invalidValue` if the value exceeds the maximum
+    ///   nesting depth or contains a value the encoder cannot represent.
     public func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
+
+        func encodeContainer<C: Collection & Encodable>(_ value: C) throws {
+            let current = Self.encodingDepth.get()
+            let nextDepth = (current > 0 ? current : encoder.codingPath.count) + 1
+            guard nextDepth <= Self.maximumCodingDepth else {
+                throw EncodingError.invalidValue(
+                    self,
+                    EncodingError.Context(
+                        codingPath: encoder.codingPath,
+                        debugDescription:
+                            "Maximum JSON nesting depth of \(Self.maximumCodingDepth) exceeded"
+                    ))
+            }
+            if value.isEmpty {
+                try container.encode(value)
+            } else {
+                try Self.encodingDepth.withValue(nextDepth) {
+                    try container.encode(value)
+                }
+            }
+        }
 
         switch self {
         case .null:
@@ -165,30 +518,103 @@ extension Value: Codable {
         case .string(let value):
             try container.encode(value)
         case .array(let value):
-            try container.encode(value)
+            try encodeContainer(value)
         case .object(let value):
-            try container.encode(value)
+            try encodeContainer(value)
         }
     }
 }
 
 extension Value: CustomStringConvertible {
     public var description: String {
-        switch self {
-        case .null:
-            return ""
-        case .bool(let value):
-            return value.description
-        case .int(let value):
-            return value.description
-        case .double(let value):
-            return value.description
-        case .string(let value):
-            return value.description
-        case .array(let value):
-            return value.description
-        case .object(let value):
-            return value.description
+        enum DescriptionFrame {
+            case array([Value], Int)
+            case object([String: Value], Dictionary<String, Value>.Index, Bool)
+        }
+
+        @inline(__always)
+        func appendShallow(_ value: Value, to output: inout String) -> DescriptionFrame? {
+            switch value {
+            case .null:
+                return nil
+            case .bool(let v):
+                output.append(v.description)
+                return nil
+            case .int(let v):
+                output.append(v.description)
+                return nil
+            case .double(let v):
+                output.append(v.description)
+                return nil
+            case .string(let v):
+                output.append(v.description)
+                return nil
+            case .array(let items):
+                if items.isEmpty {
+                    output.append("[]")
+                    return nil
+                }
+                output.append("[")
+                return .array(items, 0)
+            case .object(let dict):
+                if dict.isEmpty {
+                    output.append("[:]")
+                    return nil
+                }
+                output.append("[")
+                return .object(dict, dict.startIndex, true)
+            }
+        }
+
+        // Fast path for scalars and empty containers avoids allocating a work stack.
+        var output = ""
+        guard var frame = appendShallow(self, to: &output) else {
+            return output
+        }
+
+        var stack: [DescriptionFrame] = []
+        while true {
+            switch frame {
+            case .array(let items, var index):
+                var descended = false
+                while index < items.count {
+                    if index > 0 { output.append(", ") }
+                    let item = items[index]
+                    index += 1
+                    if let child = appendShallow(item, to: &output) {
+                        stack.append(.array(items, index))
+                        frame = child
+                        descended = true
+                        break
+                    }
+                }
+                if descended { continue }
+                output.append("]")
+
+            case .object(let dict, var index, var isFirst):
+                var descended = false
+                while index < dict.endIndex {
+                    if !isFirst { output.append(", ") }
+                    isFirst = false
+                    let (key, item) = dict[index]
+                    dict.formIndex(after: &index)
+                    output.append(key.debugDescription)
+                    output.append(": ")
+                    if let child = appendShallow(item, to: &output) {
+                        stack.append(.object(dict, index, false))
+                        frame = child
+                        descended = true
+                        break
+                    }
+                }
+                if descended { continue }
+                output.append("]")
+            }
+
+            guard let next = stack.popLast() else {
+                return output
+            }
+            frame = next
         }
     }
 }

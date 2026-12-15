@@ -271,11 +271,18 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                     }
                     let spliced = TopLevelJSONScanner.splice(
                         data, range: idRange, with: MCPJSON.encodeID(exchange.clientID))
-                    let response =
-                        exchange.isSubscriptionStream
-                        ? JSONRPCMessageFields.replacingSubscriptionID(
+                    let response: Data
+                    if exchange.isSubscriptionStream {
+                        guard let rewrittenSub = JSONRPCMessageFields.replacingSubscriptionID(
                             in: spliced, internalID: id, with: exchange.clientID)
-                        : spliced
+                        else {
+                            failUnrewritableResponse(exchange: exchange, internalID: id)
+                            return
+                        }
+                        response = rewrittenSub
+                    } else {
+                        response = spliced
+                    }
                     exchange.outgoing.yield(.response(response, errorCode: scanned.errorCode))
                     exchange.outgoing.finish()
                     return
@@ -294,11 +301,20 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                     )
                     return
                 }
-                let payload =
-                    exchange.isSubscriptionStream
-                    ? JSONRPCMessageFields.replacingSubscriptionID(
+                let payload: Data
+                if exchange.isSubscriptionStream {
+                    guard let rewrittenSub = JSONRPCMessageFields.replacingSubscriptionID(
                         in: data, internalID: related, with: exchange.clientID)
-                    : data
+                    else {
+                        logger.error(
+                            "Failed to rewrite outgoing subscription ID",
+                            metadata: ["requestID": "\(related)", "method": "\(method)"])
+                        return
+                    }
+                    payload = rewrittenSub
+                } else {
+                    payload = data
+                }
                 exchange.outgoing.yield(.message(payload))
                 return
             }
@@ -321,14 +337,24 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])
                 return
             }
-            let rewritten = JSONRPCMessageFields.replacingIDReadingErrorCode(in: data, with: exchange.clientID)
-            let rewrittenData = rewritten?.data ?? data
-            let response =
-                exchange.isSubscriptionStream
-                ? JSONRPCMessageFields.replacingSubscriptionID(
-                    in: rewrittenData, internalID: id, with: exchange.clientID)
-                : rewrittenData
-            exchange.outgoing.yield(.response(response, errorCode: rewritten?.errorCode))
+            guard let rewritten = JSONRPCMessageFields.replacingIDReadingErrorCode(in: data, with: exchange.clientID)
+            else {
+                failUnrewritableResponse(exchange: exchange, internalID: id)
+                return
+            }
+            let response: Data
+            if exchange.isSubscriptionStream {
+                guard let rewrittenSub = JSONRPCMessageFields.replacingSubscriptionID(
+                    in: rewritten.data, internalID: id, with: exchange.clientID)
+                else {
+                    failUnrewritableResponse(exchange: exchange, internalID: id)
+                    return
+                }
+                response = rewrittenSub
+            } else {
+                response = rewritten.data
+            }
+            exchange.outgoing.yield(.response(response, errorCode: rewritten.errorCode))
             exchange.outgoing.finish()
 
         case .notification(let method), .request(_, let method):
@@ -341,11 +367,20 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 return
             }
             // A subscriptions/listen stream is identified by the client's id.
-            let payload =
-                exchange.isSubscriptionStream
-                ? JSONRPCMessageFields.replacingSubscriptionID(
+            let payload: Data
+            if exchange.isSubscriptionStream {
+                guard let rewrittenSub = JSONRPCMessageFields.replacingSubscriptionID(
                     in: data, internalID: related, with: exchange.clientID)
-                : data
+                else {
+                    logger.error(
+                        "Failed to rewrite outgoing subscription ID",
+                        metadata: ["requestID": "\(related)", "method": "\(method)"])
+                    return
+                }
+                payload = rewrittenSub
+            } else {
+                payload = data
+            }
             exchange.outgoing.yield(.message(payload))
 
         case .invalid(let method, _, _):
@@ -353,6 +388,16 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         case .invalidResponse:
             logger.warning("Invalid outgoing response dropped")
         }
+    }
+
+    private func failUnrewritableResponse(exchange: Exchange, internalID: ID) {
+        logger.error("Failed to rewrite outgoing response ID", metadata: ["requestID": "\(internalID)"])
+        let error = MCPError.internalError("Response could not be rewritten for client ID")
+        let fallback =
+            (try? MCPJSON.makeEncoder().encode(AnyMethod.response(id: exchange.clientID, error: error)))
+            ?? Data()
+        exchange.outgoing.yield(.response(fallback, errorCode: error.code.rawValue))
+        exchange.outgoing.finish()
     }
 
     /// Returns the stream of JSON-RPC messages that clients POST, each request
@@ -425,11 +470,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         let body = request.body
         var normalized: Data?
         var messageKind: JSONRPCMessageKind?
+        var requestID: ID?
+        var rejectedResponseID: ID?
         var scannedFields: JSONRPCMessageFields.RequestFields?
         var scannedIDRange: Range<Int>?
 
         if let body {
-            if let scanned = TopLevelJSONScanner.scan(body, inspectParams: true) {
+            let scanned = TopLevelJSONScanner.scan(body, inspectParams: true)
+            if let scanned {
                 if scanned.jsonrpcIs2_0, let method = scanned.method,
                     !scanned.hasResult && !scanned.hasError
                 {
@@ -472,15 +520,41 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 }
             }
             if messageKind == nil {
-                if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+                if scanned != nil {
+                    // `TopLevelJSONScanner.scan` already verified strict UTF-8, depth <= 512,
+                    // and unique unescaped keys at the inspected levels, so classify directly
+                    // without passing through `MCPJSON.jsonObject`.
+                    normalized = body
+                    messageKind = JSONRPCMessageKind(data: body)
+                } else if let json = MCPJSON.jsonObject(with: body) {
                     normalized = try? JSONSerialization.data(
                         withJSONObject: json, options: [.withoutEscapingSlashes])
+                    messageKind = normalized.flatMap(JSONRPCMessageKind.init(data:))
+                } else if let probed = JSONRPCMessageKind(data: body) {
+                    // Preserve `.invalid` diagnostics and `.invalidResponse` server hand-off
+                    // above `MCPJSON.jsonObject`'s depth cap while still rejecting
+                    // un-normalized `.request`, `.notification`, and `.response` bodies.
+                    switch probed {
+                    case .invalid, .invalidResponse:
+                        normalized = body
+                        messageKind = probed
+                    case .request(let id, _):
+                        // Echo a readable request id on error responses (JSON-RPC 2.0 §5)
+                        // while leaving `normalized` and `messageKind` nil so the request
+                        // is still rejected.
+                        requestID = id
+                    case .response(let id?):
+                        // Record the answered id so any pending server-to-client request
+                        // fails after validation instead of stalling, without forwarding
+                        // raw un-normalized bytes that `Server` could resolve as `.success`.
+                        rejectedResponseID = id
+                    case .notification, .response(nil):
+                        break
+                    }
                 }
-                messageKind = normalized.flatMap(JSONRPCMessageKind.init(data:))
             }
         }
 
-        var requestID: ID?
         if let messageKind {
             switch messageKind {
             case .request(let id, _): requestID = id
@@ -516,10 +590,21 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             return .error(statusCode: 400, .parseError("Empty request body"))
         }
         guard let normalized, let messageKind else {
-            return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body))
+            if let rejectedResponseID {
+                // Notify the server with a minimal invalid-response envelope so any
+                // pending server-to-client request fails immediately rather than stalling
+                // or resolving as `.success` alongside a 400 refusal.
+                let syntheticInvalid =
+                    Data(#"{"id":"#.utf8) + MCPJSON.encodeID(rejectedResponseID) + Data(#","result":null}"#.utf8)
+                incomingContinuation.yield(syntheticInvalid)
+            }
+            return .error(statusCode: 400, JSONRPCMessageKind.classificationError(for: body), id: requestID)
         }
-        // Decode the request headers only after validators accept the request.
-        let fields = scannedFields ?? JSONRPCMessageFields.requestFields(in: normalized)
+        // Decode the request headers only when needed (`.invalid` and `.invalidResponse`
+        // return before inspecting headers).
+        func requestFields() -> JSONRPCMessageFields.RequestFields {
+            scannedFields ?? JSONRPCMessageFields.requestFields(in: normalized)
+        }
 
         switch messageKind {
         case .invalid(_, _, let reason):
@@ -539,6 +624,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             return .error(statusCode: 400, .invalidRequest(InvalidRequestReason.jsonrpc))
 
         case .notification(let method) where method == CancelledNotification.name:
+            let fields = requestFields()
             if let mismatch = Self.standardHeaderError(request, fields: fields) {
                 return .error(statusCode: 400, mismatch)
             }
@@ -550,6 +636,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             return .accepted()
 
         case .notification, .response:
+            let fields = requestFields()
             if let mismatch = Self.standardHeaderError(request, fields: fields) {
                 return .error(statusCode: 400, mismatch)
             }
@@ -561,6 +648,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             guard let requestID else {
                 return .error(statusCode: 400, .invalidRequest("Invalid JSON-RPC id"))
             }
+            let fields = requestFields()
             if let mismatch = Self.standardHeaderError(request, fields: fields) {
                 return .error(statusCode: 400, mismatch, id: requestID)
             }
@@ -802,7 +890,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// is cancelled is forgotten and its HTTP response ends.
     private func cancellation(_ body: Data, request: HTTPRequest) -> Data? {
         guard let authorization = request.value(forHeader: HTTPHeaderName.authorization),
-            let requestID = JSONRPCMessageFields.cancelledRequestID(in: body)
+            let requestID = JSONRPCMessageKind.cancelledRequestID(in: body)
         else { return nil }
         let matches = exchanges.filter {
             $0.value.clientID == requestID
@@ -934,7 +1022,7 @@ enum JSONRPCMessageFields {
     /// The message with its `id` replaced, and its `error.code` if it is an
     /// error response, from one parse.
     static func replacingIDReadingErrorCode(in data: Data, with id: ID) -> (data: Data, errorCode: Int?)? {
-        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard var json = MCPJSON.jsonObject(with: data) else {
             return nil
         }
         let errorCode = (json["error"] as? [String: Any])?["code"] as? Int
@@ -949,7 +1037,7 @@ enum JSONRPCMessageFields {
 
     /// The message with its `id` replaced.
     static func replacingID(in data: Data, with id: ID) -> Data? {
-        guard var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard var json = MCPJSON.jsonObject(with: data) else {
             return nil
         }
         switch id {
@@ -959,24 +1047,16 @@ enum JSONRPCMessageFields {
         return try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
     }
 
-    /// `params.requestId` of a `notifications/cancelled` message, if it is a
-    /// string or an integer.
-    static func cancelledRequestID(in data: Data) -> ID? {
-        struct Cancelled: Decodable {
-            struct Params: Decodable { let requestId: ID? }
-            let params: Params?
-        }
-        return (try? JSONDecoder().decode(Cancelled.self, from: data))?.params?.requestId
-    }
-
     /// The message with `_meta["io.modelcontextprotocol/subscriptionId"]` of
     /// its `params` or `result` replaced when it equals `internalID`.
-    /// Returns `data` unchanged otherwise.
-    static func replacingSubscriptionID(in data: Data, internalID: ID, with id: ID) -> Data {
+    /// Returns `data` unchanged when `internalID` does not appear in `data` or
+    /// does not match a subscription ID, or `nil` when `internalID` appears in
+    /// `data` and the payload cannot be safely parsed or re-encoded.
+    static func replacingSubscriptionID(in data: Data, internalID: ID, with id: ID) -> Data? {
         guard case .string(let internalString) = internalID,
-            data.range(of: Data(internalString.utf8)) != nil,
-            var json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            data.range(of: Data(internalString.utf8)) != nil
         else { return data }
+        guard var json = MCPJSON.jsonObject(with: data) else { return nil }
         var changed = false
         for member in ["params", "result"] {
             guard var object = json[member] as? [String: Any],
@@ -991,10 +1071,8 @@ enum JSONRPCMessageFields {
             json[member] = object
             changed = true
         }
-        guard changed,
-            let rewritten = try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
-        else { return data }
-        return rewritten
+        guard changed else { return data }
+        return try? JSONSerialization.data(withJSONObject: json, options: [.withoutEscapingSlashes])
     }
 
     /// `error.code` of a response, if it is an error response.

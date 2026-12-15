@@ -2919,7 +2919,13 @@ public actor Server {
         if let range = paramsMetaRange {
             let sliceStart = data.startIndex + range.lowerBound
             let sliceEnd = data.startIndex + range.upperBound
-            guard let decoded = try? decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd]) else {
+            // Account for the 2 enclosing containers (`root`, `params`) so sliced `_meta`
+            // enforces the exact same nesting depth bound as full-message `Request` decoding.
+            guard
+                let decoded = try? Value.withDecodingDepthOffset(2, operation: {
+                    try decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd])
+                })
+            else {
                 return nil
             }
             meta = decoded
@@ -5819,7 +5825,6 @@ extension Server.Batch.Item: Decodable {
     init(from decoder: Decoder) throws {
         let format = "Invalid batch item format"
         guard let container = try? decoder.container(keyedBy: CodingKeys.self) else {
-            _ = try? Value(from: decoder)
             self = .invalid(id: nil, reason: format)
             return
         }

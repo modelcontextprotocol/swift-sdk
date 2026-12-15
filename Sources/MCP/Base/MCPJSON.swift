@@ -41,6 +41,59 @@ enum MCPJSON {
         }
     }
 
+    /// Returns `true` if `data` opens more than `limit` nested JSON containers (`{` or `[`)
+    /// outside string literals. Runs iteratively in O(N) time with O(1) stack and zero heap allocations.
+    static func nestingDepthExceeds(_ data: Data, limit: Int) -> Bool {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count > 0 else {
+                return false
+            }
+            let count = raw.count
+            var i = 0
+            var depth = 0
+            while i < count {
+                let b = base[i]
+                switch b {
+                case 0x22: // '"'
+                    i += 1
+                    while i < count {
+                        let s = base[i]
+                        if s == 0x5C { // '\'
+                            i += 2
+                        } else if s == 0x22 {
+                            i += 1
+                            break
+                        } else {
+                            i += 1
+                        }
+                    }
+                case 0x7B, 0x5B: // '{', '['
+                    depth += 1
+                    if depth > limit { return true }
+                    i += 1
+                case 0x7D, 0x5D: // '}', ']'
+                    if depth > 0 { depth -= 1 }
+                    i += 1
+                default:
+                    i += 1
+                }
+            }
+            return false
+        }
+    }
+
+    /// Parses a top-level UTF-8 JSON object with `JSONSerialization` only after rejecting raw
+    /// NUL bytes (which excludes UTF-16/UTF-32 inputs that `JSONSerialization` auto-detects per
+    /// RFC 4627 §3) and verifying that container nesting does not exceed `maximumDepth`.
+    static func jsonObject(
+        with data: Data, maximumDepth: Int = Value.maximumCodingDepth
+    ) -> [String: Any]? {
+        guard data.firstByteIndex(of: 0) == nil,
+            !nestingDepthExceeds(data, limit: maximumDepth)
+        else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
+
     /// Encodes a JSON-RPC `ID` as a JSON value token (string or integer).
     static func encodeID(_ id: ID) -> Data {
         switch id {
@@ -108,9 +161,11 @@ enum TopLevelJSONScanner {
         var paramsTaskID: String?
         var paramsMetaRange: Range<Int>?
         var metaProtocolVersion: String?
+        var hasEmptyMetaProtocolVersion: Bool = false
     }
 
-    private static let maxDepth = 512
+    /// Must not exceed `Scanner.ContainerKindStack.capacity` (512).
+    private static let maxDepth = Scanner.ContainerKindStack.capacity
 
     /// Scans `data` as a top-level JSON object.
     ///
@@ -380,7 +435,12 @@ enum TopLevelJSONScanner {
                 if key == MetaKey.protocolVersion {
                     if base[index] == 0x22 {
                         guard let s = readStringValue() else { return false }
-                        result.metaProtocolVersion = s.isEmpty ? nil : s
+                        if s.isEmpty {
+                            result.hasEmptyMetaProtocolVersion = true
+                            result.metaProtocolVersion = nil
+                        } else {
+                            result.metaProtocolVersion = s
+                        }
                     } else {
                         guard skipValue(depth: 3) else { return false }
                     }
@@ -513,62 +573,59 @@ enum TopLevelJSONScanner {
             return value
         }
 
-        private mutating func skipValue(depth: Int) -> Bool {
-            guard index < count else { return false }
+        /// Fixed-size 512-bit stack-allocated bitset tracking whether each open container
+        /// in `skipValue(depth:)` is an object (`true`) or an array (`false`).
+        struct ContainerKindStack {
+            static let capacity = 512
+
+            private var w0: UInt64 = 0
+            private var w1: UInt64 = 0
+            private var w2: UInt64 = 0
+            private var w3: UInt64 = 0
+            private var w4: UInt64 = 0
+            private var w5: UInt64 = 0
+            private var w6: UInt64 = 0
+            private var w7: UInt64 = 0
+
+            @inline(__always)
+            mutating func setObject(_ isObject: Bool, at level: Int) {
+                let mask = UInt64(1) << (level & 63)
+                switch level >> 6 {
+                case 0: w0 = isObject ? (w0 | mask) : (w0 & ~mask)
+                case 1: w1 = isObject ? (w1 | mask) : (w1 & ~mask)
+                case 2: w2 = isObject ? (w2 | mask) : (w2 & ~mask)
+                case 3: w3 = isObject ? (w3 | mask) : (w3 & ~mask)
+                case 4: w4 = isObject ? (w4 | mask) : (w4 & ~mask)
+                case 5: w5 = isObject ? (w5 | mask) : (w5 & ~mask)
+                case 6: w6 = isObject ? (w6 | mask) : (w6 & ~mask)
+                case 7: w7 = isObject ? (w7 | mask) : (w7 & ~mask)
+                default: preconditionFailure("ContainerKindStack index out of range")
+                }
+            }
+
+            @inline(__always)
+            func isObject(at level: Int) -> Bool {
+                let mask = UInt64(1) << (level & 63)
+                switch level >> 6 {
+                case 0: return (w0 & mask) != 0
+                case 1: return (w1 & mask) != 0
+                case 2: return (w2 & mask) != 0
+                case 3: return (w3 & mask) != 0
+                case 4: return (w4 & mask) != 0
+                case 5: return (w5 & mask) != 0
+                case 6: return (w6 & mask) != 0
+                case 7: return (w7 & mask) != 0
+                default: preconditionFailure("ContainerKindStack index out of range")
+                }
+            }
+        }
+
+        private mutating func skipValue(depth initialDepth: Int) -> Bool {
+            guard initialDepth >= 0, index < count else { return false }
+            // Fast path for scalars avoids initializing the 64-byte ContainerKindStack.
             switch base[index] {
             case 0x22: // '"'
                 return skipStringReturningEscapeFlag() != nil
-            case 0x7B: // '{'
-                guard depth < TopLevelJSONScanner.maxDepth else { return false }
-                index += 1
-                skipWhitespace()
-                if index < count && base[index] == 0x7D {
-                    index += 1
-                    return true
-                }
-                while true {
-                    guard skipStringReturningEscapeFlag() != nil else { return false }
-                    skipWhitespace()
-                    guard index < count, base[index] == 0x3A else { return false }
-                    index += 1
-                    skipWhitespace()
-                    guard skipValue(depth: depth + 1) else { return false }
-                    skipWhitespace()
-                    guard index < count else { return false }
-                    let sep = base[index]
-                    if sep == 0x2C {
-                        index += 1
-                        skipWhitespace()
-                    } else if sep == 0x7D {
-                        index += 1
-                        return true
-                    } else {
-                        return false
-                    }
-                }
-            case 0x5B: // '['
-                guard depth < TopLevelJSONScanner.maxDepth else { return false }
-                index += 1
-                skipWhitespace()
-                if index < count && base[index] == 0x5D {
-                    index += 1
-                    return true
-                }
-                while true {
-                    guard skipValue(depth: depth + 1) else { return false }
-                    skipWhitespace()
-                    guard index < count else { return false }
-                    let sep = base[index]
-                    if sep == 0x2C {
-                        index += 1
-                        skipWhitespace()
-                    } else if sep == 0x5D {
-                        index += 1
-                        return true
-                    } else {
-                        return false
-                    }
-                }
             case 0x74: // true
                 return matchLiteral(0x74, 0x72, 0x75, 0x65)
             case 0x66: // false
@@ -577,8 +634,95 @@ enum TopLevelJSONScanner {
                 return matchLiteral(0x6E, 0x75, 0x6C, 0x6C)
             case 0x2D, 0x30...0x39:
                 return skipNumber()
+            case 0x7B, 0x5B:
+                break
             default:
                 return false
+            }
+
+            var kinds = ContainerKindStack()
+            var openCount = 0
+            var inObject = false
+
+            while true {
+                guard index < count else { return false }
+                switch base[index] {
+                case 0x22: // '"'
+                    guard skipStringReturningEscapeFlag() != nil else { return false }
+                case 0x7B: // '{'
+                    guard initialDepth + openCount < TopLevelJSONScanner.maxDepth,
+                        openCount < ContainerKindStack.capacity
+                    else { return false }
+                    index += 1
+                    skipWhitespace()
+                    if index < count && base[index] == 0x7D {
+                        index += 1
+                    } else {
+                        kinds.setObject(true, at: openCount)
+                        openCount += 1
+                        inObject = true
+                        guard skipStringReturningEscapeFlag() != nil else { return false }
+                        skipWhitespace()
+                        guard index < count, base[index] == 0x3A else { return false }
+                        index += 1
+                        skipWhitespace()
+                        continue
+                    }
+                case 0x5B: // '['
+                    guard initialDepth + openCount < TopLevelJSONScanner.maxDepth,
+                        openCount < ContainerKindStack.capacity
+                    else { return false }
+                    index += 1
+                    skipWhitespace()
+                    if index < count && base[index] == 0x5D {
+                        index += 1
+                    } else {
+                        kinds.setObject(false, at: openCount)
+                        openCount += 1
+                        inObject = false
+                        continue
+                    }
+                case 0x74: // true
+                    guard matchLiteral(0x74, 0x72, 0x75, 0x65) else { return false }
+                case 0x66: // false
+                    guard matchLiteral5(0x66, 0x61, 0x6C, 0x73, 0x65) else { return false }
+                case 0x6E: // null
+                    guard matchLiteral(0x6E, 0x75, 0x6C, 0x6C) else { return false }
+                case 0x2D, 0x30...0x39:
+                    guard skipNumber() else { return false }
+                default:
+                    return false
+                }
+
+                afterValue: while openCount > 0 {
+                    skipWhitespace()
+                    guard index < count else { return false }
+                    let sep = base[index]
+                    if sep == 0x2C { // ','
+                        index += 1
+                        skipWhitespace()
+                        if inObject {
+                            guard skipStringReturningEscapeFlag() != nil else { return false }
+                            skipWhitespace()
+                            guard index < count, base[index] == 0x3A else { return false }
+                            index += 1
+                            skipWhitespace()
+                        }
+                        break afterValue
+                    } else if (inObject && sep == 0x7D) || (!inObject && sep == 0x5D) {
+                        index += 1
+                        openCount -= 1
+                        if openCount > 0 {
+                            inObject = kinds.isObject(at: openCount - 1)
+                        }
+                    } else {
+                        return false
+                    }
+                }
+
+                if openCount == 0 {
+                    return true
+                }
             }
         }
 

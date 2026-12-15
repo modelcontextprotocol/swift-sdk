@@ -1641,10 +1641,14 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     private func extractProtocolVersion(from body: Data, request: HTTPRequest, isInitialize: Bool) -> String {
         // Only initialize requests carry protocolVersion in params; skip JSON parsing on all other requests.
+        struct Probe: Decodable {
+            struct Params: Decodable {
+                let protocolVersion: String?
+            }
+            let params: Params?
+        }
         if isInitialize,
-            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
-            let params = json["params"] as? [String: Any],
-            let version = params["protocolVersion"] as? String
+            let version = (try? JSONDecoder().decode(Probe.self, from: body))?.params?.protocolVersion
         {
             // The revision the session is negotiated to, but a client asking
             // for an older one than any served keeps its own.
