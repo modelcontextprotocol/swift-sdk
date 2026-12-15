@@ -180,7 +180,7 @@ public actor HTTPClientTransport: Transport {
     /// Signal active while `activeInitializedInFlightTokens` is non-empty.
     private var initializedInFlightSignal: SessionIDSignal?
 
-    private struct PendingInitializeServerRequest {
+    private struct PendingInitializeServerRequest: Sendable {
         let streamToken: UInt64
         let sessionID: String
     }
@@ -955,9 +955,14 @@ public actor HTTPClientTransport: Transport {
             message.method == InitializedNotification.name && message.requestID == nil
         let sentHandshakeGeneration: UInt64? = isInitializedNotification ? handshakeGeneration : nil
         let initializedInFlightToken: UInt64? = isInitializedNotification ? beginInitializedInFlight() : nil
+        let pendingInitializeServerRequest = message.responseID.flatMap { pendingInitializeServerRequests[$0] }
         defer {
             if let initializedInFlightToken {
                 endInitializedInFlight(initializedInFlightToken)
+            }
+            if let responseID = message.responseID, let pendingInitializeServerRequest {
+                removePendingInitializeServerRequest(
+                    responseID, matchingStreamToken: pendingInitializeServerRequest.streamToken)
             }
         }
         // In a task of its own, so that disconnect() can end it.
@@ -966,7 +971,8 @@ public actor HTTPClientTransport: Transport {
             try await self.post(
                 message, headers: headers,
                 sentHandshakeGeneration: sentHandshakeGeneration,
-                initializedInFlightToken: initializedInFlightToken)
+                initializedInFlightToken: initializedInFlightToken,
+                pendingInitializeServerRequest: pendingInitializeServerRequest)
         }
         otherPosts[key] = task
         defer { otherPosts[key] = nil }
@@ -1212,20 +1218,21 @@ public actor HTTPClientTransport: Transport {
         _ message: OutgoingMessage,
         headers: [String: String],
         sentHandshakeGeneration: UInt64? = nil,
-        initializedInFlightToken: UInt64? = nil
+        initializedInFlightToken: UInt64? = nil,
+        pendingInitializeServerRequest: PendingInitializeServerRequest? = nil
     ) async throws {
         guard isConnected else {
             throw notConnectedError
         }
         try Task.checkCancellation()
 
-        let pendingServerRequest = message.responseID.flatMap { pendingInitializeServerRequests[$0] }
         defer {
             if let initializedInFlightToken {
                 endInitializedInFlight(initializedInFlightToken)
             }
-            if let responseID = message.responseID, let pendingServerRequest {
-                removePendingInitializeServerRequest(responseID, matchingStreamToken: pendingServerRequest.streamToken)
+            if let responseID = message.responseID, let pendingInitializeServerRequest {
+                removePendingInitializeServerRequest(
+                    responseID, matchingStreamToken: pendingInitializeServerRequest.streamToken)
             }
         }
 
@@ -1271,9 +1278,7 @@ public actor HTTPClientTransport: Transport {
             }
 
             // The modifier sees the session ID current now ...
-            setSessionHeader(
-                on: &request,
-                override: message.responseID.flatMap { pendingInitializeServerRequests[$0]?.sessionID })
+            setSessionHeader(on: &request, override: pendingInitializeServerRequest?.sessionID)
             // Its time, such as a Keychain read that waits for the user, is
             // authorization time, as the authorizer's is.
             if let requestModifier {
@@ -1298,9 +1303,7 @@ public actor HTTPClientTransport: Transport {
                 throw notConnectedError
             }
             try Task.checkCancellation()
-            setSessionHeader(
-                on: &request,
-                override: message.responseID.flatMap { pendingInitializeServerRequests[$0]?.sessionID })
+            setSessionHeader(on: &request, override: pendingInitializeServerRequest?.sessionID)
             HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
             // What the server answers about.
             let sentSessionID = request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
@@ -1328,7 +1331,7 @@ public actor HTTPClientTransport: Transport {
                     acceptSessionID: redirectChain.leftOrigin == nil,
                     initializedInFlightToken: initializedInFlightToken,
                     sentHandshakeGeneration: sentHandshakeGeneration,
-                    isPendingInitializeServerReply: pendingServerRequest != nil)
+                    isPendingInitializeServerReply: pendingInitializeServerRequest != nil)
                 return
             } catch let authError as HTTPAuthenticationChallengeError {
                 guard let authorizer else {
