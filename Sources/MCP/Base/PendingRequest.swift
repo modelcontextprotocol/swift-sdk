@@ -17,10 +17,17 @@ func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self
 func decodeResponseResult<T: Decodable>(
     fromResultData data: Data, as type: T.Type = T.self, using decoder: JSONDecoder = JSONDecoder()
 ) throws -> T {
+    // Account for the enclosing JSON-RPC response root object so sliced `result`
+    // payloads enforce the same nesting limit as full-envelope decoding.
     do {
-        return try decoder.decode(T.self, from: data)
+        return try Value.withDecodingDepthOffset(1) {
+            try decoder.decode(T.self, from: data)
+        }
     } catch {
-        let rawResult = (try? decoder.decode(Value.self, from: data)) ?? .null
+        let rawResult =
+            (try? Value.withDecodingDepthOffset(1) {
+                try decoder.decode(Value.self, from: data)
+            }) ?? .null
         throw ResultDecodingError(
             expectedTypeName: String(reflecting: type), rawResult: rawResult, underlyingError: error)
     }

@@ -297,6 +297,19 @@ struct MetaProbe: Codable {
     private enum CodingKeys: String, CodingKey {
         case meta = "_meta"
     }
+
+    /// Decodes `_meta` from `params`, returning `nil` when `params` or `_meta` is
+    /// absent or not an object while propagating `DecodingError.dataCorrupted`
+    /// (such as a nesting-depth violation inside `_meta`).
+    static func decodeIfPresent<Key: CodingKey>(
+        from container: KeyedDecodingContainer<Key>, forKey key: Key
+    ) throws -> Metadata? {
+        do {
+            return try container.decodeIfPresent(MetaProbe.self, forKey: key)?.meta
+        } catch DecodingError.typeMismatch, DecodingError.valueNotFound {
+            return nil
+        }
+    }
 }
 
 /// Encodes `params` as a JSON object with `meta` merged into its `_meta`;
@@ -335,7 +348,7 @@ extension Request {
         }
         id = try container.decode(ID.self, forKey: .id)
         method = try container.decode(String.self, forKey: .method)
-        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
+        meta = try MetaProbe.decodeIfPresent(from: container, forKey: .params)
 
         if M.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()
@@ -741,7 +754,7 @@ public struct Message<N: Notification>: Hashable, Codable, Sendable {
                 forKey: .id, in: requestKeys, debugDescription: "A notification must not have an id")
         }
         method = try container.decode(String.self, forKey: .method)
-        meta = (try? container.decodeIfPresent(MetaProbe.self, forKey: .params))??.meta
+        meta = try MetaProbe.decodeIfPresent(from: container, forKey: .params)
 
         if N.Parameters.self is NotRequired.Type {
             // For NotRequired parameters, use decodeIfPresent or init()

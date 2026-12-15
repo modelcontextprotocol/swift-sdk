@@ -1477,7 +1477,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         var encoded = String(parts[1])
         while encoded.hasSuffix("=") { encoded.removeLast() }
         guard let payload = Data(base64URLEncoded: encoded),
-            let claims = try? JSONSerialization.jsonObject(with: payload) as? [String: Any]
+            let claims = MCPJSON.jsonObject(with: payload)
         else { return nil }
         if let single = claims["aud"] as? String { return [single] }
         let strings = (claims["aud"] as? [Any])?.compactMap { $0 as? String } ?? []

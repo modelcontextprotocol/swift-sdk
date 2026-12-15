@@ -311,6 +311,81 @@ struct MCPJSONTests {
         #expect(TopLevelJSONScanner.scan(errAt) != nil)
         _ = try decoder.decode(Envelope.self, from: errAt)
         #expect(TopLevelJSONScanner.scan(errOver) == nil)
+
+        // Nested objects (leaf-bearing and empty) and alternating object/array containers at the 512-container boundary.
+        let objects511 = String(repeating: #"{"a":"#, count: 511) + "0" + String(repeating: "}", count: 511)
+        let objects512 = String(repeating: #"{"a":"#, count: 512) + "0" + String(repeating: "}", count: 512)
+        let objAt = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(objects511.utf8) + Data("}".utf8)
+        let objOver = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(objects512.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(objAt) != nil)
+        _ = try decoder.decode(Envelope.self, from: objAt)
+        #expect(TopLevelJSONScanner.scan(objOver) == nil)
+        #expect((try? decoder.decode(Envelope.self, from: objOver)) == nil)
+
+        let objects511Empty = String(repeating: #"{"a":"#, count: 510) + "{}" + String(repeating: "}", count: 510)
+        let objects512Empty = String(repeating: #"{"a":"#, count: 511) + "{}" + String(repeating: "}", count: 511)
+        let objEmptyAt = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(objects511Empty.utf8) + Data("}".utf8)
+        let objEmptyOver = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data(objects512Empty.utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(objEmptyAt) != nil)
+        _ = try decoder.decode(Envelope.self, from: objEmptyAt)
+        #expect(TopLevelJSONScanner.scan(objEmptyOver) == nil)
+        #expect((try? decoder.decode(Envelope.self, from: objEmptyOver)) == nil)
+
+        var altOpen = ""
+        var altClose = ""
+        for level in 0..<511 {
+            if level.isMultiple(of: 2) {
+                altOpen.append(#"{"a":"#)
+                altClose.append("}")
+            } else {
+                altOpen.append("[")
+                altClose.append("]")
+            }
+        }
+        let altAt = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data((altOpen + "0" + String(altClose.reversed())).utf8) + Data("}".utf8)
+        let altOver = Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + Data((altOpen + "[0]" + String(altClose.reversed())).utf8) + Data("}".utf8)
+        #expect(TopLevelJSONScanner.scan(altAt) != nil)
+        _ = try decoder.decode(Envelope.self, from: altAt)
+        #expect(TopLevelJSONScanner.scan(altOver) == nil)
+        #expect((try? decoder.decode(Envelope.self, from: altOver)) == nil)
+    }
+
+    @Test("Iterative skipValue clears ContainerKindStack bits across all 64-bit word boundaries and rejects mismatched delimiters")
+    func iterativeSkipValueBitClearingAndDelimiters() throws {
+        // Exercise popping a non-empty object and opening a sibling non-empty array at every
+        // 64-bit word boundary (clearing previously set bits via `w & ~mask` across w0...w7).
+        for prefixDepth in [0, 62, 63, 64, 127, 128, 192, 256, 320, 384, 448, 508] {
+            let open = String(repeating: "[", count: prefixDepth)
+            let close = String(repeating: "]", count: prefixDepth)
+            // Inside `open`, `[` opens a sibling list at level `prefixDepth`; `{"a":1}` sets the bit
+            // at `prefixDepth + 1`, pops it, and `[2]` reuses `prefixDepth + 1` as an array.
+            let body = #"{"jsonrpc":"2.0","id":1,"result":"# + open + #"[{"a":1},[2],{"b":3},[4]]"# + close + "}"
+            #expect(
+                TopLevelJSONScanner.scan(Data(body.utf8)) != nil,
+                "Expected valid scan after object->array bit clearing at depth \(prefixDepth)")
+        }
+
+        // Shallow and deep mismatched closing delimiters and post-comma malformed object syntax.
+        let deepFlippedObj =
+            #"{"jsonrpc":"2.0","id":1,"result":"#
+            + String(repeating: #"{"a":"#, count: 70) + "1" + "]" + String(repeating: "}", count: 69) + "}"
+        let deepFlippedArr =
+            #"{"jsonrpc":"2.0","id":1,"result":"#
+            + String(repeating: "[", count: 70) + "1" + "}" + String(repeating: "]", count: 69) + "}"
+        let malformed = [
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":1]}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":[1}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":[1}}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":[{"a":1]]}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":1,"b" 2}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":1,2:3}}"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"a":1,"b":}}"#,
+            deepFlippedObj,
+            deepFlippedArr,
+        ]
+        for bad in malformed {
+            #expect(TopLevelJSONScanner.scan(Data(bad.utf8)) == nil, "Expected nil for malformed payload: \(bad)")
+        }
     }
 
     @Test("TopLevelJSONScanner scan and splice work on Data slices with non-zero startIndex and reject duplicate keys")
@@ -368,7 +443,31 @@ struct MCPJSONTests {
         let s1 = try #require(TopLevelJSONScanner.scan(readRes, inspectParams: true))
         #expect(s1.paramsURI == "file:///a/b")
         #expect(s1.metaProtocolVersion == nil) // empty string treated as nil
+        #expect(s1.hasEmptyMetaProtocolVersion)
         #expect(s1.paramsMetaRange != nil)
+
+        // _meta without protocolVersion and with non-string protocolVersion keep hasEmptyMetaProtocolVersion false.
+        let metaWithoutVersion = Data(
+            #"{"jsonrpc":"2.0","id":11,"method":"ping","params":{"_meta":{"progressToken":"tok-1"}}}"#.utf8)
+        let sNoVer = try #require(TopLevelJSONScanner.scan(metaWithoutVersion, inspectParams: true))
+        #expect(sNoVer.paramsMetaRange != nil)
+        #expect(sNoVer.metaProtocolVersion == nil)
+        #expect(!sNoVer.hasEmptyMetaProtocolVersion)
+
+        let metaNonStringVersion = Data(
+            #"{"jsonrpc":"2.0","id":12,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":123}}}"#
+                .utf8)
+        let sNonStrVer = try #require(TopLevelJSONScanner.scan(metaNonStringVersion, inspectParams: true))
+        #expect(sNonStrVer.paramsMetaRange != nil)
+        #expect(sNonStrVer.metaProtocolVersion == nil)
+        #expect(!sNonStrVer.hasEmptyMetaProtocolVersion)
+
+        let metaWithVersion = Data(
+            #"{"jsonrpc":"2.0","id":13,"method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                .utf8)
+        let sWithVer = try #require(TopLevelJSONScanner.scan(metaWithVersion, inspectParams: true))
+        #expect(sWithVer.metaProtocolVersion == "2026-07-28")
+        #expect(!sWithVer.hasEmptyMetaProtocolVersion)
 
         let taskReq = Data(
             #"{"jsonrpc":"2.0","id":2,"method":"tasks/get","params":{"taskId":"task-42"}}"#.utf8)
@@ -570,5 +669,42 @@ struct MCPJSONTests {
                 TopLevelJSONScanner.scan(payload, inspectParams: true) != nil,
                 "Expected scanner fast path for normal number: \(num)")
         }
+    }
+
+    @Test("MCPJSON.nestingDepthExceeds handles boundaries, string escapes, EOF backslash, unbalanced delimiters, and slices")
+    func nestingDepthExceedsEdgeCases() {
+        // Exact boundary for objects, arrays, and mixed containers.
+        #expect(!MCPJSON.nestingDepthExceeds(Data("{\"a\":[{\"b\":1}]}".utf8), limit: 3))
+        #expect(MCPJSON.nestingDepthExceeds(Data("{\"a\":[{\"b\":1}]}".utf8), limit: 2))
+
+        // limit == 0: empty and scalar data do not exceed; any container does.
+        #expect(!MCPJSON.nestingDepthExceeds(Data(), limit: 0))
+        #expect(!MCPJSON.nestingDepthExceeds(Data("42".utf8), limit: 0))
+        #expect(!MCPJSON.nestingDepthExceeds(Data("\"{{{[[[\"".utf8), limit: 0))
+        #expect(MCPJSON.nestingDepthExceeds(Data("{}".utf8), limit: 0))
+        #expect(MCPJSON.nestingDepthExceeds(Data("[]".utf8), limit: 0))
+
+        // Escaped quotes (`\"`) keep delimiters inside the string, while escaped backslashes (`\\"`) close the string.
+        #expect(!MCPJSON.nestingDepthExceeds(Data(#"{"a":"\"{{{"}"#.utf8), limit: 1))
+        #expect(MCPJSON.nestingDepthExceeds(Data(#"{"a":"\\"{{"}"#.utf8), limit: 2))
+        #expect(!MCPJSON.nestingDepthExceeds(Data(#"{"a":"\\"{{"}"#.utf8), limit: 3))
+
+        // Trailing backslash at EOF inside an unterminated string must not overrun the buffer.
+        #expect(!MCPJSON.nestingDepthExceeds(Data("{\"a\":\"\\".utf8), limit: 1))
+        #expect(MCPJSON.nestingDepthExceeds(Data("{\"a\":\"\\".utf8), limit: 0))
+
+        // Unbalanced closing delimiters clamp depth at 0 so subsequent opens cannot underflow past the limit.
+        #expect(MCPJSON.nestingDepthExceeds(Data("}}}{{{".utf8), limit: 2))
+        #expect(!MCPJSON.nestingDepthExceeds(Data("}}}{{{".utf8), limit: 3))
+
+        // Non-zero Data slice startIndex inspects only the slice bytes, ignoring surrounding delimiters.
+        let prefix = Data("{{{{{".utf8)
+        let inner = Data("{\"a\":{\"b\":1}}".utf8)
+        let suffix = Data("{{{{{".utf8)
+        let full = prefix + inner + suffix
+        let slice = full[prefix.count..<(prefix.count + inner.count)]
+        #expect(slice.startIndex > 0)
+        #expect(!MCPJSON.nestingDepthExceeds(slice, limit: 2))
+        #expect(MCPJSON.nestingDepthExceeds(slice, limit: 1))
     }
 }

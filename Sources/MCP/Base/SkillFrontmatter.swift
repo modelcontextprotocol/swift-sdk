@@ -1083,19 +1083,6 @@ enum SkillFrontmatter {
     }
 
     static func equivalent(_ lhs: Value, _ rhs: Value) -> Bool {
-        switch (lhs, rhs) {
-        case (.null, .null): return true
-        case (.bool(let a), .bool(let b)): return a == b
-        case (.int(let a), .int(let b)): return a == b
-        case (.double(let a), .double(let b)): return a == b
-        case (.int(let a), .double(let b)), (.double(let b), .int(let a)): return Double(a) == b
-        case (.string(let a), .string(let b)): return a == b
-        case (.array(let a), .array(let b)):
-            return a.count == b.count && zip(a, b).allSatisfy { equivalent($0, $1) }
-        case (.object(let a), .object(let b)):
-            return a.count == b.count
-                && a.allSatisfy { key, value in b[key].map { equivalent(value, $0) } ?? false }
-        default: return false
-        }
+        Value.equals(lhs, rhs, coerceNumbers: true)
     }
 }

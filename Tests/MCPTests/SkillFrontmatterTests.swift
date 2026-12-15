@@ -318,6 +318,53 @@ struct SkillFrontmatterTests {
         #expect(!SkillFrontmatter.equivalent(.null, ""))
         #expect(!SkillFrontmatter.matches(["a": 1], ["a": 1, "b": .null]))
         #expect(!SkillFrontmatter.equivalent("data:text/plain;base64,aGk=", "data:,hi"))
+
+        // Deep YAML-parsed Value trees compare iteratively on cooperative threads without overflowing.
+        let deepYAML = "a: " + String(repeating: "[", count: 500) + "1" + String(repeating: "]", count: 500)
+        let deepYAMLFloat = "a: " + String(repeating: "[", count: 500) + "1.0" + String(repeating: "]", count: 500)
+        let deepYAMLDiff = "a: " + String(repeating: "[", count: 500) + "2" + String(repeating: "]", count: 500)
+        let parsedInt = try await SkillFrontmatter.parse(deepYAML)
+        let parsedFloat = try await SkillFrontmatter.parse(deepYAMLFloat)
+        let parsedDiff = try await SkillFrontmatter.parse(deepYAMLDiff)
+        #expect(SkillFrontmatter.matches(parsedInt, parsedFloat))
+        #expect(!SkillFrontmatter.matches(parsedInt, parsedDiff))
+
+        // Multi-branch trees exercise stack push/pop with trailing siblings and numeric coercion.
+        let multiLHS: Value = .array([
+            .object([
+                "first": .array([.object(["k": .int(1)]), .double(2.0)]),
+                "second": .array([.int(3), .object(["nested": .double(4.0)])]),
+            ]),
+            .array([.int(5), .int(6)]),
+            .double(7.0),
+        ])
+        let multiRHS: Value = .array([
+            .object([
+                "second": .array([.double(3.0), .object(["nested": .int(4)])]),
+                "first": .array([.object(["k": .double(1.0)]), .int(2)]),
+            ]),
+            .array([.double(5.0), .double(6.0)]),
+            .int(7),
+        ])
+        let multiDiffTail: Value = .array([
+            .object([
+                "first": .array([.object(["k": .double(1.0)]), .int(2)]),
+                "second": .array([.double(3.0), .object(["nested": .int(4)])]),
+            ]),
+            .array([.double(5.0), .double(6.0)]),
+            .int(8),
+        ])
+        let multiDiffSiblingKey: Value = .array([
+            .object([
+                "first": .array([.object(["k": .double(1.0)]), .int(2)]),
+                "second": .array([.double(3.0), .object(["nested": .int(9)])]),
+            ]),
+            .array([.double(5.0), .double(6.0)]),
+            .int(7),
+        ])
+        #expect(SkillFrontmatter.equivalent(multiLHS, multiRHS))
+        #expect(!SkillFrontmatter.equivalent(multiLHS, multiDiffTail))
+        #expect(!SkillFrontmatter.equivalent(multiLHS, multiDiffSiblingKey))
     }
 }
 

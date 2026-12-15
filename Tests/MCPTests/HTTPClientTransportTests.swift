@@ -302,6 +302,49 @@ import Testing
             }
         }
 
+        @Test(
+            "Peer error bodies exceeding Value.maximumCodingDepth fall through to HTTPStatusError",
+            .httpClientTransportSetup,
+            arguments: [Value.maximumCodingDepth, Value.maximumCodingDepth + 1, 480])
+        func peerErrorDepthLimit(totalDepth: Int) async throws {
+            // Outer response object (1) + `error` object (2) + `data` nested objects (totalDepth - 2).
+            let innerDepth = totalDepth - 2
+            let nestedData =
+                String(repeating: #"{"a":"#, count: innerDepth) + "1" + String(repeating: "}", count: innerDepth)
+            let expected = Data(
+                #"{"jsonrpc":"2.0","error":{"code":-32602,"message":"peer","data":\#(nestedData)},"id":1}"#.utf8)
+            await MockURLProtocol.requestHandlerStorage.setHandler { [testEndpoint] _ in
+                let response = HTTPURLResponse(
+                    url: testEndpoint, statusCode: 400, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json"])!
+                return (response, expected)
+            }
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MockURLProtocol.self]
+            let transport = HTTPClientTransport(
+                endpoint: testEndpoint, configuration: config, opensStandaloneStream: false)
+            try await transport.connect()
+            let request = Data(#"{"jsonrpc":"2.0","method":"ping","id":1}"#.utf8)
+            if totalDepth <= Value.maximumCodingDepth {
+                try await transport.send(request)
+                await transport.disconnect()
+                var messages: [Data] = []
+                for try await data in await transport.receive() { messages.append(data) }
+                #expect(messages == [expected])
+            } else {
+                await #expect {
+                    try await transport.send(request)
+                } throws: { error in
+                    guard case .transportError(let underlying) = error as? MCPError else { return false }
+                    return (underlying as? HTTPStatusError)?.statusCode == 400
+                }
+                await transport.disconnect()
+                var messages: [Data] = []
+                for try await data in await transport.receive() { messages.append(data) }
+                #expect(messages.isEmpty)
+            }
+        }
+
         @Test("The request modifier trailing closure forwards the limit")
         func modifierForwardsLimit() async {
             let transport = HTTPClientTransport(endpoint: testEndpoint, maximumMessageLength: 512) { request in

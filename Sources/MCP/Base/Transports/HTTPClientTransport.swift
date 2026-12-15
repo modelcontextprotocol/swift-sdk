@@ -1727,7 +1727,7 @@ public actor HTTPClientTransport: Transport {
             }
             return true
         }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = MCPJSON.jsonObject(with: data),
             json["jsonrpc"] as? String == "2.0",
             JSONRPCMessageKind.extractID(from: json) == requestID,
             json["result"] is [String: Any],
@@ -1753,7 +1753,7 @@ public actor HTTPClientTransport: Transport {
             }
             return id
         }
-        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let json = MCPJSON.jsonObject(with: data),
             json["jsonrpc"] as? String == "2.0",
             json["method"] is String,
             json["result"] == nil,
@@ -1939,7 +1939,7 @@ public actor HTTPClientTransport: Transport {
     ) -> Bool {
         guard contentType.contains(ContentType.json),
             let requestID = message.requestID,
-            let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+            let json = MCPJSON.jsonObject(with: body),
             json["error"] is [String: Any], json["result"] == nil,
             JSONRPCMessageKind.extractID(from: json) == requestID
         else { return false }
@@ -2717,10 +2717,9 @@ public actor HTTPClientTransport: Transport {
         onBeforeYieldMessage: (Data, String?) -> Void = { _, _ in },
         onMatchingResponse: (Data, String?) -> Void = { _, _ in }
     ) async throws {
-        let requestData = message.data
         let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
         guard !isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
-            deliverStreamLoss(for: requestData, reason: "The server closed the response stream without a response")
+            deliverStreamLoss(for: id, reason: "The server closed the response stream without a response")
             return
         }
         var activeSessionIDOverride = sessionIDOverride
@@ -2851,19 +2850,21 @@ public actor HTTPClientTransport: Transport {
                 ])
         }
         deliverStreamLoss(
-            for: requestData,
+            for: id,
             reason: eventID != nil
                 ? "The response stream could not be resumed"
                 : "The server closed the response stream without a response or an event ID to resume from")
     }
 
     /// Fails the request of a response stream that cannot be resumed.
-    private func deliverStreamLoss(for requestData: Data, reason: String) {
-        guard let request = try? JSONSerialization.jsonObject(with: requestData) as? [String: Any],
-            let id = request["id"]
-        else { return }
+    private func deliverStreamLoss(for requestID: ID, reason: String) {
+        let jsonID: Any =
+            switch requestID {
+            case .string(let s): s
+            case .number(let n): n
+            }
         let error: [String: Any] = [
-            "jsonrpc": "2.0", "id": id,
+            "jsonrpc": "2.0", "id": jsonID,
             "error": ["code": MCPError.internalError(nil).code.rawValue, "message": reason],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: error) else { return }
@@ -3030,25 +3031,98 @@ struct OutgoingMessage: Sendable {
 
     init(_ data: Data) {
         self.data = data
-        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let method = json?["method"] as? String
-        let params = json?["params"] as? [String: Any]
-        self.method = method
-        self.nameValue = method.flatMap {
-            MCPRequestHeaders.nameValue(
-                method: $0, name: params?["name"] as? String, uri: params?["uri"] as? String,
-                taskID: params?["taskId"] as? String)
+        if let scanned = TopLevelJSONScanner.scan(data, inspectParams: true),
+            scanned.method != CancelledNotification.name
+        {
+            self.method = scanned.method
+            self.nameValue = scanned.method.flatMap {
+                MCPRequestHeaders.nameValue(
+                    method: $0, name: scanned.paramsName, uri: scanned.paramsURI,
+                    taskID: scanned.paramsTaskID)
+            }
+            self.requestID = scanned.method != nil ? scanned.id : nil
+            self.responseID = !scanned.hasMethod && (scanned.hasResult || scanned.hasError) ? scanned.id : nil
+            self.protocolVersion = scanned.hasEmptyMetaProtocolVersion ? "" : scanned.metaProtocolVersion
+            self.cancelledRequestID = nil
+            return
         }
-        self.requestID = json.flatMap { json in
-            json["method"] is String ? JSONRPCMessageKind.extractID(from: json) : nil
+
+        struct EnvelopeProbe: Decodable {
+            let method: String?
+            let requestID: ID?
+            let responseID: ID?
+            let nameValue: String?
+            let protocolVersion: String?
+            let cancelledRequestID: ID?
+
+            private enum CodingKeys: String, CodingKey {
+                case id, method, params, result, error
+            }
+
+            private enum ParamsKeys: String, CodingKey {
+                case name, uri, taskId, requestId
+                case meta = "_meta"
+            }
+
+            private enum MetaKeys: String, CodingKey {
+                case protocolVersion = "io.modelcontextprotocol/protocolVersion"
+            }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                let hasID = container.contains(.id)
+                let isNullID = (try? container.decodeNil(forKey: .id)) == true
+                let decodedID = isNullID ? nil : (try? container.decode(ID.self, forKey: .id))
+                let hasMethod = container.contains(.method)
+                let method = try? container.decode(String.self, forKey: .method)
+                self.method = method
+                self.requestID = method != nil ? decodedID : nil
+                self.responseID =
+                    !hasMethod && (container.contains(.result) || container.contains(.error)) ? decodedID : nil
+
+                if let params = try? container.nestedContainer(keyedBy: ParamsKeys.self, forKey: .params) {
+                    let name = try? params.decode(String.self, forKey: .name)
+                    let uri = try? params.decode(String.self, forKey: .uri)
+                    let taskID = try? params.decode(String.self, forKey: .taskId)
+                    self.nameValue = method.flatMap {
+                        MCPRequestHeaders.nameValue(method: $0, name: name, uri: uri, taskID: taskID)
+                    }
+                    if let meta = try? params.nestedContainer(keyedBy: MetaKeys.self, forKey: .meta) {
+                        self.protocolVersion = try? meta.decode(String.self, forKey: .protocolVersion)
+                    } else {
+                        self.protocolVersion = nil
+                    }
+                    if method == CancelledNotification.name && !hasID {
+                        let isNullReqID = (try? params.decodeNil(forKey: .requestId)) == true
+                        self.cancelledRequestID =
+                            isNullReqID ? nil : (try? params.decode(ID.self, forKey: .requestId))
+                    } else {
+                        self.cancelledRequestID = nil
+                    }
+                } else {
+                    self.nameValue = method.flatMap {
+                        MCPRequestHeaders.nameValue(method: $0, name: nil, uri: nil, taskID: nil)
+                    }
+                    self.protocolVersion = nil
+                    self.cancelledRequestID = nil
+                }
+            }
         }
-        self.responseID = json.flatMap { json in
-            guard json["method"] == nil, json["result"] != nil || json["error"] != nil else { return nil }
-            return JSONRPCMessageKind.extractID(from: json)
+
+        if let probe = try? JSONDecoder().decode(EnvelopeProbe.self, from: data) {
+            self.method = probe.method
+            self.requestID = probe.requestID
+            self.responseID = probe.responseID
+            self.nameValue = probe.nameValue
+            self.protocolVersion = probe.protocolVersion
+            self.cancelledRequestID = probe.cancelledRequestID
+        } else {
+            self.method = nil
+            self.requestID = nil
+            self.responseID = nil
+            self.nameValue = nil
+            self.protocolVersion = nil
+            self.cancelledRequestID = nil
         }
-        self.protocolVersion = (params?["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String
-        self.cancelledRequestID =
-            method == CancelledNotification.name && json?["id"] == nil
-            ? JSONRPCMessageKind.extractID(from: ["id": params?["requestId"] as Any]) : nil
     }
 }
