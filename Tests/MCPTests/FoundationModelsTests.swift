@@ -1282,6 +1282,2243 @@ import Testing
             #expect(Value.object(filled) == expected)
         }
 
+        @Test("Backfill nullability resolves exponential $ref DAGs and Tarjan SCC cycles in linear work")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func backfillNullabilityDAGAndSCC() {
+            // 30-layer diamond `$ref` DAG (2^30 paths): resolves both nullable and non-nullable
+            // leaves without exponential blowup or starving a trailing nullable sibling.
+            func makeDiamondDAG(leaf: Value, keyword: String = "anyOf") -> Value {
+                var defs: [String: Value] = ["L30": leaf]
+                for i in (0..<30).reversed() {
+                    let next = "#/$defs/L\(i + 1)"
+                    defs["L\(i)"] = [keyword: [["$ref": .string(next)], ["$ref": .string(next)]]]
+                }
+                return [
+                    "type": "object",
+                    "properties": [
+                        "a_dag": ["$ref": "#/$defs/L0"],
+                        "z_after": ["type": ["string", "null"]],
+                    ],
+                    "required": ["a_dag", "z_after"],
+                    "$defs": .object(defs),
+                ]
+            }
+
+            let nullableDAG = makeDiamondDAG(leaf: ["type": ["string", "null"]])
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: nullableDAG)
+                    == ["a_dag": .null, "z_after": .null])
+
+            let nonNullDAG = makeDiamondDAG(leaf: ["type": "string"], keyword: "oneOf")
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: nonNullDAG)
+                    == ["z_after": .null])
+
+            // Mutual cycle SCCs must propagate nullability to every member regardless of entry order:
+            // A -> [B, null], B -> [C], C -> [A, B].
+            let mutualCycleDefs: Value = [
+                "A": ["anyOf": [["$ref": "#/$defs/B"], ["type": "null"]]],
+                "B": ["anyOf": [["$ref": "#/$defs/C"]]],
+                "C": ["anyOf": [["$ref": "#/$defs/A"], ["$ref": "#/$defs/B"]]],
+            ]
+            let mutualCycle: Value = [
+                "type": "object",
+                "properties": [
+                    "a": ["$ref": "#/$defs/A"],
+                    "b": ["$ref": "#/$defs/B"],
+                    "c": ["$ref": "#/$defs/C"],
+                ],
+                "required": ["a", "b", "c"],
+                "$defs": mutualCycleDefs,
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: mutualCycle)
+                    == ["a": .null, "b": .null, "c": .null])
+
+            // Querying B before A (via key sorting "a_b" < "b_a") must also backfill all SCC members.
+            let mutualCycleBFirst: Value = [
+                "type": "object",
+                "properties": [
+                    "a_b": ["$ref": "#/$defs/B"],
+                    "b_c": ["$ref": "#/$defs/C"],
+                    "c_a": ["$ref": "#/$defs/A"],
+                ],
+                "required": ["a_b", "b_c", "c_a"],
+                "$defs": mutualCycleDefs,
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: mutualCycleBFirst)
+                    == ["a_b": .null, "b_c": .null, "c_a": .null])
+
+            // Complete non-nullable clique K_8 (8! = 40,320 simple paths > maxSteps = 16,384):
+            // Tarjan SCC resolves K_8 in O(V + E) so the trailing nullable sibling `z` is still filled.
+            var k8Defs: [String: Value] = [:]
+            let refs = (0..<8).map { Value.object(["$ref": .string("#/$defs/K\($0)")]) }
+            for i in 0..<8 {
+                k8Defs["K\(i)"] = ["anyOf": .array(refs)]
+            }
+            let k8Schema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_clique": ["$ref": "#/$defs/K0"],
+                    "b_clique": ["$ref": "#/$defs/K5"],
+                    "z_nullable": ["type": ["string", "null"]],
+                ],
+                "required": ["a_clique", "b_clique", "z_nullable"],
+                "$defs": .object(k8Defs),
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: k8Schema)
+                    == ["z_nullable": .null])
+
+            // Pure `$ref` cycles, root `"#"`, and cycles through inline property pointers terminate cleanly.
+            let selfCycles: Value = [
+                "type": "object",
+                "properties": [
+                    "loop": ["$ref": "#/$defs/Loop"],
+                    "rootRef": ["$ref": "#"],
+                    "inlineLoop": ["anyOf": [["$ref": "#/properties/inlineLoop"]]],
+                    "inlineNullableLoop": ["anyOf": [["anyOf": [["$ref": "#/properties/inlineNullableLoop"]]], ["type": "null"]]],
+                ],
+                "required": ["loop", "rootRef", "inlineLoop", "inlineNullableLoop"],
+                "$defs": ["Loop": ["$ref": "#/$defs/Loop"]],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: selfCycles)
+                    == ["inlineNullableLoop": .null])
+
+            // Direct cyclic root `{"$ref": "#"}` leaves arguments untouched.
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["x": "ok"], schema: ["$ref": "#"])
+                    == ["x": "ok"])
+        }
+
+        @Test("Backfill enforces step, keyword-list, property-union, and deep-nesting budgets")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func backfillBudgetsAndDeepNesting() {
+            // Exact boundary (16,384 entries) succeeds for `type` and `enum`; `required` uses `maxPlanKeywordListEntries` (49,152).
+            let exactTypes = Array(repeating: Value.string("string"), count: 16_383) + [.string("null")]
+            let exactEnum = Array(repeating: Value.string("a"), count: 16_383) + [.null]
+            let exactRequired = (0..<16_383).map { Value.string("missing_\($0)") } + [.string("ok")]
+            let exactBoundarySchema: Value = [
+                "type": "object",
+                "properties": [
+                    "t": ["type": .array(exactTypes)],
+                    "e": ["enum": .array(exactEnum)],
+                ],
+                "required": ["t", "e"],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: exactBoundarySchema)
+                    == ["e": .null])  // `requiredKeys` runs sorted (`"e"` before `"t"`); `"t"` exceeds the 16,384 cap
+
+            let exactTypeOnly: Value = [
+                "type": "object",
+                "properties": ["t": ["type": .array(exactTypes)]],
+                "required": ["t"],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: exactTypeOnly)
+                    == ["t": .null])
+
+            let exactRequiredOnly: Value = [
+                "type": "object",
+                "properties": ["ok": ["type": ["string", "null"]]],
+                "required": .array(exactRequired),
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: exactRequiredOnly)
+                    == ["ok": .null])
+
+            // Oversized unvalidated lists fail closed without hanging.
+            let hugeTypes = Array(repeating: Value.string("string"), count: 40_000) + [.string("null")]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["a": ["type": .array(hugeTypes)]],
+                        "required": ["a"],
+                    ]) == [:])
+
+            let hugeRequired = Array(repeating: Value.string("missing"), count: 60_000) + [.string("a")]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["a": ["type": ["string", "null"]]],
+                        "required": .array(hugeRequired),
+                    ]) == [:])
+
+            let hugeNullChoices = Array(repeating: Value.object(["type": "null"]), count: 40_000)
+                + [.object(["type": "object", "properties": ["a": ["type": ["string", "null"]]], "required": ["a"]])]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:], schema: ["anyOf": .array(hugeNullChoices)]) == [:])
+
+            // Deep inline `allOf` chain (200 levels >> maxDepth = 32) stays iterative and resolves
+            // without depth-cutoff failures or stack overflow on constrained simulator stacks.
+            var deepAllOf: Value = ["type": ["string", "null"]]
+            for _ in 0..<200 {
+                deepAllOf = ["allOf": [deepAllOf]]
+            }
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["a": deepAllOf],
+                        "required": ["a"],
+                    ]) == ["a": .null])
+
+            // Nullability step budget (16,384) stops an oversized 20,000-branch choice cleanly.
+            let hugeChoice = Array(repeating: Value.object(["type": "string"]), count: 20_000)
+                + [.object(["type": "null"])]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["a": ["anyOf": .array(hugeChoice)]],
+                        "required": ["a"],
+                    ]) == [:])
+
+            // Property-union overflow (> maxNodes) fails closed while sub-limit merges backfill.
+            var baseProps: [String: Value] = [:]
+            var leafProps: [String: Value] = [:]
+            for i in 0..<600 {
+                baseProps["a\(i)"] = ["type": ["string", "null"]]
+                leafProps["b\(i)"] = ["type": "string"]
+            }
+            let overflowSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(baseProps),
+                        "required": ["a0"],
+                        "anyOf": [["type": "object", "properties": .object(leafProps)]],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: overflowSchema)
+                    == ["p": [:]])
+
+            var halfBase: [String: Value] = [:]
+            var halfLeaf: [String: Value] = [:]
+            for i in 0..<500 {
+                halfBase["a\(i)"] = ["type": ["string", "null"]]
+                halfLeaf["b\(i)"] = ["type": "string"]
+            }
+            let subLimitSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(halfBase),
+                        "required": ["a0"],
+                        "anyOf": [["type": "object", "properties": .object(halfLeaf)]],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: subLimitSchema)
+                    == ["p": ["a0": .null]])
+        }
+
+        @Test("Backfill matches convert() keyword precedence and multi-branch sibling-override rules")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func backfillPrecedenceAndMultiBranchOverrides() throws {
+            // Keyword precedence in nullability: `$ref` > `allOf` > `anyOf` > `oneOf` > `enum` > `const` > `type`.
+            let precedenceSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "refShadowsType": ["$ref": "#/$defs/Str", "type": ["string", "null"]],
+                    "allOfShadowsType": ["allOf": [["type": "string"]], "type": ["string", "null"]],
+                    "multiAllOfShadowsType": ["allOf": [["type": "string"], ["minLength": 1]], "type": ["string", "null"]],
+                    "anyOfShadowsOneOfAndType": [
+                        "anyOf": [["type": "string"]],
+                        "oneOf": [["type": "null"]],
+                        "type": ["string", "null"],
+                    ],
+                    "emptyAnyOfShadowsType": ["anyOf": [], "type": ["string", "null"]],
+                    "enumShadowsType": ["enum": ["a", "b"], "type": ["string", "null"]],
+                    "constShadowsType": ["const": "a", "type": ["string", "null"]],
+                    "constNull": ["const": .null, "type": "string"],
+                    "enumNull": ["enum": ["a", .null], "type": "string"],
+                    "boolTrue": .bool(true),
+                    "boolFalse": .bool(false),
+                    "malformedType": ["type": ["null", 1]],
+                ],
+                "required": [
+                    "refShadowsType", "allOfShadowsType", "multiAllOfShadowsType",
+                    "anyOfShadowsOneOfAndType", "emptyAnyOfShadowsType",
+                    "enumShadowsType", "constShadowsType",
+                    "constNull", "enumNull", "boolTrue", "boolFalse", "malformedType",
+                ],
+                "$defs": ["Str": ["type": "string"]],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: precedenceSchema)
+                    == ["constNull": .null, "enumNull": .null, "boolTrue": .null])
+
+            // `const`/`enum` ignore sibling `properties`/`items`; `type: object` and typeless-with-properties
+            // ignore sibling `items`; `type: ["object", "array"]` handles both.
+            let containerPrecedence: Value = [
+                "type": "object",
+                "properties": [
+                    "constObj": [
+                        "const": "x",
+                        "properties": ["n": ["type": ["string", "null"]]],
+                        "required": ["n"],
+                    ],
+                    "enumArr": [
+                        "enum": ["x"],
+                        "items": [
+                            "type": "object",
+                            "properties": ["n": ["type": ["string", "null"]]],
+                            "required": ["n"],
+                        ],
+                    ],
+                    "objWithItems": [
+                        "type": "object",
+                        "items": [
+                            "type": "object",
+                            "properties": ["n": ["type": ["string", "null"]]],
+                            "required": ["n"],
+                        ],
+                    ],
+                    "typelessPropsWithItems": [
+                        "properties": ["a": ["type": "string"]],
+                        "items": [
+                            "type": "object",
+                            "properties": ["n": ["type": ["string", "null"]]],
+                            "required": ["n"],
+                        ],
+                    ],
+                    "dual": [
+                        "type": ["object", "array"],
+                        "properties": ["o": ["type": ["string", "null"]]],
+                        "required": ["o"],
+                        "items": [
+                            "type": "object",
+                            "properties": ["i": ["type": ["string", "null"]]],
+                            "required": ["i"],
+                        ],
+                    ],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [
+                        "constObj": [:],
+                        "enumArr": [[:]],
+                        "objWithItems": [[:]],
+                        "typelessPropsWithItems": [[:]],
+                        "dual": [[:]],
+                    ],
+                    schema: containerPrecedence)
+                    == [
+                        "constObj": [:],
+                        "enumArr": [[:]],
+                        "objWithItems": [[:]],
+                        "typelessPropsWithItems": [[:]],
+                        "dual": [["i": .null]],
+                    ])
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["dual": [:]], schema: containerPrecedence)
+                    == ["dual": ["o": .null]])
+
+            // Multi-branch `anyOf`: outer sibling property overridden by EVERY object leaf is NOT backfilled.
+            let allOverridden: Value = [
+                "type": "object",
+                "properties": ["shared": ["type": ["string", "null"]]],
+                "required": ["shared"],
+                "anyOf": [
+                    ["type": "object", "properties": ["shared": ["type": "string"], "a": ["type": "integer"]]],
+                    ["type": "object", "properties": ["shared": ["type": "string"], "b": ["type": "integer"]]],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["a": 1], schema: allOverridden)
+                    == ["a": 1])
+
+            // Multi-branch `anyOf` with nested choices & cyclic `$ref`: only properties surviving
+            // un-overridden across EVERY reachable object branch are retained and backfilled.
+            let universalOverride: Value = [
+                "type": "object",
+                "properties": [
+                    "overriddenInOne": ["type": ["string", "null"]],
+                    "survivesAll": ["type": ["string", "null"]],
+                ],
+                "required": ["overriddenInOne", "survivesAll"],
+                "anyOf": [
+                    ["$ref": "#/$defs/Nested"],
+                    ["type": "object", "properties": ["overriddenInOne": ["type": "string"]]],
+                ],
+                "$defs": [
+                    "Nested": [
+                        "properties": ["overriddenInOne": ["type": "string"]],
+                        "anyOf": [
+                            ["$ref": "#/$defs/Nested"],
+                            ["type": "object", "properties": ["x": ["type": "integer"]]],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["x": 1], schema: universalOverride)
+                    == ["x": 1, "survivesAll": .null])
+
+            // Nested object/array sibling property overridden in one branch and surviving in another
+            // must NOT corrupt the overriding branch with outer required-nullable keys.
+            let nestedPartialOverride: Value = [
+                "type": "object",
+                "properties": [
+                    "cfg": [
+                        "type": "object",
+                        "properties": ["a": ["type": ["string", "null"]]],
+                        "required": ["a"],
+                    ],
+                    "shared": ["type": ["string", "null"]],
+                ],
+                "required": ["shared"],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": [
+                            "cfg": [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "required": ["b"],
+                                "additionalProperties": false,
+                            ]
+                        ],
+                    ],
+                    ["type": "object", "properties": ["other": ["type": "integer"]]],
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: nestedPartialOverride, name: "t")
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["cfg": ["b": "hello"]], schema: nestedPartialOverride)
+                    == ["cfg": ["b": "hello"], "shared": .null])
+
+            // Root object schemas with `enum` or `const` (and explicit `type: "object"` or
+            // `["object"]`) still backfill at the root and via `"$ref": "#"`, while non-root
+            // `$ref`s to the same `$defs` target obey subschema `enum`/`const` precedence.
+            let rootConstSchema: Value = [
+                "type": "object",
+                "const": ["a": .null],
+                "properties": [
+                    "a": ["type": ["string", "null"]],
+                    "self": ["$ref": "#"],
+                ],
+                "required": ["a"],
+            ]
+            _ = try GenerationSchema(jsonSchema: rootConstSchema, name: "t")
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["self": [:]], schema: rootConstSchema)
+                    == ["a": .null, "self": ["a": .null]])
+
+            let sharedRootConstDef: Value = [
+                "$ref": "#/$defs/RootObj",
+                "$defs": [
+                    "RootObj": [
+                        "type": ["object"],
+                        "enum": [["a": .null]],
+                        "properties": [
+                            "a": ["type": ["string", "null"]],
+                            "nested": ["$ref": "#/$defs/RootObj"],
+                        ],
+                        "required": ["a"],
+                    ]
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: sharedRootConstDef, name: "t")
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["nested": [:]], schema: sharedRootConstDef)
+                    == ["a": .null, "nested": [:]])
+
+            // Nested choice wrapper whose sub-branches are all non-object (e.g. string/null) must
+            // NOT strip outer surviving keys from sibling object branches, whereas a wrapper whose
+            // shared `$ref` choice reaches an object leaf DOES strip its own override.
+            let nestedNonObjectChoice: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["x": ["type": ["string", "null"]]],
+                        "required": ["x"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["kind": ["const": "obj"]]],
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["type": "string"], ["type": "null"]],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: nestedNonObjectChoice, name: "t")
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["kind": "obj"]], schema: nestedNonObjectChoice)
+                    == ["p": ["kind": "obj", "x": .null]])
+
+            let sharedChoiceDAGOverride: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": [
+                            "x": ["type": ["string", "null"]],
+                            "y": ["type": ["string", "null"]],
+                        ],
+                        "required": ["x", "y"],
+                        "anyOf": [
+                            ["$ref": "#/$defs/LeafChoice"],
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/LeafChoice"]],
+                            ],
+                        ],
+                    ]
+                ],
+                "$defs": [
+                    "LeafChoice": ["anyOf": [["type": "object", "properties": ["k": ["type": "string"]]]]]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: sharedChoiceDAGOverride)
+                    == ["p": ["k": "v", "y": .null]])
+
+            // Tarjan SCC in `probeRetainedChoiceProperties`:
+            // (a) A 16-level `$ref` DAG pointing into a self-cyclic choice memoizes in O(V + E)
+            // without exhausting `planBudget` or starving a trailing sibling property.
+            var dagCycleDefs: [String: Value] = [
+                "Cycle": ["anyOf": [["$ref": "#/$defs/Cycle"], ["type": "object", "properties": ["a": ["type": "string"]]]]]
+            ]
+            for i in (0..<16).reversed() {
+                let next = i == 15 ? "#/$defs/Cycle" : "#/$defs/D\(i + 1)"
+                dagCycleDefs["D\(i)"] = ["anyOf": [["$ref": .string(next)], ["$ref": .string(next)]]]
+            }
+            let dagAboveCycle: Value = [
+                "type": "object",
+                "properties": [
+                    "a_choice": [
+                        "properties": ["shared": ["type": ["string", "null"]]],
+                        "required": ["shared"],
+                        "anyOf": [["$ref": "#/$defs/D0"], ["type": "string"]],
+                    ],
+                    "z_trailing": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ],
+                ],
+                "$defs": .object(dagCycleDefs),
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["a_choice": ["a": "ok"], "z_trailing": [:]], schema: dagAboveCycle)
+                    == ["a_choice": ["a": "ok", "shared": .null], "z_trailing": ["v": .null]])
+
+            // (b) A closed non-object cycle (`anyOf: [{$ref: NonObjCycle}, {type: string}]`)
+            // beneath sibling-property wrappers must NOT taint ancestors or strip `x`/`y` from
+            // `surviving`; a second wrapper exercises the `hasObjectLeafByPointer[ptr] == false` cache hit.
+            let closedNonObjCycle: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": [
+                            "x": ["type": ["string", "null"]],
+                            "y": ["type": ["string", "null"]],
+                        ],
+                        "required": ["x", "y"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/NonObjCycle"]],
+                            ],
+                            [
+                                "properties": ["y": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/NonObjCycle"]],
+                            ],
+                        ],
+                    ]
+                ],
+                "$defs": [
+                    "NonObjCycle": ["anyOf": [["$ref": "#/$defs/NonObjCycle"], ["type": "string"]]]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: closedNonObjCycle)
+                    == ["p": ["k": "v", "x": .null, "y": .null]])
+
+            // Pointer-addressed multi-choice ancestor (`OuterChoice`) enclosing both the inline
+            // `x`-overriding wrapper around `NonObjCycle` and object leaf `k` directly binds
+            // `returnedLowlink = Int.max` in `probeRetainedChoiceProperties` (otherwise the leaked
+            // inline `sccStack` entry is popped when `OuterChoice` closes and strips `x`).
+            let pointerClosedNonObjCycle: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["x": ["type": ["string", "null"]]],
+                        "required": ["x"],
+                        "anyOf": [["$ref": "#/$defs/OuterChoice"], ["type": "string"]],
+                    ]
+                ],
+                "$defs": [
+                    "OuterChoice": [
+                        "anyOf": [
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/NonObjCycle"]],
+                            ],
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                        ]
+                    ],
+                    "NonObjCycle": ["anyOf": [["$ref": "#/$defs/NonObjCycle"], ["type": "string"]]],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: pointerClosedNonObjCycle)
+                    == ["p": ["k": "v", "x": .null]])
+
+            // (c) Complete non-object choice clique K_8 beneath a sibling-property wrapper resolves
+            // in O(V + E) and preserves outer `x` for the sibling object branch.
+            var k8ChoiceDefs: [String: Value] = [:]
+            let k8ChoiceRefs = (0..<8).map { Value.object(["$ref": .string("#/$defs/CK\($0)")]) }
+            for i in 0..<8 {
+                k8ChoiceDefs["CK\(i)"] = ["anyOf": .array(k8ChoiceRefs + [.object(["type": "string"])])]
+            }
+            let cliqueChoiceSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["x": ["type": ["string", "null"]]],
+                        "required": ["x"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                            ["properties": ["x": ["type": "string"]], "anyOf": [["$ref": "#/$defs/CK0"]]],
+                        ],
+                    ]
+                ],
+                "$defs": .object(k8ChoiceDefs),
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: cliqueChoiceSchema)
+                    == ["p": ["k": "v", "x": .null]])
+
+            // (d) Inline sibling-property wrapper inside an open SCC whose enclosing SCC root
+            // reaches an object leaf on a later branch: deferred `branchProps` must strip `x`
+            // once the SCC root closes with `hasObjectLeaf == true`, while an inline non-object
+            // wrapper with `lowlink == Int.max` under the same `$ref` root must NOT defer onto
+            // `sccStack` or strip `y`.
+            let openSCCInlineReachingObject: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": [
+                            "x": ["type": ["string", "null"]],
+                            "y": ["type": ["string", "null"]],
+                        ],
+                        "required": ["x", "y"],
+                        "anyOf": [["$ref": "#/$defs/OpenSCC"], ["type": "string"]],
+                    ]
+                ],
+                "$defs": [
+                    "OpenSCC": [
+                        "anyOf": [
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/OpenSCC"]],
+                            ],
+                            [
+                                "properties": ["y": ["type": "string"]],
+                                "anyOf": [["type": "string"], ["type": "null"]],
+                            ],
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                        ]
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["p": ["k": "v"]], schema: openSCCInlineReachingObject)
+                    == ["p": ["k": "v", "y": .null]])
+
+            // (e) Same open-SCC inline wrapper when the enclosing SCC reaches NO object leaf:
+            // closing the SCC with `hasObjectLeaf == false` must discard its deferred `branchProps`
+            // so outer `x` survives for the sibling object branch.
+            let openSCCInlineNoObject: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["x": ["type": ["string", "null"]]],
+                        "required": ["x"],
+                        "anyOf": [
+                            ["$ref": "#/$defs/DeadOpenSCC"],
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                        ],
+                    ]
+                ],
+                "$defs": [
+                    "DeadOpenSCC": [
+                        "anyOf": [
+                            [
+                                "properties": ["x": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/DeadOpenSCC"]],
+                            ],
+                            ["type": "string"],
+                        ]
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["p": ["k": "v"]], schema: openSCCInlineNoObject)
+                    == ["p": ["k": "v", "x": .null]])
+
+            // (f) Pointer-addressed non-root SCC member (`SCCB`) carrying `branchProps` finishes
+            // before its SCC root (`SCCA`) discovers an object leaf; closing `SCCA` must still
+            // strip `SCCB`'s `x` while preserving `y`.
+            let nonRootPointerSCCOverride: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": [
+                            "x": ["type": ["string", "null"]],
+                            "y": ["type": ["string", "null"]],
+                        ],
+                        "required": ["x", "y"],
+                        "anyOf": [["$ref": "#/$defs/SCCA"], ["type": "string"]],
+                    ]
+                ],
+                "$defs": [
+                    "SCCA": [
+                        "anyOf": [
+                            ["$ref": "#/$defs/SCCB"],
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                        ]
+                    ],
+                    "SCCB": [
+                        "properties": ["x": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/SCCA"]],
+                    ],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["p": ["k": "v"]], schema: nonRootPointerSCCOverride)
+                    == ["p": ["k": "v", "y": .null]])
+
+            // (g) Single-choice nullable wrapper with sibling base unwrapping into a `$ref`-targeted
+            // self-cyclic multi-choice preserves `branch.pointer` as `initialPointer` so the target
+            // multi-choice does not push itself as a child frame and strip its own `inner` property.
+            let singleChoiceToSelfCyclicRefMultiChoice: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["outer": ["type": ["string", "null"]]],
+                        "required": ["outer"],
+                        "anyOf": [["type": "null"], ["$ref": "#/$defs/SelfChoice"]],
+                    ]
+                ],
+                "$defs": [
+                    "SelfChoice": [
+                        "properties": ["inner": ["type": ["string", "null"]]],
+                        "required": ["inner"],
+                        "anyOf": [
+                            ["$ref": "#/$defs/SelfChoice"],
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["p": ["k": "v"]], schema: singleChoiceToSelfCyclicRefMultiChoice)
+                    == ["p": ["k": "v", "outer": .null, "inner": .null]])
+
+            // When a nested object sibling property survives un-overridden in EVERY branch,
+            // backfill descends into it as expected.
+            let nestedUniversalSurvive: Value = [
+                "type": "object",
+                "properties": [
+                    "cfg": [
+                        "type": "object",
+                        "properties": ["a": ["type": ["string", "null"]]],
+                        "required": ["a"],
+                    ]
+                ],
+                "anyOf": [
+                    ["type": "object", "properties": ["x": ["type": "integer"]]],
+                    ["type": "object", "properties": ["y": ["type": "string"]]],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["cfg": [:], "x": 1], schema: nestedUniversalSurvive)
+                    == ["cfg": ["a": .null], "x": 1])
+
+            // Multi-branch `anyOf` mixing a merged object branch with an un-merged branch that can
+            // accept JSON objects at runtime (including `const`/`enum` lowering to `anyJSON`) must
+            // NOT fabricate outer required-nullable keys.
+            let unmergedObjectCapableBranches: [Value] = [
+                .bool(true),
+                ["allOf": [.bool(true)]],
+                ["allOf": [["type": "object", "properties": ["k": ["type": "string"]]], ["minProperties": 1]]],
+                ["$ref": "#"],
+                ["$ref": "#/$defs/TrueRef"],
+                ["type": ["object", "string"], "properties": ["k": ["type": "string"]]],
+                ["type": ["object", "array"], "properties": ["k": ["type": "string"]]],
+                ["type": "object", "items": ["type": "string"]],
+                ["const": [1]],
+                ["const": ["x": 1]],
+                ["enum": [[1]]],
+                ["enum": [[1], .null]],
+                ["enum": [["x": 1]]],
+                ["enum": ["a", 1]],
+                ["anyOf": [["type": "object", "properties": ["k": ["type": "string"]]]], "items": ["type": "string"]],
+            ]
+            for unmerged in unmergedObjectCapableBranches {
+                let mixed: Value = [
+                    "type": "object",
+                    "properties": [
+                        "p": [
+                            "properties": ["outer": ["type": ["string", "null"]]],
+                            "required": ["outer"],
+                            "anyOf": [
+                                ["type": "object", "properties": ["a": ["type": "string"]]],
+                                unmerged,
+                            ],
+                        ]
+                    ],
+                    "$defs": ["TrueRef": .bool(true)],
+                ]
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: mixed)
+                        == ["p": ["k": "v"]])
+            }
+
+            // Positive mixed-union cases exercising `canAcceptObject(_:) == false`: pairing a merged
+            // object branch with a non-object branch still backfills sibling `"outer": .null` on
+            // object arguments while leaving scalar arguments untouched.
+            let nonObjectBranches: [Value] = [
+                ["type": "string"],
+                ["type": ["string", "boolean"]],
+                ["type": "array", "items": ["type": "string"]],
+                ["items": ["type": "string"]],
+                ["enum": ["a", "b"]],
+                ["const": "a"],
+                .bool(false),
+                ["$ref": "#/$defs/ScalarStr"],
+            ]
+            for nonObject in nonObjectBranches {
+                let mixed: Value = [
+                    "type": "object",
+                    "properties": [
+                        "p": [
+                            "properties": ["outer": ["type": ["string", "null"]]],
+                            "required": ["outer"],
+                            "anyOf": [
+                                ["type": "object", "properties": ["a": ["type": "string"]]],
+                                nonObject,
+                            ],
+                        ]
+                    ],
+                    "$defs": ["ScalarStr": ["type": "string"]],
+                ]
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["a": "hi"]], schema: mixed)
+                        == ["p": ["a": "hi", "outer": .null]])
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: ["p": "scalar"], schema: mixed)
+                        == ["p": "scalar"])
+            }
+
+            // Single-choice wrappers around un-merged object-capable forms drop outer sibling base,
+            // while `"$ref": "#"` still backfills root's own required-nullable property.
+            for unmerged in [
+                Value.bool(true),
+                ["allOf": [.bool(true)]],
+                ["type": ["object", "string"], "properties": ["k": ["type": "string"]]],
+            ] {
+                let wrapped: Value = [
+                    "type": "object",
+                    "properties": [
+                        "p": [
+                            "properties": ["outer": ["type": ["string", "null"]]],
+                            "required": ["outer"],
+                            "anyOf": [["type": "null"], unmerged],
+                        ]
+                    ],
+                ]
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: ["p": ["k": "v"]], schema: wrapped)
+                        == ["p": ["k": "v"]])
+            }
+            let wrappedRootRef: Value = [
+                "type": "object",
+                "properties": [
+                    "rootNull": ["type": ["string", "null"]],
+                    "child": [
+                        "properties": ["outer": ["type": ["string", "null"]]],
+                        "required": ["outer"],
+                        "anyOf": [["type": "null"], ["$ref": "#"]],
+                    ],
+                ],
+                "required": ["rootNull"],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["child": [:]], schema: wrappedRootRef)
+                    == ["rootNull": .null, "child": ["rootNull": .null]])
+
+            // Shadowed null keywords inside `anyOf`/`oneOf` options obey `$ref > allOf > anyOf > oneOf > enum > const > type`
+            // in BOTH `GenerationSchema(jsonSchema:)` conversion and `backfillRequiredNulls`.
+            let shadowedChoiceNull: Value = [
+                "type": "object",
+                "properties": [
+                    "refShadow": ["anyOf": [["$ref": "#/$defs/Str", "type": "null"], ["type": "integer"]]],
+                    "allOfShadow": ["anyOf": [["allOf": [["type": "string"]], "type": "null"], ["type": "integer"]]],
+                    "anyOfShadow": ["anyOf": [["anyOf": [["type": "string"]], "type": "null"], ["type": "integer"]]],
+                    "oneOfShadow": ["anyOf": [["oneOf": [["type": "string"]], "type": "null"], ["type": "integer"]]],
+                    "enumShadow": ["anyOf": [["enum": ["a"], "type": "null"], ["type": "integer"]]],
+                    "enumShadowConst": ["anyOf": [["enum": ["a"], "const": .null], ["type": "integer"]]],
+                    "constShadow": ["anyOf": [["const": "a", "type": "null"], ["type": "integer"]]],
+                    "trueNull": ["anyOf": [["type": "null"], ["type": "integer"]]],
+                ],
+                "required": [
+                    "refShadow", "allOfShadow", "anyOfShadow", "oneOfShadow",
+                    "enumShadow", "enumShadowConst", "constShadow", "trueNull",
+                ],
+                "$defs": ["Str": ["type": "string"]],
+            ]
+            let convertedShadow = try converted(shadowedChoiceNull)
+            let shadowReq = Set(
+                (convertedShadow.objectValue?["required"]?.arrayValue ?? []).compactMap(\.stringValue))
+            #expect(
+                shadowReq == [
+                    "refShadow", "allOfShadow", "anyOfShadow", "oneOfShadow",
+                    "enumShadow", "enumShadowConst", "constShadow",
+                ])
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: shadowedChoiceNull)
+                    == ["trueNull": .null])
+
+            // Single-choice wrapper merging into a `type: ["object", "null"]` branch (including a
+            // large non-mutated `type` array that must not be double-charged in `resolvePlan`).
+            let bigNullableObjType = Array(repeating: Value.string("object"), count: 30_000) + [.string("null")]
+            let arrayTypedObjectBranch: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": ["string", "null"]]],
+                        "required": ["shared"],
+                        "anyOf": [
+                            ["type": "null"],
+                            [
+                                "type": .array(bigNullableObjType),
+                                "properties": ["a": ["type": ["string", "null"]]],
+                                "required": ["a"],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: arrayTypedObjectBranch)
+                    == ["p": ["a": .null, "shared": .null]])
+
+            // `allOf` wrapping object `$ref`s/choices and Tarjan SCC cycles passing through `allOf`.
+            let allOfCycles: Value = [
+                "type": "object",
+                "properties": [
+                    "nullableCycle": ["$ref": "#/$defs/AllOfA"],
+                    "nonNullCycle": ["$ref": "#/$defs/AllOfX"],
+                    "objViaAllOf": ["allOf": [["$ref": "#/$defs/Obj"]]],
+                ],
+                "required": ["nullableCycle", "nonNullCycle"],
+                "$defs": [
+                    "AllOfA": ["allOf": [["anyOf": [["$ref": "#/$defs/AllOfB"], ["type": "null"]]]]],
+                    "AllOfB": ["allOf": [["$ref": "#/$defs/AllOfA"]]],
+                    "AllOfX": ["allOf": [["anyOf": [["$ref": "#/$defs/AllOfY"]]]]],
+                    "AllOfY": ["allOf": [["$ref": "#/$defs/AllOfX"]]],
+                    "Obj": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ],
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["objViaAllOf": [:]], schema: allOfCycles)
+                    == ["nullableCycle": .null, "objViaAllOf": ["v": .null]])
+
+            // Percent-encoded and `~0`/`~1`-escaped `$ref` spellings resolve to the same canonical pointer.
+            let aliasedRefs: Value = [
+                "type": "object",
+                "properties": [
+                    "first": ["$ref": "#/$defs/a~1b~0c"],
+                    "second": ["$ref": "#/%24defs/a~1b~0c"],
+                ],
+                "required": ["first", "second"],
+                "$defs": [
+                    "a/b~c": ["anyOf": [["$ref": "#/%24defs/a~1b~0c"], ["type": "null"]]]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: aliasedRefs)
+                    == ["first": .null, "second": .null])
+
+            // Non-object `properties` value (e.g. array) alongside `items`: `convert()` treats
+            // `properties != nil` as `"object"` and ignores `items`, so backfill does not descend.
+            let arrayPropsWithItems: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["not-an-object"],
+                        "items": [
+                            "type": "object",
+                            "properties": ["n": ["type": ["string", "null"]]],
+                            "required": ["n"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [[:]]], schema: arrayPropsWithItems)
+                    == ["p": [[:]]])
+
+            // Multi-branch `anyOf` with only non-object branches never backfills outer sibling properties.
+            let nonObjectChoices: Value = [
+                "type": "object",
+                "properties": ["shared": ["type": ["string", "null"]]],
+                "required": ["shared"],
+                "anyOf": [["type": "string"], ["type": "integer"]],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: nonObjectChoices) == [:])
+
+            // Single-choice wrapper around a non-object branch (e.g. array) drops sibling base
+            // and still backfills array elements.
+            let nonObjectSingleChoice: Value = [
+                "type": "object",
+                "properties": [
+                    "arr": [
+                        "properties": ["ignored": ["type": ["string", "null"]]],
+                        "required": ["ignored"],
+                        "anyOf": [
+                            ["type": "null"],
+                            [
+                                "type": "array",
+                                "items": [
+                                    "type": "object",
+                                    "properties": ["v": ["type": ["string", "null"]]],
+                                    "required": ["v"],
+                                ],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["arr": [[:]]], schema: nonObjectSingleChoice)
+                    == ["arr": [["v": .null]]])
+        }
+
+        @Test("Backfill bounds probe amplification, merge chains, pointer cache poisoning, and null expansion")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func backfillAmplificationBounds() {
+            // 1. Multi-branch probe amplification: 100 branches each carrying 600 properties exceeds
+            // `maxPlanKeywordListEntries` (49,152) and fails closed cleanly.
+            var branchProps: [String: Value] = [:]
+            for i in 0..<600 { branchProps["k\(i)"] = ["type": "string"] }
+            let probeAmplified: Value = [
+                "type": "object",
+                "properties": ["shared": ["type": ["string", "null"]]],
+                "required": ["shared"],
+                "anyOf": .array(
+                    Array(
+                        repeating: Value.object(["type": "object", "properties": .object(branchProps)]),
+                        count: 100)),
+            ]
+            #expect(JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: probeAmplified) == [:])
+
+            // 2. Single-choice merge amplification: 90 nested wrappers repeating 600 properties
+            // exceeds `maxPlanKeywordListEntries` (49,152) and fails closed cleanly.
+            var repeatedMergeProps: [String: Value] = ["a0": ["type": ["string", "null"]]]
+            for i in 1..<600 { repeatedMergeProps["p\(i)"] = ["type": "string"] }
+            var mergeChain: Value = ["type": "object", "properties": .object(repeatedMergeProps)]
+            for _ in 0..<90 {
+                mergeChain = [
+                    "properties": .object(repeatedMergeProps),
+                    "required": ["a0"],
+                    "anyOf": [mergeChain],
+                ]
+            }
+            #expect(JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: mergeChain) == [:])
+
+            // 3. Negative-cache isolation: 4,200 distinct invalid `$ref`s do not evict or block
+            // caching of valid `$ref`s; 600 repetitions of a 1,000-byte valid `$ref` (600 KiB >
+            // 512 KiB if uncached) still hit the positive cache and reach the trailing null option.
+            let poisonValidKey = String(repeating: "v", count: 1_000)
+            let poisonValidRef = "#/$defs/\(poisonValidKey)"
+            var poisonChoices: [Value] = (0..<4_200).map { ["$ref": .string("#/$defs/Missing\($0)")] }
+            poisonChoices.append(contentsOf: Array(repeating: Value.object(["$ref": .string(poisonValidRef)]), count: 600))
+            poisonChoices.append(["type": "null"])
+            let poisonSchema: Value = [
+                "type": "object",
+                "properties": ["x": ["anyOf": .array(poisonChoices)]],
+                "required": ["x"],
+                "$defs": [poisonValidKey: ["type": "string"]],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: poisonSchema)
+                    == ["x": .null])
+
+            // 4a. Per-pointer cap (`maxSinglePointerBytes = 4_096`): a single 5,000-byte `$ref`
+            // fails closed immediately before hashing or reaching the trailing null option.
+            let singleOverLimit = String(repeating: "a", count: 5_000)
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": [
+                            "x": ["anyOf": [["$ref": .string("#/$defs/\(singleOverLimit)")], ["type": "null"]]]
+                        ],
+                        "required": ["x"],
+                    ]) == [:])
+
+            // 4b. Aggregate parsed-pointer byte cap (`maxParsedPointerBytes = 524_288`): 140
+            // distinct ~4,000-byte invalid `$ref`s (each <= 4,096; total ~560 KiB > 512 KiB) trip
+            // the aggregate byte cap before reaching the trailing null option.
+            let mediumSuffix = String(repeating: "a", count: 3_980)
+            var hugeRefChoices: [Value] = (0..<140).map { ["$ref": .string("#/$defs/M\($0)_\(mediumSuffix)")] }
+            hugeRefChoices.append(["type": "null"])
+            let hugeRefSchema: Value = [
+                "type": "object",
+                "properties": ["x": ["anyOf": .array(hugeRefChoices)]],
+                "required": ["x"],
+            ]
+            #expect(JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: hugeRefSchema) == [:])
+
+            // 4c. Cache-hit step accounting: repeating one cached ~4,000-byte `$ref` 2,200 times
+            // (both resolved and unresolved) charges extra steps proportional to length
+            // (`2_200 * (1 + 7) = 17_600 > maxSteps`), preventing multi-GiB rehashing DoS.
+            let cachedLongKey = String(repeating: "h", count: 3_980)
+            let cachedLongChoices =
+                Array(repeating: Value.object(["$ref": .string("#/$defs/\(cachedLongKey)")]), count: 2_200)
+                + [.object(["type": "null"])]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["x": ["anyOf": .array(cachedLongChoices)]],
+                        "required": ["x"],
+                        "$defs": [cachedLongKey: ["type": "string"]],
+                    ]) == [:])
+
+            let missingCachedLongChoices =
+                Array(repeating: Value.object(["$ref": .string("#/$defs/Missing_\(cachedLongKey)")]), count: 2_200)
+                + [.object(["type": "null"])]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: [
+                        "type": "object",
+                        "properties": ["x": ["anyOf": .array(missingCachedLongChoices)]],
+                        "required": ["x"],
+                    ]) == [:])
+
+            // 5. Null-backfill bomb cap (`maxSynthesizedNulls = 65_536`): 100 required-nullable keys
+            // across 800 empty objects (80,000 potential `.null`s) caps synthesized entries cleanly.
+            var bombProps: [String: Value] = [:]
+            var bombReq: [Value] = []
+            for i in 0..<100 {
+                let key = "f\(i)"
+                bombProps[key] = ["type": ["string", "null"]]
+                bombReq.append(.string(key))
+            }
+            let bombSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "items": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(bombProps),
+                            "required": .array(bombReq),
+                        ],
+                    ]
+                ],
+            ]
+            let emptyItems = Array(repeating: Value.object([:]), count: 800)
+            let bombResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["items": .array(emptyItems)], schema: bombSchema)
+            let resultItems = bombResult["items"]?.arrayValue ?? []
+            #expect(resultItems.count == 800)
+            let totalSynthesized = resultItems.reduce(0) { $0 + ($1.objectValue?.count ?? 0) }
+            #expect(totalSynthesized == 65_536)
+
+            // 6. Repeated wrapped `$ref` leaf amplification: 60 properties each wrapping a 1,000-property
+            // `$defs/Big` with a tiny `"required": ["r"]` wrapper exceeds `maxPlanKeywordListEntries`
+            // (49,152) and fails closed on later properties.
+            var bigLeafProps: [String: Value] = ["r": ["type": ["string", "null"]]]
+            for i in 1..<1_000 { bigLeafProps["k\(i)"] = ["type": "string"] }
+            var wrappedProps: [String: Value] = [:]
+            var wrappedArgs: [String: Value] = [:]
+            for i in 0..<60 {
+                let name = String(format: "p%02d", i)
+                wrappedProps[name] = [
+                    "required": ["r"],
+                    "anyOf": [["$ref": "#/$defs/Big"]],
+                ]
+                wrappedArgs[name] = [:]
+            }
+            let multiLeafWrapped: Value = [
+                "type": "object",
+                "properties": .object(wrappedProps),
+                "$defs": ["Big": ["type": "object", "properties": .object(bigLeafProps)]],
+            ]
+            let wrappedResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: wrappedArgs, schema: multiLeafWrapped)
+            #expect(wrappedResult["p00"] == ["r": .null])
+            #expect(wrappedResult["p59"] == [:])
+
+            // 7. Non-nullable required-key compaction: 500 non-nullable required keys + 1 nullable
+            // required key across 1,000 empty objects would exceed `maxValueKeyChecks` (262,144) if
+            // non-nullable keys were rescanned (`501 * 1,000 = 501,000`). Compaction drops them on
+            // object 0 so all 1,000 objects still backfill `"ok": .null`.
+            var compactProps: [String: Value] = ["ok": ["type": ["string", "null"]]]
+            var compactReq: [Value] = ["ok"]
+            for i in 0..<500 {
+                let key = "s\(i)"
+                compactProps[key] = ["type": "string"]
+                compactReq.append(.string(key))
+            }
+            let compactSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(compactProps),
+                            "required": .array(compactReq),
+                        ],
+                    ]
+                ],
+            ]
+            let compactResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: Value.object([:]), count: 1_000))],
+                schema: compactSchema)
+            let compactRows = compactResult["rows"]?.arrayValue ?? []
+            #expect(compactRows.count == 1_000)
+            #expect(compactRows.first == ["ok": .null])
+            #expect(compactRows.last == ["ok": .null])
+
+            // 7b. Schema-valid array where all 50 non-nullable required keys are PRESENT on every
+            // row (matching guided generation) and only `"ok"` is omitted across 3,000 rows:
+            // without reuse compaction, `3,000 * 101 = 303,000 > maxValueKeyChecks (262,144)` would
+            // truncate rows 2,596..2,999. Compaction on visit 2 drops all 50 present non-nullable
+            // keys so every row (including a row where `"ok"` was present on visits 1-2) backfills.
+            var validProps: [String: Value] = ["ok": ["type": ["string", "null"]]]
+            var validReq: [Value] = ["ok"]
+            var presentRow: [String: Value] = [:]
+            for i in 0..<50 {
+                let key = "s\(i)"
+                validProps[key] = ["type": "string"]
+                validReq.append(.string(key))
+                presentRow[key] = "v"
+            }
+            let validArraySchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(validProps),
+                            "required": .array(validReq),
+                        ],
+                    ]
+                ],
+            ]
+            var rowWithOkPresent = presentRow
+            rowWithOkPresent["ok"] = "given"
+            var validRows: [Value] = [.object(rowWithOkPresent), .object(rowWithOkPresent)]
+            validRows.append(contentsOf: Array(repeating: .object(presentRow), count: 2_998))
+            let validArrayResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(validRows)], schema: validArraySchema)
+            let filledValidRows = validArrayResult["rows"]?.arrayValue ?? []
+            #expect(filledValidRows.count == 3_000)
+            #expect(filledValidRows[0].objectValue?["ok"] == "given")
+            #expect(filledValidRows[1].objectValue?["ok"] == "given")
+            #expect(filledValidRows[2].objectValue?["ok"] == .null)
+            #expect(filledValidRows[2_999].objectValue?["ok"] == .null)
+
+            // 7c. Speculative reuse compaction of expensive present required keys is isolated from
+            // pass-wide `nullabilityBudget` and `parsedPointerBytes`, and omitted keys are probed
+            // before present keys so neither `"z_null"` nor a trailing sibling object is starved.
+            let hugePresentEnum = Array(repeating: Value.int(1), count: 20_000)
+            let compactionIsolationSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a_huge": ["enum": .array(hugePresentEnum)],
+                                "z_null": ["type": ["string", "null"]],
+                            ],
+                            "required": ["a_huge", "z_null"],
+                        ],
+                    ],
+                    "z_sibling": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ],
+                ],
+            ]
+            let compactionIsolationResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: [
+                    "a_rows": [["a_huge": 1, "z_null": "first"], ["a_huge": 1]],
+                    "z_sibling": [:],
+                ],
+                schema: compactionIsolationSchema)
+            #expect(
+                compactionIsolationResult
+                    == [
+                        "a_rows": [["a_huge": 1, "z_null": "first"], ["a_huge": 1, "z_null": .null]],
+                        "z_sibling": ["v": .null],
+                    ])
+
+            // Three-row compaction exhaustion: `a_cheap` compacts on row 1 (setting `changed = true`),
+            // `b_huge` exhausts `compactionBudget` while `z_null` is still present on rows 0 and 1,
+            // and row 2 omits `z_null` — verifying trailing `presentKeys` were preserved in `unprobedRequired`.
+            let threeRowCompactionSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a_cheap": ["type": "string"],
+                                "b_huge": ["enum": .array(hugePresentEnum)],
+                                "z_null": ["type": ["string", "null"]],
+                            ],
+                            "required": ["a_cheap", "b_huge", "z_null"],
+                        ],
+                    ]
+                ],
+            ]
+            let threeRowResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: [
+                    "rows": [
+                        ["a_cheap": "x", "b_huge": 1, "z_null": "r0"],
+                        ["a_cheap": "y", "b_huge": 1, "z_null": "r1"],
+                        ["a_cheap": "z", "b_huge": 1],
+                    ]
+                ],
+                schema: threeRowCompactionSchema)
+            #expect(threeRowResult["rows"]?.arrayValue?[2].objectValue?["z_null"] == .null)
+
+            // 7d. Compaction pointer-byte and pointer-cache isolation:
+            // (a) 140 distinct ~4,000-byte `$ref`s (> 512 KiB) on a present required key exhaust only
+            // `compactionPointers.parsedBytes` without starving a trailing `$ref`-backed sibling object.
+            let compactionMedRefs: [Value] = (0..<140).map { ["$ref": .string("#/$defs/CM\($0)_\(mediumSuffix)")] }
+            let compactionRefByteSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a_big": ["anyOf": .array(compactionMedRefs)],
+                                "z_null": ["type": ["string", "null"]],
+                            ],
+                            "required": ["a_big", "z_null"],
+                        ],
+                    ],
+                    "z_sibling": ["$ref": "#/$defs/TrailingObj"],
+                ],
+                "$defs": [
+                    "TrailingObj": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [
+                        "a_rows": [["a_big": 1, "z_null": "first"], ["a_big": 1]],
+                        "z_sibling": [:],
+                    ],
+                    schema: compactionRefByteSchema)
+                    == [
+                        "a_rows": [["a_big": 1, "z_null": "first"], ["a_big": 1, "z_null": .null]],
+                        "z_sibling": ["v": .null],
+                    ])
+
+            // (b) 4,100 distinct short `$ref`s compacted on a present key must NOT saturate
+            // pass-wide `resolvedPointers`/`missingPointers`: a trailing sibling reusing one
+            // 1,000-byte `$ref` 600 times (600 KiB > 512 KiB if uncached) still hits the cache.
+            let longKey = String(repeating: "k", count: 1_000)
+            let longRef = "#/$defs/\(longKey)"
+            var cacheIsoDefs: [String: Value] = [longKey: ["type": "string"]]
+            var compactShortRefs: [Value] = []
+            for i in 0..<4_100 {
+                let k = "d\(i)"
+                cacheIsoDefs[k] = ["type": "string"]
+                compactShortRefs.append(["$ref": .string("#/$defs/\(k)")])
+            }
+            let repeatedLongChoices = Array(repeating: Value.object(["$ref": .string(longRef)]), count: 600)
+                + [.object(["type": "null"])]
+            let compactionCacheIsoSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["a_refs": ["anyOf": .array(compactShortRefs)]],
+                            "required": ["a_refs"],
+                        ],
+                    ],
+                    "z_sibling": [
+                        "type": "object",
+                        "properties": ["v": ["anyOf": .array(repeatedLongChoices)]],
+                        "required": ["v"],
+                    ],
+                ],
+                "$defs": .object(cacheIsoDefs),
+            ]
+            let cacheIsoResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: [
+                    "a_rows": [["a_refs": "x"], ["a_refs": "y"]],
+                    "z_sibling": [:],
+                ],
+                schema: compactionCacheIsoSchema)
+            #expect(cacheIsoResult["z_sibling"] == ["v": .null])
+
+            // (c) Same isolation for negative pointer caches (`compactionMissingPointers` vs
+            // pass-wide `missingPointers`): 4,100 unresolved short `$ref`s compacted on a present
+            // key must NOT block caching of a repeated 1,000-byte unresolved `$ref` on `z_sibling`.
+            let missingShortRefs: [Value] = (0..<4_100).map { ["$ref": .string("#/$defs/NoSuch\($0)")] }
+            let missingLongRef = "#/$defs/NoSuch_\(longKey)"
+            let repeatedMissingLongChoices = Array(
+                repeating: Value.object(["$ref": .string(missingLongRef)]), count: 600)
+                + [.object(["type": "null"])]
+            let missingCacheIsoSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["a_refs": ["anyOf": .array(missingShortRefs)]],
+                            "required": ["a_refs"],
+                        ],
+                    ],
+                    "z_sibling": [
+                        "type": "object",
+                        "properties": ["v": ["anyOf": .array(repeatedMissingLongChoices)]],
+                        "required": ["v"],
+                    ],
+                ],
+            ]
+            let missingCacheIsoResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: [
+                    "a_rows": [["a_refs": "x"], ["a_refs": "y"]],
+                    "z_sibling": [:],
+                ],
+                schema: missingCacheIsoSchema)
+            #expect(missingCacheIsoResult["z_sibling"] == ["v": .null])
+
+            // (d) `.compaction` isolation for `maxSinglePointerBytes` (> 4,096 bytes) and repeated
+            // long-pointer cache-hit step charges (`compactionPointers.resolved` and `.missing`):
+            // exhausting `compactionBudget` leaves pass-wide `nullabilityBudget` intact for `z_sibling`.
+            let compactionSingleOverLimitSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a_over": ["anyOf": [["$ref": .string("#/$defs/\(singleOverLimit)")], ["type": "null"]]],
+                                "a_repeated_resolved": ["anyOf": .array(cachedLongChoices)],
+                                "a_repeated_missing": ["anyOf": .array(missingCachedLongChoices)],
+                            ],
+                            "required": ["a_over", "a_repeated_resolved", "a_repeated_missing"],
+                        ],
+                    ],
+                    "z_sibling": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ],
+                ],
+                "$defs": [cachedLongKey: ["type": "string"]],
+            ]
+            for compactionKey in ["a_over", "a_repeated_resolved", "a_repeated_missing"] {
+                let row: Value = [
+                    "a_over": "x", "a_repeated_resolved": "x", "a_repeated_missing": "x",
+                ]
+                var singleKeySchema = compactionSingleOverLimitSchema
+                if var rootProps = singleKeySchema.objectValue?["properties"]?.objectValue,
+                    var rowsSchema = rootProps["a_rows"]?.objectValue,
+                    var itemSchema = rowsSchema["items"]?.objectValue
+                {
+                    itemSchema["required"] = [.string(compactionKey)]
+                    rowsSchema["items"] = .object(itemSchema)
+                    rootProps["a_rows"] = .object(rowsSchema)
+                    singleKeySchema = [
+                        "type": "object",
+                        "properties": .object(rootProps),
+                        "$defs": [cachedLongKey: ["type": "string"]],
+                    ]
+                }
+                let isoOut = JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["a_rows": [row, row], "z_sibling": [:]],
+                    schema: singleKeySchema)
+                #expect(isoOut["z_sibling"] == ["v": .null])
+
+                // Companion exhaustion oracle: if `.compaction` failed to exhaust on row 1, the
+                // trailing `["type": "null"]` branch would promote `compactionKey` into
+                // `confirmedNullableRequired` and synthesize `.null` on row 2.
+                let exhaustOut = JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["a_rows": [row, row, [:]]],
+                    schema: singleKeySchema)
+                #expect(exhaustOut["a_rows"]?.arrayValue?[2].objectValue?[compactionKey] == nil)
+            }
+
+            // Positive `.compaction` cache-hit check for `compactionPointers.resolved` and
+            // `compactionPointers.missing`: 600 repetitions of a 1,000-byte `$ref` (~600 KiB >
+            // `maxParsedPointerBytes` if uncached, ~1,202 steps if cached) must promote `cachedKey`
+            // on row 1 before row 2 exhausts `nullabilityBudget`, so row 3 still backfills `.null`.
+            for (cachedKey, repeatedChoices) in [
+                ("a_cached_resolved", repeatedLongChoices),
+                ("a_cached_missing", repeatedMissingLongChoices),
+            ] {
+                let compactionPositiveCacheSchema: Value = [
+                    "type": "object",
+                    "properties": [
+                        "a_rows": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": [
+                                    cachedKey: ["anyOf": .array(repeatedChoices)],
+                                    "b_exhaust": ["enum": .array(hugePresentEnum)],
+                                ],
+                                "required": [.string(cachedKey), "b_exhaust"],
+                            ],
+                        ]
+                    ],
+                    "$defs": [longKey: ["type": "string"]],
+                ]
+                let bothPresent: Value = [cachedKey: "x", "b_exhaust": 1]
+                let positiveCacheOut = JSONSchemaConverter.backfillRequiredNulls(
+                    in: [
+                        "a_rows": [
+                            bothPresent,
+                            bothPresent,
+                            [cachedKey: "x"],
+                            ["b_exhaust": 1],
+                        ]
+                    ],
+                    schema: compactionPositiveCacheSchema)
+                #expect(positiveCacheOut["a_rows"]?.arrayValue?[3].objectValue?[cachedKey] == .null)
+            }
+
+            // Non-poisoning of shared `nullableByPointer` across `.compaction` -> `.nullability`:
+            // 3-row array (`rows[0]` sets `hasBeenVisited`, `rows[1]` runs `.compaction` burning
+            // `a_burn` then exhausting mid-probe on `$ref` `b_shared`, `rows[2]` omits `b_shared`
+            // so `.nullability` re-probes the same pointer and must still backfill `.null`).
+            let burnRefChoices: [Value] = (0..<131).map { i in
+                let suffix = String(format: "%04d", i)
+                let pad = String(repeating: "p", count: 3_988)
+                return ["$ref": .string("#/$defs/\(pad)\(suffix)")]  // 4,000 bytes each -> 524,000 B <= 524,288
+            }
+            let actualNullKey = "ActualNull_" + String(repeating: "n", count: 300)  // ref = 319 B -> 524,344 > 524,288
+            let poisonCases: [(burn: Value, sharedDefName: String, defs: [String: Value])] = [
+                (
+                    // (1) `acceptsNull` `resolveRef` exhaustion guard on `$ref`-to-`$ref`.
+                    burn: ["anyOf": .array(burnRefChoices)],
+                    sharedDefName: "SharedNullableRef",
+                    defs: [
+                        "SharedNullableRef": ["$ref": .string("#/$defs/\(actualNullKey)")],
+                        actualNullKey: ["type": "null"],
+                    ]
+                ),
+                (
+                    // (2) `acceptsNull` `checkLeafNullable` keyword-list exhaustion guard.
+                    burn: ["enum": .array(Array(repeating: Value.string("x"), count: 16_000))],
+                    sharedDefName: "SharedNullableLeaf",
+                    defs: [
+                        "SharedNullableLeaf": [
+                            "type": .array(Array(repeating: Value.string("string"), count: 1_000) + [.string("null")])
+                        ]
+                    ]
+                ),
+                (
+                    // (3) `acceptsNull` choice `.budgetExceeded` guard before trailing null.
+                    burn: ["anyOf": .array(Array(repeating: Value.object(["type": "string"]), count: 16_000))],
+                    sharedDefName: "SharedNullableChoice",
+                    defs: [
+                        "SharedNullableChoice": [
+                            "anyOf": .array(
+                                Array(repeating: Value.object(["type": "string"]), count: 500)
+                                    + [.object(["type": "null"])])
+                        ]
+                    ]
+                ),
+            ]
+            for poisonCase in poisonCases {
+                let poisonSchema: Value = [
+                    "type": "object",
+                    "properties": [
+                        "rows": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": [
+                                    "a_burn": poisonCase.burn,
+                                    "b_shared": ["$ref": .string("#/$defs/\(poisonCase.sharedDefName)")],
+                                ],
+                                "required": ["a_burn", "b_shared"],
+                            ],
+                        ]
+                    ],
+                    "$defs": .object(poisonCase.defs),
+                ]
+                let bothPresent: Value = ["a_burn": "x", "b_shared": "x"]
+                let nonPoisonOut = JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["rows": [bothPresent, bothPresent, ["a_burn": "x"]]],
+                    schema: poisonSchema)
+                #expect(nonPoisonOut["rows"]?.arrayValue?[2].objectValue?["b_shared"] == .null)
+            }
+
+            // (e) Preservation of `presentKeys` when `changed == true` without compaction (first
+            // visit `isReused == false`): row 0 probes omitted `a` while `b` is present, and row 1
+            // omits `b`, verifying `b` stayed in `unprobedRequired` and backfills `.null`.
+            let firstVisitPreservationSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a": ["type": ["string", "null"]],
+                                "b": ["type": ["string", "null"]],
+                            ],
+                            "required": ["a", "b"],
+                        ],
+                    ]
+                ],
+            ]
+            let firstVisitOut = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": [["b": "ok"], ["a": "ok"]]],
+                schema: firstVisitPreservationSchema)
+            #expect(firstVisitOut["rows"] == [["a": .null, "b": "ok"], ["a": "ok", "b": .null]])
+
+            // 7e. Once `nullabilityBudget.exhausted` is true, reused rows do not repeatedly rescan
+            // omitted `unprobedRequired` keys (preserving `valueKeyChecks` for already-confirmed
+            // nullable keys across all 500 rows) and do not promote present keys via compaction.
+            var postExhaustProps: [String: Value] = [
+                "a_confirmed": ["type": ["string", "null"]],
+                "b_exhaust": ["enum": .array(hugePresentEnum)],
+                "z_presentNullable": ["type": ["string", "null"]],
+            ]
+            var postExhaustReq: [Value] = ["a_confirmed", "b_exhaust", "z_presentNullable"]
+            for i in 0..<600 {
+                let k = String(format: "m%03d", i)
+                postExhaustProps[k] = ["type": "string"]
+                postExhaustReq.append(.string(k))
+            }
+            let postExhaustSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(postExhaustProps),
+                            "required": .array(postExhaustReq),
+                        ],
+                    ]
+                ],
+            ]
+            var postExhaustRows: [Value] = Array(repeating: ["z_presentNullable": "kept"], count: 499)
+            postExhaustRows.append([:])  // last row omits both `a_confirmed` and `z_presentNullable`
+            let postExhaustResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(postExhaustRows)], schema: postExhaustSchema)
+            let filledPostExhaust = postExhaustResult["rows"]?.arrayValue ?? []
+            #expect(filledPostExhaust.count == 500)
+            #expect(filledPostExhaust[0].objectValue?["a_confirmed"] == .null)
+            #expect(filledPostExhaust[499].objectValue?["a_confirmed"] == .null)
+            #expect(filledPostExhaust[499].objectValue?["z_presentNullable"] == nil)
+
+            // Same-visit mid-Loop-1 exhaustion on a reused row (`isReused == true`) must also skip
+            // Loop 2 compaction so `a_presentNullable` (collected into `presentKeys` before
+            // `b_exhaust` tripped `nullabilityBudget`) is not promoted into `confirmedNullableRequired`.
+            let sameVisitExhaustSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "a_presentNullable": ["type": ["string", "null"]],
+                                "b_exhaust": ["enum": .array(hugePresentEnum)],
+                            ],
+                            "required": ["a_presentNullable", "b_exhaust"],
+                        ],
+                    ]
+                ],
+            ]
+            let sameVisitResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: [
+                    "rows": [
+                        ["a_presentNullable": "r0", "b_exhaust": 1],
+                        ["a_presentNullable": "r1"],
+                        [:],
+                    ]
+                ],
+                schema: sameVisitExhaustSchema)
+            let sameVisitRows = sameVisitResult["rows"]?.arrayValue ?? []
+            #expect(sameVisitRows.count == 3)
+            #expect(sameVisitRows[2].objectValue?["a_presentNullable"] == nil)
+
+            // 8. `maxVisitedArgumentNodes` (65,536) isolated from `maxSynthesizedNulls` using
+            // zero-null-synthesis elements across all non-descending `backfillValue` branches:
+            // (a) type-mismatched scalars (`.string`), (b) empty arrays (`.array([])`), and
+            // (c) `.object` elements against an array-only plan.
+            let objItemsSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["v": ["type": ["string", "null"]]],
+                            "required": ["v"],
+                        ],
+                    ]
+                ],
+            ]
+            let scalarControl = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .string("x"), count: 100) + [.object([:])])],
+                schema: objItemsSchema)
+            #expect(scalarControl["rows"]?.arrayValue?.last == ["v": .null])
+            let scalarCapped = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .string("x"), count: 66_000) + [.object([:])])],
+                schema: objItemsSchema)
+            #expect(scalarCapped["rows"]?.arrayValue?.last == [:])
+
+            let dualItemsSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": ["object", "array"],
+                            "properties": ["v": ["type": ["string", "null"]]],
+                            "required": ["v"],
+                            "items": [
+                                "type": "object",
+                                "properties": ["w": ["type": ["string", "null"]]],
+                                "required": ["w"],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            let emptyArrayControl = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .array([]), count: 10) + [.object([:])])],
+                schema: dualItemsSchema)
+            #expect(emptyArrayControl["rows"]?.arrayValue?.last == ["v": .null])
+            let emptyArrayCapped = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .array([]), count: 66_000) + [.object([:])])],
+                schema: dualItemsSchema)
+            #expect(emptyArrayCapped["rows"]?.arrayValue?.last == [:])
+
+            let arrayOnlyItemsSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": ["w": ["type": ["string", "null"]]],
+                                "required": ["w"],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            let objMismatchControl = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .object([:]), count: 10) + [.array([.object([:])])])],
+                schema: arrayOnlyItemsSchema)
+            #expect(objMismatchControl["rows"]?.arrayValue?.last == [["w": .null]])
+            let objMismatchCapped = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .object([:]), count: 66_000) + [.array([.object([:])])])],
+                schema: arrayOnlyItemsSchema)
+            #expect(objMismatchCapped["rows"]?.arrayValue?.last == [[:]])
+
+            // 9. `.plan`-budget `maxParsedPointerBytes` exhaustion (140 x ~4,000-byte `$ref`s) fails
+            // closed on uncached `z_reuse` while row 1 still reuses cached `propertyPlans["a_cached"]`.
+            var planHugeRefProps: [String: Value] = [
+                "a_cached": ["$ref": "#/$defs/ValidObj"],
+                "z_reuse": ["$ref": "#/$defs/ValidObj"],
+            ]
+            var row0PlanArgs: [String: Value] = ["a_cached": [:]]
+            for i in 0..<140 {
+                let key = String(format: "b_ref%03d", i)
+                planHugeRefProps[key] = ["$ref": .string("#/$defs/P\(i)_\(mediumSuffix)")]
+                row0PlanArgs[key] = [:]
+            }
+            let planHugeRefSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(planHugeRefProps),
+                        ],
+                    ]
+                ],
+                "$defs": [
+                    "ValidObj": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ]
+                ],
+            ]
+            let planHugeRefResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": [.object(row0PlanArgs), ["a_cached": [:], "z_reuse": [:]]]],
+                schema: planHugeRefSchema)
+            let planHugeRows = planHugeRefResult["rows"]?.arrayValue ?? []
+            #expect(planHugeRows.count == 2)
+            #expect(planHugeRows[0].objectValue?["a_cached"] == ["v": .null])
+            #expect(planHugeRows[1].objectValue?["a_cached"] == ["v": .null])
+            #expect(planHugeRows[1].objectValue?["z_reuse"] == [:])
+
+            // 10. `maxValueKeyChecks` (262,144) isolated from `maxVisitedArgumentNodes` and
+            // `maxSynthesizedNulls`: 600 rows each carrying 500 declared scalar keys + 1 omitted
+            // nullable key crosses 262,144 key checks around row 523 (< 1,000 visited nodes).
+            var manyScalarRow: [String: Value] = [:]
+            var manyScalarProps: [String: Value] = ["v": ["type": ["string", "null"]]]
+            for i in 0..<500 {
+                manyScalarRow["k\(i)"] = "x"
+                manyScalarProps["k\(i)"] = ["type": "string"]
+            }
+            let keyChecksSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": .object(manyScalarProps),
+                            "required": ["v"],
+                        ],
+                    ]
+                ],
+            ]
+            let keyChecksResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .object(manyScalarRow), count: 600))],
+                schema: keyChecksSchema)
+            let keyCheckRows = keyChecksResult["rows"]?.arrayValue ?? []
+            #expect(keyCheckRows.count == 600)
+            #expect(keyCheckRows[0].objectValue?["v"] == .null)
+            #expect(keyCheckRows[599].objectValue?["v"] == nil)
+
+            // Companion check for the `arguments.count > properties.count` branch of `backfillObject`:
+            // 502 argument keys (> 501 declared properties) across 600 rows still caps at `maxValueKeyChecks`.
+            var overPropsScalarRow = manyScalarRow
+            overPropsScalarRow["extra0"] = "x"
+            overPropsScalarRow["extra1"] = "x"
+            let overPropsKeyChecksResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .object(overPropsScalarRow), count: 600))],
+                schema: keyChecksSchema)
+            let overPropsRows = overPropsKeyChecksResult["rows"]?.arrayValue ?? []
+            #expect(overPropsRows.count == 600)
+            #expect(overPropsRows[0].objectValue?["v"] == .null)
+            #expect(overPropsRows[599].objectValue?["v"] == nil)
+
+            // 10b. `backfillObject` iterates `min(arguments, properties)`: 600 rows each carrying
+            // 500 undeclared extra keys plus declared nested `.object` (`child`) and `.array`
+            // (`items`) properties spend O(properties.count) key checks per row instead of starving.
+            var undeclaredRow = manyScalarRow
+            undeclaredRow["child"] = [:]
+            undeclaredRow["items"] = [[:]]
+            let undeclaredKeysSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": [
+                                "child": [
+                                    "type": "object",
+                                    "properties": ["v": ["type": ["string", "null"]]],
+                                    "required": ["v"],
+                                ],
+                                "items": [
+                                    "type": "array",
+                                    "items": [
+                                        "type": "object",
+                                        "properties": ["v": ["type": ["string", "null"]]],
+                                        "required": ["v"],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            let undeclaredResult = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(Array(repeating: .object(undeclaredRow), count: 600))],
+                schema: undeclaredKeysSchema)
+            let undeclaredRows = undeclaredResult["rows"]?.arrayValue ?? []
+            #expect(undeclaredRows.count == 600)
+            #expect(undeclaredRows[0].objectValue?["child"] == ["v": .null])
+            #expect(undeclaredRows[0].objectValue?["items"] == [["v": .null]])
+            #expect(undeclaredRows[599].objectValue?["child"] == ["v": .null])
+            #expect(undeclaredRows[599].objectValue?["items"] == [["v": .null]])
+
+            // 10c. Lazy copy and flat-schema fast path: an unchanged 70,000-element array (exceeding
+            // `maxVisitedArgumentNodes`) returns cleanly without tail copying, while a mutated array
+            // preserves unmodified elements; flat schemas without valid `properties` return in O(1).
+            let largeUnchangedSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["v": ["type": ["string", "null"]]],
+                            "required": ["v"],
+                        ],
+                    ]
+                ],
+            ]
+            let seventyThousandPresent = Array(repeating: Value.object(["v": "ok"]), count: 70_000)
+            let unchangedOut = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(seventyThousandPresent)],
+                schema: largeUnchangedSchema)
+            #expect(unchangedOut["rows"]?.arrayValue?.count == 70_000)
+            #expect(unchangedOut["rows"]?.arrayValue?.last == ["v": "ok"])
+
+            var firstOmitted = Array(repeating: Value.object(["v": "ok"]), count: 10)
+            firstOmitted[0] = [:]
+            let mutatedOut = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(firstOmitted)],
+                schema: largeUnchangedSchema)
+            #expect(mutatedOut["rows"]?.arrayValue?.first == ["v": .null])
+            #expect(mutatedOut["rows"]?.arrayValue?.last == ["v": "ok"])
+
+            let undeclaredContainerArgs: [String: Value] = ["extra": ["nested": [1, 2, 3]]]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: undeclaredContainerArgs, schema: ["type": "object"])
+                    == undeclaredContainerArgs)
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: undeclaredContainerArgs,
+                    schema: ["type": "object", "properties": [:]])
+                    == undeclaredContainerArgs)
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: undeclaredContainerArgs,
+                    schema: ["type": "object", "properties": ["declared": ["type": "string"]]])
+                    == undeclaredContainerArgs)
+
+            // Exact `maxNodes` (1,024 vs 1,025) boundary on the flat-schema root fast path.
+            var maxNodeProps: [String: Value] = ["p0": ["type": ["string", "null"]]]
+            for i in 1..<JSONSchemaConverter.maxNodes {
+                maxNodeProps["p\(i)"] = ["type": "string"]
+            }
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: ["type": "object", "properties": .object(maxNodeProps), "required": ["p0"]])
+                    == ["p0": .null])
+            maxNodeProps["p\(JSONSchemaConverter.maxNodes)"] = ["type": "string"]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: [:],
+                    schema: ["type": "object", "properties": .object(maxNodeProps), "required": ["p0"]])
+                    == [:])
+
+            // Flat-schema fast path `arguments.count > props.count` branch: undeclared containers
+            // alone stay unchanged, while declared nested `.object` and `.array` properties still
+            // fall through and backfill.
+            let manyUndeclaredContainers: [String: Value] = [
+                "extra1": ["nested": 1],
+                "extra2": [1, 2, 3],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: manyUndeclaredContainers,
+                    schema: ["type": "object", "properties": ["declared": ["type": "string"]]])
+                    == manyUndeclaredContainers)
+
+            let flatNestedRootSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "obj": [
+                        "type": "object",
+                        "properties": ["v": ["type": ["string", "null"]]],
+                        "required": ["v"],
+                    ],
+                    "arr": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["v": ["type": ["string", "null"]]],
+                            "required": ["v"],
+                        ],
+                    ],
+                ],
+            ]
+            let flatNestedObjOut = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["e1": "x", "e2": "y", "e3": "z", "obj": [:]],
+                schema: flatNestedRootSchema)
+            #expect(flatNestedObjOut["obj"] == ["v": .null])
+            let flatNestedArrOut = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["e1": "x", "e2": "y", "e3": "z", "arr": [[:]]],
+                schema: flatNestedRootSchema)
+            #expect(flatNestedArrOut["arr"] == [["v": .null]])
+
+            // 11. `maxDepth` (32) exact boundaries for nested objects (32 vs 33) and nested arrays (31 vs 32).
+            func nestedObjectBackfill(levels: Int) -> Value? {
+                var schema: Value = [
+                    "type": "object",
+                    "properties": ["v": ["type": ["string", "null"]]],
+                    "required": ["v"],
+                ]
+                var args: [String: Value] = [:]
+                for _ in 0..<levels {
+                    schema = ["type": "object", "properties": ["c": schema]]
+                    args = ["c": .object(args)]
+                }
+                let out = JSONSchemaConverter.backfillRequiredNulls(in: args, schema: schema)
+                var cursor: Value? = .object(out)
+                for _ in 0..<levels { cursor = cursor?.objectValue?["c"] }
+                return cursor
+            }
+            #expect(nestedObjectBackfill(levels: 32) == ["v": .null])
+            #expect(nestedObjectBackfill(levels: 33) == [:])
+
+            func nestedArrayBackfill(arrayLevels: Int) -> Value? {
+                var schema: Value = [
+                    "type": "object",
+                    "properties": ["v": ["type": ["string", "null"]]],
+                    "required": ["v"],
+                ]
+                var args: Value = [:]
+                for _ in 0..<arrayLevels {
+                    schema = ["type": "array", "items": schema]
+                    args = [args]
+                }
+                let rootSchema: Value = ["type": "object", "properties": ["a": schema]]
+                let out = JSONSchemaConverter.backfillRequiredNulls(in: ["a": args], schema: rootSchema)
+                var cursor: Value? = out["a"]
+                for _ in 0..<arrayLevels { cursor = cursor?.arrayValue?.first }
+                return cursor
+            }
+            #expect(nestedArrayBackfill(arrayLevels: 31) == ["v": .null])
+            #expect(nestedArrayBackfill(arrayLevels: 32) == [:])
+        }
+
+        @Test("Backfill memoizes inline arrays, recursive $ref trees, and isolates wrapped $ref plans")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func backfillPlanMemoizationAndIsolation() {
+            // 1D inline array of 2,000 objects omitting a complex inline nullable property:
+            // hoisting the inline element plan prevents re-resolving and re-checking per element.
+            var deepChoice: Value = ["type": ["string", "null"]]
+            for _ in 0..<20 {
+                deepChoice = ["anyOf": [["type": "integer"], deepChoice]]
+            }
+            let arraySchema: Value = [
+                "type": "object",
+                "properties": [
+                    "rows": [
+                        "type": "array",
+                        "items": [
+                            "type": "object",
+                            "properties": ["note": deepChoice, "id": ["type": "integer"]],
+                            "required": ["note", "id"],
+                        ],
+                    ]
+                ],
+            ]
+            let rows: [Value] = (0..<2_000).map { ["id": .int($0)] }
+            let filledArray = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["rows": .array(rows)], schema: arraySchema)
+            let filledRows = filledArray["rows"]?.arrayValue ?? []
+            #expect(filledRows.count == 2_000)
+            #expect(filledRows.first == ["id": 0, "note": .null])
+            #expect(filledRows.last == ["id": 1999, "note": .null])
+
+            // 2D inline array (40 x 40) reuses hoisted inner & outer plans across every cell.
+            let gridSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "grid": [
+                        "type": "array",
+                        "items": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": ["v": ["type": ["string", "null"]]],
+                                "required": ["v"],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            let grid: [Value] = Array(repeating: .array(Array(repeating: .object([:]), count: 40)), count: 40)
+            let filledGrid = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["grid": .array(grid)], schema: gridSchema)
+            #expect(filledGrid["grid"]?.arrayValue?.count == 40)
+            #expect(filledGrid["grid"]?.arrayValue?[39].arrayValue?[39] == ["v": .null])
+
+            // Recursive `$ref` tree (`#/$defs/Node` with `children` array) and self-referential root `"#"`.
+            let treeSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "label": ["type": ["string", "null"]],
+                    "children": ["type": "array", "items": ["$ref": "#"]],
+                ],
+                "required": ["label"],
+            ]
+            let leaf: Value = [:]
+            let mid: Value = ["children": .array(Array(repeating: leaf, count: 10))]
+            let rootTree: [String: Value] = ["children": .array(Array(repeating: mid, count: 10))]
+            let filledTree = JSONSchemaConverter.backfillRequiredNulls(in: rootTree, schema: treeSchema)
+            #expect(filledTree["label"] == .null)
+            #expect(filledTree["children"]?.arrayValue?[9].objectValue?["label"] == .null)
+            #expect(
+                filledTree["children"]?.arrayValue?[9].objectValue?["children"]?.arrayValue?[9]
+                    == ["label": .null])
+
+            // Recursive `$defs` tree (`#/$defs/Node`) exercises local pointer resolution and
+            // `planByPointer["/$defs/Node"]` reuse across every tree node.
+            let defsTreeSchema: Value = [
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "type": "object",
+                        "properties": [
+                            "label": ["type": ["string", "null"]],
+                            "children": ["type": "array", "items": ["$ref": "#/$defs/Node"]],
+                        ],
+                        "required": ["label"],
+                    ]
+                ],
+            ]
+            let filledDefsTree = JSONSchemaConverter.backfillRequiredNulls(
+                in: ["root": .object(rootTree)], schema: defsTreeSchema)
+            let rootNode = filledDefsTree["root"]?.objectValue
+            #expect(rootNode?["label"] == .null)
+            #expect(rootNode?["children"]?.arrayValue?[9].objectValue?["label"] == .null)
+            #expect(
+                rootNode?["children"]?.arrayValue?[9].objectValue?["children"]?.arrayValue?[9]
+                    == ["label": .null])
+
+            // Wrapped `$ref` with merged sibling properties must NOT pollute plain `$ref` target plan
+            // (tested in both key orders: wrapper-first and plain-first).
+            let isolationSchema: Value = [
+                "type": "object",
+                "properties": [
+                    "a_wrapped": [
+                        "properties": ["extra": ["type": ["string", "null"]]],
+                        "required": ["extra"],
+                        "anyOf": [["type": "null"], ["$ref": "#/$defs/Leaf"]],
+                    ],
+                    "b_plain": ["$ref": "#/$defs/Leaf"],
+                    "c_wrapped": [
+                        "properties": ["extra2": ["type": ["string", "null"]]],
+                        "required": ["extra2"],
+                        "anyOf": [["type": "null"], ["$ref": "#/$defs/Leaf"]],
+                    ],
+                ],
+                "$defs": [
+                    "Leaf": [
+                        "type": "object",
+                        "properties": ["base": ["type": ["string", "null"]]],
+                        "required": ["base"],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["a_wrapped": [:], "b_plain": [:], "c_wrapped": [:]],
+                    schema: isolationSchema)
+                    == [
+                        "a_wrapped": ["base": .null, "extra": .null],
+                        "b_plain": ["base": .null],
+                        "c_wrapped": ["base": .null, "extra2": .null],
+                    ])
+
+            // Multi-level nested single-choice wrappers preserve all ancestor required keys.
+            let nestedWrappers: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["outer": ["type": ["string", "null"]]],
+                        "required": ["outer"],
+                        "anyOf": [
+                            ["type": "null"],
+                            [
+                                "properties": ["mid": ["type": ["string", "null"]]],
+                                "required": ["mid"],
+                                "oneOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": ["leaf": ["type": ["string", "null"]]],
+                                        "required": ["leaf"],
+                                    ]
+                                ],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: nestedWrappers)
+                    == ["p": ["outer": .null, "mid": .null, "leaf": .null]])
+
+            // Flat schema without `required` or nested containers takes the zero-allocation fast path.
+            let flatSchema: Value = [
+                "type": "object",
+                "properties": ["x": ["type": "string"], "y": ["type": "integer"]],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["x": "hello", "y": 42], schema: flatSchema)
+                    == ["x": "hello", "y": 42])
+        }
+
         @Test(
             "Schemas the bridge cannot express throw with their pointer",
             arguments: [

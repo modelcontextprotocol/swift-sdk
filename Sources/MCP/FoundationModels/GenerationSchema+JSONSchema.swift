@@ -155,7 +155,7 @@ import Foundation
             var nodeCount = 1
         }
 
-        private struct ResolvedReference {
+        struct ResolvedReference {
             let pointer: String
             let key: String
             let schema: Value
@@ -825,116 +825,6 @@ import Foundation
             }
         }
 
-        // MARK: - Required-nullable backfill
-
-        /// Fills `null` for any property omitted from `arguments` that `schema` marks as both
-        /// `required` and nullable, recursively across nested objects and arrays.
-        static func backfillRequiredNulls(in arguments: [String: Value], schema: Value) -> [String: Value] {
-            backfillObject(arguments, schema: schema, document: schema, depth: 0)
-        }
-
-        private static func backfillObject(
-            _ arguments: [String: Value], schema: Value, document: Value, depth: Int
-        ) -> [String: Value] {
-            guard depth <= maxDepth,
-                let resolved = unwrapNonNullBranch(schema, in: document, depth: depth),
-                let keywords = resolved.objectValue
-            else {
-                return arguments
-            }
-            let properties = keywords["properties"]?.objectValue ?? [:]
-            let required = keywords["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
-            var result = arguments
-            for key in required where result[key] == nil {
-                if let propSchema = properties[key], acceptsNull(propSchema, in: document, depth: depth + 1) {
-                    result[key] = .null
-                }
-            }
-            for (key, value) in result {
-                if let propSchema = properties[key] {
-                    result[key] = backfillValue(value, schema: propSchema, document: document, depth: depth + 1)
-                }
-            }
-            return result
-        }
-
-        private static func backfillValue(
-            _ value: Value, schema: Value, document: Value, depth: Int
-        ) -> Value {
-            guard depth <= maxDepth,
-                let resolved = unwrapNonNullBranch(schema, in: document, depth: depth)
-            else {
-                return value
-            }
-            switch value {
-            case .object(let child):
-                // Same depth: conversion spends one unit per object level, already spent by the caller.
-                return .object(backfillObject(child, schema: resolved, document: document, depth: depth))
-            case .array(let elements):
-                guard let items = resolved.objectValue?["items"], items.objectValue != nil else {
-                    return value
-                }
-                return .array(
-                    elements.map { backfillValue($0, schema: items, document: document, depth: depth + 1) })
-            default:
-                return value
-            }
-        }
-
-        private static func unwrapSchema(_ schema: Value, in document: Value, depth: Int) -> Value? {
-            guard depth <= maxDepth else { return nil }
-            guard let keywords = schema.objectValue else { return schema }
-            if let ref = keywords["$ref"]?.stringValue {
-                if ref == "#" { return document }
-                guard let resolved = resolveLocalPointer(ref, in: document) else { return nil }
-                return unwrapSchema(resolved.schema, in: document, depth: depth + 1)
-            }
-            if let allOf = keywords["allOf"]?.arrayValue, allOf.count == 1 {
-                return unwrapSchema(allOf[0], in: document, depth: depth + 1)
-            }
-            return schema
-        }
-
-        private static func unwrapNonNullBranch(_ schema: Value, in document: Value, depth: Int) -> Value? {
-            guard let unwrapped = unwrapSchema(schema, in: document, depth: depth),
-                let keywords = unwrapped.objectValue
-            else {
-                return nil
-            }
-            for keyword in ["anyOf", "oneOf"] {
-                if let rawChoices = keywords[keyword], let choices = rawChoices.arrayValue {
-                    // Merge the wrapper's own `properties` and `required` as conversion does, so a
-                    // required property declared beside the single choice is backfilled too.
-                    let merged = mergeObjectBase(keywords, intoChoices: rawChoices, in: document)
-                    let nonNull = (merged.arrayValue ?? choices).filter { !isNull($0) }
-                    if nonNull.count == 1 {
-                        return unwrapNonNullBranch(nonNull[0], in: document, depth: depth + 1)
-                    }
-                }
-            }
-            return unwrapped
-        }
-
-        private static func acceptsNull(_ schema: Value, in document: Value, depth: Int) -> Bool {
-            guard depth <= maxDepth,
-                let unwrapped = unwrapSchema(schema, in: document, depth: depth)
-            else {
-                return false
-            }
-            if unwrapped == .bool(true) { return true }
-            guard let keywords = unwrapped.objectValue else { return false }
-            if isNull(unwrapped) { return true }
-            if shallowNullable(unwrapped) { return true }
-            for keyword in ["anyOf", "oneOf"] {
-                if let choices = keywords[keyword]?.arrayValue {
-                    if choices.contains(where: { acceptsNull($0, in: document, depth: depth + 1) }) {
-                        return true
-                    }
-                }
-            }
-            return false
-        }
-
         // MARK: - Helpers
 
         /// A schema that accepts any non-null JSON value.
@@ -1039,7 +929,7 @@ import Foundation
         }
 
         /// Resolves a local JSON Pointer URI fragment (`#/...`, RFC 6901 §6) in `document`.
-        private static func resolveLocalPointer(_ ref: String, in document: Value) -> ResolvedReference? {
+        static func resolveLocalPointer(_ ref: String, in document: Value) -> ResolvedReference? {
             guard ref.hasPrefix("#/") else { return nil }
             let rawPointer = String(ref.dropFirst())
             let decodedPointer = rawPointer.removingPercentEncoding ?? rawPointer
@@ -1136,13 +1026,23 @@ import Foundation
             return false
         }
 
-        private static func isNull(_ schema: Value) -> Bool {
+        static func isNull(_ schema: Value) -> Bool {
             guard let keywords = schema.objectValue else { return false }
-            return keywords["type"] == .string("null") || keywords["const"] == .null
-                || keywords["enum"] == .array([.null])
+            if keywords["$ref"] != nil || keywords["allOf"] != nil || keywords["anyOf"] != nil
+                || keywords["oneOf"] != nil
+            {
+                return false
+            }
+            if let enumValue = keywords["enum"] {
+                return enumValue == .array([.null])
+            }
+            if let constValue = keywords["const"] {
+                return constValue == .null
+            }
+            return keywords["type"] == .string("null")
         }
 
-        private static func type(of value: Value) -> String {
+        static func type(of value: Value) -> String {
             switch value {
             case .bool: return "boolean"
             case .int: return "integer"
