@@ -40,7 +40,8 @@ import Foundation
                 public static let invalidBounds = Reason(rawValue: "invalidBounds")
                 /// The schema exceeds the maximum nesting depth.
                 public static let tooDeep = Reason(rawValue: "tooDeep")
-                /// The schema exceeds the maximum converted subschema count.
+                /// The schema exceeds a conversion size budget (converted subschemas,
+                /// keyword-list entries, or unique `$ref` resolutions).
                 public static let tooLarge = Reason(rawValue: "tooLarge")
 
                 /// The reason's ``rawValue``.
@@ -99,8 +100,8 @@ import Foundation
         ///   `minItems` and `maxItems`. `items: false` caps the array length at
         ///   the count of `prefixItems` (or `0` when absent).
         /// - `anyOf`, `oneOf` and a list of types become choices (merging any
-        ///   sibling object `properties` and `required`); `null` among them
-        ///   makes the property optional.
+        ///   sibling object `properties`, `required` and `x-order`); `null`
+        ///   among them makes the property optional.
         /// - Local JSON Pointer `$ref`s (`#` and `#/...`) and `allOf` with one
         ///   schema are followed.
         /// - A non-root map (an object without `properties`, unless
@@ -123,8 +124,9 @@ import Foundation
         ///   without exactly one schema, has an unknown `type`, accepts only
         ///   `null`, has contradictory bounds (`minimum > maximum` or
         ///   `minItems > maxItems`) or `minItems > 1000`, has a recursive
-        ///   reference that does not target an object or choice, or has a
-        ///   `$ref` outside the document. `SchemaError` when the framework
+        ///   reference that does not target a named object or multi-branch
+        ///   choice separated by an object property or array items boundary, or
+        ///   has a `$ref` outside the document. `SchemaError` when the framework
         ///   refuses the converted schema.
         public init(jsonSchema: Value, name: String) throws {
             var converter = JSONSchemaConverter(document: jsonSchema, rootName: name)
@@ -141,6 +143,8 @@ import Foundation
 
         static let maxDepth = 32
         static let maxNodes = 1_024
+        static let maxKeywordListEntries = 16_384
+        static let maxResolvedPointers = maxNodes * 4
         static let maxIntegerGuideMagnitude: Int64 = (1 << 53) - 1
         static let maxDoubleGuideMagnitude = 9e18
         static let maxMinimumArrayElements = 1_000
@@ -161,6 +165,80 @@ import Foundation
             let schema: Value
         }
 
+        private struct ResolvedObjectBranch {
+            var keywords: [String: Value]
+            /// Target pointer (`initialPointer` when not redirected; `$ref` canonical pointer or `/allOf/0` hop path otherwise).
+            var pointer: String
+            /// Canonical JSON Pointer of the resolved target in `document`, or `nil` if detached without `$ref`.
+            var canonicalPointer: String?
+            /// `true` when resolution followed a `$ref` or single-item `allOf`, detaching the
+            /// resolved keywords from the caller's JSON Pointer.
+            var redirected: Bool
+            /// `true` when `current["type"]` was an array already charged and normalized.
+            var normalizedTypeArray: Bool
+            /// Canonical JSON Pointers traversed while resolving this branch (`$ref` and `allOf/0` hops).
+            var visitedPointers: Set<String>
+        }
+
+        /// Read-only view over up to three blocked-pointer sets, avoiding `Set.union` copies.
+        private struct BlockedPointers {
+            let first: Set<String>
+            let second: Set<String>
+            let third: Set<String>
+
+            init(_ first: Set<String> = [], _ second: Set<String> = [], _ third: Set<String> = []) {
+                self.first = first
+                self.second = second
+                self.third = third
+            }
+
+            func contains(_ pointer: String) -> Bool {
+                first.contains(pointer) || second.contains(pointer) || third.contains(pointer)
+            }
+        }
+
+        private enum ResolvedChoiceBranch {
+            case matched(ResolvedObjectBranch)
+            case notObject(chargedTypePointer: String?)
+            case cyclicReference(pointer: String)
+        }
+
+        /// Per-pointer reuse and pre-charge hints computed during `rootObjectChoices` so
+        /// `convert()` neither reuses mutated/redirected pointers nor double-charges lists.
+        /// Reference type so saving/restoring `rootHints` keeps recursive stack frames minimal.
+        private final class ChoiceHints {
+            var detachedPointers: Set<String> = []
+            var rewrittenPointers: Set<String> = []
+            var prechargedRequired: Set<String> = []
+            var prechargedOrder: Set<String> = []
+            /// True canonical document pointers for redirected or detached root choice branches.
+            var canonicalPointers: [String: String] = [:]
+            /// Per-property canonical owner prefixes for root leaf objects carrying inherited `ObjectBase` properties.
+            var propertyCanonicalPrefixes: [String: [String: String?]] = [:]
+
+            init() {}
+        }
+
+        private enum NamedReferenceReuse {
+            /// Pointer matches `document`; this node and its descendants may reuse `namedReferences`.
+            case allowed
+            /// This node's keywords were rewritten in place (e.g. merged sibling `ObjectBase` or
+            /// root normalization), so this node itself must not reuse `namedReferences`, while
+            /// untouched inline descendants (properties, items, and unmutated choice branches)
+            /// still match `document`.
+            case descendantsOnly
+            /// This node's keywords originated from a `$ref` or `allOf` at another location in
+            /// `document`; neither this node nor its inline descendants match `pointer`.
+            case disallowed
+
+            var forChild: Self {
+                switch self {
+                case .allowed, .descendantsOnly: .allowed
+                case .disallowed: .disallowed
+                }
+            }
+        }
+
         let document: Value
         let rootName: String
         private let effectiveRootName: String
@@ -173,8 +251,37 @@ import Foundation
         private var inlined: [String: Converted] = [:]
         /// Unnamed `$ref` pointers currently on the call stack, to detect cycles.
         private var activeReferences: Set<String> = []
+        /// Subset of `activeReferences` not yet guarded by crossing an `object()`/`array()`
+        /// boundary inside a `namedReferences` definition; used as choice-expansion `blockedPointers`.
+        private var activeChoiceReferences: Set<String> = []
+        /// Snapshot of `activeReferences` guarded by an enclosing `namedReferences` definition.
+        private var namedGuardedReferences: Set<String> = []
+        /// Canonical JSON Pointers of `allOf`/`anyOf`/`oneOf` nodes and the `$ref` targets
+        /// followed into them along the current unguarded choice-expansion path; `reference()`
+        /// rejects any target in this set. Mutated in place with `defer` removal and reset at
+        /// `object()`/`array()` boundaries and leaf choice branches.
+        private var inlinedChoicePointers: Set<String> = []
+        /// Direct unguarded pointer edges recorded along `allOf`, `anyOf`/`oneOf`, and `$ref`
+        /// transitions (never across `object()` property or `array()` items boundaries). Checked
+        /// on cached `namedReferences` and `inlined` hits so converting a target first through a
+        /// guarded branch cannot hide an unguarded choice cycle on a sibling branch.
+        private var unguardedChoiceEdges: [String: Set<String>] = [:]
+        /// Cached local JSON Pointer resolutions to avoid repeatedly decoding long pointers across branches.
+        private var resolvedPointers: [String: ResolvedReference?] = [:]
+        /// Active root-choice pre-resolution hints while converting the root `anyOf`/`oneOf` tree;
+        /// stored on `self` and cleared across `object()`/`array()`/`reference()` and `!base.isEmpty`
+        /// choice boundaries to avoid copying `ChoiceHints` on every recursive stack frame.
+        private var rootHints: ChoiceHints?
         private var usedNames: Set<String> = []
         private var totalNodes = 0
+        private var totalNullChoices = 0
+        private var totalKeywordListEntries = 0
+        private(set) var isNamedNullChoices = 0
+        private(set) var isNamedKeywordListEntries = 0
+        /// The subschema nodes accounted for during root choice pre-resolution. Tests check that
+        /// `$ref` DAGs stop at `maxNodes` instead of expanding exponentially.
+        private(set) var rootChoiceNodes = 0
+        private var rootNullChoices = 0
 
         init(document: Value, rootName: String) {
             self.document = document
@@ -191,7 +298,7 @@ import Foundation
         }
 
         mutating func convertRoot() throws -> DynamicGenerationSchema {
-            let (keywords, rootPointer) = try resolveRootKeywords()
+            let (keywords, rootPointer, initialRootVisited) = try resolveRootKeywords()
             let type = keywords["type"]
             let isObjectType: Bool
             switch type {
@@ -215,17 +322,26 @@ import Foundation
             }
             for keyword in ["anyOf", "oneOf"] {
                 if let choices = keywords[keyword] {
-                    let merged = try Self.rootObjectChoices(
-                        Self.mergeObjectBase(keywords, intoChoices: choices, in: document),
-                        keyword: keyword, at: rootPointer, in: document)
+                    let rootBase = try makeObjectBase(from: keywords, at: rootPointer, canonicalPrefix: rootPointer)
+                    let hints = ChoiceHints()
+                    var rootVisitedPointers = initialRootVisited
+                    let merged = try rootObjectChoices(
+                        choices, base: rootBase, keyword: keyword, at: rootPointer,
+                        canonicalPointer: rootPointer, visitedPointers: &rootVisitedPointers,
+                        hints: hints)
+                    rootHints = hints
+                    defer { rootHints = nil }
                     return try choice(
                         merged, keyword: keyword, description: keywords["description"]?.stringValue,
-                        at: rootPointer, name: effectiveRootName, reserved: true, depth: 0
+                        at: rootPointer, name: effectiveRootName, reserved: true, depth: 0,
+                        reuse: .allowed, canonicalPointer: rootPointer
                     ).schema
                 }
             }
-            return try object(keywords, at: rootPointer, name: effectiveRootName, reserved: true, isRoot: true, depth: 0)
-                .schema
+            return try object(
+                keywords, at: rootPointer, name: effectiveRootName, reserved: true, isRoot: true, depth: 0,
+                canonicalPointer: rootPointer
+            ).schema
         }
 
         /// Throws when an object of the root (the root itself or one of its choices) has no
@@ -263,48 +379,249 @@ import Foundation
         /// properties are merged into it. A choice without `properties` is marked
         /// `additionalProperties: false` and `type: "object"`: otherwise conversion, which treats
         /// such a non-root object as any JSON value, would let the model generate a non-object.
-        private static func rootObjectChoices(
-            _ choices: Value, keyword: String, at pointer: String, in document: Value, depth: Int = 0
+        ///
+        /// Expansion is bounded by `maxNodes` as well as `maxDepth`, so a `$ref` DAG fails fast
+        /// instead of materializing exponentially many merged choices before conversion runs.
+        private mutating func rootObjectChoices(
+            _ choices: Value, base: ObjectBase, keyword: String, at pointer: String,
+            canonicalPointer: String, depth: Int = 0,
+            visitedPointers: inout Set<String>, hints: ChoiceHints
         ) throws -> Value {
-            guard depth <= maxDepth else {
+            guard depth <= Self.maxDepth else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .tooDeep,
-                    message: "The schema is nested deeper than \(maxDepth) levels")
+                    pointer: canonicalPointer, reason: .tooDeep,
+                    message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
-            guard let list = choices.arrayValue else { return choices }
+            guard let list = choices.arrayValue, !list.isEmpty else {
+                throw JSONSchemaError(
+                    pointer: "\(canonicalPointer)/\(keyword)", reason: .invalidSchema,
+                    message: "\(keyword) must be a non-empty list")
+            }
             var resolved: [Value] = []
+            var hasNonNull = false
             for (index, option) in list.enumerated() {
-                if isNull(option) {
+                let branchPointer = "\(pointer)/\(keyword)/\(index)"
+                let canonicalBranchPointer = "\(canonicalPointer)/\(keyword)/\(index)"
+                if Self.isNull(option) {
+                    rootNullChoices += 1
+                    if rootNullChoices > Self.maxNodes {
+                        throw JSONSchemaError(
+                            pointer: canonicalBranchPointer, reason: .tooLarge,
+                            message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                    }
                     resolved.append(option)
                     continue
                 }
-                let branchPointer = "\(pointer)/\(keyword)/\(index)"
-                guard var branch = resolveObjectChoiceBranch(option, in: document) else {
+                hasNonNull = true
+                if visitedPointers.contains(canonicalBranchPointer) {
                     throw JSONSchemaError(
-                        pointer: branchPointer, reason: .invalidRoot,
-                        message: "Every choice of the root schema must be an object")
+                        pointer: canonicalBranchPointer, reason: .invalidReference,
+                        message: "Cyclic root choice $ref is not supported")
+                }
+                try addRootChoiceNodes(1, at: canonicalBranchPointer)
+                let resolvedBranch = try resolveRootChoiceBranch(
+                    option, at: branchPointer, canonicalBranchPointer: canonicalBranchPointer,
+                    visitedPointers: visitedPointers, hints: hints)
+                var branch = resolvedBranch.keywords
+                let branchCanonical = resolvedBranch.canonicalPointer ?? canonicalBranchPointer
+                // `convert()` evaluates `allOf` ahead of `anyOf`/`oneOf` and object keywords; leave
+                // any un-unwrapped (malformed, multi-schema, or non-object) `allOf` for `convert()`
+                // to reject rather than letting sibling keywords mask the `allOf` error.
+                if branch["allOf"] != nil {
+                    resolved.append(.object(branch))
+                    continue
                 }
                 // Conversion follows the first of `anyOf` and `oneOf`, so check the same one.
                 if let nestedKeyword = ["anyOf", "oneOf"].first(where: { branch[$0] != nil }),
                     let nested = branch[nestedKeyword]
                 {
-                    branch[nestedKeyword] = try rootObjectChoices(
-                        mergeObjectBase(branch, intoChoices: nested, in: document),
-                        keyword: nestedKeyword, at: branchPointer, in: document, depth: depth + 1)
-                } else {
-                    if (branch["properties"]?.objectValue ?? [:]).isEmpty {
-                        try validateObjectWithoutProperties(branch, at: branchPointer)
-                        branch["additionalProperties"] = .bool(false)
+                    let nextBase = try mergeObjectBase(
+                        base, with: branch, at: branchPointer, canonicalPrefix: branchCanonical)
+                    if !base.isEmpty || branch["properties"] != nil || branch["required"] != nil
+                        || branch["x-order"] != nil
+                    {
+                        hints.rewrittenPointers.insert(branchPointer)
                     }
-                    branch["type"] = .string("object")
+                    // Push sibling object keywords down to leaf branches so intermediate choices
+                    // neither retain duplicated dictionaries nor get re-merged in `convert`.
+                    branch["properties"] = nil
+                    branch["required"] = nil
+                    branch["x-order"] = nil
+                    var addedVisited: [String] = []
+                    for ptr in resolvedBranch.visitedPointers where visitedPointers.insert(ptr).inserted {
+                        addedVisited.append(ptr)
+                    }
+                    if visitedPointers.insert(canonicalBranchPointer).inserted {
+                        addedVisited.append(canonicalBranchPointer)
+                    }
+                    if !branchCanonical.isEmpty, visitedPointers.insert(branchCanonical).inserted {
+                        addedVisited.append(branchCanonical)
+                    }
+                    defer {
+                        for ptr in addedVisited { visitedPointers.remove(ptr) }
+                    }
+                    let mutatedBefore = hints.detachedPointers.count + hints.rewrittenPointers.count
+                    branch[nestedKeyword] = try rootObjectChoices(
+                        nested, base: nextBase, keyword: nestedKeyword, at: branchPointer,
+                        canonicalPointer: branchCanonical, depth: depth + 1,
+                        visitedPointers: &visitedPointers,
+                        hints: hints)
+                    if hints.detachedPointers.count + hints.rewrittenPointers.count > mutatedBefore {
+                        hints.rewrittenPointers.insert(branchPointer)
+                    }
+                } else {
+                    try finalizeRootLeafBranch(
+                        &branch, resolvedBranch: resolvedBranch, base: base,
+                        branchPointer: branchPointer, branchCanonical: branchCanonical, hints: hints)
                 }
                 resolved.append(.object(branch))
+            }
+            guard hasNonNull else {
+                throw JSONSchemaError(
+                    pointer: canonicalPointer, reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
             }
             return .array(resolved)
         }
 
+        private mutating func resolveRootChoiceBranch(
+            _ option: Value, at branchPointer: String, canonicalBranchPointer: String,
+            visitedPointers: Set<String>, hints: ChoiceHints
+        ) throws -> ResolvedObjectBranch {
+            let resolvedBranch: ResolvedObjectBranch
+            switch try resolveObjectChoiceBranch(
+                option, at: branchPointer, canonicalPointer: canonicalBranchPointer,
+                blockedPointers: BlockedPointers(visitedPointers)
+            ) {
+            case .matched(let matched):
+                resolvedBranch = matched
+            case .cyclicReference(let refPointer):
+                throw JSONSchemaError(
+                    pointer: refPointer, reason: .invalidReference,
+                    message: "Cyclic root choice $ref is not supported")
+            case .notObject:
+                throw JSONSchemaError(
+                    pointer: branchPointer, reason: .invalidRoot,
+                    message: "Every choice of the root schema must be an object")
+            }
+            if resolvedBranch.redirected {
+                hints.detachedPointers.insert(branchPointer)
+                if let canon = resolvedBranch.canonicalPointer {
+                    hints.canonicalPointers[branchPointer] = canon
+                }
+            }
+            return resolvedBranch
+        }
+
+        private mutating func finalizeRootLeafBranch(
+            _ branch: inout [String: Value], resolvedBranch: ResolvedObjectBranch, base: ObjectBase,
+            branchPointer: String, branchCanonical: String, hints: ChoiceHints
+        ) throws {
+            if !base.propertyLayers.isEmpty, branch["properties"] != nil,
+                branch["properties"]?.objectValue == nil
+            {
+                hints.detachedPointers.insert(branchPointer)
+                hints.canonicalPointers[branchPointer] = branchCanonical
+            }
+            let branchHadOrder = branch["x-order"] != nil
+            let hadOriginalObjectType =
+                !resolvedBranch.normalizedTypeArray && branch["type"] == .string("object")
+            let inheritedPrefixes = try applyLeafObjectBase(
+                base, to: &branch, at: branchPointer, chargePointer: branchCanonical)
+            if !inheritedPrefixes.isEmpty {
+                hints.propertyCanonicalPrefixes[branchPointer] = inheritedPrefixes
+            }
+            if !base.requiredLayers.isEmpty {
+                hints.prechargedRequired.insert(branchPointer)
+            }
+            if !branchHadOrder, !(base.orderRanks?.isEmpty ?? true) {
+                hints.prechargedOrder.insert(branchPointer)
+            }
+            let branchProperties = branch["properties"]?.objectValue ?? [:]
+            if branchProperties.isEmpty {
+                try Self.validateObjectWithoutProperties(branch, at: branchCanonical)
+                branch["additionalProperties"] = .bool(false)
+                branch["required"] = nil
+            } else {
+                try addRootChoiceNodes(branchProperties.count, at: branchCanonical)
+            }
+            branch["type"] = .string("object")
+            if !base.isEmpty || branchProperties.isEmpty || !hadOriginalObjectType {
+                hints.rewrittenPointers.insert(branchPointer)
+            }
+        }
+
+        private mutating func addRootChoiceNodes(_ count: Int, at pointer: String) throws {
+            rootChoiceNodes += count
+            if rootChoiceNodes > Self.maxNodes {
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+            }
+        }
+
+        private mutating func addKeywordListEntries(_ count: Int, at pointer: String) throws {
+            guard count > 0 else { return }
+            totalKeywordListEntries += count
+            if totalKeywordListEntries > Self.maxKeywordListEntries {
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxKeywordListEntries) keyword list entries")
+            }
+        }
+
+        private mutating func makeObjectBase(
+            from keywords: [String: Value], at pointer: String, canonicalPrefix: String?
+        ) throws -> ObjectBase {
+            let chargePointer = canonicalPrefix ?? pointer
+            if let rawReq = keywords["required"]?.arrayValue {
+                try addKeywordListEntries(rawReq.count, at: "\(chargePointer)/required")
+            }
+            if let rawOrder = keywords["x-order"]?.arrayValue {
+                try addKeywordListEntries(rawOrder.count, at: "\(chargePointer)/x-order")
+            }
+            return ObjectBase(keywords, canonicalPrefix: canonicalPrefix)
+        }
+
+        private mutating func mergeObjectBase(
+            _ base: ObjectBase, with branch: [String: Value], at pointer: String, canonicalPrefix: String?
+        ) throws -> ObjectBase {
+            let chargePointer = canonicalPrefix ?? pointer
+            if let branchReq = branch["required"]?.arrayValue {
+                try addKeywordListEntries(branchReq.count, at: "\(chargePointer)/required")
+            }
+            if let branchOrder = branch["x-order"]?.arrayValue {
+                try addKeywordListEntries(branchOrder.count, at: "\(chargePointer)/x-order")
+            }
+            guard let merged = base.merged(
+                with: branch, canonicalPrefix: canonicalPrefix, maxProperties: Self.maxNodes)
+            else {
+                throw JSONSchemaError(
+                    pointer: chargePointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+            }
+            return merged
+        }
+
+        private mutating func applyLeafObjectBase(
+            _ base: ObjectBase, to branch: inout [String: Value], at pointer: String,
+            chargePointer: String? = nil
+        ) throws -> [String: String?] {
+            let errorPointer = chargePointer ?? pointer
+            if !base.requiredLayers.isEmpty, let branchReq = branch["required"]?.arrayValue {
+                try addKeywordListEntries(branchReq.count, at: "\(errorPointer)/required")
+            }
+            guard let inheritedPrefixes = Self.applyLeafObjectBase(base, to: &branch, maxProperties: Self.maxNodes)
+            else {
+                throw JSONSchemaError(
+                    pointer: errorPointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+            }
+            return inheritedPrefixes
+        }
+
         /// Unwraps top-level `$ref` or single-element `allOf` to reach the root object keywords.
-        private mutating func resolveRootKeywords() throws -> ([String: Value], String) {
+        private mutating func resolveRootKeywords() throws -> ([String: Value], String, Set<String>) {
             var current = document
             var pointer = ""
             var visited: Set<String> = [""]
@@ -336,7 +653,7 @@ import Foundation
                             pointer: "\(pointer)/$ref", reason: .invalidReference,
                             message: "Root schema cannot reference itself directly")
                     }
-                    guard let resolved = Self.resolveLocalPointer(refString, in: document) else {
+                    guard let resolved = try resolveLocalPointerCached(refString, at: "\(pointer)/$ref") else {
                         throw JSONSchemaError(
                             pointer: "\(pointer)/$ref", reason: .invalidReference,
                             message: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
@@ -364,10 +681,19 @@ import Foundation
                     }
                     current = schemas[0]
                     pointer = "\(pointer)/allOf/0"
+                    guard visited.insert(pointer).inserted else {
+                        throw JSONSchemaError(
+                            pointer: pointer, reason: .invalidReference,
+                            message: "Cyclic root $ref is not supported")
+                    }
                     steps += 1
                     continue
                 }
-                return (keywords, pointer)
+                visited.remove("")
+                if !pointer.isEmpty {
+                    visited.insert(pointer)
+                }
+                return (keywords, pointer, visited)
             }
         }
 
@@ -383,94 +709,153 @@ import Foundation
         }
 
         private mutating func convert(
-            _ schema: Value, at pointer: String, name: String, reserved: Bool = false, depth: Int
+            _ schema: Value, at pointer: String, name: String, reserved: Bool = false, depth: Int,
+            inheritedBase: ObjectBase = ObjectBase(), reuse: NamedReferenceReuse = .allowed,
+            canonicalPointer: String? = nil,
+            propertyCanonicalPrefixes: [String: String?] = [:],
+            skipTypeListCharge: Bool = false, skipTypeListChargePointer: String? = nil,
+            skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
+            let errorPointer = canonicalPointer ?? pointer
             guard depth <= Self.maxDepth else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .tooDeep,
+                    pointer: errorPointer, reason: .tooDeep,
                     message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
-            if !reserved, !pointer.isEmpty, let existing = namedReferences[pointer] {
-                try addNodes(1, at: pointer)
+            if !reserved, reuse == .allowed, !pointer.isEmpty, inheritedBase.isEmpty,
+                let existing = namedReferences[pointer]
+            {
+                if reachesBlockedChoicePointer(from: pointer) {
+                    throw JSONSchemaError(
+                        pointer: errorPointer, reason: .invalidReference,
+                        message: "Cyclic choice $ref expansion is not supported")
+                }
+                try addNodes(1, at: errorPointer)
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: existing.name),
                     nullable: existing.nullable,
                     nodeCount: 1)
             }
-            try addNodes(1, at: pointer)
+            try addNodes(1, at: errorPointer)
+            let keywords: [String: Value]
             switch schema {
             case .bool(true):
                 return Converted(schema: Self.anyJSON)
             case .bool(false):
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .unsupportedKeyword,
+                    pointer: errorPointer, reason: .unsupportedKeyword,
                     message: "The schema false accepts no value")
-            case .object(let keywords):
-                return try convert(keywords, at: pointer, name: name, reserved: reserved, depth: depth)
+            case .object(let object):
+                keywords = object
             default:
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .invalidSchema,
+                    pointer: errorPointer, reason: .invalidSchema,
                     message: "A schema must be an object or a boolean")
             }
-        }
-
-        private mutating func convert(
-            _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool, depth: Int
-        ) throws -> Converted {
+            let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
             if let ref = keywords["$ref"] {
                 guard let ref = ref.stringValue else {
                     throw JSONSchemaError(
-                        pointer: "\(pointer)/$ref", reason: .invalidSchema,
+                        pointer: "\(errorPointer)/$ref", reason: .invalidSchema,
                         message: "$ref must be a string")
                 }
-                return try reference(ref, at: pointer, name: name, depth: depth)
+                return try reference(
+                    ref, at: pointer, canonicalPointer: effectiveCanonical, name: name, depth: depth,
+                    skipTypeListChargePointer: skipTypeListChargePointer)
             }
             if let allOf = keywords["allOf"] {
-                guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
-                    throw JSONSchemaError(
-                        pointer: "\(pointer)/allOf", reason: .invalidSchema,
-                        message: "allOf must be a non-empty list of schemas")
-                }
-                guard schemas.count == 1 else {
-                    throw JSONSchemaError(
-                        pointer: "\(pointer)/allOf", reason: .unsupportedKeyword,
-                        message: "allOf with more than one schema is not supported")
-                }
-                return try convert(
-                    schemas[0], at: "\(pointer)/allOf/0", name: name, reserved: reserved, depth: depth + 1)
+                return try convertAllOf(
+                    allOf, at: pointer, errorPointer: errorPointer, effectiveCanonical: effectiveCanonical,
+                    name: name, reserved: reserved, depth: depth, inheritedBase: inheritedBase,
+                    reuse: reuse, skipTypeListChargePointer: skipTypeListChargePointer)
             }
             for keyword in ["anyOf", "oneOf"] {
                 if let choices = keywords[keyword] {
-                    let merged = Self.mergeObjectBase(keywords, intoChoices: choices, in: document)
+                    let base = try mergeObjectBase(
+                        inheritedBase, with: keywords, at: pointer, canonicalPrefix: effectiveCanonical)
                     return try choice(
-                        merged, keyword: keyword, description: keywords["description"]?.stringValue,
-                        at: pointer, name: name, reserved: reserved, depth: depth)
+                        choices, base: base, keyword: keyword,
+                        description: keywords["description"]?.stringValue,
+                        at: pointer, name: name, reserved: reserved, depth: depth,
+                        reuse: reuse,
+                        canonicalPointer: effectiveCanonical)
                 }
             }
             if let values = keywords["enum"] {
-                return try enumeration(values, keywords, at: pointer, name: name, reserved: reserved)
+                return try enumeration(
+                    values, keywords, at: pointer, chargePointer: errorPointer,
+                    name: name, reserved: reserved)
             }
             if let value = keywords["const"] {
-                if let string = value.stringValue {
-                    return Converted(schema: DynamicGenerationSchema(type: String.self, guides: [.constant(string)]))
-                }
-                if value == .null {
-                    throw JSONSchemaError(
-                        pointer: "\(pointer)/const", reason: .unsupportedKeyword,
-                        message: "A schema that accepts only null is not supported")
-                }
-                return Converted(schema: Self.schema(ofType: Self.type(of: value)))
+                return try convertConst(value, errorPointer: errorPointer)
             }
+            let (types, nullable) = try resolveSchemaTypes(
+                keywords, at: pointer, errorPointer: errorPointer,
+                skipTypeListCharge: skipTypeListCharge,
+                skipTypeListChargePointer: skipTypeListChargePointer)
+            if types.isEmpty {
+                return Converted(schema: Self.anyJSON)
+            }
+            if types.count > 1 {
+                return try convertMultiType(
+                    types, keywords, nullable: nullable, at: pointer, errorPointer: errorPointer,
+                    effectiveCanonical: effectiveCanonical, name: name, reserved: reserved, depth: depth,
+                    reuse: reuse, propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    skipRequiredCharge: skipRequiredCharge, skipOrderCharge: skipOrderCharge)
+            }
+            var converted: Converted
+            switch types[0] {
+            case "object":
+                converted = try object(
+                    keywords, at: pointer, name: name, reserved: reserved, isRoot: false, depth: depth,
+                    reuse: reuse, canonicalPointer: effectiveCanonical,
+                    propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    skipRequiredCharge: skipRequiredCharge,
+                    skipOrderCharge: skipOrderCharge)
+            case "array":
+                converted = try array(
+                    keywords, at: pointer, name: name, depth: depth,
+                    reuse: reuse, canonicalPointer: effectiveCanonical)
+            default:
+                converted = try typed(
+                    types[0], keywords, at: pointer, name: name, reserved: reserved, depth: depth,
+                    reuse: reuse, canonicalPointer: effectiveCanonical,
+                    propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    skipRequiredCharge: skipRequiredCharge,
+                    skipOrderCharge: skipOrderCharge)
+            }
+            converted.nullable = converted.nullable || nullable
+            return converted
+        }
 
+        private func convertConst(_ value: Value, errorPointer: String) throws -> Converted {
+            if let string = value.stringValue {
+                return Converted(schema: DynamicGenerationSchema(type: String.self, guides: [.constant(string)]))
+            }
+            if value == .null {
+                throw JSONSchemaError(
+                    pointer: "\(errorPointer)/const", reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
+            }
+            return Converted(schema: Self.schema(ofType: Self.type(of: value)))
+        }
+
+        private mutating func resolveSchemaTypes(
+            _ keywords: [String: Value], at pointer: String, errorPointer: String,
+            skipTypeListCharge: Bool, skipTypeListChargePointer: String?
+        ) throws -> (types: [String], nullable: Bool) {
             var types: [String]
             switch keywords["type"] {
             case .string(let type)?:
                 types = [type]
             case .array(let list)?:
+                if !skipTypeListCharge, pointer != skipTypeListChargePointer {
+                    try addKeywordListEntries(list.count, at: "\(errorPointer)/type")
+                }
                 let rawTypes = list.compactMap(\.stringValue)
                 guard rawTypes.count == list.count else {
                     throw JSONSchemaError(
-                        pointer: "\(pointer)/type", reason: .invalidSchema,
+                        pointer: "\(errorPointer)/type", reason: .invalidSchema,
                         message: "type must list strings")
                 }
                 var seenTypes = Set<String>()
@@ -481,74 +866,139 @@ import Foundation
                 } else if keywords["items"] != nil {
                     types = ["array"]
                 } else {
-                    return Converted(schema: Self.anyJSON)
+                    return ([], false)
                 }
             default:
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/type", reason: .invalidSchema,
+                    pointer: "\(errorPointer)/type", reason: .invalidSchema,
                     message: "type must be a string or a list of strings")
             }
             let nullable = types.contains("null")
             types.removeAll { $0 == "null" }
             guard !types.isEmpty else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .unsupportedKeyword,
+                    pointer: errorPointer, reason: .unsupportedKeyword,
                     message: "A schema that accepts only null is not supported")
             }
-            if types.count > 1 {
-                let schemaName = reserved ? name : unique(name)
-                var choices: [DynamicGenerationSchema] = []
-                var nodes = 1
-                for type in types {
-                    var single = keywords
-                    single["type"] = .string(type)
-                    try addNodes(1, at: pointer)
-                    let branch = try typed(
-                        type, single, at: pointer, name: "\(schemaName).\(type)", depth: depth + 1)
-                    choices.append(branch.schema)
-                    nodes += branch.nodeCount
-                }
-                return Converted(
-                    schema: DynamicGenerationSchema(
-                        name: schemaName, description: keywords["description"]?.stringValue, anyOf: choices),
-                    nullable: nullable,
-                    nodeCount: nodes)
+            return (types, nullable)
+        }
+
+        private mutating func convertMultiType(
+            _ types: [String], _ keywords: [String: Value], nullable: Bool,
+            at pointer: String, errorPointer: String, effectiveCanonical: String?,
+            name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
+            propertyCanonicalPrefixes: [String: String?],
+            skipRequiredCharge: Bool, skipOrderCharge: Bool
+        ) throws -> Converted {
+            let schemaName = reserved ? name : unique(name)
+            var choices: [DynamicGenerationSchema] = []
+            var nodes = 1
+            for type in types {
+                var single = keywords
+                single["type"] = .string(type)
+                try addNodes(1, at: errorPointer)
+                let branch = try typed(
+                    type, single, at: pointer, name: "\(schemaName).\(type)", depth: depth + 1,
+                    reuse: reuse, canonicalPointer: effectiveCanonical,
+                    propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    skipRequiredCharge: skipRequiredCharge,
+                    skipOrderCharge: skipOrderCharge)
+                choices.append(branch.schema)
+                nodes += branch.nodeCount
             }
-            var converted = try typed(types[0], keywords, at: pointer, name: name, reserved: reserved, depth: depth)
-            converted.nullable = converted.nullable || nullable
-            return converted
+            return Converted(
+                schema: DynamicGenerationSchema(
+                    name: schemaName, description: keywords["description"]?.stringValue, anyOf: choices),
+                nullable: nullable,
+                nodeCount: nodes)
+        }
+
+        private mutating func convertAllOf(
+            _ allOf: Value, at pointer: String, errorPointer: String, effectiveCanonical: String?,
+            name: String, reserved: Bool, depth: Int, inheritedBase: ObjectBase,
+            reuse: NamedReferenceReuse, skipTypeListChargePointer: String?
+        ) throws -> Converted {
+            guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
+                throw JSONSchemaError(
+                    pointer: "\(errorPointer)/allOf", reason: .invalidSchema,
+                    message: "allOf must be a non-empty list of schemas")
+            }
+            guard schemas.count == 1 else {
+                throw JSONSchemaError(
+                    pointer: "\(errorPointer)/allOf", reason: .unsupportedKeyword,
+                    message: "allOf with more than one schema is not supported")
+            }
+            var addedCanon: String?
+            defer {
+                if let addedCanon { inlinedChoicePointers.remove(addedCanon) }
+            }
+            let nextCanonical: String?
+            if let canon = effectiveCanonical {
+                if !canon.isEmpty, inlinedChoicePointers.insert(canon).inserted {
+                    addedCanon = canon
+                }
+                let childCanon = "\(canon)/allOf/0"
+                if activeChoiceReferences.contains(childCanon) || inlinedChoicePointers.contains(childCanon) {
+                    throw JSONSchemaError(
+                        pointer: childCanon, reason: .invalidReference,
+                        message: "Cyclic choice $ref expansion is not supported")
+                }
+                recordUnguardedEdge(from: canon, to: childCanon)
+                nextCanonical = childCanon
+            } else {
+                nextCanonical = nil
+            }
+            return try convert(
+                schemas[0], at: "\(pointer)/allOf/0", name: name, reserved: reserved, depth: depth + 1,
+                inheritedBase: inheritedBase, reuse: reuse,
+                canonicalPointer: nextCanonical,
+                skipTypeListChargePointer: skipTypeListChargePointer)
         }
 
         private mutating func typed(
             _ type: String, _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool = false,
-            depth: Int
+            depth: Int, reuse: NamedReferenceReuse = .allowed,
+            canonicalPointer: String? = nil,
+            propertyCanonicalPrefixes: [String: String?] = [:],
+            skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
+            let errorPointer = canonicalPointer ?? pointer
             switch type {
             case "object":
                 return try object(
-                    keywords, at: pointer, name: name, reserved: reserved, isRoot: false, depth: depth)
+                    keywords, at: pointer, name: name, reserved: reserved, isRoot: false, depth: depth,
+                    reuse: reuse, canonicalPointer: canonicalPointer,
+                    propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    skipRequiredCharge: skipRequiredCharge,
+                    skipOrderCharge: skipOrderCharge)
             case "array":
-                return try array(keywords, at: pointer, name: name, depth: depth)
+                return try array(
+                    keywords, at: pointer, name: name, depth: depth,
+                    reuse: reuse, canonicalPointer: canonicalPointer)
             case "string":
                 // `pattern` is omitted: JSON Schema patterns have substring semantics and ECMA-262
                 // features (anchors, character classes, lookarounds) that guided generation rejects
                 // at run time across the whole session.
                 return Converted(schema: DynamicGenerationSchema(type: String.self))
             case "integer":
-                return Converted(schema: try integer(keywords, at: pointer))
+                return Converted(schema: try integer(keywords, at: errorPointer))
             case "number":
-                return Converted(schema: try number(keywords, at: pointer))
+                return Converted(schema: try number(keywords, at: errorPointer))
             case "boolean":
                 return Converted(schema: DynamicGenerationSchema(type: Bool.self))
             default:
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/type", reason: .invalidSchema,
+                    pointer: "\(errorPointer)/type", reason: .invalidSchema,
                     message: "Unknown type \"\(type)\"")
             }
         }
 
         private mutating func object(
-            _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool, isRoot: Bool, depth: Int
+            _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool, isRoot: Bool, depth: Int,
+            reuse: NamedReferenceReuse = .allowed,
+            canonicalPointer: String? = nil,
+            propertyCanonicalPrefixes: [String: String?] = [:],
+            skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
             let description = keywords["description"]?.stringValue
             let properties = keywords["properties"]?.objectValue ?? [:]
@@ -559,20 +1009,38 @@ import Foundation
                 return Converted(schema: Self.anyJSON)
             }
             let schemaName = reserved ? name : unique(name)
-            let required = Set(keywords["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
-            var seenOrder = Set<String>()
-            let order = (keywords["x-order"]?.arrayValue?.compactMap(\.stringValue) ?? []).filter {
-                properties[$0] != nil && seenOrder.insert($0).inserted
-            }
-            let keys = order + properties.keys.filter { !seenOrder.contains($0) }.sorted()
+            let (keys, required) = try resolveObjectKeys(
+                keywords, properties: properties, chargePointer: canonicalPointer ?? pointer,
+                skipRequiredCharge: skipRequiredCharge, skipOrderCharge: skipOrderCharge)
 
+            let childReuse = reuse.forChild
+            let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
+            let savedActiveChoiceRefs = activeChoiceReferences
+            let savedInlinedChoicePointers = inlinedChoicePointers
+            let savedHints = rootHints
+            activeChoiceReferences.subtract(namedGuardedReferences)
+            inlinedChoicePointers = []
+            rootHints = nil
+            defer {
+                activeChoiceReferences = savedActiveChoiceRefs
+                inlinedChoicePointers = savedInlinedChoicePointers
+                rootHints = savedHints
+            }
             var converted: [DynamicGenerationSchema.Property] = []
             var nodes = 1
             for key in keys {
                 guard let schema = properties[key] else { continue }
+                let escapedKey = Self.escaped(key)
+                let ownerPrefix: String?
+                if let inheritedOrigin = propertyCanonicalPrefixes[key] {
+                    ownerPrefix = inheritedOrigin
+                } else {
+                    ownerPrefix = effectiveCanonical
+                }
+                let propCanonical = ownerPrefix.map { "\($0)/properties/\(escapedKey)" }
                 let property = try convert(
-                    schema, at: "\(pointer)/properties/\(Self.escaped(key))", name: "\(schemaName).\(key)",
-                    depth: depth + 1)
+                    schema, at: "\(pointer)/properties/\(escapedKey)", name: "\(schemaName).\(key)",
+                    depth: depth + 1, reuse: childReuse, canonicalPointer: propCanonical)
                 nodes += property.nodeCount
                 converted.append(
                     DynamicGenerationSchema.Property(
@@ -586,8 +1054,42 @@ import Foundation
                 nodeCount: nodes)
         }
 
+        private mutating func resolveObjectKeys(
+            _ keywords: [String: Value], properties: [String: Value], chargePointer: String,
+            skipRequiredCharge: Bool, skipOrderCharge: Bool
+        ) throws -> (keys: [String], required: Set<String>) {
+            var required = Set<String>()
+            var seenOrder = Set<String>()
+            var order: [String] = []
+            if !properties.isEmpty {
+                if let rawRequired = keywords["required"]?.arrayValue {
+                    if !skipRequiredCharge {
+                        try addKeywordListEntries(rawRequired.count, at: "\(chargePointer)/required")
+                    }
+                    for item in rawRequired {
+                        if let key = item.stringValue, properties[key] != nil {
+                            required.insert(key)
+                        }
+                    }
+                }
+                if let rawOrder = keywords["x-order"]?.arrayValue {
+                    if !skipOrderCharge {
+                        try addKeywordListEntries(rawOrder.count, at: "\(chargePointer)/x-order")
+                    }
+                    for item in rawOrder {
+                        if let key = item.stringValue, properties[key] != nil, seenOrder.insert(key).inserted {
+                            order.append(key)
+                        }
+                    }
+                }
+            }
+            let keys = order + properties.keys.filter { !seenOrder.contains($0) }.sorted()
+            return (keys, required)
+        }
+
         private mutating func array(
-            _ keywords: [String: Value], at pointer: String, name: String, depth: Int
+            _ keywords: [String: Value], at pointer: String, name: String, depth: Int,
+            reuse: NamedReferenceReuse = .allowed, canonicalPointer: String? = nil
         ) throws -> Converted {
             var items = Self.anyJSON
             var nodes = 1
@@ -599,8 +1101,22 @@ import Foundation
                         items = DynamicGenerationSchema(type: String.self)
                     }
                 } else if schema.objectValue != nil || schema == .bool(true) {
+                    let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
+                    let itemsCanonical = effectiveCanonical.map { "\($0)/items" }
+                    let savedActiveChoiceRefs = activeChoiceReferences
+                    let savedInlinedChoicePointers = inlinedChoicePointers
+                    let savedHints = rootHints
+                    activeChoiceReferences.subtract(namedGuardedReferences)
+                    inlinedChoicePointers = []
+                    rootHints = nil
+                    defer {
+                        activeChoiceReferences = savedActiveChoiceRefs
+                        inlinedChoicePointers = savedInlinedChoicePointers
+                        rootHints = savedHints
+                    }
                     let element = try convert(
-                        schema, at: "\(pointer)/items", name: "\(name).items", depth: depth + 1)
+                        schema, at: "\(pointer)/items", name: "\(name).items", depth: depth + 1,
+                        reuse: reuse.forChild, canonicalPointer: itemsCanonical)
                     items = element.schema
                     nodes += element.nodeCount
                 }
@@ -610,14 +1126,15 @@ import Foundation
             if let cap = itemsFalseCap {
                 rawMax = min(rawMax ?? cap, cap)
             }
+            let errorPointer = canonicalPointer ?? pointer
             if let rawMin, let rawMax, rawMin > rawMax {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .invalidBounds,
+                    pointer: errorPointer, reason: .invalidBounds,
                     message: "minItems is greater than maxItems")
             }
             if let rawMin, rawMin > Self.maxMinimumArrayElements {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/minItems", reason: .invalidBounds,
+                    pointer: "\(errorPointer)/minItems", reason: .invalidBounds,
                     message: "minItems exceeds \(Self.maxMinimumArrayElements)")
             }
             let maximum = rawMax.flatMap { $0 <= Self.maxMaximumArrayElements ? $0 : nil }
@@ -628,31 +1145,27 @@ import Foundation
         }
 
         private mutating func choice(
-            _ choices: Value, keyword: String, description: String?, at pointer: String, name: String,
-            reserved: Bool, depth: Int
+            _ choices: Value, base: ObjectBase = ObjectBase(), keyword: String, description: String?,
+            at pointer: String, name: String, reserved: Bool, depth: Int,
+            reuse: NamedReferenceReuse = .allowed,
+            canonicalPointer: String? = nil
         ) throws -> Converted {
-            guard let choices = choices.arrayValue, !choices.isEmpty else {
-                throw JSONSchemaError(
-                    pointer: "\(pointer)/\(keyword)", reason: .invalidSchema,
-                    message: "\(keyword) must be a non-empty list")
+            let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
+            let (options, nullable) = try scanChoiceOptions(
+                choices, keyword: keyword, at: pointer, errorPointer: canonicalPointer ?? pointer,
+                effectiveCanonical: effectiveCanonical)
+            var addedChoiceCanon: String?
+            if let canon = effectiveCanonical, !canon.isEmpty, inlinedChoicePointers.insert(canon).inserted {
+                addedChoiceCanon = canon
             }
-            var nullable = false
-            var options: [(schema: Value, pointer: String)] = []
-            for (index, choice) in choices.enumerated() {
-                if Self.isNull(choice) {
-                    nullable = true
-                } else {
-                    options.append((choice, "\(pointer)/\(keyword)/\(index)"))
-                }
-            }
-            guard !options.isEmpty else {
-                throw JSONSchemaError(
-                    pointer: pointer, reason: .unsupportedKeyword,
-                    message: "A schema that accepts only null is not supported")
+            defer {
+                if let addedChoiceCanon { inlinedChoicePointers.remove(addedChoiceCanon) }
             }
             if options.count == 1 {
-                var converted = try convert(
-                    options[0].schema, at: options[0].pointer, name: name, reserved: reserved, depth: depth + 1)
+                recordUnguardedEdge(from: effectiveCanonical, to: options[0].canonicalPointer)
+                var converted = try convertChoiceBranch(
+                    options[0], base: base, name: name, reserved: reserved, depth: depth + 1,
+                    reuse: reuse)
                 converted.nullable = converted.nullable || nullable
                 return converted
             }
@@ -660,8 +1173,10 @@ import Foundation
             var converted: [DynamicGenerationSchema] = []
             var nodes = 1
             for (index, option) in options.enumerated() {
-                let branch = try convert(
-                    option.schema, at: option.pointer, name: "\(schemaName).\(index)", depth: depth + 1)
+                recordUnguardedEdge(from: effectiveCanonical, to: option.canonicalPointer)
+                let branch = try convertChoiceBranch(
+                    option, base: base, name: "\(schemaName).\(index)", reserved: false, depth: depth + 1,
+                    reuse: reuse)
                 converted.append(branch.schema)
                 nodes += branch.nodeCount
             }
@@ -671,19 +1186,201 @@ import Foundation
                 nodeCount: nodes)
         }
 
-        private mutating func enumeration(
-            _ values: Value, _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool
+        private mutating func scanChoiceOptions(
+            _ choices: Value, keyword: String, at pointer: String, errorPointer: String,
+            effectiveCanonical: String?
+        ) throws -> (options: [(schema: Value, pointer: String, canonicalPointer: String?)], nullable: Bool) {
+            guard let choices = choices.arrayValue, !choices.isEmpty else {
+                throw JSONSchemaError(
+                    pointer: "\(errorPointer)/\(keyword)", reason: .invalidSchema,
+                    message: "\(keyword) must be a non-empty list")
+            }
+            var nullable = false
+            var options: [(schema: Value, pointer: String, canonicalPointer: String?)] = []
+            for (index, choice) in choices.enumerated() {
+                let branchPointer = "\(pointer)/\(keyword)/\(index)"
+                let canonicalBranch = effectiveCanonical.map { "\($0)/\(keyword)/\(index)" }
+                if Self.isNull(choice) {
+                    totalNullChoices += 1
+                    if totalNullChoices > Self.maxNodes {
+                        throw JSONSchemaError(
+                            pointer: canonicalBranch ?? branchPointer, reason: .tooLarge,
+                            message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                    }
+                    nullable = true
+                } else {
+                    options.append((choice, branchPointer, canonicalBranch))
+                    if options.count > Self.maxNodes {
+                        break
+                    }
+                }
+            }
+            guard !options.isEmpty else {
+                throw JSONSchemaError(
+                    pointer: errorPointer, reason: .unsupportedKeyword,
+                    message: "A schema that accepts only null is not supported")
+            }
+            return (options, nullable)
+        }
+
+        private enum MergedChoiceStep {
+            case notObject(chargedTypePointer: String?)
+            case allOf(branch: [String: Value], reuse: NamedReferenceReuse, canonicalPointer: String?)
+            case nestedChoice(
+                branch: [String: Value], nextBase: ObjectBase, reuse: NamedReferenceReuse,
+                canonicalPointer: String?, addedChoicePointers: [String])
+            case leaf(branch: [String: Value], resolved: ResolvedObjectBranch, reuse: NamedReferenceReuse)
+        }
+
+        private mutating func convertChoiceBranch(
+            _ option: (schema: Value, pointer: String, canonicalPointer: String?), base: ObjectBase,
+            name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse
         ) throws -> Converted {
+            let isDetached = rootHints?.detachedPointers.contains(option.pointer) ?? false
+            let effectiveReuse: NamedReferenceReuse =
+                (reuse == .disallowed || isDetached)
+                ? .disallowed
+                : ((rootHints?.rewrittenPointers.contains(option.pointer) ?? false) ? .descendantsOnly : reuse.forChild)
+            let branchCanonical =
+                rootHints?.canonicalPointers[option.pointer]
+                ?? (isDetached ? nil : option.canonicalPointer)
+            if let canon = branchCanonical, !canon.isEmpty,
+                activeChoiceReferences.contains(canon) || inlinedChoicePointers.contains(canon)
+            {
+                throw JSONSchemaError(
+                    pointer: canon, reason: .invalidReference,
+                    message: "Cyclic choice $ref expansion is not supported")
+            }
+            if base.isEmpty {
+                return try convert(
+                    option.schema, at: option.pointer, name: name, reserved: reserved, depth: depth,
+                    reuse: effectiveReuse,
+                    canonicalPointer: branchCanonical,
+                    propertyCanonicalPrefixes: rootHints?.propertyCanonicalPrefixes[option.pointer] ?? [:],
+                    skipRequiredCharge: rootHints?.prechargedRequired.contains(option.pointer) ?? false,
+                    skipOrderCharge: rootHints?.prechargedOrder.contains(option.pointer) ?? false)
+            }
+            let savedHints = rootHints
+            rootHints = nil
+            defer { rootHints = savedHints }
+            switch try stepMergedChoiceBranch(
+                option, branchCanonical: branchCanonical, base: base, effectiveReuse: effectiveReuse
+            ) {
+            case .notObject(let chargedTypePointer):
+                return try convert(
+                    option.schema, at: option.pointer, name: name, reserved: reserved, depth: depth,
+                    reuse: effectiveReuse,
+                    canonicalPointer: branchCanonical,
+                    skipTypeListChargePointer: chargedTypePointer)
+            case .allOf(let branch, let branchReuse, let canonicalPointer):
+                return try convert(
+                    .object(branch), at: option.pointer, name: name, reserved: reserved, depth: depth,
+                    reuse: branchReuse, canonicalPointer: canonicalPointer)
+            case .nestedChoice(let branch, let nextBase, let branchReuse, let canonicalPointer, let addedChoicePointers):
+                defer {
+                    for ptr in addedChoicePointers { inlinedChoicePointers.remove(ptr) }
+                }
+                return try convert(
+                    .object(branch), at: option.pointer, name: name, reserved: reserved, depth: depth,
+                    inheritedBase: nextBase, reuse: branchReuse,
+                    canonicalPointer: canonicalPointer)
+            case .leaf(let branch, let resolved, let branchReuse):
+                return try convertLeafChoiceBranch(
+                    branch, resolved: resolved, base: base, pointer: option.pointer,
+                    name: name, reserved: reserved, depth: depth, branchReuse: branchReuse)
+            }
+        }
+
+        private mutating func stepMergedChoiceBranch(
+            _ option: (schema: Value, pointer: String, canonicalPointer: String?),
+            branchCanonical: String?, base: ObjectBase, effectiveReuse: NamedReferenceReuse
+        ) throws -> MergedChoiceStep {
+            switch try resolveObjectChoiceBranch(
+                option.schema, at: option.pointer, canonicalPointer: branchCanonical,
+                blockedPointers: BlockedPointers(activeChoiceReferences, inlinedChoicePointers)
+            ) {
+            case .cyclicReference(let refPointer):
+                throw JSONSchemaError(
+                    pointer: refPointer, reason: .invalidReference,
+                    message: "Cyclic choice $ref expansion is not supported")
+            case .notObject(let chargedTypePointer):
+                return .notObject(chargedTypePointer: chargedTypePointer)
+            case .matched(let resolved):
+                var branch = resolved.keywords
+                let branchReuse: NamedReferenceReuse =
+                    (effectiveReuse == .disallowed || resolved.redirected) ? .disallowed : .descendantsOnly
+                if branch["allOf"] != nil {
+                    return .allOf(branch: branch, reuse: branchReuse, canonicalPointer: resolved.canonicalPointer)
+                }
+                if ["anyOf", "oneOf"].contains(where: { branch[$0] != nil }) {
+                    recordUnguardedEdge(from: branchCanonical, to: resolved.canonicalPointer)
+                    let nextBase = try mergeObjectBase(
+                        base, with: branch, at: option.pointer, canonicalPrefix: resolved.canonicalPointer)
+                    branch["properties"] = nil
+                    branch["required"] = nil
+                    branch["x-order"] = nil
+                    var addedChoicePointers: [String] = []
+                    for ptr in resolved.visitedPointers where inlinedChoicePointers.insert(ptr).inserted {
+                        addedChoicePointers.append(ptr)
+                    }
+                    if let canon = branchCanonical, !canon.isEmpty, inlinedChoicePointers.insert(canon).inserted {
+                        addedChoicePointers.append(canon)
+                    }
+                    if let resolvedCanon = resolved.canonicalPointer, !resolvedCanon.isEmpty,
+                        inlinedChoicePointers.insert(resolvedCanon).inserted
+                    {
+                        addedChoicePointers.append(resolvedCanon)
+                    }
+                    return .nestedChoice(
+                        branch: branch, nextBase: nextBase, reuse: branchReuse,
+                        canonicalPointer: resolved.canonicalPointer, addedChoicePointers: addedChoicePointers)
+                }
+                return .leaf(branch: branch, resolved: resolved, reuse: branchReuse)
+            }
+        }
+
+        private mutating func convertLeafChoiceBranch(
+            _ initialBranch: [String: Value], resolved: ResolvedObjectBranch, base: ObjectBase,
+            pointer: String, name: String, reserved: Bool, depth: Int, branchReuse: NamedReferenceReuse
+        ) throws -> Converted {
+            var branch = initialBranch
+            let leafReuse: NamedReferenceReuse =
+                (!base.propertyLayers.isEmpty && branch["properties"] != nil
+                    && branch["properties"]?.objectValue == nil)
+                ? .disallowed : branchReuse
+            let branchHadOrder = branch["x-order"] != nil
+            let inheritedPrefixes = try applyLeafObjectBase(
+                base, to: &branch, at: pointer,
+                chargePointer: resolved.canonicalPointer ?? pointer)
+            let savedInlinedChoicePointers = inlinedChoicePointers
+            inlinedChoicePointers = []
+            defer { inlinedChoicePointers = savedInlinedChoicePointers }
+            return try convert(
+                .object(branch), at: pointer, name: name, reserved: reserved, depth: depth,
+                reuse: leafReuse,
+                canonicalPointer: resolved.canonicalPointer,
+                propertyCanonicalPrefixes: inheritedPrefixes,
+                skipTypeListCharge: resolved.normalizedTypeArray,
+                skipRequiredCharge: !base.requiredLayers.isEmpty,
+                skipOrderCharge: !branchHadOrder && !(base.orderRanks?.isEmpty ?? true))
+        }
+
+        private mutating func enumeration(
+            _ values: Value, _ keywords: [String: Value], at pointer: String,
+            chargePointer: String? = nil, name: String, reserved: Bool
+        ) throws -> Converted {
+            let errorPointer = chargePointer ?? pointer
             guard let values = values.arrayValue, !values.isEmpty else {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/enum", reason: .invalidSchema,
+                    pointer: "\(errorPointer)/enum", reason: .invalidSchema,
                     message: "enum must be a non-empty list")
             }
+            try addKeywordListEntries(values.count, at: "\(errorPointer)/enum")
             let nullable = values.contains(.null)
             let others = values.filter { $0 != .null }
             guard !others.isEmpty else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .unsupportedKeyword,
+                    pointer: errorPointer, reason: .unsupportedKeyword,
                     message: "A schema that accepts only null is not supported")
             }
             let strings = others.compactMap(\.stringValue)
@@ -701,52 +1398,85 @@ import Foundation
         }
 
         private mutating func reference(
-            _ ref: String, at pointer: String, name: String, depth: Int
+            _ ref: String, at pointer: String, canonicalPointer: String? = nil, name: String, depth: Int,
+            skipTypeListChargePointer: String? = nil
         ) throws -> Converted {
+            let refErrorPointer = "\(canonicalPointer ?? pointer)/$ref"
             guard depth <= Self.maxDepth else {
                 throw JSONSchemaError(
-                    pointer: pointer, reason: .tooDeep,
+                    pointer: canonicalPointer ?? pointer, reason: .tooDeep,
                     message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
             if ref == "#" {
                 return Converted(schema: DynamicGenerationSchema(referenceTo: effectiveRootName))
             }
-            guard let target = Self.resolveLocalPointer(ref, in: document) else {
+            guard let target = try resolveLocalPointerCached(ref, at: refErrorPointer) else {
                 throw JSONSchemaError(
-                    pointer: "\(pointer)/$ref", reason: .invalidReference,
+                    pointer: refErrorPointer, reason: .invalidReference,
                     message: "Only local JSON Pointer references (#/...) to existing subschemas are supported")
             }
+            guard !inlinedChoicePointers.contains(target.pointer) else {
+                throw JSONSchemaError(
+                    pointer: refErrorPointer, reason: .invalidReference,
+                    message: "Cyclic choice $ref expansion is not supported")
+            }
+            guard !activeReferences.contains(target.pointer) else {
+                throw JSONSchemaError(
+                    pointer: refErrorPointer, reason: .invalidReference,
+                    message: "A recursive reference must target an object or choice schema")
+            }
+            recordUnguardedEdge(from: canonicalPointer ?? pointer, to: target.pointer)
             if let existing = namedReferences[target.pointer] {
+                if reachesBlockedChoicePointer(from: target.pointer) {
+                    throw JSONSchemaError(
+                        pointer: refErrorPointer, reason: .invalidReference,
+                        message: "Cyclic choice $ref expansion is not supported")
+                }
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: existing.name),
                     nullable: existing.nullable)
             }
-            if Self.isNamed(target.schema, in: document) {
+            if let cached = inlined[target.pointer] {
+                if reachesBlockedChoicePointer(from: target.pointer) {
+                    throw JSONSchemaError(
+                        pointer: refErrorPointer, reason: .invalidReference,
+                        message: "Cyclic choice $ref expansion is not supported")
+                }
+                try addNodes(cached.nodeCount, at: canonicalPointer ?? pointer)
+                return cached
+            }
+            let savedHints = rootHints
+            rootHints = nil
+            defer { rootHints = savedHints }
+            let targetInfo = try classifyNamedTarget(
+                target.schema, initialPointer: target.pointer,
+                skipTypeListChargePointer: skipTypeListChargePointer)
+            if targetInfo.isNamed {
                 // Reserve the name and shallow nullability before converting the body so
                 // recursive references resolve without unbounded recursion.
                 let schemaName = unique(target.key)
-                let initialNullable = Self.shallowNullable(target.schema)
-                namedReferences[target.pointer] = (schemaName, initialNullable)
+                namedReferences[target.pointer] = (schemaName, targetInfo.nullable)
+                let savedNamedGuarded = namedGuardedReferences
+                namedGuardedReferences = activeReferences
+                defer { namedGuardedReferences = savedNamedGuarded }
                 let converted = try convert(
-                    target.schema, at: target.pointer, name: schemaName, reserved: true, depth: depth + 1)
+                    target.schema, at: target.pointer, name: schemaName, reserved: true, depth: depth + 1,
+                    skipTypeListChargePointer: skipTypeListChargePointer)
                 namedReferences[target.pointer] = (schemaName, converted.nullable)
                 dependencies.append(converted.schema)
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: schemaName),
                     nullable: converted.nullable)
             }
-            guard activeReferences.insert(target.pointer).inserted else {
-                throw JSONSchemaError(
-                    pointer: "\(pointer)/$ref", reason: .invalidReference,
-                    message: "A recursive reference must target an object or choice schema")
-            }
-            defer { activeReferences.remove(target.pointer) }
-            if let cached = inlined[target.pointer] {
-                try addNodes(cached.nodeCount, at: pointer)
-                return cached
+            activeReferences.insert(target.pointer)
+            activeChoiceReferences.insert(target.pointer)
+            defer {
+                activeReferences.remove(target.pointer)
+                activeChoiceReferences.remove(target.pointer)
             }
             let converted = try convert(
-                target.schema, at: target.pointer, name: name, reserved: false, depth: depth + 1)
+                target.schema, at: target.pointer, name: name, reserved: false, depth: depth + 1,
+                skipTypeListChargePointer: skipTypeListChargePointer)
             inlined[target.pointer] = converted
             return converted
         }
@@ -832,131 +1562,438 @@ import Foundation
             DynamicGenerationSchema(type: GeneratedContent.self)
         }
 
-        /// Merges sibling `properties`, `required` and `x-order` on `base` into each non-null
-        /// object choice in `choices`, resolving local `$ref` branches when needed.
-        private static func mergeObjectBase(
-            _ base: [String: Value], intoChoices choices: Value, in document: Value
-        ) -> Value {
-            let baseProps = base["properties"]?.objectValue ?? [:]
-            let baseReq = base["required"]?.arrayValue ?? []
-            guard (!baseProps.isEmpty || !baseReq.isEmpty), let array = choices.arrayValue else {
-                return choices
+        /// Sibling object keywords (`properties`, `required`, `x-order`) propagated into choices.
+        private struct ObjectBase {
+            /// Layered `properties` dictionaries with their originating canonical owner pointer
+            /// (at most `maxDepth + 1` non-empty layers) so nested merges append in O(1) without
+            /// copy-on-write cloning ancestor dictionaries, materializing combined properties and
+            /// inherited canonical origins only at leaf branches.
+            var propertyLayers: [(properties: [String: Value], canonicalPrefix: String?)]
+            /// Layered `required` sets (at most `maxDepth + 1` layers) so nested merges append
+            /// without copy-on-write cloning of ancestor sets.
+            var requiredLayers: [Set<String>]
+            /// Pre-indexed first-seen position of each key in `x-order`, so leaf merging filters
+            /// `x-order` in O(P log P) over `combinedProps` instead of copying or scanning the full
+            /// ancestor list on every choice branch.
+            var orderRanks: [String: Int]?
+
+            var isEmpty: Bool {
+                propertyLayers.isEmpty && requiredLayers.isEmpty && (orderRanks?.isEmpty ?? true)
             }
-            let merged = array.map { option -> Value in
-                if isNull(option) { return option }
-                guard var branch = resolveObjectChoiceBranch(option, in: document) else { return option }
-                if !baseProps.isEmpty {
-                    var combinedProps = baseProps
-                    for (k, v) in branch["properties"]?.objectValue ?? [:] {
-                        combinedProps[k] = v
-                    }
-                    branch["properties"] = .object(combinedProps)
+
+            init(
+                propertyLayers: [(properties: [String: Value], canonicalPrefix: String?)] = [],
+                requiredLayers: [Set<String>] = [],
+                orderRanks: [String: Int]? = nil
+            ) {
+                self.propertyLayers = propertyLayers
+                self.requiredLayers = requiredLayers
+                self.orderRanks = orderRanks
+            }
+
+            init(_ keywords: [String: Value], canonicalPrefix: String? = nil, includeOrder: Bool = true) {
+                if let props = keywords["properties"]?.objectValue, !props.isEmpty {
+                    self.propertyLayers = [(props, canonicalPrefix)]
+                } else {
+                    self.propertyLayers = []
                 }
-                if !baseReq.isEmpty {
-                    var seen = Set<String>()
+                if let rawReq = keywords["required"]?.arrayValue, !rawReq.isEmpty {
+                    let keys = Set(rawReq.compactMap(\.stringValue))
+                    self.requiredLayers = keys.isEmpty ? [] : [keys]
+                } else {
+                    self.requiredLayers = []
+                }
+                self.orderRanks = includeOrder ? Self.makeOrderRanks(from: keywords["x-order"]) : nil
+            }
+
+            private static func makeOrderRanks(from value: Value?) -> [String: Int]? {
+                guard let array = value?.arrayValue else { return nil }
+                var ranks: [String: Int] = [:]
+                for (index, item) in array.enumerated() {
+                    if let key = item.stringValue, ranks[key] == nil {
+                        ranks[key] = index
+                    }
+                }
+                return ranks
+            }
+
+            func isRequired(_ key: String) -> Bool {
+                requiredLayers.contains { $0.contains(key) }
+            }
+
+            /// Materializes all ancestor `propertyLayers` with `branchProps` (later layers override
+            /// earlier ones) alongside each inherited property's originating canonical owner prefix,
+            /// returning `nil` if any layer or the combined count exceeds `maxProperties`.
+            func mergedProperties(
+                with branchProps: [String: Value], maxProperties: Int
+            ) -> (properties: [String: Value], inheritedPrefixes: [String: String?])? {
+                if branchProps.count > maxProperties { return nil }
+                guard let first = propertyLayers.first else { return (branchProps, [:]) }
+                if first.properties.count > maxProperties { return nil }
+                var inheritedPrefixes: [String: String?] = [:]
+                inheritedPrefixes.reserveCapacity(first.properties.count)
+                for key in first.properties.keys {
+                    inheritedPrefixes[key] = first.canonicalPrefix
+                }
+                if branchProps.isEmpty, propertyLayers.count == 1 {
+                    return (first.properties, inheritedPrefixes)
+                }
+                var merged = first.properties
+                for layer in propertyLayers.dropFirst() {
+                    if layer.properties.count > maxProperties { return nil }
+                    for (k, v) in layer.properties {
+                        merged[k] = v
+                        inheritedPrefixes[k] = layer.canonicalPrefix
+                        if merged.count > maxProperties { return nil }
+                    }
+                }
+                for (k, v) in branchProps {
+                    merged[k] = v
+                    inheritedPrefixes.removeValue(forKey: k)
+                    if merged.count > maxProperties { return nil }
+                }
+                return (merged, inheritedPrefixes)
+            }
+
+            /// Combines `self` with `branch`'s own object keywords in O(1) for `propertyLayers`,
+            /// returning `nil` if any single property layer exceeds `maxProperties`.
+            func merged(
+                with branch: [String: Value], canonicalPrefix: String? = nil,
+                maxProperties: Int, includeOrder: Bool = true
+            ) -> ObjectBase? {
+                let branchProps = branch["properties"]?.objectValue ?? [:]
+                if branchProps.count > maxProperties
+                    || propertyLayers.contains(where: { $0.properties.count > maxProperties })
+                {
+                    return nil
+                }
+                var combinedPropertyLayers = propertyLayers
+                if !branchProps.isEmpty {
+                    combinedPropertyLayers.append((branchProps, canonicalPrefix))
+                }
+                var combinedLayers = requiredLayers
+                if let branchReq = branch["required"]?.arrayValue, !branchReq.isEmpty {
+                    let keys = Set(branchReq.compactMap(\.stringValue))
+                    if !keys.isEmpty {
+                        combinedLayers.append(keys)
+                    }
+                }
+                let nextOrderRanks: [String: Int]?
+                if !includeOrder {
+                    nextOrderRanks = nil
+                } else if let branchOrder = branch["x-order"] {
+                    nextOrderRanks = Self.makeOrderRanks(from: branchOrder)
+                } else {
+                    nextOrderRanks = orderRanks
+                }
+                return ObjectBase(
+                    propertyLayers: combinedPropertyLayers,
+                    requiredLayers: combinedLayers,
+                    orderRanks: nextOrderRanks)
+            }
+        }
+
+        /// Merges sibling `base` keywords into a leaf object `branch`, filtering `required` and
+        /// `x-order` keys to properties present on the merged leaf. Returns per-property canonical
+        /// owner prefixes for inherited keys, or `nil` if property count exceeds `maxProperties`.
+        private static func applyLeafObjectBase(
+            _ base: ObjectBase, to branch: inout [String: Value], maxProperties: Int
+        ) -> [String: String?]? {
+            guard !base.isEmpty else { return [:] }
+            let branchProps = branch["properties"]?.objectValue ?? [:]
+            guard let (combinedProps, inheritedPrefixes) = base.mergedProperties(
+                with: branchProps, maxProperties: maxProperties)
+            else {
+                return nil
+            }
+            if !combinedProps.isEmpty {
+                branch["properties"] = .object(combinedProps)
+            }
+            if !base.requiredLayers.isEmpty {
+                if combinedProps.isEmpty {
+                    branch["required"] = nil
+                } else {
+                    var matched = Set<String>()
                     var combinedReq: [Value] = []
-                    for item in baseReq + (branch["required"]?.arrayValue ?? []) {
-                        if let key = item.stringValue, seen.insert(key).inserted {
+                    for key in combinedProps.keys.sorted() where base.isRequired(key) {
+                        if matched.insert(key).inserted {
                             combinedReq.append(.string(key))
                         }
                     }
-                    branch["required"] = .array(combinedReq)
+                    for item in branch["required"]?.arrayValue ?? [] {
+                        if let key = item.stringValue, combinedProps[key] != nil, matched.insert(key).inserted {
+                            combinedReq.append(.string(key))
+                        }
+                    }
+                    branch["required"] = combinedReq.isEmpty ? nil : .array(combinedReq)
                 }
-                if branch["type"] == nil {
-                    branch["type"] = .string("object")
-                }
-                if branch["x-order"] == nil, let order = base["x-order"] {
-                    branch["x-order"] = order
-                }
-                return .object(branch)
             }
-            return .array(merged)
+            if branch["type"] == nil, !base.propertyLayers.isEmpty || !base.requiredLayers.isEmpty {
+                branch["type"] = .string("object")
+            }
+            if branch["x-order"] == nil, let orderRanks = base.orderRanks, !orderRanks.isEmpty,
+                !combinedProps.isEmpty
+            {
+                let filteredOrder = combinedProps.keys
+                    .compactMap { key in orderRanks[key].map { (key, $0) } }
+                    .sorted { $0.1 < $1.1 }
+                    .map { Value.string($0.0) }
+                if !filteredOrder.isEmpty {
+                    branch["x-order"] = .array(filteredOrder)
+                }
+            }
+            return inheritedPrefixes
+        }
+
+        /// Schema keywords inspected for object choice branches; projecting to this fixed set
+        /// avoids copy-on-write cloning of large ignored extension dictionaries on `$ref` targets.
+        private static let objectChoiceKeywords = [
+            "type", "properties", "required", "x-order", "description",
+            "additionalProperties", "patternProperties", "minProperties",
+            "anyOf", "oneOf", "allOf",
+        ]
+
+        private static func chargeListEntries(
+            _ count: Int, at pointer: String, counter: inout Int
+        ) throws {
+            guard count > 0 else { return }
+            counter += count
+            if counter > maxKeywordListEntries {
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(maxKeywordListEntries) keyword list entries")
+            }
+        }
+
+        private mutating func resolveObjectChoiceBranch(
+            _ option: Value, at initialPointer: String, canonicalPointer: String? = nil,
+            chargeIsNamed: Bool = false, blockedPointers: BlockedPointers = BlockedPointers()
+        ) throws -> ResolvedChoiceBranch {
+            let doc = document
+            if chargeIsNamed {
+                return try Self.resolveObjectChoiceBranch(
+                    option, at: initialPointer, canonicalPointer: canonicalPointer,
+                    blockedPointers: blockedPointers,
+                    resolvePointer: { try Self.resolveLocalPointerCached($0, at: $1, in: doc, cache: &resolvedPointers) },
+                    chargeListEntries: { try Self.chargeListEntries($0, at: $1, counter: &isNamedKeywordListEntries) })
+            }
+            return try Self.resolveObjectChoiceBranch(
+                option, at: initialPointer, canonicalPointer: canonicalPointer,
+                blockedPointers: blockedPointers,
+                resolvePointer: { try Self.resolveLocalPointerCached($0, at: $1, in: doc, cache: &resolvedPointers) },
+                chargeListEntries: { try Self.chargeListEntries($0, at: $1, counter: &totalKeywordListEntries) })
         }
 
         /// Resolves `option` (following local non-root `$ref`s and single-item `allOf`s) when it
         /// represents an object schema into which sibling base properties can be merged.
         private static func resolveObjectChoiceBranch(
-            _ option: Value, in document: Value
-        ) -> [String: Value]? {
-            guard let initial = option.objectValue else { return nil }
+            _ option: Value, at initialPointer: String,
+            canonicalPointer: String? = nil,
+            blockedPointers: BlockedPointers = BlockedPointers(),
+            resolvePointer: (String, String) throws -> ResolvedReference?,
+            chargeListEntries: (Int, String) throws -> Void
+        ) rethrows -> ResolvedChoiceBranch {
+            guard let initial = option.objectValue else { return .notObject(chargedTypePointer: nil) }
             let overrideDescription = initial["description"]
             var current = initial
+            var currentPointer = initialPointer
+            var canonicalCurrent = canonicalPointer
+            var lastRefPointer: String?
             var visited = Set<String>()
             var steps = 0
             while true {
-                guard steps <= maxDepth else { return nil }
+                guard steps <= maxDepth else { return .notObject(chargedTypePointer: nil) }
                 if let refValue = current["$ref"] {
+                    let refPointer = "\(canonicalCurrent ?? currentPointer)/$ref"
                     guard let ref = refValue.stringValue, ref != "#",
-                        let resolved = resolveLocalPointer(ref, in: document),
-                        visited.insert(resolved.pointer).inserted,
-                        let target = resolved.schema.objectValue
+                        let resolved = try resolvePointer(ref, refPointer)
                     else {
-                        return nil
+                        return .notObject(chargedTypePointer: nil)
+                    }
+                    if let canon = canonicalCurrent, !canon.isEmpty {
+                        visited.insert(canon)
+                    }
+                    if blockedPointers.contains(resolved.pointer) || !visited.insert(resolved.pointer).inserted {
+                        return .cyclicReference(pointer: refPointer)
+                    }
+                    guard let target = resolved.schema.objectValue else {
+                        return .notObject(chargedTypePointer: nil)
                     }
                     current = target
+                    lastRefPointer = refPointer
+                    currentPointer = resolved.pointer
+                    canonicalCurrent = resolved.pointer
                     steps += 1
                     continue
                 }
-                if let allOf = current["allOf"]?.arrayValue, allOf.count == 1,
-                    let single = allOf[0].objectValue
-                {
-                    current = single
-                    steps += 1
-                    continue
+                if let allOf = current["allOf"]?.arrayValue, allOf.count == 1 {
+                    if allOf[0] == .bool(true) {
+                        return .notObject(chargedTypePointer: nil)
+                    }
+                    if let single = allOf[0].objectValue {
+                        if let canon = canonicalCurrent {
+                            if !canon.isEmpty {
+                                visited.insert(canon)
+                            }
+                            let nextCanon = "\(canon)/allOf/0"
+                            if blockedPointers.contains(nextCanon) || !visited.insert(nextCanon).inserted {
+                                return .cyclicReference(pointer: lastRefPointer ?? nextCanon)
+                            }
+                            canonicalCurrent = nextCanon
+                        }
+                        current = single
+                        currentPointer = "\(currentPointer)/allOf/0"
+                        steps += 1
+                        continue
+                    }
                 }
                 break
+            }
+            if let canon = canonicalCurrent, !canon.isEmpty {
+                visited.insert(canon)
+            }
+            if let allOf = current["allOf"] {
+                return .matched(
+                    ResolvedObjectBranch(
+                        keywords: ["allOf": allOf],
+                        pointer: currentPointer,
+                        canonicalPointer: canonicalCurrent,
+                        redirected: steps > 0,
+                        normalizedTypeArray: false,
+                        visitedPointers: visited))
             }
             if current["enum"] != nil || current["const"] != nil || current["items"] != nil {
-                return nil
+                return .notObject(chargedTypePointer: nil)
             }
+            let normalizedType: Value?
+            var normalizedTypeArray = false
             switch current["type"] {
-            case nil, .string("object")?:
-                break
-            case .array(let list)? where list == [.string("object")]:
-                current["type"] = .string("object")
-            case .array(let list)?
-            where list.contains(.string("object"))
-                && list.allSatisfy({ $0 == .string("object") || $0 == .string("null") }):
-                // A nullable object: the merged properties apply when it is an object.
-                break
+            case nil:
+                normalizedType = nil
+            case .string("object")?:
+                normalizedType = .string("object")
+            case .array(let list)?:
+                try chargeListEntries(list.count, "\(canonicalCurrent ?? currentPointer)/type")
+                var hasObject = false
+                var hasNull = false
+                for item in list {
+                    if item == .string("object") {
+                        hasObject = true
+                    } else if item == .string("null") {
+                        hasNull = true
+                    } else {
+                        return .notObject(chargedTypePointer: currentPointer)
+                    }
+                }
+                guard hasObject else { return .notObject(chargedTypePointer: currentPointer) }
+                normalizedType = hasNull ? .array([.string("object"), .string("null")]) : .string("object")
+                normalizedTypeArray = true
             default:
-                return nil
+                return .notObject(chargedTypePointer: nil)
             }
-            if let overrideDescription, current["description"] == nil {
-                current["description"] = overrideDescription
+            var projected: [String: Value] = [:]
+            projected.reserveCapacity(objectChoiceKeywords.count)
+            for key in objectChoiceKeywords {
+                if let value = current[key] {
+                    projected[key] = value
+                }
             }
-            return current
+            if let normalizedType {
+                projected["type"] = normalizedType
+            }
+            if let overrideDescription, projected["description"] == nil {
+                projected["description"] = overrideDescription
+            }
+            return .matched(
+                ResolvedObjectBranch(
+                    keywords: projected,
+                    pointer: currentPointer,
+                    canonicalPointer: canonicalCurrent,
+                    redirected: steps > 0,
+                    normalizedTypeArray: normalizedTypeArray,
+                    visitedPointers: visited))
+        }
+
+        private static func resolveLocalPointerCached(
+            _ ref: String, at pointer: String, in document: Value,
+            cache: inout [String: ResolvedReference?]
+        ) throws -> ResolvedReference? {
+            if let cached = cache[ref] {
+                return cached
+            }
+            guard cache.count < maxResolvedPointers else {
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(maxResolvedPointers) unique $ref resolutions")
+            }
+            let resolved = resolveLocalPointer(ref, in: document)
+            cache[ref] = resolved
+            return resolved
+        }
+
+        private mutating func resolveLocalPointerCached(
+            _ ref: String, at pointer: String
+        ) throws -> ResolvedReference? {
+            try Self.resolveLocalPointerCached(ref, at: pointer, in: document, cache: &resolvedPointers)
         }
 
         /// Resolves a local JSON Pointer URI fragment (`#/...`, RFC 6901 §6) in `document`.
         static func resolveLocalPointer(_ ref: String, in document: Value) -> ResolvedReference? {
-            guard ref.hasPrefix("#/") else { return nil }
-            let rawPointer = String(ref.dropFirst())
-            let decodedPointer = rawPointer.removingPercentEncoding ?? rawPointer
-            guard decodedPointer.hasPrefix("/") else { return nil }
-            let rawSegments = decodedPointer.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+            guard ref.utf8.starts(with: "#/".utf8) else { return nil }
+            let rawPointer = ref[ref.utf8.index(after: ref.startIndex)...]
+            let decodedPointer: String
+            if rawPointer.utf8.contains(UInt8(ascii: "%")) {
+                decodedPointer = String(rawPointer).removingPercentEncoding ?? String(rawPointer)
+                guard decodedPointer.utf8.first == UInt8(ascii: "/") else { return nil }
+            } else {
+                decodedPointer = String(rawPointer)
+            }
             var current = document
             var segments: [String] = []
-            for raw in rawSegments {
-                let segment = raw.replacingOccurrences(of: "~1", with: "/")
-                    .replacingOccurrences(of: "~0", with: "~")
+            let utf8 = decodedPointer.utf8
+            var segmentStart = utf8.index(after: utf8.startIndex)
+            while true {
+                let slashIndex = utf8[segmentStart...].firstIndex(of: UInt8(ascii: "/"))
+                let raw = slashIndex.map { decodedPointer[segmentStart..<$0] } ?? decodedPointer[segmentStart...]
+                let segment: String
+                if raw.utf8.contains(UInt8(ascii: "~")) {
+                    segment = String(raw)
+                        .replacingOccurrences(of: "~1", with: "/", options: .literal)
+                        .replacingOccurrences(of: "~0", with: "~", options: .literal)
+                } else {
+                    segment = String(raw)
+                }
                 segments.append(segment)
                 switch current {
                 case .object(let dict):
                     guard let next = dict[segment] else { return nil }
                     current = next
                 case .array(let array):
-                    guard let index = Int(segment), array.indices.contains(index) else { return nil }
+                    guard let index = Self.arrayIndex(segment), array.indices.contains(index) else { return nil }
                     current = array[index]
                 default:
                     return nil
                 }
+                guard let slashIndex else { break }
+                segmentStart = utf8.index(after: slashIndex)
             }
             let canonicalPointer = "/" + segments.map(escaped).joined(separator: "/")
             return ResolvedReference(
                 pointer: canonicalPointer,
                 key: segments.last ?? "Schema",
                 schema: current)
+        }
+
+        /// Parses an RFC 6901 §4 array index (`"0"` or `[1-9][0-9]*`) so each array element has
+        /// one canonical JSON Pointer.
+        private static func arrayIndex(_ segment: String) -> Int? {
+            if segment == "0" { return 0 }
+            guard let first = segment.utf8.first, first >= UInt8(ascii: "1"), first <= UInt8(ascii: "9"),
+                segment.utf8.allSatisfy({ $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") })
+            else {
+                return nil
+            }
+            return Int(segment)
         }
 
         /// A name that no other schema of the document has.
@@ -970,60 +2007,219 @@ import Foundation
             return candidate
         }
 
-        /// Whether a subschema converts to a named `DynamicGenerationSchema`, which can be referenced.
-        ///
-        /// Bounded by `maxDepth`: a merged `$ref` choice keeps its target's own choices, so a
-        /// self-referencing choice would otherwise expand forever. Past the bound it answers
-        /// `false`, and the inline conversion path throws for the depth.
-        private static func isNamed(_ schema: Value, in document: Value, depth: Int = 0) -> Bool {
-            guard depth <= maxDepth, let keywords = schema.objectValue else { return false }
-            if keywords["$ref"] != nil { return false }
-            if let allOf = keywords["allOf"]?.arrayValue, allOf.count == 1 {
-                return isNamed(allOf[0], in: document, depth: depth + 1)
+        private mutating func chargeIsNamedListEntries(_ count: Int, at pointer: String) throws {
+            guard count > 0 else { return }
+            isNamedKeywordListEntries += count
+            if isNamedKeywordListEntries > Self.maxKeywordListEntries {
+                throw JSONSchemaError(
+                    pointer: pointer, reason: .tooLarge,
+                    message: "The schema exceeds \(Self.maxKeywordListEntries) keyword list entries")
             }
-            for keyword in ["anyOf", "oneOf"] {
-                if let rawChoices = keywords[keyword] {
-                    let merged = mergeObjectBase(keywords, intoChoices: rawChoices, in: document)
-                    if let choices = merged.arrayValue {
-                        let options = choices.filter { !isNull($0) }
-                        return options.count > 1
-                            || (options.count == 1 && isNamed(options[0], in: document, depth: depth + 1))
-                    }
-                }
-            }
-            if let values = keywords["enum"]?.arrayValue {
-                let others = values.filter { $0 != .null }
-                return !others.isEmpty && others.allSatisfy { $0.stringValue != nil }
-            }
-            if keywords["const"] != nil { return false }
-            var types: [String]
-            switch keywords["type"] {
-            case .string(let type)?:
-                types = [type]
-            case .array(let list)?:
-                var seen = Set<String>()
-                types = list.compactMap(\.stringValue).filter { seen.insert($0).inserted }
-            default:
-                types = keywords["properties"] != nil ? ["object"] : []
-            }
-            types.removeAll { $0 == "null" }
-            if types.count > 1 { return true }
-            guard types == ["object"] else { return false }
-            let properties = keywords["properties"]?.objectValue ?? [:]
-            return !properties.isEmpty
-                || (keywords["additionalProperties"] == .bool(false) && keywords["patternProperties"] == nil)
         }
 
-        private static func shallowNullable(_ schema: Value) -> Bool {
-            guard let keywords = schema.objectValue else { return false }
-            if let list = keywords["type"]?.arrayValue, list.contains(.string("null")) { return true }
-            if let values = keywords["enum"]?.arrayValue, values.contains(.null) { return true }
-            for keyword in ["anyOf", "oneOf"] {
-                if let choices = keywords[keyword]?.arrayValue, choices.contains(where: isNull) {
+        private mutating func recordUnguardedEdge(from source: String?, to target: String?) {
+            guard let source, !source.isEmpty, let target, !target.isEmpty, source != target else { return }
+            unguardedChoiceEdges[source, default: []].insert(target)
+        }
+
+        private func reachesBlockedChoicePointer(from start: String) -> Bool {
+            guard !start.isEmpty, !inlinedChoicePointers.isEmpty else {
+                return false
+            }
+            var visited: Set<String> = [start]
+            var stack: [String] = [start]
+            while let node = stack.popLast() {
+                if inlinedChoicePointers.contains(node) {
                     return true
+                }
+                guard let neighbors = unguardedChoiceEdges[node] else { continue }
+                for next in neighbors where visited.insert(next).inserted {
+                    stack.append(next)
                 }
             }
             return false
+        }
+
+        /// Whether a subschema converts to a named `DynamicGenerationSchema`, which can be referenced.
+        ///
+        /// Bounded by `maxDepth` and visited `$ref` pointers (which return `false` on cycles), plus
+        /// separate keyword-list and null-choice budgets so oversized or repeated lists fail fast with
+        /// `.tooLarge` without double-counting against the conversion pass that immediately follows.
+        mutating func isNamed(
+            _ schema: Value, initialPointer: String,
+            skipTypeListChargePointer: String? = nil
+        ) throws -> Bool {
+            try classifyNamedTarget(
+                schema, initialPointer: initialPointer,
+                skipTypeListChargePointer: skipTypeListChargePointer
+            ).isNamed
+        }
+
+        /// Classifies whether `schema` converts to a named `DynamicGenerationSchema` and computes its
+        /// shallow nullability in one iterative pass so `reference()` neither duplicates traversal nor
+        /// relies on implicit `resolvedPointers` cache state.
+        private mutating func classifyNamedTarget(
+            _ schema: Value, initialPointer: String,
+            skipTypeListChargePointer initialSkipPointer: String? = nil
+        ) throws -> (isNamed: Bool, nullable: Bool) {
+            var current = schema
+            var pointer = initialPointer
+            var depth = 0
+            var inheritedHasProperties = false
+            var inheritedHasRequired = false
+            var inheritedHasOrder = false
+            var inheritedNullable = false
+            var skipTypeListCharge = false
+            var skipTypeListChargePointer = initialSkipPointer
+            var visited: Set<String> = initialPointer.isEmpty ? [] : [initialPointer]
+            while true {
+                guard depth <= Self.maxDepth, let keywords = current.objectValue else { return (false, false) }
+                if !pointer.isEmpty {
+                    visited.insert(pointer)
+                }
+                if keywords["$ref"] != nil { return (false, false) }
+                if let allOf = keywords["allOf"] {
+                    guard let schemas = allOf.arrayValue, schemas.count == 1 else { return (false, false) }
+                    let childPointer = "\(pointer)/allOf/0"
+                    guard !visited.contains(childPointer), !activeChoiceReferences.contains(childPointer),
+                        !inlinedChoicePointers.contains(childPointer)
+                    else {
+                        return (false, false)
+                    }
+                    current = schemas[0]
+                    pointer = childPointer
+                    depth += 1
+                    skipTypeListCharge = false
+                    continue
+                }
+                if let keyword = ["anyOf", "oneOf"].first(where: { keywords[$0] != nil }) {
+                    guard let choices = keywords[keyword]?.arrayValue else { return (false, false) }
+                    var singleOption: (schema: Value, index: Int)?
+                    var nonNullCount = 0
+                    var sawNull = false
+                    for (index, option) in choices.enumerated() {
+                        if Self.isNull(option) {
+                            isNamedNullChoices += 1
+                            if isNamedNullChoices > Self.maxNodes {
+                                throw JSONSchemaError(
+                                    pointer: "\(pointer)/\(keyword)/\(index)", reason: .tooLarge,
+                                    message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                            }
+                            sawNull = true
+                            continue
+                        }
+                        nonNullCount += 1
+                        if nonNullCount > 1 {
+                            let trailingEnd = min(choices.count, Self.maxNodes)
+                            let trailingNull =
+                                !sawNull && (index + 1) < trailingEnd
+                                && choices[(index + 1)..<trailingEnd].contains(where: Self.isNull)
+                            return (true, inheritedNullable || sawNull || trailingNull)
+                        }
+                        singleOption = (option, index)
+                    }
+                    guard let only = singleOption else { return (false, false) }
+                    let onlyPointer = "\(pointer)/\(keyword)/\(only.index)"
+                    guard !visited.contains(onlyPointer), !activeChoiceReferences.contains(onlyPointer),
+                        !inlinedChoicePointers.contains(onlyPointer)
+                    else {
+                        return (false, false)
+                    }
+                    let nextHasProps =
+                        inheritedHasProperties || !(keywords["properties"]?.objectValue?.isEmpty ?? true)
+                    var nextHasReq = inheritedHasRequired
+                    if !nextHasReq, let rawReq = keywords["required"]?.arrayValue, !rawReq.isEmpty {
+                        try chargeIsNamedListEntries(rawReq.count, at: "\(pointer)/required")
+                        nextHasReq = rawReq.contains { $0.stringValue != nil }
+                    }
+                    let nextHasOrder: Bool
+                    if let branchOrder = keywords["x-order"] {
+                        if let rawOrder = branchOrder.arrayValue {
+                            try chargeIsNamedListEntries(rawOrder.count, at: "\(pointer)/x-order")
+                            nextHasOrder = rawOrder.contains { $0.stringValue != nil }
+                        } else {
+                            nextHasOrder = false
+                        }
+                    } else {
+                        nextHasOrder = inheritedHasOrder
+                    }
+                    inheritedNullable = inheritedNullable || sawNull
+                    var chargedFallbackTypePointer: String?
+                    if nextHasProps || nextHasReq || nextHasOrder {
+                        switch try resolveObjectChoiceBranch(
+                            only.schema, at: onlyPointer, canonicalPointer: onlyPointer, chargeIsNamed: true,
+                            blockedPointers: BlockedPointers(activeChoiceReferences, inlinedChoicePointers, visited)
+                        ) {
+                        case .cyclicReference:
+                            return (false, false)
+                        case .matched(let resolved):
+                            visited.formUnion(resolved.visitedPointers)
+                            current = .object(resolved.keywords)
+                            pointer = resolved.pointer
+                            depth += 1
+                            inheritedHasProperties = nextHasProps
+                            inheritedHasRequired = nextHasReq
+                            inheritedHasOrder = nextHasOrder
+                            skipTypeListCharge = resolved.normalizedTypeArray
+                            skipTypeListChargePointer = nil
+                            continue
+                        case .notObject(let chargedTypePointer):
+                            chargedFallbackTypePointer = chargedTypePointer
+                        }
+                    }
+                    current = only.schema
+                    pointer = onlyPointer
+                    depth += 1
+                    inheritedHasProperties = false
+                    inheritedHasRequired = false
+                    inheritedHasOrder = false
+                    skipTypeListCharge = false
+                    skipTypeListChargePointer = chargedFallbackTypePointer ?? skipTypeListChargePointer
+                    continue
+                }
+                if let enumValue = keywords["enum"] {
+                    guard let values = enumValue.arrayValue else { return (false, false) }
+                    try chargeIsNamedListEntries(values.count, at: "\(pointer)/enum")
+                    var hasNonNull = false
+                    var hasNull = false
+                    for value in values {
+                        if value == .null {
+                            hasNull = true
+                            continue
+                        }
+                        guard value.stringValue != nil else { return (false, false) }
+                        hasNonNull = true
+                    }
+                    return (hasNonNull, hasNonNull && (inheritedNullable || hasNull))
+                }
+                if keywords["const"] != nil { return (false, false) }
+                let inheritedHasBase = inheritedHasProperties || inheritedHasRequired
+                var types: [String]
+                switch keywords["type"] {
+                case .string(let type)?:
+                    types = [type]
+                case .array(let list)?:
+                    if !skipTypeListCharge, pointer != skipTypeListChargePointer {
+                        try chargeIsNamedListEntries(list.count, at: "\(pointer)/type")
+                    }
+                    let rawTypes = list.compactMap(\.stringValue)
+                    guard rawTypes.count == list.count else { return (false, false) }
+                    var seen = Set<String>()
+                    types = rawTypes.filter { seen.insert($0).inserted }
+                case nil:
+                    types = (keywords["properties"] != nil || inheritedHasBase) ? ["object"] : []
+                default:
+                    return (false, false)
+                }
+                let hadNull = types.contains("null")
+                types.removeAll { $0 == "null" }
+                if types.count > 1 { return (true, inheritedNullable || hadNull) }
+                guard types == ["object"] else { return (false, false) }
+                let properties = keywords["properties"]?.objectValue ?? [:]
+                let named = !properties.isEmpty || inheritedHasProperties
+                    || (keywords["additionalProperties"] == .bool(false) && keywords["patternProperties"] == nil)
+                return (named, named && (inheritedNullable || hadNull))
+            }
         }
 
         static func isNull(_ schema: Value) -> Bool {
@@ -1071,7 +2267,12 @@ import Foundation
 
         /// `key` escaped for a JSON Pointer (RFC 6901 §3).
         private static func escaped(_ key: String) -> String {
-            key.replacingOccurrences(of: "~", with: "~0").replacingOccurrences(of: "/", with: "~1")
+            guard key.utf8.contains(UInt8(ascii: "~")) || key.utf8.contains(UInt8(ascii: "/")) else {
+                return key
+            }
+            return key
+                .replacingOccurrences(of: "~", with: "~0", options: .literal)
+                .replacingOccurrences(of: "/", with: "~1", options: .literal)
         }
     }
 #endif

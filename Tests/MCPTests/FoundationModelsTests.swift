@@ -1076,6 +1076,4354 @@ import Testing
             #expect(bombError?.message.contains("\(JSONSchemaConverter.maxNodes)") == true)
         }
 
+        private static func refDAGDefs(levels: Int, fanout: Int = 2, nullPadding: Int = 0) -> [String: Value] {
+            var defs: [String: Value] = [
+                "L\(levels)": ["type": "object", "properties": ["a": ["type": "string"]]]
+            ]
+            for i in stride(from: levels - 1, through: 0, by: -1) {
+                let next: Value = ["$ref": .string("#/$defs/L\(i + 1)")]
+                var choices = Array(repeating: Value.object(["type": "null"]), count: nullPadding)
+                choices.append(contentsOf: Array(repeating: next, count: fanout))
+                defs["L\(i)"] = ["anyOf": .array(choices)]
+            }
+            return defs
+        }
+
+        @Test("Root anyOf and oneOf $ref DAG expansion is bounded by maxNodes", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func rootRefDAGExpansionIsBounded() throws {
+            // Shallow 3-level control converts cleanly.
+            let control: Value = [
+                "type": "object",
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(Self.refDAGDefs(levels: 3)),
+            ]
+            let controlConverted = try converted(control)
+            #expect(rootChoicesAreObjects(controlConverted))
+
+            // Deep binary $ref DAGs (within maxDepth = 32) stop at maxNodes instead of expanding 2^L branches.
+            for keyword in ["anyOf", "oneOf"] {
+                for levels in [10, 18, 30] {
+                    let dag: Value = [
+                        "type": "object",
+                        keyword: [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(Self.refDAGDefs(levels: levels)),
+                    ]
+                    var converter = JSONSchemaConverter(document: dag, rootName: "t")
+                    let error = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                        _ = try converter.convertRoot()
+                    }
+                    #expect(error?.reason == .tooLarge)
+                    #expect(error?.message.contains("\(JSONSchemaConverter.maxNodes)") == true)
+                    // Stopped right when crossing maxNodes (at most one leaf property count over).
+                    #expect(converter.rootChoiceNodes <= JSONSchemaConverter.maxNodes + 1)
+                }
+            }
+
+            // Client.LanguageModelTool rejects the same server-supplied 30-level DAG with .tooLarge.
+            let deepDAG: Value = [
+                "type": "object",
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(Self.refDAGDefs(levels: 30)),
+            ]
+            let client = Client(info: .init(name: "test", version: "1.0"))
+            let maliciousTool = MCP.Tool(name: "dag_tool", description: nil, inputSchema: deepDAG)
+            let toolError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try Client.LanguageModelTool(maliciousTool, client: client)
+            }
+            #expect(toolError?.reason == .tooLarge)
+
+            // Root sibling properties merged into a 30-level DAG also stop at maxNodes without eager expansion.
+            let siblingDAG: Value = [
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "required": ["shared"],
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(Self.refDAGDefs(levels: 30)),
+            ]
+            var siblingConverter = JSONSchemaConverter(document: siblingDAG, rootName: "t")
+            let siblingError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try siblingConverter.convertRoot()
+            }
+            #expect(siblingError?.reason == .tooLarge)
+            #expect(siblingConverter.rootChoiceNodes <= JSONSchemaConverter.maxNodes + 2)
+
+            // Ordinary schemas right at the maxNodes boundary (512 1-property choices = 1,024 nodes,
+            // plus a null option) are not double-counted or falsely rejected.
+            let choiceObj: Value = ["type": "object", "properties": ["a": ["type": "string"]]]
+            var atLimitChoices = Array(repeating: choiceObj, count: JSONSchemaConverter.maxNodes / 2)
+            atLimitChoices.append(["type": "null"])
+            var atLimitConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(atLimitChoices)], rootName: "t")
+            _ = try atLimitConverter.convertRoot()
+            #expect(atLimitConverter.rootChoiceNodes == JSONSchemaConverter.maxNodes)
+
+            // One extra property pushes it to maxNodes + 1 and trips .tooLarge.
+            var overLimitChoices = atLimitChoices
+            overLimitChoices[0] = [
+                "type": "object",
+                "properties": ["a": ["type": "string"], "b": ["type": "string"]],
+            ]
+            var overLimitConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(overLimitChoices)], rootName: "t")
+            let overError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overLimitConverter.convertRoot()
+            }
+            #expect(overError?.reason == .tooLarge)
+        }
+
+        @Test("Root and non-root null-choice budgets enforce exact maxNodes boundaries", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func choiceNullBudgetsAreBounded() throws {
+            // Null-padded $ref DAGs cannot amplify work through skipped null choices.
+            let nullPaddedDAG: Value = [
+                "type": "object",
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(Self.refDAGDefs(levels: 12, fanout: 2, nullPadding: 200)),
+            ]
+            let nullError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: nullPaddedDAG, name: "t")
+            }
+            #expect(nullError?.reason == .tooLarge)
+
+            // Exact rootNullChoices boundary: maxNodes null entries with one object branch succeeds;
+            // maxNodes + 1 null entries trips .tooLarge.
+            var nullsAtLimit = Array(repeating: Value.object(["type": "null"]), count: JSONSchemaConverter.maxNodes)
+            nullsAtLimit.append(["type": "object", "properties": ["a": ["type": "string"]]])
+            var nullsAtLimitConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(nullsAtLimit)], rootName: "t")
+            _ = try nullsAtLimitConverter.convertRoot()
+
+            var nullsOverLimit = nullsAtLimit
+            nullsOverLimit.insert(["type": "null"], at: 0)
+            var nullsOverLimitConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(nullsOverLimit)], rootName: "t")
+            let nullsOverError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try nullsOverLimitConverter.convertRoot()
+            }
+            #expect(nullsOverError?.reason == .tooLarge)
+            #expect(nullsOverError?.pointer == "/anyOf/\(JSONSchemaConverter.maxNodes)")
+            #expect(nullsOverLimitConverter.rootChoiceNodes == 0)
+
+            // Trailing non-object branch after `maxNodes + 1` nulls ensures deleting
+            // `rootNullChoices > maxNodes` would throw `.invalidRoot` instead of `.tooLarge`.
+            var nullsOverInvalid = Array(
+                repeating: Value.object(["type": "null"]), count: JSONSchemaConverter.maxNodes + 1)
+            nullsOverInvalid.append(["type": "string"])
+            var nullsOverInvalidConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(nullsOverInvalid)], rootName: "t")
+            let nullsOverInvalidError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try nullsOverInvalidConverter.convertRoot()
+            }
+            #expect(nullsOverInvalidError?.reason == .tooLarge)
+            #expect(nullsOverInvalidError?.pointer == "/anyOf/\(JSONSchemaConverter.maxNodes)")
+            #expect(nullsOverInvalidConverter.rootChoiceNodes == 0)
+
+            // Redirected `$ref` root and non-root null-choice overflows report canonical target pointers.
+            let redirectedRootNullError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/ManyNulls"]],
+                        "$defs": ["ManyNulls": ["anyOf": .array(nullsOverLimit)]],
+                    ], name: "t")
+            }
+            #expect(redirectedRootNullError?.reason == .tooLarge)
+            #expect(redirectedRootNullError?.pointer == "/$defs/ManyNulls/anyOf/\(JSONSchemaConverter.maxNodes)")
+
+            let redirectedNonRootNullError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["shared": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/ManyNulls"]],
+                            ]
+                        ],
+                        "$defs": ["ManyNulls": ["anyOf": .array(nullsOverLimit)]],
+                    ], name: "t")
+            }
+            #expect(redirectedNonRootNullError?.reason == .tooLarge)
+            #expect(redirectedNonRootNullError?.pointer == "/$defs/ManyNulls/anyOf/\(JSONSchemaConverter.maxNodes)")
+
+            // Exact non-root totalNullChoices boundary in `choice()` (totalNodes well below maxNodes).
+            var nonRootNullsAtLimit = Array(
+                repeating: Value.object(["type": "null"]), count: JSONSchemaConverter.maxNodes)
+            nonRootNullsAtLimit.append(["type": "string"])
+            _ = try converted([
+                "type": "object",
+                "properties": ["p": ["anyOf": .array(nonRootNullsAtLimit)]],
+            ])
+            var nonRootNullsOverLimit = nonRootNullsAtLimit
+            nonRootNullsOverLimit.insert(["type": "null"], at: 0)
+            let nonRootNullsOverError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["anyOf": .array(nonRootNullsOverLimit)]],
+                    ], name: "t")
+            }
+            #expect(nonRootNullsOverError?.reason == .tooLarge)
+
+            // Non-root null-padded $ref DAG with sibling properties trips .tooLarge on null choices.
+            var nonRootNullDefs = Self.refDAGDefs(levels: 10, fanout: 2, nullPadding: 200)
+            for i in 0..<10 {
+                if var obj = nonRootNullDefs["L\(i)"]?.objectValue {
+                    obj["properties"] = ["k\(i)": ["type": "string"]]
+                    nonRootNullDefs["L\(i)"] = .object(obj)
+                }
+            }
+            let nonRootNullDAG: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["base": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                    ]
+                ],
+                "$defs": .object(nonRootNullDefs),
+            ]
+            let nonRootNullError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: nonRootNullDAG, name: "t")
+            }
+            #expect(nonRootNullError?.reason == .tooLarge)
+        }
+
+        @Test("Keyword-list entry budgets bound required, x-order, enum, and type lists", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func keywordListEntryBudgetsAreBounded() throws {
+            let manyRequired = (0..<5_000).map { Value.string("req_\($0)") }
+
+            // Exact maxKeywordListEntries boundary: 16,384 succeeds, 16,385 throws with /required
+            // pointer and maxKeywordListEntries in the diagnostic message.
+            let atListLimit = (0..<JSONSchemaConverter.maxKeywordListEntries).map { Value.string("k\($0)") }
+            _ = try converted([
+                "type": "object",
+                "properties": ["a": ["type": "string"]],
+                "required": .array(atListLimit),
+            ])
+            let overListLimit = atListLimit + [.string("extra")]
+            let rootReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "required": .array(overListLimit),
+                        "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                    ], name: "t")
+            }
+            #expect(rootReqError?.reason == .tooLarge)
+            #expect(rootReqError?.pointer == "/required")
+            #expect(rootReqError?.message.contains("\(JSONSchemaConverter.maxKeywordListEntries)") == true)
+
+            // mergeObjectBase and applyLeafObjectBase also report /required pointers.
+            let mergeReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "required": .array(overListLimit),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(mergeReqError?.reason == .tooLarge)
+            #expect(mergeReqError?.pointer == "/anyOf/0/required")
+
+            let leafReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "required": ["a"],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "required": .array(overListLimit),
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(leafReqError?.reason == .tooLarge)
+            #expect(leafReqError?.pointer == "/anyOf/0/required")
+
+            // Large root `required` (unused keys) with distinct intermediate `required` keys on
+            // every level of a 9-level $ref DAG avoids O(maxNodes * R) Set cloning.
+            var intermediateReqDefs = Self.refDAGDefs(levels: 9, fanout: 2)
+            for i in 0..<9 {
+                if var obj = intermediateReqDefs["L\(i)"]?.objectValue {
+                    obj["required"] = [.string("k_\(i)")]
+                    intermediateReqDefs["L\(i)"] = .object(obj)
+                }
+            }
+            intermediateReqDefs["L9"] = ["type": "object"]
+            let largeRequiredDAG: Value = [
+                "type": "object",
+                "required": .array(manyRequired),
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(intermediateReqDefs),
+            ]
+            var largeReqConverter = JSONSchemaConverter(document: largeRequiredDAG, rootName: "t")
+            let largeReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try largeReqConverter.convertRoot()
+            }
+            #expect(largeReqError?.reason == .tooLarge)
+
+            // Sub-limit DAG with unused root `required` keys converts cleanly and drops unused keys.
+            let subLimitReqDAG: Value = [
+                "type": "object",
+                "required": .array(manyRequired + [.string("a")]),
+                "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                "$defs": .object(Self.refDAGDefs(levels: 2, fanout: 2)),
+            ]
+            let subLimitReqConverted = try converted(subLimitReqDAG)
+            let subLimitDefs = try #require(subLimitReqConverted.objectValue?["$defs"]?.objectValue)
+            let leafBranches = subLimitDefs.values.filter { $0.objectValue?["type"] == "object" }
+            #expect(!leafBranches.isEmpty)
+            #expect(leafBranches.allSatisfy { $0.objectValue?["required"] == ["a"] })
+
+            // Plain-object (no `anyOf`) `maxKeywordListEntries + 1` bounds in `object()` for
+            // `required` and `x-order` independently.
+            let plainObjReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "required": .array(overListLimit),
+                    ], name: "t")
+            }
+            #expect(plainObjReqError?.reason == .tooLarge)
+            #expect(plainObjReqError?.pointer == "/required")
+
+            let plainObjOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "x-order": .array(overListLimit),
+                    ], name: "t")
+            }
+            #expect(plainObjOrderError?.reason == .tooLarge)
+            #expect(plainObjOrderError?.pointer == "/x-order")
+
+            // A 1-property `$ref` leaf carrying huge `required` or `x-order` arrays independently
+            // across a 7-level DAG trips `.tooLarge` in `object()` at the canonical target pointer.
+            var bloatedReqDefs = Self.refDAGDefs(levels: 7, fanout: 2)
+            bloatedReqDefs["L7"] = [
+                "type": "object",
+                "properties": ["a": ["type": "string"]],
+                "required": .array(manyRequired),
+            ]
+            let bloatedReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(bloatedReqDefs),
+                    ], name: "t")
+            }
+            #expect(bloatedReqError?.reason == .tooLarge)
+            #expect(bloatedReqError?.pointer == "/$defs/L7/required")
+
+            var bloatedOrderDefs = Self.refDAGDefs(levels: 7, fanout: 2)
+            bloatedOrderDefs["L7"] = [
+                "type": "object",
+                "properties": ["a": ["type": "string"]],
+                "x-order": .array(manyRequired),
+            ]
+            let bloatedOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(bloatedOrderDefs),
+                    ], name: "t")
+            }
+            #expect(bloatedOrderError?.reason == .tooLarge)
+            #expect(bloatedOrderError?.pointer == "/$defs/L7/x-order")
+
+            // Bloated inline `enum` and duplicate `type` lists on a 7-level `$ref` DAG leaf
+            // (sub-maxNodes) also trip `.tooLarge` on `maxKeywordListEntries` with canonical pointers.
+            var bloatedEnumDefs = Self.refDAGDefs(levels: 7, fanout: 2)
+            bloatedEnumDefs["L7"] = [
+                "type": "object",
+                "properties": ["a": ["type": "string", "enum": .array(manyRequired)]],
+            ]
+            let bloatedEnumError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(bloatedEnumDefs),
+                    ], name: "t")
+            }
+            #expect(bloatedEnumError?.reason == .tooLarge)
+            #expect(bloatedEnumError?.pointer == "/$defs/L7/properties/a/enum")
+
+            var bloatedTypeDefs = Self.refDAGDefs(levels: 7, fanout: 2)
+            bloatedTypeDefs["L7"] = [
+                "type": "object",
+                "properties": [
+                    "a": ["type": .array(Array(repeating: Value.string("string"), count: 5_000))]
+                ],
+            ]
+            let bloatedTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(bloatedTypeDefs),
+                    ], name: "t")
+            }
+            #expect(bloatedTypeError?.reason == .tooLarge)
+            #expect(bloatedTypeError?.pointer == "/$defs/L7/properties/a/type")
+
+            // Repeated `["object", ...]` type lists directly on root and non-root choice branches
+            // are charged in `resolveObjectChoiceBranch` at `<branch>/type`.
+            let hugeObjectTypes = Array(
+                repeating: Value.string("object"), count: JSONSchemaConverter.maxKeywordListEntries + 1)
+            let rootChoiceTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [
+                            ["type": .array(hugeObjectTypes), "properties": ["a": ["type": "string"]]]
+                        ],
+                    ], name: "t")
+            }
+            #expect(rootChoiceTypeError?.reason == .tooLarge)
+            #expect(rootChoiceTypeError?.pointer == "/anyOf/0/type")
+
+            let nonRootChoiceTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [
+                                    ["type": .array(hugeObjectTypes), "properties": ["a": ["type": "string"]]]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(nonRootChoiceTypeError?.reason == .tooLarge)
+            #expect(nonRootChoiceTypeError?.pointer == "/properties/p/anyOf/0/type")
+
+            // Large root `x-order` (10,000 entries <= maxKeywordListEntries) across two `anyOf`
+            // branches is charged once and filtered to each leaf's properties rather than copied
+            // verbatim and re-charged to 20,000 > 16,384.
+            let largeRootOrder =
+                (0..<9_998).map { Value.string("unused_\($0)") } + [.string("b"), .string("shared"), .string("a")]
+            let largeOrderConverted = try converted([
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "x-order": .array(largeRootOrder),
+                "anyOf": [
+                    ["type": "object", "properties": ["a": ["type": "string"]]],
+                    ["type": "object", "properties": ["b": ["type": "integer"]]],
+                ],
+            ])
+            let largeOrderDefs = try #require(largeOrderConverted.objectValue?["$defs"]?.objectValue)
+            expectWire(try #require(largeOrderDefs["t.0"]), matches: ["x-order": ["shared", "a"]])
+            expectWire(try #require(largeOrderDefs["t.1"]), matches: ["x-order": ["b", "shared"]])
+
+            // Oversized root and intermediate `x-order` lists fail fast at `/x-order`.
+            let rootOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "x-order": .array(overListLimit),
+                        "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                    ], name: "t")
+            }
+            #expect(rootOrderError?.reason == .tooLarge)
+            #expect(rootOrderError?.pointer == "/x-order")
+
+            let mergeOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "x-order": .array(overListLimit),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(mergeOrderError?.reason == .tooLarge)
+            #expect(mergeOrderError?.pointer == "/anyOf/0/x-order")
+
+            // Exact maxKeywordListEntries (16,384) boundaries on choice wrappers are not
+            // double-charged between ObjectBase/resolveObjectChoiceBranch and object()/convert().
+            let exactReqChoice = try converted([
+                "type": "object",
+                "properties": ["a": ["type": "string"]],
+                "required": .array(atListLimit.dropLast() + [.string("a")]),
+                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+            ])
+            #expect(exactReqChoice.objectValue?["required"] == ["a"])
+
+            let exactOrderChoice = try converted([
+                "type": "object",
+                "properties": ["a": ["type": "string"]],
+                "x-order": .array(atListLimit.dropLast(2) + [.string("b"), .string("a")]),
+                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+            ])
+            #expect(exactOrderChoice.objectValue?["x-order"] == ["b", "a"])
+
+            let exactNullableObjectTypes =
+                Array(repeating: Value.string("object"), count: JSONSchemaConverter.maxKeywordListEntries - 1)
+                + [.string("null")]
+            _ = try converted([
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "anyOf": [["type": .array(exactNullableObjectTypes), "properties": ["a": ["type": "string"]]]],
+            ])
+
+            // Non-root `!base.isEmpty` choice wrappers under `properties.p` at exact
+            // `maxKeywordListEntries` (16,384) bind `convertChoiceBranch()`'s `skipTypeListCharge`,
+            // `skipRequiredCharge`, and `skipOrderCharge` flags independently.
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            ["type": .array(exactNullableObjectTypes), "properties": ["a": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+            let nonRootExactReq = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["a": ["type": "string"]],
+                        "required": .array(atListLimit.dropLast() + [.string("a")]),
+                        "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                    ]
+                ],
+            ])
+            let nonRootExactReqProp = try #require(
+                (nonRootExactReq.objectValue?["$defs"]?.objectValue?.values.first {
+                    $0.objectValue?["properties"]?.objectValue?["b"] != nil
+                } ?? nonRootExactReq.objectValue?["properties"]?.objectValue?["p"])?.objectValue)
+            #expect(nonRootExactReqProp["required"] == ["a"])
+
+            let nonRootExactOrder = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["a": ["type": "string"]],
+                        "x-order": .array(atListLimit.dropLast(2) + [.string("b"), .string("a")]),
+                        "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                    ]
+                ],
+            ])
+            let nonRootExactOrderProp = try #require(
+                (nonRootExactOrder.objectValue?["$defs"]?.objectValue?.values.first {
+                    $0.objectValue?["properties"]?.objectValue?["b"] != nil
+                } ?? nonRootExactOrder.objectValue?["properties"]?.objectValue?["p"])?.objectValue)
+            #expect(nonRootExactOrderProp["x-order"] == ["b", "a"])
+
+            // `!branchHadOrder` in `rootObjectChoices` and `convertChoiceBranch`: when both the
+            // choice wrapper and the leaf declare `x-order`, the leaf's own `x-order` is still
+            // charged against `maxKeywordListEntries` (inline and `$ref`-redirected).
+            let wrapperAndLeafOrderCases: [(doc: Value, expectedPointer: String)] = [
+                (
+                    [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "x-order": ["a"],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "x-order": .array(overListLimit),
+                            ]
+                        ],
+                    ],
+                    "/anyOf/0/x-order"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "x-order": ["a"],
+                        "anyOf": [["$ref": "#/$defs/HugeOrderLeaf"]],
+                        "$defs": [
+                            "HugeOrderLeaf": [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "x-order": .array(overListLimit),
+                            ]
+                        ],
+                    ],
+                    "/$defs/HugeOrderLeaf/x-order"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "x-order": ["a"],
+                                "anyOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": ["b": ["type": "string"]],
+                                        "x-order": .array(overListLimit),
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ],
+                    "/properties/p/anyOf/0/x-order"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "x-order": ["a"],
+                                "anyOf": [["$ref": "#/$defs/HugeOrderLeaf"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "HugeOrderLeaf": [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "x-order": .array(overListLimit),
+                            ]
+                        ],
+                    ],
+                    "/$defs/HugeOrderLeaf/x-order"
+                ),
+            ]
+            for (doc, expectedPointer) in wrapperAndLeafOrderCases {
+                let leafOrderErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: doc, name: "t")
+                }
+                #expect(leafOrderErr?.reason == .tooLarge)
+                #expect(leafOrderErr?.pointer == expectedPointer)
+            }
+
+            // `applyLeafObjectBase`'s `!base.requiredLayers.isEmpty` guard: a `properties`-only
+            // wrapper (no wrapper `required`) with a `maxKeywordListEntries`-entry leaf `required`
+            // is charged once in `object()` rather than double-charged.
+            _ = try converted([
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["b": ["type": "string"]],
+                        "required": .array(atListLimit.dropLast() + [.string("b")]),
+                    ]
+                ],
+            ])
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "required": .array(atListLimit.dropLast() + [.string("b")]),
+                            ]
+                        ],
+                    ]
+                ],
+            ])
+
+            // Unnamed `$defs` target (`isNamed == false`) under a sibling-property choice wrapper
+            // exercises `reference()`'s `skipTypeListChargePointer` forwarding on the inlined path.
+            let tenThousandNullableStrings =
+                Array(repeating: Value.string("string"), count: 9_999) + [.string("null")]
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/UnnamedNullableString"]],
+                    ]
+                ],
+                "$defs": [
+                    "UnnamedNullableString": ["type": .array(tenThousandNullableStrings)]
+                ],
+            ])
+
+            // A 10,000-entry multi-type fallback branch under a sibling-property wrapper is not
+            // double-charged across resolveObjectChoiceBranch and convert().
+            let tenThousandMixedTypes =
+                Array(repeating: Value.string("object"), count: 9_999) + [.string("string")]
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            ["type": .array(tenThousandMixedTypes), "properties": ["a": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+
+            // A redirected (`allOf` or `$ref`) 10,000-entry multi-type fallback branch under a
+            // sibling-property wrapper is also not double-charged.
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    ["type": .array(tenThousandMixedTypes), "properties": ["a": ["type": "string"]]]
+                                ]
+                            ]
+                        ],
+                    ]
+                ],
+            ])
+            _ = try converted([
+                "type": "object",
+                "properties": [
+                    "q": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/MixedFallback"]],
+                    ]
+                ],
+                "$defs": [
+                    "MixedFallback": [
+                        "type": .array(tenThousandMixedTypes),
+                        "properties": ["a": ["type": "string"]],
+                    ]
+                ],
+            ])
+            // `$ref`-referenced outer sibling-keyword choice wrappers (whose single non-null branch
+            // is a `$ref` or `allOf -> $ref` to a 10,000-entry multi-type target) do not double-charge
+            // `isNamedKeywordListEntries` across outer `isNamed` and inner `reference()`.
+            _ = try converted([
+                "type": "object",
+                "properties": ["q": ["$ref": "#/$defs/RefWrapper"]],
+                "$defs": [
+                    "RefWrapper": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/MixedFallback"]],
+                    ],
+                    "MixedFallback": [
+                        "type": .array(tenThousandMixedTypes),
+                        "properties": ["a": ["type": "string"]],
+                    ],
+                ],
+            ])
+            _ = try converted([
+                "type": "object",
+                "properties": ["q": ["$ref": "#/$defs/AllOfRefWrapper"]],
+                "$defs": [
+                    "AllOfRefWrapper": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [["allOf": [["$ref": "#/$defs/MixedFallback"]]]],
+                    ],
+                    "MixedFallback": [
+                        "type": .array(tenThousandMixedTypes),
+                        "properties": ["a": ["type": "string"]],
+                    ],
+                ],
+            ])
+
+            // `$ref`-referenced wrappers with inline and `allOf`-wrapped `tenThousandMixedTypes`
+            // branches bind `isNamed`'s `chargedFallbackTypePointer` guard, and an
+            // `exactNullableObjectTypes` leaf binds `isNamed`'s `skipTypeListCharge` guard.
+            _ = try converted([
+                "type": "object",
+                "properties": ["q": ["$ref": "#/$defs/InlineFallbackWrapper"]],
+                "$defs": [
+                    "InlineFallbackWrapper": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            ["type": .array(tenThousandMixedTypes), "properties": ["a": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+            _ = try converted([
+                "type": "object",
+                "properties": ["q": ["$ref": "#/$defs/AllOfFallbackWrapper"]],
+                "$defs": [
+                    "AllOfFallbackWrapper": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "type": .array(tenThousandMixedTypes),
+                                        "properties": ["a": ["type": "string"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ]
+                ],
+            ])
+            _ = try converted([
+                "type": "object",
+                "properties": ["q": ["$ref": "#/$defs/NullableObjectWrapper"]],
+                "$defs": [
+                    "NullableObjectWrapper": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            ["type": .array(exactNullableObjectTypes), "properties": ["a": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+
+            // Redirected `$ref` choice branches report canonical target pointers on keyword-list
+            // overflows in `mergeObjectBase` (`required` and `x-order`) and `applyLeafObjectBase`.
+            let redirectedMergeReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/HugeMergeReq"]],
+                        "$defs": [
+                            "HugeMergeReq": [
+                                "type": "object",
+                                "required": .array(overListLimit),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedMergeReqError?.reason == .tooLarge)
+            #expect(redirectedMergeReqError?.pointer == "/$defs/HugeMergeReq/required")
+
+            let redirectedMergeOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/HugeMergeOrder"]],
+                        "$defs": [
+                            "HugeMergeOrder": [
+                                "type": "object",
+                                "x-order": .array(overListLimit),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedMergeOrderError?.reason == .tooLarge)
+            #expect(redirectedMergeOrderError?.pointer == "/$defs/HugeMergeOrder/x-order")
+
+            let redirectedLeafReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "required": ["a"],
+                                "anyOf": [["$ref": "#/$defs/HugeLeafReq"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "HugeLeafReq": [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "required": .array(overListLimit),
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedLeafReqError?.reason == .tooLarge)
+            #expect(redirectedLeafReqError?.pointer == "/$defs/HugeLeafReq/required")
+
+            let redirectedRootLeafReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "required": ["a"],
+                        "anyOf": [["$ref": "#/$defs/HugeLeafReq"]],
+                        "$defs": [
+                            "HugeLeafReq": [
+                                "type": "object",
+                                "properties": ["b": ["type": "string"]],
+                                "required": .array(overListLimit),
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedRootLeafReqError?.reason == .tooLarge)
+            #expect(redirectedRootLeafReqError?.pointer == "/$defs/HugeLeafReq/required")
+
+            let redirectedNonRootMergeReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/HugeMergeReq"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "HugeMergeReq": [
+                                "type": "object",
+                                "required": .array(overListLimit),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedNonRootMergeReqError?.reason == .tooLarge)
+            #expect(redirectedNonRootMergeReqError?.pointer == "/$defs/HugeMergeReq/required")
+
+            // Redirected `$ref` and `allOf` choice branches report the target's JSON Pointer on
+            // `type`-list overflow rather than the caller's choice pointer.
+            let redirectedRefTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/HugeType"]],
+                        "$defs": [
+                            "HugeType": [
+                                "type": .array(hugeObjectTypes),
+                                "properties": ["a": ["type": "string"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedRefTypeError?.reason == .tooLarge)
+            #expect(redirectedRefTypeError?.pointer == "/$defs/HugeType/type")
+
+            let redirectedAllOfTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "type": .array(hugeObjectTypes),
+                                        "properties": ["a": ["type": "string"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedAllOfTypeError?.reason == .tooLarge)
+            #expect(redirectedAllOfTypeError?.pointer == "/anyOf/0/allOf/0/type")
+
+            // A `$ref` target carrying thousands of ignored extension keys is projected to known
+            // object keywords so DAG expansion does not CoW-clone ignored keys per branch.
+            var bloatedTargetDefs = Self.refDAGDefs(levels: 30, fanout: 2)
+            if var l0 = bloatedTargetDefs["L0"]?.objectValue {
+                for i in 0..<5_000 { l0["x-ext-\(i)"] = .int(i) }
+                bloatedTargetDefs["L0"] = .object(l0)
+            }
+            let bloatedTargetError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/L0"], ["$ref": "#/$defs/L0"]],
+                        "$defs": .object(bloatedTargetDefs),
+                    ], name: "t")
+            }
+            #expect(bloatedTargetError?.reason == .tooLarge)
+
+            // Local `$ref` pointer cache boundary (`maxResolvedPointers = maxNodes * 4`):
+            // 128 root choice branches x 32 unique `$ref` hops = 4,096 unique `$ref` resolutions
+            // succeed (including a 129th branch reusing an already-cached `$ref`), while introducing
+            // a 4,097th unique `$ref` fails fast with `.tooLarge` instead of falling back uncached.
+            var chainDefs: [String: Value] = [:]
+            var chainChoices: [Value] = []
+            for branch in 0..<128 {
+                chainChoices.append(["$ref": .string("#/$defs/C\(branch)_0")])
+                for hop in 0..<31 {
+                    chainDefs["C\(branch)_\(hop)"] = ["$ref": .string("#/$defs/C\(branch)_\(hop + 1)")]
+                }
+                chainDefs["C\(branch)_31"] = ["type": "object", "properties": ["k": ["type": "string"]]]
+            }
+            var exactCapChoices = chainChoices
+            exactCapChoices.append(["$ref": "#/$defs/C0_0"])
+            var exactCapConverter = JSONSchemaConverter(
+                document: ["type": "object", "anyOf": .array(exactCapChoices), "$defs": .object(chainDefs)],
+                rootName: "t")
+            _ = try exactCapConverter.convertRoot()
+
+            var overflowDefs = chainDefs
+            overflowDefs["Extra"] = ["type": "object", "properties": ["k": ["type": "string"]]]
+            var overflowChoices = chainChoices
+            overflowChoices.append(["$ref": "#/$defs/Extra"])
+            let overflowRefError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": .array(overflowChoices),
+                        "$defs": .object(overflowDefs),
+                    ], name: "t")
+            }
+            #expect(overflowRefError?.reason == .tooLarge)
+            #expect(overflowRefError?.pointer == "/anyOf/128/$ref")
+        }
+
+        @Test("isNamed bounds cyclic $ref targets without double-counting valid schemas", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func isNamedBoundsCyclesWithoutDoubleCounting() throws {
+            // Direct `isNamed` budget binding: each of the six guards (null choices, wrapper
+            // `required`, wrapper `x-order`, choice-branch `type`, `enum`, and leaf `type`) throws
+            // `.tooLarge` directly with its JSON Pointer rather than returning `false` and risking
+            // error misclassification, while `$ref` cycle tracking stops cyclic targets after a single hop.
+            let hugeNulls = Array(repeating: Value.object(["type": "null"]), count: 50_000)
+            let hugeRequired = (0..<50_000).map { Value.string("r\($0)") }
+            let hugeTypes = Array(repeating: Value.string("object"), count: 50_000)
+            let validObj: Value = ["type": "object", "properties": ["a": ["type": "string"]]]
+
+            // (1) Null-choice budget in `isNamed`
+            let overNullsTarget: Value = ["anyOf": .array(hugeNulls + [validObj])]
+            var overNullsConverter = JSONSchemaConverter(document: ["$defs": ["T": overNullsTarget]], rootName: "t")
+            let overNullsError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overNullsConverter.isNamed(overNullsTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overNullsError?.reason == .tooLarge)
+            #expect(overNullsError?.pointer == "/$defs/T/anyOf/\(JSONSchemaConverter.maxNodes)")
+            #expect(overNullsConverter.isNamedNullChoices == JSONSchemaConverter.maxNodes + 1)
+
+            // (2) Wrapper `required` keyword-list budget in `isNamed`
+            let overReqTarget: Value = ["required": .array(hugeRequired), "anyOf": [validObj]]
+            var overReqConverter = JSONSchemaConverter(document: ["$defs": ["T": overReqTarget]], rootName: "t")
+            let overReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overReqConverter.isNamed(overReqTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overReqError?.reason == .tooLarge)
+            #expect(overReqError?.pointer == "/$defs/T/required")
+            #expect(overReqConverter.isNamedKeywordListEntries == 50_000)
+
+            // (2b) Wrapper `x-order` keyword-list budget in `isNamed`
+            let overOrderTarget: Value = ["x-order": .array(hugeRequired), "anyOf": [validObj]]
+            var overOrderConverter = JSONSchemaConverter(document: ["$defs": ["T": overOrderTarget]], rootName: "t")
+            let overOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overOrderConverter.isNamed(overOrderTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overOrderError?.reason == .tooLarge)
+            #expect(overOrderError?.pointer == "/$defs/T/x-order")
+            #expect(overOrderConverter.isNamedKeywordListEntries == 50_000)
+
+            // Non-array `x-order` on an inner wrapper clears `inheritedHasOrder` (`nextHasOrder = false`)
+            // so `isNamed` does not unwrap a `$ref` object target (unlike when `x-order` is inherited).
+            let clearedOrderWrapper: Value = [
+                "x-order": ["a"],
+                "anyOf": [["x-order": "bad", "anyOf": [["$ref": "#/$defs/Obj"]]]],
+            ]
+            var clearedOrderConverter = JSONSchemaConverter(
+                document: ["$defs": ["T": clearedOrderWrapper, "Obj": validObj]], rootName: "t")
+            #expect(try !clearedOrderConverter.isNamed(clearedOrderWrapper, initialPointer: "/$defs/T"))
+            let inheritedOrderWrapper: Value = [
+                "x-order": ["a"],
+                "anyOf": [["anyOf": [["$ref": "#/$defs/Obj"]]]],
+            ]
+            var inheritedOrderConverter = JSONSchemaConverter(
+                document: ["$defs": ["T": inheritedOrderWrapper, "Obj": validObj]], rootName: "t")
+            #expect(try inheritedOrderConverter.isNamed(inheritedOrderWrapper, initialPointer: "/$defs/T"))
+
+            // Malformed `allOf`, `anyOf`/`oneOf`, `enum`, and `type` `$ref` targets with sibling
+            // `properties` short-circuit to `false` in `isNamed` instead of misclassifying as named.
+            let malformedTargets: [Value] = [
+                ["allOf": [], "properties": ["a": ["type": "string"]]],
+                ["allOf": "bad", "properties": ["a": ["type": "string"]]],
+                ["anyOf": "bad", "properties": ["a": ["type": "string"]]],
+                ["oneOf": 123, "properties": ["a": ["type": "string"]]],
+                ["enum": "bad", "properties": ["a": ["type": "string"]]],
+                ["type": [1], "properties": ["a": ["type": "string"]]],
+                ["type": 42, "properties": ["a": ["type": "string"]]],
+            ]
+            for malformed in malformedTargets {
+                var malformedConverter = JSONSchemaConverter(
+                    document: ["$defs": ["Bad": malformed]], rootName: "t")
+                #expect(try !malformedConverter.isNamed(malformed, initialPointer: "/$defs/Bad"))
+                let malformedSchemaError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/Bad"]],
+                            "$defs": ["Bad": malformed],
+                        ], name: "t")
+                }
+                #expect(malformedSchemaError?.reason == .invalidSchema)
+            }
+
+            // (3) Choice-branch `resolveObjectChoiceBranch` `type` budget in `isNamed`
+            let overBranchTypeTarget: Value = [
+                "properties": ["base": ["type": "string"]],
+                "anyOf": [["type": .array(hugeTypes), "properties": ["a": ["type": "string"]]]],
+            ]
+            var overBranchTypeConverter = JSONSchemaConverter(
+                document: ["$defs": ["T": overBranchTypeTarget]], rootName: "t")
+            let overBranchTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overBranchTypeConverter.isNamed(overBranchTypeTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overBranchTypeError?.reason == .tooLarge)
+            #expect(overBranchTypeError?.pointer == "/$defs/T/anyOf/0/type")
+            #expect(overBranchTypeConverter.isNamedKeywordListEntries == 50_000)
+
+            // (4) `enum` keyword-list budget in `isNamed`
+            let overEnumTarget: Value = ["enum": .array(hugeRequired)]
+            var overEnumConverter = JSONSchemaConverter(document: ["$defs": ["T": overEnumTarget]], rootName: "t")
+            let overEnumError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overEnumConverter.isNamed(overEnumTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overEnumError?.reason == .tooLarge)
+            #expect(overEnumError?.pointer == "/$defs/T/enum")
+            #expect(overEnumConverter.isNamedKeywordListEntries == 50_000)
+
+            // (5) Leaf `type` keyword-list budget in `isNamed`
+            let overLeafTypeTarget: Value = ["type": .array(hugeTypes), "properties": ["a": ["type": "string"]]]
+            var overLeafTypeConverter = JSONSchemaConverter(
+                document: ["$defs": ["T": overLeafTypeTarget]], rootName: "t")
+            let overLeafTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try overLeafTypeConverter.isNamed(overLeafTypeTarget, initialPointer: "/$defs/T")
+            }
+            #expect(overLeafTypeError?.reason == .tooLarge)
+            #expect(overLeafTypeError?.pointer == "/$defs/T/type")
+            #expect(overLeafTypeConverter.isNamedKeywordListEntries == 50_000)
+
+            // (6) `$ref` cycle tracking in `isNamed`: checking `activeChoiceReferences`,
+            // `inlinedChoicePointers`, and `visited` short-circuits a direct self-cycle before
+            // inspecting shadowed `type`, and charges an indirect cycle's `type` list once on
+            // the forward hop without double-charging the back-edge.
+            let cyclicTarget: Value = [
+                "type": .array(Array(repeating: Value.string("object"), count: 100)),
+                "properties": ["a": ["type": "string"]],
+                "anyOf": [["$ref": "#/$defs/Loop"]],
+            ]
+            var cyclicConverter = JSONSchemaConverter(document: ["$defs": ["Loop": cyclicTarget]], rootName: "t")
+            let cyclicNamed = try cyclicConverter.isNamed(cyclicTarget, initialPointer: "/$defs/Loop")
+            #expect(!cyclicNamed)
+            #expect(cyclicConverter.isNamedKeywordListEntries == 0)
+
+            let nineThousandObjects = Array(repeating: Value.string("object"), count: 9_000)
+            let indirectCycleEntry: Value = [
+                "properties": ["a": ["type": "string"]],
+                "anyOf": [["$ref": "#/$defs/Loop"]],
+            ]
+            let indirectCycleLoop: Value = [
+                "type": .array(nineThousandObjects),
+                "anyOf": [["$ref": "#/$defs/Loop"]],
+            ]
+            var indirectCycleConverter = JSONSchemaConverter(
+                document: ["$defs": ["A": indirectCycleEntry, "Loop": indirectCycleLoop]], rootName: "t")
+            let indirectCycleNamed = try indirectCycleConverter.isNamed(
+                indirectCycleEntry, initialPointer: "/$defs/A")
+            #expect(!indirectCycleNamed)
+            #expect(indirectCycleConverter.isNamedKeywordListEntries == 9_000)
+
+            // (7) When `isNamed` lifetime counters diverge from `convert()` (via `namedReferences`
+            // reuse) and overflow on a subsequent valid recursive `$ref`, `isNamed` throws `.tooLarge`
+            // directly instead of returning `false` and triggering `.invalidReference` in `activeReferences`.
+            let eightThousandObjects = Array(repeating: Value.string("object"), count: 8_000)
+            let fiveHundredNullableObjects =
+                Array(repeating: Value.string("object"), count: 500) + [.string("null")]
+            let divergentOverflowError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "a": ["$ref": "#/properties/b/anyOf/0"],
+                            "b": [
+                                "anyOf": [
+                                    [
+                                        "type": .array(eightThousandObjects),
+                                        "properties": ["x": ["type": "string"]],
+                                    ],
+                                    ["type": "null"],
+                                ]
+                            ],
+                            "c": ["$ref": "#/properties/b"],
+                            "d": ["$ref": "#/$defs/Rec"],
+                        ],
+                        "x-order": ["a", "b", "c", "d"],
+                        "$defs": [
+                            "Rec": [
+                                "type": .array(fiveHundredNullableObjects),
+                                "properties": ["next": ["$ref": "#/$defs/Rec"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(divergentOverflowError?.reason == .tooLarge)
+            #expect(divergentOverflowError?.pointer == "/$defs/Rec/type")
+
+            // End-to-end `GenerationSchema` rejection on cyclic `$defs/Loop` payloads.
+            let cyclicNullsError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                        "$defs": ["Loop": ["anyOf": .array(hugeNulls + [["$ref": "#/$defs/Loop"]])]],
+                    ], name: "t")
+            }
+            #expect(cyclicNullsError?.reason == .tooLarge)
+
+            let cyclicReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                        "$defs": [
+                            "Loop": [
+                                "required": .array(hugeRequired),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(cyclicReqError?.reason == .tooLarge)
+
+            let cyclicOrderError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                        "$defs": [
+                            "Loop": [
+                                "x-order": .array(hugeRequired),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(cyclicOrderError?.reason == .tooLarge)
+            #expect(cyclicOrderError?.pointer == "/$defs/Loop/x-order")
+
+            // `cyclicInBudgetNulls` exercises `reference()`'s pre-`isNamed` cycle guard
+            // (`inlinedChoicePointers` checked before `activeReferences`), while `cyclicInBudgetReq`
+            // (non-empty `ObjectBase`) exits through `convertChoiceBranch`'s `resolveObjectChoiceBranch`
+            // check, throwing `.invalidReference` without double-charging.
+            let sixHundredCycleNulls = Array(repeating: Value.object(["type": "null"]), count: 600)
+            var cyclicInBudgetNulls = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                    "$defs": ["Loop": ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/Loop"]])]],
+                ], rootName: "t")
+            let cyclicInBudgetNullsError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try cyclicInBudgetNulls.convertRoot()
+            }
+            #expect(cyclicInBudgetNullsError?.reason == .invalidReference)
+            #expect(cyclicInBudgetNullsError?.pointer == "/$defs/Loop/anyOf/600/$ref")
+            #expect(cyclicInBudgetNullsError?.message == "Cyclic choice $ref expansion is not supported")
+            #expect(cyclicInBudgetNulls.isNamedNullChoices == 600)
+
+            let nineThousandRequired = (0..<9_000).map { Value.string("r\($0)") }
+            var cyclicInBudgetReq = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                    "$defs": [
+                        "Loop": [
+                            "required": .array(nineThousandRequired),
+                            "anyOf": [["$ref": "#/$defs/Loop"]],
+                        ]
+                    ],
+                ], rootName: "t")
+            let cyclicInBudgetReqError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try cyclicInBudgetReq.convertRoot()
+            }
+            #expect(cyclicInBudgetReqError?.reason == .invalidReference)
+            #expect(cyclicInBudgetReqError?.pointer == "/$defs/Loop/anyOf/0/$ref")
+            #expect(cyclicInBudgetReq.isNamedKeywordListEntries == 9_000)
+
+            // Mutual unnamed cycle `A -> B -> A` (`A` has 600 nulls, `B` has sibling `properties`):
+            // `isNamed(B)` checks `activeChoiceReferences` in `resolveObjectChoiceBranch` so it does
+            // not re-scan `A`'s 600 nulls into `.tooLarge`, throwing `.invalidReference` at `/$defs/B/anyOf/0/$ref`.
+            var mutualInBudgetCycle = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/A"]],
+                    "$defs": [
+                        "A": ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/B"]])],
+                        "B": ["properties": ["k": ["type": "string"]], "anyOf": [["$ref": "#/$defs/A"]]],
+                    ],
+                ], rootName: "t")
+            let mutualInBudgetError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try mutualInBudgetCycle.convertRoot()
+            }
+            #expect(mutualInBudgetError?.reason == .invalidReference)
+            #expect(mutualInBudgetError?.pointer == "/$defs/B/anyOf/0/$ref")
+            #expect(mutualInBudgetCycle.isNamedNullChoices == 600)
+
+            // Choice-expansion cycle tracking (`inlinedChoicePointers` in `convertChoiceBranch` and
+            // `visitedPointers` in `rootObjectChoices`): inline sibling wrapper, indirect `$ref`
+            // wrapper, and root choice referencing a self-cyclic 9,000-entry `required` choice all
+            // fail fast with `.invalidReference` instead of double-charging into `.tooLarge` / `.tooDeep`.
+            let inlineWrappedCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["outer": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "Loop": [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineWrappedCycleError?.reason == .invalidReference)
+            #expect(inlineWrappedCycleError?.pointer == "/$defs/Loop/anyOf/0/$ref")
+
+            let indirectWrappedCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Outer"]],
+                        "$defs": [
+                            "Outer": ["properties": ["outer": ["type": "string"]], "anyOf": [["$ref": "#/$defs/Loop"]]],
+                            "Loop": [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ],
+                        ],
+                    ], name: "t")
+            }
+            #expect(indirectWrappedCycleError?.reason == .invalidReference)
+            #expect(indirectWrappedCycleError?.pointer == "/$defs/Loop/anyOf/0/$ref")
+
+            let rootWrappedCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/Loop"]],
+                        "$defs": [
+                            "Loop": [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(rootWrappedCycleError?.reason == .invalidReference)
+            #expect(rootWrappedCycleError?.pointer == "/$defs/Loop/anyOf/0/$ref")
+
+            // Positive control: `inlinedChoicePointers` resets when entering `object()`, so a
+            // recursive named choice referenced via a leaf object property under a sibling-property
+            // wrapper still converts cleanly.
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": [
+                        "p": [
+                            "properties": ["tag": ["type": "string"]],
+                            "anyOf": [["$ref": "#/$defs/Expr"]],
+                        ]
+                    ],
+                    "$defs": [
+                        "Expr": [
+                            "anyOf": [
+                                ["type": "object", "properties": ["val": ["type": "string"]]],
+                                ["type": "object", "properties": ["child": ["$ref": "#/$defs/Expr"]]],
+                            ]
+                        ]
+                    ],
+                ], name: "t")
+
+            // Property-guarded recursive alias (`Alias -> Node -> child: NullableAlias -> Alias`):
+            // `activeChoiceReferences` excludes `namedGuardedReferences` once inside `object()`'s
+            // property loop so valid recursive aliases convert, while an unguarded named multi-branch
+            // choice (`A(600 nulls) -> B([$ref A, string])`) still throws `.invalidReference`.
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/Alias"]],
+                    "$defs": [
+                        "Alias": ["$ref": "#/$defs/Node"],
+                        "Node": [
+                            "type": "object",
+                            "properties": ["child": ["$ref": "#/$defs/NullableAlias"]],
+                        ],
+                        "NullableAlias": [
+                            "properties": ["extra": ["type": "string"]],
+                            "anyOf": [["$ref": "#/$defs/Alias"], ["type": "null"]],
+                        ],
+                    ],
+                ], name: "t")
+
+            // Array-guarded recursive alias (`Alias -> NamedChoice(array) -> items: ItemWrapper -> Alias`):
+            // exercises `namedGuardedReferences` subtraction inside `array()`.
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/Alias"]],
+                    "$defs": [
+                        "Alias": ["$ref": "#/$defs/NamedChoice"],
+                        "NamedChoice": [
+                            "anyOf": [
+                                ["type": "array", "items": ["$ref": "#/$defs/ItemWrapper"]],
+                                ["type": "string"],
+                            ]
+                        ],
+                        "ItemWrapper": [
+                            "properties": ["extra": ["type": "string"]],
+                            "anyOf": [["$ref": "#/$defs/Alias"], ["type": "null"]],
+                        ],
+                    ],
+                ], name: "t")
+
+            var namedChoiceBackEdge = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/A"]],
+                    "$defs": [
+                        "A": ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/B"]])],
+                        "B": ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                    ],
+                ], rootName: "t")
+            let namedChoiceBackEdgeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try namedChoiceBackEdge.convertRoot()
+            }
+            #expect(namedChoiceBackEdgeError?.reason == .invalidReference)
+            #expect(namedChoiceBackEdgeError?.pointer == "/$defs/B/anyOf/0/$ref")
+            #expect(namedChoiceBackEdgeError?.message == "Cyclic choice $ref expansion is not supported")
+            #expect(namedChoiceBackEdge.isNamedNullChoices == 600)
+
+            // `reference()` forwards `inlinedChoicePointers` across both cleared `"x-order": []`
+            // bases and shadowed non-object `.notObject` fallbacks (unnamed and named targets).
+            let clearedOrderCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": ["x-order": ["a"], "anyOf": [["$ref": "#/$defs/Loop"]]]
+                        ],
+                        "$defs": [
+                            "Loop": [
+                                "x-order": [],
+                                "anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/Bridge"]]),
+                            ],
+                            "Bridge": ["$ref": "#/$defs/Loop"],
+                        ],
+                    ], name: "t")
+            }
+            #expect(clearedOrderCycleError?.reason == .invalidReference)
+            #expect(clearedOrderCycleError?.pointer == "/$defs/Bridge/$ref")
+
+            for shadowedBranches in [
+                [Value.object(["$ref": "#/$defs/A"])],
+                [Value.object(["$ref": "#/$defs/A"]), Value.object(["type": "string"])],
+            ] {
+                let shadowedCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": [
+                                "p": ["properties": ["outer": ["type": "string"]], "anyOf": [["$ref": "#/$defs/A"]]]
+                            ],
+                            "$defs": [
+                                "A": ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/B"]])],
+                                "B": ["type": "string", "anyOf": .array(shadowedBranches)],
+                            ],
+                        ], name: "t")
+                }
+                #expect(shadowedCycleError?.reason == .invalidReference)
+                #expect(shadowedCycleError?.pointer == "/$defs/B/anyOf/0/$ref")
+            }
+
+            // Root `$ref` -> single-item `allOf` -> self-cyclic choice seeds traversed root pointers.
+            let rootRefAllOfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "$ref": "#/$defs/A",
+                        "$defs": [
+                            "A": [
+                                "allOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/A"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(rootRefAllOfCycleError?.reason == .invalidReference)
+            #expect(rootRefAllOfCycleError?.pointer == "/$defs/A/allOf/0/anyOf/0/$ref")
+
+            // Canonical pointer seeding catches inline root/non-root self-cycles, `allOf`-unwrapped
+            // self-cycles, and named multi-branch choice self-cycles with sibling `required`.
+            let inlineRootCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/anyOf/0"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineRootCycleError?.reason == .invalidReference)
+            #expect(inlineRootCycleError?.pointer == "/anyOf/0/anyOf/0/$ref")
+
+            let inlineNonRootCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/properties/p"]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineNonRootCycleError?.reason == .invalidReference)
+            #expect(inlineNonRootCycleError?.pointer == "/properties/p/anyOf/0/$ref")
+
+            let allOfUnwrappedCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Loop"]],
+                        "$defs": [
+                            "Loop": [
+                                "allOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/Loop/allOf/0"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(allOfUnwrappedCycleError?.reason == .invalidReference)
+            #expect(allOfUnwrappedCycleError?.pointer == "/$defs/Loop/allOf/0/anyOf/0/$ref")
+
+            let namedMultiChoiceSiblingReqCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Expr"]],
+                        "$defs": [
+                            "Expr": [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [
+                                    ["$ref": "#/$defs/Expr"],
+                                    ["type": "object", "properties": ["k": ["type": "string"]]],
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(namedMultiChoiceSiblingReqCycleError?.reason == .invalidReference)
+            #expect(namedMultiChoiceSiblingReqCycleError?.pointer == "/$defs/Expr/anyOf/0/$ref")
+            #expect(namedMultiChoiceSiblingReqCycleError?.message == "Cyclic choice $ref expansion is not supported")
+
+            // `inlinedChoicePointers` `defer` restoration across branch 0 boundaries (`object()`,
+            // `array()`, and leaf `convertChoiceBranch()`) before a cyclic `$ref` sibling at index 1.
+            let restoreBoundaryCases: [(name: String, def: Value)] = [
+                (
+                    "ObjThenCycle",
+                    [
+                        "anyOf": [
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                            ["$ref": "#/$defs/ObjThenCycle"],
+                        ]
+                    ]
+                ),
+                (
+                    "ArrThenCycle",
+                    [
+                        "anyOf": [
+                            ["type": "array", "items": ["type": "string"]],
+                            ["$ref": "#/$defs/ArrThenCycle"],
+                        ]
+                    ]
+                ),
+                (
+                    "LeafThenCycle",
+                    [
+                        "properties": ["base": ["type": "string"]],
+                        "required": ["base"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["k": ["type": "string"]]],
+                            ["$ref": "#/$defs/LeafThenCycle"],
+                        ],
+                    ]
+                ),
+            ]
+            for (defName, defSchema) in restoreBoundaryCases {
+                let restoreErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": .string("#/$defs/\(defName)")]],
+                            "$defs": [defName: defSchema],
+                        ], name: "t")
+                }
+                #expect(restoreErr?.reason == .invalidReference)
+                #expect(restoreErr?.pointer == "/$defs/\(defName)/anyOf/1/$ref")
+                #expect(restoreErr?.message == "Cyclic choice $ref expansion is not supported")
+            }
+
+            // `activeChoiceReferences` `defer` restoration across `object()` and `array()` when an
+            // unnamed `$ref` alias targets a sibling-property choice: branch 0 subtracts `/$defs/Alias`
+            // via `namedGuardedReferences`, and branch 1 must still block `/$defs/Alias` directly in
+            // `resolveObjectChoiceBranch` rather than following through to `/$defs/Alias/$ref`.
+            for branch0: Value in [
+                ["type": "object", "properties": ["k": ["type": "string"]]],
+                ["type": "array", "items": ["type": "string"]],
+            ] {
+                let aliasRestoreErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/Alias"]],
+                            "$defs": [
+                                "Alias": ["$ref": "#/$defs/Choice"],
+                                "Choice": [
+                                    "properties": ["base": ["type": "string"]],
+                                    "anyOf": [branch0, ["$ref": "#/$defs/Alias"]],
+                                ],
+                            ],
+                        ], name: "t")
+                }
+                #expect(aliasRestoreErr?.reason == .invalidReference)
+                #expect(aliasRestoreErr?.pointer == "/$defs/Choice/anyOf/1/$ref")
+            }
+
+            // Direct unguarded choice-to-choice recursion throws `.invalidReference` consistently
+            // regardless of property ordering (`namedReferences` pre-population) or entry point.
+            let inlineChoiceCycleAlone = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "b": ["anyOf": [["$ref": "#/properties/b"], ["type": "string"]]]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineChoiceCycleAlone?.reason == .invalidReference)
+            #expect(inlineChoiceCycleAlone?.pointer == "/properties/b/anyOf/0/$ref")
+
+            let inlineChoiceCyclePrePopulated = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "a": ["$ref": "#/properties/b"],
+                            "b": ["anyOf": [["$ref": "#/properties/b"], ["type": "string"]]],
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineChoiceCyclePrePopulated?.reason == .invalidReference)
+            #expect(inlineChoiceCyclePrePopulated?.pointer == "/properties/b/anyOf/0/$ref")
+
+            let nestedNamedChoiceDefs: Value = [
+                "A": [
+                    "anyOf": [
+                        ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                        ["type": "integer"],
+                    ]
+                ]
+            ]
+            for (entryRef, expectedPointer) in [
+                ("#/$defs/A", "/$defs/A/anyOf/0/anyOf/0/$ref"),
+                ("#/$defs/A/anyOf/0", "/$defs/A/anyOf/0"),
+            ] {
+                let entryErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": .string(entryRef)]],
+                            "$defs": nestedNamedChoiceDefs,
+                        ], name: "t")
+                }
+                #expect(entryErr?.reason == .invalidReference)
+                #expect(entryErr?.pointer == expectedPointer)
+            }
+
+            // Positive controls: redirected root and non-root choice branches seed canonical target
+            // pointers rather than shadowed caller pointers, so referencing a shadowed sibling succeeds.
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "anyOf": [
+                        [
+                            "$ref": "#/$defs/RealOuter",
+                            "anyOf": [["type": "object", "properties": ["a": ["type": "string"]]]],
+                        ]
+                    ],
+                    "$defs": [
+                        "RealOuter": ["anyOf": [["$ref": "#/anyOf/0/anyOf/0"]]]
+                    ],
+                ], name: "t")
+
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": [
+                        "p": [
+                            "properties": ["outer": ["type": "string"]],
+                            "anyOf": [
+                                [
+                                    "$ref": "#/$defs/RealOuter",
+                                    "anyOf": [["type": "object", "properties": ["a": ["type": "string"]]]],
+                                ]
+                            ],
+                        ]
+                    ],
+                    "$defs": [
+                        "RealOuter": ["anyOf": [["$ref": "#/properties/p/anyOf/0/anyOf/0"]]]
+                    ],
+                ], name: "t")
+
+            // Canonical `allOf` pointer tracking in `resolveObjectChoiceBranch` and `convert()`:
+            // root pre-`allOf`, non-root pre-`allOf`, intermediate `allOf/0` in `isNamed`, and
+            // inner-entry `allOf/0 -> enclosing` all throw `.invalidReference` without double-charging.
+            let rootPreAllOfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/anyOf/0"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(rootPreAllOfCycleError?.reason == .invalidReference)
+            #expect(rootPreAllOfCycleError?.pointer == "/anyOf/0/allOf/0/anyOf/0/$ref")
+
+            let nonRootPreAllOfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["a": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "allOf": [
+                                            [
+                                                "required": .array(nineThousandRequired),
+                                                "anyOf": [["$ref": "#/properties/p/anyOf/0"]],
+                                            ]
+                                        ]
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(nonRootPreAllOfCycleError?.reason == .invalidReference)
+            #expect(nonRootPreAllOfCycleError?.pointer == "/properties/p/anyOf/0/allOf/0/anyOf/0/$ref")
+
+            let nestedAllOfOuter: Value = [
+                "properties": ["a": ["type": "string"]],
+                "anyOf": [["$ref": "#/$defs/A"]],
+            ]
+            let nestedAllOfTarget: Value = [
+                "allOf": [
+                    [
+                        "allOf": [
+                            [
+                                "type": .array(nineThousandObjects),
+                                "anyOf": [["$ref": "#/$defs/A/allOf/0"]],
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+            var nestedAllOfIsNamedConverter = JSONSchemaConverter(
+                document: ["$defs": ["Outer": nestedAllOfOuter, "A": nestedAllOfTarget]], rootName: "t")
+            #expect(try !nestedAllOfIsNamedConverter.isNamed(nestedAllOfOuter, initialPointer: "/$defs/Outer"))
+            #expect(nestedAllOfIsNamedConverter.isNamedKeywordListEntries == 9_000)
+
+            let innerEntryAllOfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/A/allOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "allOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/A"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(innerEntryAllOfCycleError?.reason == .invalidReference)
+            #expect(innerEntryAllOfCycleError?.pointer == "/$defs/A/allOf/0/anyOf/0/$ref")
+
+            // Empty-base inner-entry `allOf/0` cycle reaches both `isNamed`'s `allOf/0` guard
+            // (avoiding a second 600-null scan) and `convert()`'s `allOf/0` guard directly.
+            var emptyBaseInnerEntryAllOf = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/A/allOf/0"]],
+                    "$defs": [
+                        "A": [
+                            "allOf": [
+                                ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/A"]])]
+                            ]
+                        ]
+                    ],
+                ], rootName: "t")
+            let emptyBaseInnerEntryAllOfError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try emptyBaseInnerEntryAllOf.convertRoot()
+            }
+            #expect(emptyBaseInnerEntryAllOfError?.reason == .invalidReference)
+            #expect(emptyBaseInnerEntryAllOfError?.pointer == "/$defs/A/allOf/0")
+            #expect(emptyBaseInnerEntryAllOf.isNamedNullChoices == 600)
+
+            // Named multi-branch inner-entry cycles (`isNamed == true`, leaving `activeChoiceReferences`
+            // empty) directly exercise `isNamed`'s `inlinedChoicePointers` guards at `allOf/0`,
+            // `onlyPointer`, and `resolveObjectChoiceBranch`'s `BlockedPointers` (via `$ref` and `allOf/0`).
+            let namedInnerEntryCases: [(doc: Value, expectedPointer: String)] = [
+                (
+                    [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/A/allOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "allOf": [
+                                    [
+                                        "anyOf": .array(
+                                            sixHundredCycleNulls + [["$ref": "#/$defs/A"], ["type": "string"]])
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ],
+                    "/$defs/A/allOf/0"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/A/anyOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "anyOf": [
+                                    [
+                                        "anyOf": .array(
+                                            sixHundredCycleNulls + [["$ref": "#/$defs/A"], ["type": "string"]])
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ],
+                    "/$defs/A/anyOf/0"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/B"]],
+                        "$defs": [
+                            "B": [
+                                "anyOf": .array(
+                                    sixHundredCycleNulls + [["$ref": "#/$defs/A"], ["type": "string"]])
+                            ],
+                            "A": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/B"]],
+                            ],
+                        ],
+                    ],
+                    "/$defs/A/anyOf/0/$ref"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/A/anyOf/0/allOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "allOf": [
+                                            [
+                                                "anyOf": .array(
+                                                    sixHundredCycleNulls + [["$ref": "#/$defs/A"], ["type": "string"]])
+                                            ]
+                                        ]
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ],
+                    "/$defs/A/anyOf/0/allOf/0"
+                ),
+            ]
+            for (doc, expectedPointer) in namedInnerEntryCases {
+                var namedInnerConverter = JSONSchemaConverter(document: doc, rootName: "t")
+                let namedInnerError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    _ = try namedInnerConverter.convertRoot()
+                }
+                #expect(namedInnerError?.reason == .invalidReference)
+                #expect(namedInnerError?.pointer == expectedPointer)
+                #expect(namedInnerConverter.isNamedNullChoices == 600)
+            }
+
+            // Inline `allOf/0` branch cycle inside a sibling-property choice exercises
+            // `resolveObjectChoiceBranch`'s `lastRefPointer == nil` fallback to `nextCanon`.
+            let inlineAllOfFallbackCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/A/anyOf/0/allOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "allOf": [
+                                            [
+                                                "required": .array(nineThousandRequired),
+                                                "anyOf": [["$ref": "#/$defs/A"]],
+                                            ]
+                                        ]
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineAllOfFallbackCycleError?.reason == .invalidReference)
+            #expect(inlineAllOfFallbackCycleError?.pointer == "/$defs/A/anyOf/0/allOf/0")
+
+            // Canonical pointer tracking preserved across `$ref`-redirected non-root choice branches
+            // (non-empty `base`, cleared `"x-order": []`, and shadowed `"type": "string"` `.notObject` fallback).
+            let redirectedNestedBaseCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["outer": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/RealOuter"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "RealOuter": [
+                                "anyOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/RealOuter/anyOf/0"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedNestedBaseCycleError?.reason == .invalidReference)
+            #expect(redirectedNestedBaseCycleError?.pointer == "/$defs/RealOuter/anyOf/0/anyOf/0/$ref")
+
+            let redirectedClearedOrderCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "x-order": ["a"],
+                                "anyOf": [["$ref": "#/$defs/RealOuter"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "RealOuter": [
+                                "x-order": [],
+                                "anyOf": [
+                                    [
+                                        "anyOf": .array(
+                                            sixHundredCycleNulls + [["$ref": "#/$defs/RealOuter/anyOf/0"]])
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedClearedOrderCycleError?.reason == .invalidReference)
+            #expect(redirectedClearedOrderCycleError?.pointer == "/$defs/RealOuter/anyOf/0/anyOf/600/$ref")
+
+            let redirectedShadowedTypeCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["outer": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/RealOuter"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "RealOuter": [
+                                "anyOf": [
+                                    [
+                                        "type": "string",
+                                        "anyOf": .array(
+                                            sixHundredCycleNulls + [["$ref": "#/$defs/RealOuter/anyOf/0"]]),
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedShadowedTypeCycleError?.reason == .invalidReference)
+            #expect(redirectedShadowedTypeCycleError?.pointer == "/$defs/RealOuter/anyOf/0/anyOf/600/$ref")
+
+            // Inline `allOf` self-cycle, inner-entry `anyOf/0 -> enclosing` cycles (non-root & root),
+            // and positive control for valid recursive `allOf -> object`.
+            let inlineAllOfSelfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "allOf": [
+                                    ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/properties/p"]])]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(inlineAllOfSelfCycleError?.reason == .invalidReference)
+            #expect(inlineAllOfSelfCycleError?.pointer == "/properties/p/allOf/0/anyOf/600/$ref")
+
+            var innerEntryNonRootChoice = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/A/anyOf/0"]],
+                    "$defs": [
+                        "A": [
+                            "anyOf": [
+                                ["anyOf": .array(sixHundredCycleNulls + [["$ref": "#/$defs/A"]])]
+                            ]
+                        ]
+                    ],
+                ], rootName: "t")
+            let innerEntryNonRootError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                _ = try innerEntryNonRootChoice.convertRoot()
+            }
+            #expect(innerEntryNonRootError?.reason == .invalidReference)
+            #expect(innerEntryNonRootError?.pointer == "/$defs/A/anyOf/0")
+            #expect(innerEntryNonRootChoice.isNamedNullChoices == 600)
+
+            let innerEntryRootChoiceError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/A/anyOf/0"]],
+                        "$defs": [
+                            "A": [
+                                "anyOf": [
+                                    [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/A"]],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(innerEntryRootChoiceError?.reason == .invalidReference)
+            #expect(innerEntryRootChoiceError?.pointer == "/$defs/A/anyOf/0")
+
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": ["p": ["$ref": "#/$defs/AllOfNode"]],
+                    "$defs": [
+                        "AllOfNode": [
+                            "allOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/AllOfNode"]],
+                                ]
+                            ]
+                        ]
+                    ],
+                ], name: "t")
+
+            // Positive sibling reuse of a single-element `allOf` `$defs` target across sibling
+            // properties and sibling choice branches verifies `convert()`'s `defer` cleanup.
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": [
+                        "first": ["$ref": "#/$defs/Wrap"],
+                        "second": ["$ref": "#/$defs/Wrap"],
+                        "choice": ["anyOf": [["$ref": "#/$defs/Wrap"], ["$ref": "#/$defs/Wrap"]]],
+                    ],
+                    "$defs": [
+                        "Wrap": ["allOf": [["type": "string"]]]
+                    ],
+                ], name: "t")
+
+            // Redirected choice leaf hitting the `inlined` cache in `reference()` reports the
+            // canonical document pointer on `addNodes` `.tooLarge` overflow.
+            var bigArrProps: [String: Value] = [:]
+            for i in 0..<600 {
+                bigArrProps["f\(i)"] = ["type": "string"]
+            }
+            let redirectedCachedOverflowError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/Leaf"]],
+                        "$defs": [
+                            "BigArr": [
+                                "type": "array",
+                                "items": ["type": "object", "properties": .object(bigArrProps)],
+                            ],
+                            "Leaf": [
+                                "type": "object",
+                                "properties": [
+                                    "a": ["$ref": "#/$defs/BigArr"],
+                                    "b": ["$ref": "#/$defs/BigArr"],
+                                ],
+                            ],
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedCachedOverflowError?.reason == .tooLarge)
+            #expect(redirectedCachedOverflowError?.pointer == "/$defs/Leaf/properties/b")
+
+            // Canonical pointer propagation across redirected leaf object branches (`ChoiceHints`
+            // and `convertChoiceBranch`), `typed()`/`object()`/`array()`, and sibling `ObjectBase`
+            // property layers, plus inner-entry root `allOf/0` cycle guard in `resolveRootKeywords()`.
+            let redirectedRootLeafPropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/Leaf"]],
+                        "$defs": [
+                            "Leaf": [
+                                "type": "object",
+                                "properties": [
+                                    "p": [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/Leaf/properties/p"]],
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedRootLeafPropError?.reason == .invalidReference)
+            #expect(redirectedRootLeafPropError?.pointer == "/$defs/Leaf/properties/p/anyOf/0/$ref")
+
+            let redirectedNonRootLeafPropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "outer": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/Leaf"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "Leaf": [
+                                "type": "object",
+                                "properties": [
+                                    "p": [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/$defs/Leaf/properties/p"]],
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedNonRootLeafPropError?.reason == .invalidReference)
+            #expect(redirectedNonRootLeafPropError?.pointer == "/$defs/Leaf/properties/p/anyOf/0/$ref")
+
+            let redirectedArrayFallbackError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "outer": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/Outer"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "Outer": [
+                                "anyOf": [
+                                    [
+                                        "type": "array",
+                                        "items": [
+                                            "anyOf": .array(
+                                                sixHundredCycleNulls + [["$ref": "#/$defs/Outer/anyOf/0/items"]])
+                                        ],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedArrayFallbackError?.reason == .invalidReference)
+            #expect(redirectedArrayFallbackError?.pointer == "/$defs/Outer/anyOf/0/items/anyOf/600/$ref")
+
+            let redirectedMultiTypeFallbackError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "outer": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/Outer"]],
+                            ]
+                        ],
+                        "$defs": [
+                            "Outer": [
+                                "anyOf": [
+                                    [
+                                        "type": ["object", "string"],
+                                        "properties": [
+                                            "p": [
+                                                "required": .array(nineThousandRequired),
+                                                "anyOf": [["$ref": "#/$defs/Outer/anyOf/0/properties/p"]],
+                                            ]
+                                        ],
+                                    ]
+                                ]
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedMultiTypeFallbackError?.reason == .invalidReference)
+            #expect(redirectedMultiTypeFallbackError?.pointer == "/$defs/Outer/anyOf/0/properties/p/anyOf/0/$ref")
+
+            let rootInheritedSiblingPropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "required": .array(nineThousandRequired),
+                                "anyOf": [["$ref": "#/properties/p"]],
+                            ]
+                        ],
+                        "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                    ], name: "t")
+            }
+            #expect(rootInheritedSiblingPropError?.reason == .invalidReference)
+            #expect(rootInheritedSiblingPropError?.pointer == "/properties/p/anyOf/0/$ref")
+
+            let nonRootInheritedSiblingPropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": [
+                            "outer": [
+                                "properties": [
+                                    "p": [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/properties/outer/properties/p"]],
+                                    ]
+                                ],
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(nonRootInheritedSiblingPropError?.reason == .invalidReference)
+            #expect(nonRootInheritedSiblingPropError?.pointer == "/properties/outer/properties/p/anyOf/0/$ref")
+
+            // Multi-layer intermediate override (`ObjectBase.mergedProperties` updating `inheritedPrefixes`)
+            // and leaf-layer override (removing `inheritedPrefixes[key]` so `object()` uses leaf canonical).
+            let intermediateLayerOverridePropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "p": [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/anyOf/0/properties/p"]],
+                                    ]
+                                ],
+                                "oneOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(intermediateLayerOverridePropError?.reason == .invalidReference)
+            #expect(intermediateLayerOverridePropError?.pointer == "/anyOf/0/properties/p/anyOf/0/$ref")
+
+            let leafLayerOverridePropError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "p": [
+                                        "required": .array(nineThousandRequired),
+                                        "anyOf": [["$ref": "#/anyOf/0/properties/p"]],
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(leafLayerOverridePropError?.reason == .invalidReference)
+            #expect(leafLayerOverridePropError?.pointer == "/anyOf/0/properties/p/anyOf/0/$ref")
+
+            var deepAllOfChain: Value = ["$ref": "#/$defs/A"]
+            for _ in 0..<20 {
+                deepAllOfChain = ["allOf": [deepAllOfChain]]
+            }
+            let deepRootAllOfCycleError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "$ref": "#/$defs/A/allOf/0",
+                        "$defs": ["A": deepAllOfChain],
+                    ], name: "t")
+            }
+            #expect(deepRootAllOfCycleError?.reason == .invalidReference)
+            #expect(deepRootAllOfCycleError?.pointer == "/$defs/A/allOf/0")
+
+            // Indirect forward hop into a target with an oversized `type` array throws `.tooLarge`.
+            let cyclicTypeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/Entry"]],
+                        "$defs": [
+                            "Entry": [
+                                "properties": ["a": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ],
+                            "Loop": [
+                                "type": .array(hugeTypes),
+                                "anyOf": [["$ref": "#/$defs/Loop"]],
+                            ],
+                        ],
+                    ], name: "t")
+            }
+            #expect(cyclicTypeError?.reason == .tooLarge)
+            #expect(cyclicTypeError?.pointer == "/$defs/Loop/type")
+
+            let oversizedEnumError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/HugeEnum"]],
+                        "$defs": ["HugeEnum": ["enum": .array(hugeRequired)]],
+                    ], name: "t")
+            }
+            #expect(oversizedEnumError?.reason == .tooLarge)
+
+            // Valid `$ref` to a 10,000-entry string enum (> maxKeywordListEntries / 2) is not
+            // double-counted between `isNamed` and `convert`. Exercise `convertRoot()` directly so
+            // this budget check does not depend on iOS 26 FoundationModels validating 10,000 cases.
+            let tenThousandValues = (0..<10_000).map { Value.string("v\($0)") }
+            let bigEnumSchema: Value = [
+                "type": "object",
+                "properties": ["e": ["$ref": "#/$defs/BigEnum"]],
+                "$defs": ["BigEnum": ["enum": .array(tenThousandValues)]],
+            ]
+            var bigEnumConverter = JSONSchemaConverter(document: bigEnumSchema, rootName: "t")
+            _ = try bigEnumConverter.convertRoot()
+
+            // Valid `$ref` to a nullable object choice with 600 nulls (> maxNodes / 2) is not
+            // double-counted between `isNamed` and `convert`.
+            let sixHundredNulls = Array(repeating: Value.object(["type": "null"]), count: 600)
+            _ = try GenerationSchema(
+                jsonSchema: [
+                    "type": "object",
+                    "properties": ["o": ["$ref": "#/$defs/NullableObj"]],
+                    "$defs": [
+                        "NullableObj": [
+                            "anyOf": .array(
+                                sixHundredNulls + [["type": "object", "properties": ["x": ["type": "string"]]]])
+                        ]
+                    ],
+                ], name: "t")
+
+            // Repeated `$ref` to a cached unnamed target with a large `enum` hits `inlined` before
+            // re-running `isNamed`.
+            var manyInlineProps: [String: Value] = [:]
+            for i in 0..<200 { manyInlineProps["k\(i)"] = ["$ref": "#/$defs/BigIntEnum"] }
+            let cachedInlineSchema: Value = [
+                "type": "object",
+                "properties": .object(manyInlineProps),
+                "$defs": ["BigIntEnum": ["enum": .array((0..<5_000).map(Value.int))]],
+            ]
+            var cachedInlineConverter = JSONSchemaConverter(document: cachedInlineSchema, rootName: "t")
+            _ = try cachedInlineConverter.convertRoot()
+            #expect(cachedInlineConverter.isNamedKeywordListEntries == 5_000)
+
+            // Positive `isNamed` with `inheritedHasProperties`: a `$defs` nullable single-choice
+            // wrapper with sibling properties around a property-less object converts as a named
+            // schema and is reused by reference across multiple properties.
+            let namedInherited = try converted([
+                "type": "object",
+                "properties": [
+                    "first": ["$ref": "#/$defs/WrappedObj"],
+                    "second": ["$ref": "#/$defs/WrappedObj"],
+                ],
+                "$defs": [
+                    "WrappedObj": [
+                        "properties": ["a": ["type": "string"]],
+                        "required": ["a"],
+                        "anyOf": [
+                            ["type": "object"],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ])
+            let wrappedProps = try #require(namedInherited.objectValue?["properties"]?.objectValue)
+            #expect(wrappedProps["first"]?.objectValue?["$ref"] == "#/$defs/WrappedObj")
+            #expect(wrappedProps["second"]?.objectValue?["$ref"] == "#/$defs/WrappedObj")
+            let wrappedDef = try #require(namedInherited.objectValue?["$defs"]?.objectValue?["WrappedObj"])
+            expectWire(wrappedDef, matches: ["properties": ["a": ["type": "string"]], "required": ["a"]])
+        }
+
+        @Test("Cached reference hits reject unguarded choice cycles regardless of branch order")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func cachedReferenceChoiceCyclesAreRejected() throws {
+            let guardObject: (String) -> Value = { target in
+                ["type": "object", "properties": ["guard": ["$ref": .string(target)]]]
+            }
+            let guardArray: (String) -> Value = { target in
+                ["type": "array", "items": ["$ref": .string(target)]]
+            }
+
+            // 1A: `inlined` cache hit in `reference()` (object-guarded and array-guarded, both branch
+            // orders, direct `$ref`, single-item `allOf`, and single-non-null-branch `anyOf`).
+            let inlinedTargets: [Value] = [
+                ["$ref": "#/$defs/A"],
+                ["allOf": [["$ref": "#/$defs/A"]]],
+                ["anyOf": [["$ref": "#/$defs/A"], ["type": "null"]]],
+            ]
+            for targetB in inlinedTargets {
+                for guardedBranch in [guardObject("#/$defs/B"), guardArray("#/$defs/B")] {
+                    let guardedFirst: Value = [
+                        "type": "object",
+                        "properties": ["x": ["$ref": "#/$defs/A"]],
+                        "$defs": [
+                            "A": ["anyOf": [guardedBranch, ["$ref": "#/$defs/B"]]],
+                            "B": targetB,
+                        ],
+                    ]
+                    let errFirst = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                        try GenerationSchema(jsonSchema: guardedFirst, name: "t")
+                    }
+                    #expect(errFirst?.reason == .invalidReference)
+                    #expect(errFirst?.pointer == "/$defs/A/anyOf/1/$ref")
+
+                    let refFirst: Value = [
+                        "type": "object",
+                        "properties": ["x": ["$ref": "#/$defs/A"]],
+                        "$defs": [
+                            "A": ["anyOf": [["$ref": "#/$defs/B"], guardedBranch]],
+                            "B": targetB,
+                        ],
+                    ]
+                    let errSecond = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                        try GenerationSchema(jsonSchema: refFirst, name: "t")
+                    }
+                    #expect(errSecond?.reason == .invalidReference)
+                }
+            }
+
+            // 1B: `namedReferences` cache hit in `reference()` (direct and `allOf`-wrapped choices).
+            let namedTargets: [Value] = [
+                ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                ["allOf": [["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]]]],
+            ]
+            for targetB in namedTargets {
+                let guardedFirst: Value = [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/A"]],
+                    "$defs": [
+                        "A": ["anyOf": [guardObject("#/$defs/B"), ["$ref": "#/$defs/B"]]],
+                        "B": targetB,
+                    ],
+                ]
+                let errFirst = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: guardedFirst, name: "t")
+                }
+                #expect(errFirst?.reason == .invalidReference)
+                #expect(errFirst?.pointer == "/$defs/A/anyOf/1/$ref")
+
+                let refFirst: Value = [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/A"]],
+                    "$defs": [
+                        "A": ["anyOf": [["$ref": "#/$defs/B"], guardObject("#/$defs/B")]],
+                        "B": targetB,
+                    ],
+                ]
+                let errSecond = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: refFirst, name: "t")
+                }
+                #expect(errSecond?.reason == .invalidReference)
+            }
+
+            // 1C: `namedReferences` direct reuse hit in `convert()` (both branch orders).
+            let convertReuseFirst: Value = [
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/A"]],
+                "$defs": [
+                    "A": [
+                        "anyOf": [
+                            guardObject("#/$defs/A/anyOf/1"),
+                            ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                        ]
+                    ]
+                ],
+            ]
+            let convertReuseFirstErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: convertReuseFirst, name: "t")
+            }
+            #expect(convertReuseFirstErr?.reason == .invalidReference)
+            #expect(convertReuseFirstErr?.pointer == "/$defs/A/anyOf/1")
+
+            let convertReuseSecond: Value = [
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/A"]],
+                "$defs": [
+                    "A": [
+                        "anyOf": [
+                            ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                            guardObject("#/$defs/A/anyOf/0"),
+                        ]
+                    ]
+                ],
+            ]
+            let convertReuseSecondErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: convertReuseSecond, name: "t")
+            }
+            #expect(convertReuseSecondErr?.reason == .invalidReference)
+
+            // 1D: Multi-hop sibling-property choice wrapper (`Mid` -> `B` -> `A`): giving `A` a
+            // shadowed non-object `type` makes `resolveObjectChoiceBranch` return `.notObject` for
+            // `B`'s `$ref` to `A` inside branch 0, so `Mid` finishes converting and caches in
+            // `namedReferences`, binding `Mid -> Mid/anyOf/0 -> B -> B/anyOf/0 -> A` on branch 1.
+            let siblingWrapperCycle: Value = [
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/A"]],
+                "$defs": [
+                    "A": [
+                        "type": "string",
+                        "anyOf": [
+                            guardObject("#/$defs/Mid"),
+                            ["$ref": "#/$defs/Mid"],
+                        ],
+                    ],
+                    "Mid": [
+                        "properties": ["sibling": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/B"]],
+                    ],
+                    "B": ["anyOf": [["$ref": "#/$defs/A"], ["type": "integer"]]],
+                ],
+            ]
+            let siblingErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: siblingWrapperCycle, name: "t")
+            }
+            #expect(siblingErr?.reason == .invalidReference)
+            #expect(siblingErr?.pointer == "/$defs/A/anyOf/1/$ref")
+
+            // Positive control 1: object-guarded mutual recursion plus sibling choice reuse.
+            let validGuarded = try converted([
+                "type": "object",
+                "properties": [
+                    "a": ["$ref": "#/$defs/A"],
+                    "c": ["anyOf": [["$ref": "#/$defs/Choice"], ["type": "integer"]]],
+                ],
+                "$defs": [
+                    "A": [
+                        "type": "object",
+                        "properties": ["child": ["$ref": "#/$defs/Choice"]],
+                    ],
+                    "Choice": ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                ],
+            ])
+            let guardedA = try #require(objectDeclaring("child", in: validGuarded))
+            #expect(guardedA["properties"]?.objectValue?["child"] == ["$ref": "#/$defs/Choice"])
+
+            // Positive control 2: `$defs`-array-guarded recursive choice (`Tree -> BranchList -> Tree`)
+            // in both branch orders, plus array-guarded mutual recursion (`A -> B(array) -> C -> A`)
+            // and inline array-guarded alias (`Choice -> array -> Alias -> Choice`).
+            for branches in [
+                [["$ref": "#/$defs/BranchList"], ["type": "string"]] as [Value],
+                [["type": "string"], ["$ref": "#/$defs/BranchList"]] as [Value],
+            ] {
+                let arrayDefRecursive = try converted([
+                    "type": "object",
+                    "properties": ["tree": ["$ref": "#/$defs/Tree"]],
+                    "$defs": [
+                        "Tree": ["anyOf": .array(branches)],
+                        "BranchList": ["type": "array", "items": ["$ref": "#/$defs/Tree"]],
+                    ],
+                ])
+                #expect(property("tree", of: arrayDefRecursive) == ["$ref": "#/$defs/Tree"])
+            }
+
+            let arrayMutualRecursive = try converted([
+                "type": "object",
+                "properties": ["a": ["$ref": "#/$defs/A"]],
+                "$defs": [
+                    "A": ["anyOf": [["$ref": "#/$defs/B"], ["type": "string"]]],
+                    "B": ["type": "array", "items": ["$ref": "#/$defs/C"]],
+                    "C": ["anyOf": [["$ref": "#/$defs/A"], ["type": "integer"]]],
+                ],
+            ])
+            #expect(property("a", of: arrayMutualRecursive) == ["$ref": "#/$defs/A"])
+
+            let arrayAliasGuarded = try converted([
+                "type": "object",
+                "properties": [
+                    "x": ["$ref": "#/$defs/Choice"],
+                    "y": ["anyOf": [["$ref": "#/$defs/Choice"], ["type": "integer"]]],
+                ],
+                "$defs": [
+                    "Choice": ["anyOf": [guardArray("#/$defs/Alias"), ["type": "string"]]],
+                    "Alias": ["$ref": "#/$defs/Choice"],
+                ],
+            ])
+            #expect(property("x", of: arrayAliasGuarded) == ["$ref": "#/$defs/Choice"])
+        }
+
+        @Test("Named reference reuse respects rewritten and redirected choice branches", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func namedReferenceReuseAcrossChoiceBranches() throws {
+            // Direct JSON Pointer `$ref` to a merged leaf choice (both non-root and root) does not
+            // replace the merged choice with an earlier unmerged `namedReferences` entry.
+            let pointerToMergedNonRoot = try converted([
+                "type": "object",
+                "properties": [
+                    "a": ["$ref": "#/properties/b/anyOf/0"],
+                    "b": [
+                        "type": "object",
+                        "properties": ["shared": ["type": "string"]],
+                        "required": ["shared"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["x": ["type": "integer"]], "required": ["x"]],
+                            ["type": "object", "properties": ["y": ["type": "boolean"]], "required": ["y"]],
+                        ],
+                    ],
+                ],
+                "x-order": ["a", "b"],
+            ])
+            let nonRootPtrDefs = try #require(pointerToMergedNonRoot.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(nonRootPtrDefs["t.b.0"]),
+                matches: [
+                    "properties": ["shared": ["type": "string"], "x": ["type": "integer"]],
+                    "required": ["shared", "x"],
+                ])
+
+            let pointerToMergedRoot = try converted([
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "required": ["shared"],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["other": ["$ref": "#/anyOf/1"]],
+                        "required": ["other"],
+                    ],
+                    [
+                        "type": "object",
+                        "properties": ["y": ["type": "integer"]],
+                        "required": ["y"],
+                    ],
+                ],
+            ])
+            let rootPtrDefs = try #require(pointerToMergedRoot.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(rootPtrDefs["t.1"]),
+                matches: [
+                    "properties": ["shared": ["type": "string"], "y": ["type": "integer"]],
+                    "required": ["shared", "y"],
+                ])
+
+            // Descendant inline properties under an inline root choice still reuse `namedReferences`,
+            // so a 600-property object referenced by a sibling branch stays well within maxNodes.
+            var sharedProps: [String: Value] = [:]
+            for i in 0..<600 { sharedProps["p\(i)"] = ["type": "string"] }
+            let siblingSharedRef: Value = [
+                "type": "object",
+                "anyOf": [
+                    ["type": "object", "properties": ["a": ["$ref": "#/anyOf/1/properties/shared"]]],
+                    [
+                        "type": "object",
+                        "properties": ["shared": ["type": "object", "properties": .object(sharedProps)]],
+                    ],
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: siblingSharedRef, name: "t")
+
+            // A redirected `$ref` choice branch whose document node also carries a shadowed
+            // `properties.shared` does not reuse a `namedReferences` entry registered from that
+            // shadowed document pointer.
+            let redirectedCollision = try converted([
+                "type": "object",
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["other": ["$ref": "#/anyOf/1/properties/shared"]],
+                    ],
+                    [
+                        "$ref": "#/$defs/RealBranch",
+                        "properties": [
+                            "shared": ["type": "object", "properties": ["shadowed": ["type": "integer"]]]
+                        ],
+                    ],
+                ],
+                "$defs": [
+                    "RealBranch": [
+                        "type": "object",
+                        "properties": [
+                            "shared": ["type": "object", "properties": ["real": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+            let collisionDefs = try #require(redirectedCollision.objectValue?["$defs"]?.objectValue)
+            let branch1Props = try #require(collisionDefs["t.1"]?.objectValue?["properties"]?.objectValue)
+            let branch1SharedRef = try #require(branch1Props["shared"]?.objectValue?["$ref"]?.stringValue)
+            let branch1SharedName = String(branch1SharedRef.dropFirst("#/$defs/".count))
+            expectWire(
+                try #require(collisionDefs[branch1SharedName]),
+                matches: ["properties": ["real": ["type": "string"]]])
+
+            // A leaf choice whose document `properties` is a JSON array overwritten by a non-empty
+            // ObjectBase stays detached so base-injected key `"0"` does not collide with RFC 6901
+            // array index 0 in `namedReferences`.
+            let nonObjectPropsCollision = try converted([
+                "type": "object",
+                "properties": ["0": ["type": "string"]],
+                "anyOf": [
+                    ["type": "object", "properties": ["other": ["$ref": "#/anyOf/1/properties/0"]]],
+                    [
+                        "type": "object",
+                        "properties": [["type": "object", "properties": ["z": ["type": "integer"]]]],
+                    ],
+                ],
+            ])
+            let nonObjCollisionDefs = try #require(nonObjectPropsCollision.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(nonObjCollisionDefs["t.1"]),
+                matches: ["properties": ["0": ["type": "string"]]])
+
+            // Non-root counterparts exercising `!base.isEmpty` detachment guards (`branchReuse`
+            // for `resolved.redirected` and `leafReuse` for non-object `properties`) in `convertChoiceBranch`.
+            let nonRootRedirectedCollision = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["outer": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["other": ["$ref": "#/properties/p/anyOf/1/properties/shared"]],
+                            ],
+                            [
+                                "$ref": "#/$defs/RealBranch",
+                                "properties": [
+                                    "shared": ["type": "object", "properties": ["shadowed": ["type": "integer"]]]
+                                ],
+                            ],
+                        ],
+                    ]
+                ],
+                "$defs": [
+                    "RealBranch": [
+                        "type": "object",
+                        "properties": [
+                            "shared": ["type": "object", "properties": ["real": ["type": "string"]]]
+                        ],
+                    ]
+                ],
+            ])
+            let nonRootRedirDefs = try #require(nonRootRedirectedCollision.objectValue?["$defs"]?.objectValue)
+            let nonRootBranch1Props = try #require(nonRootRedirDefs["t.p.1"]?.objectValue?["properties"]?.objectValue)
+            let nonRootSharedRef = try #require(nonRootBranch1Props["shared"]?.objectValue?["$ref"]?.stringValue)
+            let nonRootSharedName = String(nonRootSharedRef.dropFirst("#/$defs/".count))
+            expectWire(
+                try #require(nonRootRedirDefs[nonRootSharedName]),
+                matches: ["properties": ["real": ["type": "string"]]])
+
+            let nonRootNonObjectPropsCollision = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["0": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["other": ["$ref": "#/properties/p/anyOf/1/properties/0"]],
+                            ],
+                            [
+                                "type": "object",
+                                "properties": [["type": "object", "properties": ["z": ["type": "integer"]]]],
+                            ],
+                        ],
+                    ]
+                ],
+            ])
+            let nonRootNonObjDefs = try #require(nonRootNonObjectPropsCollision.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(nonRootNonObjDefs["t.p.1"]),
+                matches: ["properties": ["0": ["type": "string"]]])
+
+            // Scoped root `detachedPointers` does not leak into a later `$ref` conversion of
+            // `#/$defs/Root` when the root itself is `{"$ref": "#/$defs/Root"}`.
+            var rootNestedProps: [String: Value] = [:]
+            for i in 0..<350 { rootNestedProps["n\(i)"] = ["type": "string"] }
+            let refRootDetachScope: Value = [
+                "$ref": "#/$defs/Root",
+                "$defs": [
+                    "Root": [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": [
+                                            "nested": ["type": "object", "properties": .object(rootNestedProps)]
+                                        ],
+                                    ]
+                                ]
+                            ],
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "first": ["$ref": "#/$defs/Root/anyOf/0/allOf/0/properties/nested"],
+                                    "again": ["$ref": "#/$defs/Root"],
+                                ],
+                                "x-order": ["first", "again"],
+                            ],
+                        ],
+                    ]
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: refRootDetachScope, name: "t")
+
+            // Untouched non-object branch inside a nested non-root choice with sibling properties
+            // still reuses `namedReferences`, keeping a 600-property multi-type branch within maxNodes.
+            let nonObjectFallbackReuse = try converted([
+                "type": "object",
+                "properties": [
+                    "first": ["$ref": "#/properties/outer/anyOf/1/anyOf/0"],
+                    "outer": [
+                        "properties": ["shared": ["type": "string"]],
+                        "anyOf": [
+                            ["type": "object", "properties": ["a": ["type": "string"]]],
+                            [
+                                "properties": ["inner": ["type": "string"]],
+                                "anyOf": [
+                                    ["type": ["object", "string"], "properties": .object(sharedProps)],
+                                    ["type": "object", "properties": ["b": ["type": "integer"]]],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                "x-order": ["first", "outer"],
+            ])
+            let fallbackProps = try #require(nonObjectFallbackReuse.objectValue?["properties"]?.objectValue)
+            let firstRef = try #require(fallbackProps["first"]?.objectValue?["$ref"])
+            let fallbackDefs = try #require(nonObjectFallbackReuse.objectValue?["$defs"]?.objectValue)
+            let nestedAnyOf = try #require(fallbackDefs["t.outer.1"]?.objectValue?["anyOf"]?.arrayValue)
+            #expect(nestedAnyOf.contains { $0.objectValue?["$ref"] == firstRef })
+
+            // Untouched inline root choice branch still reuses `namedReferences` when a peer
+            // branch references `#/anyOf/1` directly (600 properties stays well within maxNodes).
+            let untouchedPeerRootRef: Value = [
+                "type": "object",
+                "anyOf": [
+                    ["type": "object", "properties": ["peer": ["$ref": "#/anyOf/1"]]],
+                    ["type": "object", "properties": .object(sharedProps)],
+                ],
+            ]
+            _ = try GenerationSchema(jsonSchema: untouchedPeerRootRef, name: "t")
+
+            // `.disallowed` stays monotonic on inline descendants of a redirected root choice even
+            // when the descendant is rewritten (e.g. via root sibling properties).
+            let nestedRedirectedCollision = try converted([
+                "type": "object",
+                "properties": ["shared": ["type": "string"]],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["other": ["$ref": "#/anyOf/1/anyOf/0/properties/nested"]],
+                    ],
+                    [
+                        "$ref": "#/$defs/RealNestedChoice",
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "nested": ["type": "object", "properties": ["shadowed": ["type": "integer"]]]
+                                ],
+                            ]
+                        ],
+                    ],
+                ],
+                "$defs": [
+                    "RealNestedChoice": [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "nested": ["type": "object", "properties": ["real": ["type": "string"]]]
+                                ],
+                            ]
+                        ],
+                    ]
+                ],
+            ])
+            let nestedCollisionDefs = try #require(nestedRedirectedCollision.objectValue?["$defs"]?.objectValue)
+            let realNestedProps = try #require(nestedCollisionDefs["t.1"]?.objectValue?["properties"]?.objectValue)
+            let realNestedRef = try #require(realNestedProps["nested"]?.objectValue?["$ref"]?.stringValue)
+            let realNestedName = String(realNestedRef.dropFirst("#/$defs/".count))
+            expectWire(
+                try #require(nestedCollisionDefs[realNestedName]),
+                matches: ["properties": ["real": ["type": "string"]]])
+
+            // An intermediate root choice whose descendant leaf was normalized (`additionalProperties: false`)
+            // is marked rewritten so a peer `$ref` to `#/anyOf/1` does not leak non-root `anyJSON` to the root.
+            let intermediateRewrittenRoot = try converted([
+                "type": "object",
+                "anyOf": [
+                    ["type": "object", "properties": ["other": ["$ref": "#/anyOf/1"]]],
+                    [
+                        "type": "object",
+                        "anyOf": [
+                            ["type": "object"],
+                            ["type": "object", "properties": ["b": ["type": "integer"]]],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(rootChoicesAreObjects(intermediateRewrittenRoot))
+
+            // Even when an intermediate root choice `/anyOf/1` is marked rewritten because its sibling
+            // leaf `/anyOf/1/anyOf/1` was normalized (`additionalProperties: false`), an untouched
+            // 600-property child `/anyOf/1/anyOf/0` still reuses `namedReferences` for peer `$ref`s.
+            let untouchedNestedChildUnderRewrittenIntermediate = try converted([
+                "type": "object",
+                "anyOf": [
+                    ["type": "object", "properties": ["peer": ["$ref": "#/anyOf/1/anyOf/0"]]],
+                    [
+                        "type": "object",
+                        "anyOf": [
+                            ["type": "object", "properties": .object(sharedProps)],
+                            ["type": "object"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(rootChoicesAreObjects(untouchedNestedChildUnderRewrittenIntermediate))
+            let nestedReuseDefs = try #require(
+                untouchedNestedChildUnderRewrittenIntermediate.objectValue?["$defs"]?.objectValue)
+            let peer0Props = try #require(nestedReuseDefs["t.0"]?.objectValue?["properties"]?.objectValue)
+            let peerRef = try #require(peer0Props["peer"]?.objectValue?["$ref"])
+            let nestedChoice1 = try #require(nestedReuseDefs["t.1"]?.objectValue?["anyOf"]?.arrayValue)
+            #expect(nestedChoice1.contains { $0.objectValue?["$ref"] == peerRef })
+
+            // Recursive `x-order`-only `$defs` single-choice wrapper around a `$ref` object is
+            // recognized as named by `isNamed` and deduplicated via `namedReferences`.
+            let recursiveOrderOnly = try converted([
+                "type": "object",
+                "properties": [
+                    "first": ["$ref": "#/$defs/OrderWrapper"],
+                    "second": ["$ref": "#/$defs/OrderWrapper"],
+                ],
+                "$defs": [
+                    "OrderWrapper": [
+                        "x-order": ["next", "val"],
+                        "anyOf": [
+                            ["$ref": "#/$defs/OrderNode"],
+                            ["type": "null"],
+                        ],
+                    ],
+                    "OrderNode": [
+                        "type": "object",
+                        "properties": [
+                            "val": ["type": "string"],
+                            "next": ["$ref": "#/$defs/OrderWrapper"],
+                        ],
+                    ],
+                ],
+            ])
+            let orderWrapperDefs = try #require(recursiveOrderOnly.objectValue?["$defs"]?.objectValue)
+            expectWire(try #require(orderWrapperDefs["OrderWrapper"]), matches: ["x-order": ["next", "val"]])
+
+            // `shallowNullable` unwraps single-element `allOf` before inspecting choices/type so
+            // recursive named definitions reserve the same nullability that `convert()` produces.
+            let allOfShadowedNullable = try converted([
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "allOf": [
+                            [
+                                "type": "object",
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ]
+                        ],
+                        "type": ["object", "null"],
+                    ]
+                ],
+            ])
+            let shadowedNodeDef = try #require(allOfShadowedNullable.objectValue?["$defs"]?.objectValue?["Node"])
+            #expect(shadowedNodeDef.objectValue?["required"] == ["next"])
+
+            let allOfInnerNullable = try converted([
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "allOf": [
+                            [
+                                "type": ["object", "null"],
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ]
+                        ]
+                    ]
+                ],
+            ])
+            let innerNodeDef = try #require(allOfInnerNullable.objectValue?["$defs"]?.objectValue?["Node"])
+            let innerRequired = innerNodeDef.objectValue?["required"]?.arrayValue ?? []
+            #expect(innerRequired.isEmpty)
+
+            // `shallowNullable` honors `anyOf`/`oneOf` keyword precedence over shadowed
+            // nullable `oneOf` and `type` lists when reserving recursive named definitions.
+            let anyOfShadowsNullable = try converted([
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ],
+                            [
+                                "type": "object",
+                                "properties": ["leaf": ["type": "string"]],
+                            ],
+                        ],
+                        "oneOf": [["type": "string"], ["type": "null"]],
+                        "type": ["object", "null"],
+                    ]
+                ],
+            ])
+            let anyOfNextBranch = try #require(objectDeclaring("next", in: anyOfShadowsNullable))
+            #expect(anyOfNextBranch["required"] == ["next"])
+
+            let oneOfShadowsNullableType = try converted([
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "oneOf": [
+                            [
+                                "type": "object",
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ],
+                            [
+                                "type": "object",
+                                "properties": ["leaf": ["type": "string"]],
+                            ],
+                        ],
+                        "type": ["object", "null"],
+                    ]
+                ],
+            ])
+            let oneOfNextBranch = try #require(objectDeclaring("next", in: oneOfShadowsNullableType))
+            #expect(oneOfNextBranch["required"] == ["next"])
+
+            // `shallowNullable` unwraps single-non-null-branch `anyOf`/`oneOf` wrappers so a
+            // recursive named `$defs/Node` reserves `nullable: true` matching `convert()`.
+            for choiceKeyword in ["anyOf", "oneOf"] {
+                let singleChoiceNullable = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "$defs": [
+                        "Node": [
+                            choiceKeyword: [
+                                [
+                                    "type": ["object", "null"],
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ]
+                            ]
+                        ]
+                    ],
+                ])
+                let singleChoiceNodeDef = try #require(
+                    singleChoiceNullable.objectValue?["$defs"]?.objectValue?["Node"])
+                let singleChoiceRequired = singleChoiceNodeDef.objectValue?["required"]?.arrayValue ?? []
+                #expect(singleChoiceRequired.isEmpty)
+
+                // Multi-branch choices without an explicit null option convert with `nullable: false`
+                // even when branch 0 is typed `["object", "null"]`; `shallowNullable` must not unwrap
+                // branch 0 when `nonNullCount != 1`.
+                let multiBranchFirstNullable = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "$defs": [
+                        "Node": [
+                            choiceKeyword: [
+                                [
+                                    "type": ["object", "null"],
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                [
+                                    "type": "object",
+                                ],
+                            ]
+                        ]
+                    ],
+                ])
+                let multiBranchNext = try #require(objectDeclaring("next", in: multiBranchFirstNullable))
+                #expect(multiBranchNext["required"] == ["next"])
+
+                // Multi-branch choices with a trailing explicit `null` option after >= 2 non-null
+                // branches convert with `nullable: true`; `shallowNullable` must scan past the
+                // second non-null branch to observe the trailing `isNull` option.
+                let multiBranchTrailingNull = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "Node": [
+                            choiceKeyword: [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                ["type": "string"],
+                                ["type": "null"],
+                            ]
+                        ]
+                    ],
+                ])
+                let trailingNullRootRequired = multiBranchTrailingNull.objectValue?["required"]?.arrayValue ?? []
+                #expect(trailingNullRootRequired.isEmpty)
+                let trailingNullNext = try #require(objectDeclaring("next", in: multiBranchTrailingNull))
+                #expect(trailingNullNext["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                let trailingNullNextRequired = trailingNullNext["required"]?.arrayValue ?? []
+                #expect(trailingNullNextRequired.isEmpty)
+
+                // `shallowNullable` follows local `$ref` hops inside single-branch choices that
+                // carry sibling `properties`, `required`, or `x-order` (mirroring `isNamed`), so
+                // recursive `$defs/Node` reserves `nullable: true` without double-charging budgets.
+                let nearLimitTypes: [Value] =
+                    Array(repeating: .string("object"), count: JSONSchemaConverter.maxKeywordListEntries - 3)
+                    + [.string("null")]
+                let refBodies: [Value] = [
+                    ["type": ["object", "null"]],
+                    ["anyOf": [["type": "object"], ["type": "null"]]],
+                    ["allOf": [["type": ["object", "null"]]]],
+                    ["type": .array(nearLimitTypes)],
+                ]
+                for body in refBodies {
+                    let refSiblingNullable = try converted([
+                        "type": "object",
+                        "properties": ["root": ["$ref": "#/$defs/Node"]],
+                        "required": ["root"],
+                        "$defs": [
+                            "NullableBody": body,
+                            "Node": [
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                                choiceKeyword: [["$ref": "#/$defs/NullableBody"]],
+                            ],
+                        ],
+                    ])
+                    let refRootRequired = refSiblingNullable.objectValue?["required"]?.arrayValue ?? []
+                    #expect(refRootRequired.isEmpty)
+                    let refNodeDef = try #require(
+                        refSiblingNullable.objectValue?["$defs"]?.objectValue?["Node"])
+                    #expect(refNodeDef.objectValue?["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                    let refNodeRequired = refNodeDef.objectValue?["required"]?.arrayValue ?? []
+                    #expect(refNodeRequired.isEmpty)
+                }
+
+                // Single-hop and 2-hop sibling-only wrappers (`properties`-only, `required`-only,
+                // and `x-order`-only) each individually bind `nextHas*` and `inheritedHas*`
+                // propagation in `shallowNullable`.
+                let siblingOnlyCases: [(wrapper: [String: Value], leaf: Value)] = [
+                    (
+                        ["properties": ["next": ["$ref": "#/$defs/Node"]], choiceKeyword: [["$ref": "#/$defs/Leaf"]]],
+                        ["type": ["object", "null"], "required": ["next"]]
+                    ),
+                    (
+                        ["required": ["next"], choiceKeyword: [["$ref": "#/$defs/Leaf"]]],
+                        [
+                            "type": ["object", "null"],
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                        ]
+                    ),
+                    (
+                        ["x-order": ["next"], choiceKeyword: [["$ref": "#/$defs/Leaf"]]],
+                        [
+                            "type": ["object", "null"],
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                            "required": ["next"],
+                        ]
+                    ),
+                    (
+                        ["properties": ["next": ["$ref": "#/$defs/Node"]], choiceKeyword: [["$ref": "#/$defs/Mid"]]],
+                        ["type": ["object", "null"], "required": ["next"]]
+                    ),
+                    (
+                        ["required": ["next"], choiceKeyword: [["$ref": "#/$defs/Mid"]]],
+                        [
+                            "type": ["object", "null"],
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                        ]
+                    ),
+                    (
+                        ["x-order": ["next"], choiceKeyword: [["$ref": "#/$defs/Mid"]]],
+                        [
+                            "type": ["object", "null"],
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                            "required": ["next"],
+                        ]
+                    ),
+                ]
+                for testCase in siblingOnlyCases {
+                    let siblingOnlyDoc: Value = [
+                        "type": "object",
+                        "properties": ["root": ["$ref": "#/$defs/Node"]],
+                        "required": ["root"],
+                        "$defs": [
+                            "Leaf": testCase.leaf,
+                            "Mid": [choiceKeyword: [["$ref": "#/$defs/Leaf"]]],
+                            "Node": .object(testCase.wrapper),
+                        ],
+                    ]
+                    let siblingOnlyConverted = try converted(siblingOnlyDoc)
+                    let siblingOnlyRootRequired = siblingOnlyConverted.objectValue?["required"]?.arrayValue ?? []
+                    #expect(siblingOnlyRootRequired.isEmpty)
+                    let siblingOnlyNode = try #require(
+                        siblingOnlyConverted.objectValue?["$defs"]?.objectValue?["Node"])
+                    #expect(
+                        siblingOnlyNode.objectValue?["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                    let siblingOnlyRequired = siblingOnlyNode.objectValue?["required"]?.arrayValue ?? []
+                    #expect(siblingOnlyRequired.isEmpty)
+                }
+
+                // When `resolveObjectChoiceBranch` returns `.notObject` for an inline multi-type
+                // branch (`["object", "string", "null"]`), `shallowNullable` falls through to
+                // inspect `only.schema` directly instead of returning `false`.
+                let notObjectFallthrough = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "Node": [
+                            "properties": ["extra": ["type": "string"]],
+                            choiceKeyword: [
+                                [
+                                    "type": ["object", "string", "null"],
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ]
+                            ],
+                        ]
+                    ],
+                ])
+                let notObjectRootRequired = notObjectFallthrough.objectValue?["required"]?.arrayValue ?? []
+                #expect(notObjectRootRequired.isEmpty)
+                let notObjectNext = try #require(objectDeclaring("next", in: notObjectFallthrough))
+                #expect(notObjectNext["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                let notObjectNextRequired = notObjectNext["required"]?.arrayValue ?? []
+                #expect(notObjectNextRequired.isEmpty)
+
+                // Outer nullable single-branch choice propagates `inheritedNullable` across:
+                // (a) inner non-nullable single-branch choice without sibling properties,
+                // (b) inner non-nullable multi-branch choice, and
+                // (c) inner non-nullable multi-type `["object", "string"]`; plus a leading `null`
+                // before the 2nd non-null branch binds `sawNull` in multi-branch choices.
+                let propagatedNullableTargets: [Value] = [
+                    [
+                        choiceKeyword: [
+                            [
+                                choiceKeyword: [
+                                    [
+                                        "type": "object",
+                                        "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                        "required": ["next"],
+                                    ]
+                                ]
+                            ],
+                            ["type": "null"],
+                        ]
+                    ],
+                    [
+                        choiceKeyword: [
+                            [
+                                choiceKeyword: [
+                                    [
+                                        "type": "object",
+                                        "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                        "required": ["next"],
+                                    ],
+                                    ["type": "string"],
+                                ]
+                            ],
+                            ["type": "null"],
+                        ]
+                    ],
+                    [
+                        choiceKeyword: [
+                            ["type": "null"],
+                            [
+                                "type": "object",
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ],
+                            ["type": "string"],
+                        ]
+                    ],
+                    [
+                        choiceKeyword: [
+                            [
+                                "type": ["object", "string"],
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ],
+                            ["type": "null"],
+                        ]
+                    ],
+                ]
+                for target in propagatedNullableTargets {
+                    let propagated = try converted([
+                        "type": "object",
+                        "properties": ["root": ["$ref": "#/$defs/Node"]],
+                        "required": ["root"],
+                        "$defs": ["Node": target],
+                    ])
+                    let propagatedRootReq = propagated.objectValue?["required"]?.arrayValue ?? []
+                    #expect(propagatedRootReq.isEmpty)
+                    let propagatedNext = try #require(objectDeclaring("next", in: propagated))
+                    #expect(propagatedNext["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                    let propagatedNextReq = propagatedNext["required"]?.arrayValue ?? []
+                    #expect(propagatedNextReq.isEmpty)
+                }
+            }
+
+            // `classifyNamedTarget` / `isNamed` handles nullable string enums as named+nullable
+            // and null-only enums as unnamed.
+            var nullableEnumConverter = JSONSchemaConverter(
+                document: [
+                    "$defs": [
+                        "NullableStatus": ["enum": ["open", .null]],
+                        "NullOnlyEnum": ["enum": [.null]],
+                    ]
+                ],
+                rootName: "t")
+            #expect(
+                try nullableEnumConverter.isNamed(
+                    ["enum": ["open", .null]], initialPointer: "/$defs/NullableStatus"))
+            #expect(try !nullableEnumConverter.isNamed(["enum": [.null]], initialPointer: "/$defs/NullOnlyEnum"))
+            let nullableEnumDoc = try converted([
+                "type": "object",
+                "properties": ["status": ["$ref": "#/$defs/NullableStatus"]],
+                "required": ["status"],
+                "$defs": ["NullableStatus": ["enum": ["open", .null]]],
+            ])
+            let nullableEnumRootReq = nullableEnumDoc.objectValue?["required"]?.arrayValue ?? []
+            #expect(nullableEnumRootReq.isEmpty)
+        }
+
+        @Test("ObjectBase property-union overflow and choice merging handle edge cases", .timeLimit(.minutes(2)))
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func objectBasePropertyMergingAndChoiceEdgeCases() throws {
+            // Single-side property overflow on root and non-root choices fails fast.
+            var manyProps: [String: Value] = [:]
+            for i in 0..<2_000 { manyProps["p\(i)"] = ["type": "string"] }
+            let emptyNestedChoiceDAG: Value = [
+                "type": "object",
+                "properties": .object(manyProps),
+                "anyOf": .array(Array(repeating: ["$ref": "#/$defs/EmptyNested"], count: 1_024)),
+                "$defs": ["EmptyNested": ["properties": ["x": ["type": "string"]], "anyOf": []]],
+            ]
+            let emptyNestedError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: emptyNestedChoiceDAG, name: "t")
+            }
+            #expect(emptyNestedError?.reason == .tooLarge)
+
+            let nonRootManyChoices: Value = [
+                "type": "object",
+                "properties": ["p": ["$ref": "#/$defs/BigUnion"]],
+                "$defs": [
+                    "Leaf": ["type": "object", "properties": ["x": ["type": "string"]]],
+                    "BigUnion": [
+                        "type": "object",
+                        "properties": .object(manyProps),
+                        "anyOf": .array(Array(repeating: ["$ref": "#/$defs/Leaf"], count: 2_000)),
+                    ],
+                ],
+            ]
+            let nonRootBigError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: nonRootManyChoices, name: "t")
+            }
+            #expect(nonRootBigError?.reason == .tooLarge)
+
+            // Non-root `anyOf` without oversized sibling `properties` containing > maxNodes
+            // non-null options followed by `maxNodes + 1` trailing nulls: `choice()`'s early exit
+            // stops scanning before reaching the trailing nulls, throwing `.tooLarge` at index 1,023
+            // (without the early `break`, scanning would reach the nulls and fail at index 3,024).
+            let nonRootChoiceOnlyOverflow: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "anyOf": .array(
+                            Array(repeating: Value.object(["type": "string"]), count: 2_000)
+                                + Array(
+                                    repeating: Value.object(["type": "null"]),
+                                    count: JSONSchemaConverter.maxNodes + 1))
+                    ]
+                ],
+            ]
+            let nonRootChoiceOnlyError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: nonRootChoiceOnlyOverflow, name: "t")
+            }
+            #expect(nonRootChoiceOnlyError?.reason == .tooLarge)
+            #expect(nonRootChoiceOnlyError?.pointer == "/properties/p/anyOf/1023")
+
+            // Combined property-union overflow where both sides are <= maxNodes (600 + 600 = 1,200):
+            // exercises `applyLeafObjectBase`, `ObjectBase.merged`, and `unwrapNonNullBranch`.
+            var baseProps: [String: Value] = [:]
+            var branchProps: [String: Value] = [:]
+            for i in 0..<600 {
+                baseProps["a\(i)"] = ["type": "string"]
+                branchProps["b\(i)"] = ["type": "string"]
+            }
+            let rootLeafUnion: Value = [
+                "type": "object",
+                "properties": .object(baseProps),
+                "anyOf": [["type": "object", "properties": .object(branchProps)]],
+            ]
+            let rootLeafError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: rootLeafUnion, name: "t")
+            }
+            #expect(rootLeafError?.reason == .tooLarge)
+
+            let rootNestedUnion: Value = [
+                "type": "object",
+                "properties": .object(baseProps),
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": .object(branchProps),
+                        "anyOf": [["type": "object", "properties": ["leaf": ["type": "string"]]]],
+                    ]
+                ],
+            ]
+            let rootNestedError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: rootNestedUnion, name: "t")
+            }
+            #expect(rootNestedError?.reason == .tooLarge)
+
+            let nonRootLeafUnion: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(baseProps),
+                        "anyOf": [["type": "object", "properties": .object(branchProps)]],
+                    ]
+                ],
+            ]
+            let nonRootUnionError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: nonRootLeafUnion, name: "t")
+            }
+            #expect(nonRootUnionError?.reason == .tooLarge)
+            #expect(nonRootUnionError?.pointer == "/properties/p/anyOf/0")
+
+            // Redirected `$ref` property-union overflows in `mergeObjectBase` and `applyLeafObjectBase`
+            // and redirected non-budget errors in `convert`/`typed`/`array`/`enumeration` report
+            // canonical target document pointers.
+            var overMaxProps: [String: Value] = [:]
+            for i in 0..<(JSONSchemaConverter.maxNodes + 1) { overMaxProps["m\(i)"] = ["type": "string"] }
+            let redirectedMergeUnionError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": ["a": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/UnionMid"]],
+                        "$defs": [
+                            "UnionMid": [
+                                "type": "object",
+                                "properties": .object(overMaxProps),
+                                "anyOf": [["type": "object", "properties": ["b": ["type": "string"]]]],
+                            ]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedMergeUnionError?.reason == .tooLarge)
+            #expect(redirectedMergeUnionError?.pointer == "/$defs/UnionMid")
+
+            let redirectedLeafUnionError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "properties": .object(baseProps),
+                        "anyOf": [["$ref": "#/$defs/UnionLeaf"]],
+                        "$defs": [
+                            "UnionLeaf": ["type": "object", "properties": .object(branchProps)]
+                        ],
+                    ], name: "t")
+            }
+            #expect(redirectedLeafUnionError?.reason == .tooLarge)
+            #expect(redirectedLeafUnionError?.pointer == "/$defs/UnionLeaf")
+
+            let redirectedNonBudgetCases: [(leafProp: Value, expectedReason: GenerationSchema.JSONSchemaError.Reason, expectedPointer: String)] = [
+                (["type": "integer", "minimum": 5, "maximum": 1], .invalidBounds, "/$defs/Bad/properties/x"),
+                (["type": "array", "minItems": 3, "maxItems": 1], .invalidBounds, "/$defs/Bad/properties/x"),
+                (["enum": []], .invalidSchema, "/$defs/Bad/properties/x/enum"),
+                (["anyOf": []], .invalidSchema, "/$defs/Bad/properties/x/anyOf"),
+                (["oneOf": "bad"], .invalidSchema, "/$defs/Bad/properties/x/oneOf"),
+                (["anyOf": [["type": "null"]]], .unsupportedKeyword, "/$defs/Bad/properties/x"),
+                (false, .unsupportedKeyword, "/$defs/Bad/properties/x"),
+                (["allOf": [["type": "string"], ["minLength": 1]]], .unsupportedKeyword, "/$defs/Bad/properties/x/allOf"),
+            ]
+            for (leafProp, expectedReason, expectedPointer) in redirectedNonBudgetCases {
+                let err = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "anyOf": [["$ref": "#/$defs/Bad"]],
+                            "$defs": ["Bad": ["type": "object", "properties": ["x": leafProp]]],
+                        ], name: "t")
+                }
+                #expect(err?.reason == expectedReason)
+                #expect(err?.pointer == expectedPointer)
+            }
+
+            // Two-layer empty-leaf `backfillRequiredNulls` overflow (600 outer + 600 intermediate
+            // properties, empty leaf) directly binds `ObjectBase.mergedProperties`'s multi-layer cap.
+            var nullableBaseProps = baseProps
+            nullableBaseProps["a0"] = ["type": ["string", "null"]]
+            let twoLayerEmptyLeafBackfill: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(nullableBaseProps),
+                        "required": ["a0"],
+                        "anyOf": [
+                            [
+                                "properties": .object(branchProps),
+                                "anyOf": [["type": "object"], ["type": "null"]],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: twoLayerEmptyLeafBackfill)
+                    == ["p": [:]])
+
+            // In backfill, `unwrapNonNullBranch` returns nil on combined property-union overflow
+            // without backfilling the required nullable `a0`, whereas a sub-limit union backfills it.
+            let backfillUnionOverflow: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(nullableBaseProps),
+                        "required": ["a0"],
+                        "anyOf": [
+                            ["type": "object", "properties": .object(branchProps)],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: backfillUnionOverflow)
+                    == ["p": [:]])
+
+            let backfillUnionControl: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["a0": ["type": ["string", "null"]]],
+                        "required": ["a0"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["b0": ["type": "string"]]],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: backfillUnionControl)
+                    == ["p": ["a0": .null]])
+
+            // `unwrapNonNullBranch` must not merge sibling properties/required into an un-unwrapped
+            // `allOf` branch returned by `resolveObjectChoiceBranch`.
+            let backfillAllOfBranch: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["a0": ["type": ["string", "null"]]],
+                        "required": ["a0"],
+                        "anyOf": [
+                            ["allOf": [["type": "string"], ["minLength": 1]]],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: backfillAllOfBranch)
+                    == ["p": [:]])
+
+            // Nested single-choice wrappers with outer/intermediate `required` targeting a leaf
+            // nullable property preserve `required` all the way to the leaf during backfill.
+            let nestedSingleChoiceBackfill: Value = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "required": ["inner"],
+                        "anyOf": [
+                            [
+                                "oneOf": [
+                                    ["type": "object", "properties": ["inner": ["type": ["string", "null"]]]],
+                                    ["type": "null"],
+                                ]
+                            ],
+                            ["type": "null"],
+                        ],
+                    ]
+                ],
+            ]
+            #expect(
+                JSONSchemaConverter.backfillRequiredNulls(in: ["p": [:]], schema: nestedSingleChoiceBackfill)
+                    == ["p": ["inner": .null]])
+
+            // `x-order`-only root and non-root choice wrappers propagate ordering to leaves
+            // without coercing untyped non-root empty branches.
+            let orderOnlyRoot = try converted([
+                "type": "object",
+                "x-order": ["b", "a"],
+                "anyOf": [
+                    ["type": "object", "properties": ["a": ["type": "string"], "b": ["type": "integer"]]],
+                    ["type": "object", "properties": ["a": ["type": "boolean"], "b": ["type": "string"]]],
+                ],
+            ])
+            let orderOnlyRootDefs = try #require(orderOnlyRoot.objectValue?["$defs"]?.objectValue)
+            expectWire(try #require(orderOnlyRootDefs["t.0"]), matches: ["x-order": ["b", "a"]])
+            expectWire(try #require(orderOnlyRootDefs["t.1"]), matches: ["x-order": ["b", "a"]])
+
+            let orderOnlyNonRoot = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "x-order": ["b", "a"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["a": ["type": "string"], "b": ["type": "integer"]]],
+                            ["type": "object", "properties": ["a": ["type": "boolean"], "b": ["type": "string"]]],
+                            ["additionalProperties": false],
+                            [:],
+                        ],
+                    ]
+                ],
+            ])
+            let orderOnlyNonRootDefs = try #require(orderOnlyNonRoot.objectValue?["$defs"]?.objectValue)
+            expectWire(try #require(orderOnlyNonRootDefs["t.p.0"]), matches: ["x-order": ["b", "a"]])
+            expectWire(try #require(orderOnlyNonRootDefs["t.p.1"]), matches: ["x-order": ["b", "a"]])
+            let orderOnlyChoices = try #require(orderOnlyNonRootDefs["t.p"]?.objectValue?["anyOf"]?.arrayValue)
+            #expect(orderOnlyChoices.count == 4)
+            #expect(orderOnlyChoices[2] == ["$ref": "#/$defs/GeneratedContent"])
+            #expect(orderOnlyChoices[3] == ["$ref": "#/$defs/GeneratedContent"])
+            let orderOnlyUntypedSingle: Value = [
+                "x-order": ["a"],
+                "anyOf": [["additionalProperties": false]],
+            ]
+            var orderOnlyUntypedConverter = JSONSchemaConverter(
+                document: ["$defs": ["T": orderOnlyUntypedSingle]], rootName: "t")
+            #expect(try !orderOnlyUntypedConverter.isNamed(orderOnlyUntypedSingle, initialPointer: "/$defs/T"))
+
+            // Positive: non-root `anyOf` with sibling properties mixing an object branch and a
+            // non-object (`string`) branch falls back cleanly for the non-object branch.
+            let mixedNonRoot = try converted([
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": ["shared": ["type": "string"]],
+                        "required": ["shared"],
+                        "anyOf": [
+                            ["type": "object", "properties": ["x": ["type": "integer"]], "required": ["x"]],
+                            ["type": "string"],
+                        ],
+                    ]
+                ],
+            ])
+            let mixedDefs = try #require(mixedNonRoot.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(mixedDefs["t.p.0"]),
+                matches: [
+                    "properties": ["shared": ["type": "string"], "x": ["type": "integer"]],
+                    "required": ["shared", "x"],
+                ])
+            let mixedChoice = try #require(mixedDefs["t.p"]?.objectValue?["anyOf"]?.arrayValue)
+            #expect(mixedChoice.contains(.object(["type": "string"])))
+
+            // Positive: three-level nested root choice accumulates multi-layer `required` and
+            // inherits/overrides `x-order`.
+            let threeLevelRoot = try converted([
+                "type": "object",
+                "properties": ["r": ["type": "string"]],
+                "required": ["r"],
+                "x-order": ["b", "m", "r"],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["m": ["type": "integer"]],
+                        "required": ["m"],
+                        "oneOf": [
+                            ["type": "object", "properties": ["b": ["type": "boolean"]], "required": ["b"]],
+                            [
+                                "type": "object",
+                                "properties": ["c": ["type": "string"]],
+                                "required": ["c"],
+                                "x-order": ["r", "c", "m"],
+                            ],
+                        ],
+                    ]
+                ],
+            ])
+            let threeDefs = try #require(threeLevelRoot.objectValue?["$defs"]?.objectValue)
+            let branchWithInheritedOrder = try #require(threeDefs["t.0"])
+            expectWire(
+                branchWithInheritedOrder,
+                matches: [
+                    "required": ["b", "m", "r"],
+                    "x-order": ["b", "m", "r"],
+                ])
+            let branchWithOverriddenOrder = try #require(threeDefs["t.1"])
+            expectWire(
+                branchWithOverriddenOrder,
+                matches: ["x-order": ["r", "c", "m"]])
+            #expect(
+                Set(branchWithOverriddenOrder.objectValue?["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+                    == ["r", "c", "m"])
+
+            // Intermediate choice `x-order` override with duplicate keys (first-seen rank wins),
+            // empty `[]` clearing ancestor ordering, and non-array `"x-order"` clearing ancestor ordering.
+            let intermediateOrderCases = try converted([
+                "type": "object",
+                "properties": ["r": ["type": "string"]],
+                "x-order": ["r", "m", "b"],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["m": ["type": "integer"]],
+                        "x-order": ["b", "r", "b", "m"],
+                        "oneOf": [["type": "object", "properties": ["b": ["type": "boolean"]]]],
+                    ],
+                    [
+                        "type": "object",
+                        "properties": ["m": ["type": "integer"]],
+                        "x-order": [],
+                        "oneOf": [["type": "object", "properties": ["b": ["type": "boolean"]]]],
+                    ],
+                    [
+                        "type": "object",
+                        "properties": ["m": ["type": "integer"]],
+                        "x-order": "bad",
+                        "oneOf": [["type": "object", "properties": ["b": ["type": "boolean"]]]],
+                    ],
+                ],
+            ])
+            let interOrderDefs = try #require(intermediateOrderCases.objectValue?["$defs"]?.objectValue)
+            expectWire(try #require(interOrderDefs["t.0"]), matches: ["x-order": ["b", "r", "m"]])
+            expectWire(try #require(interOrderDefs["t.1"]), matches: ["x-order": ["b", "m", "r"]])
+            expectWire(try #require(interOrderDefs["t.2"]), matches: ["x-order": ["b", "m", "r"]])
+
+            // Layered `ObjectBase.propertyLayers`: intermediate merges append in O(1) without
+            // materializing or cloning ancestor property dictionaries on branches ending in non-object
+            // leaves (600 + 600 = 1,200 > maxNodes across layers succeeds when discarded at a string
+            // leaf, whereas eager `ObjectBase.merged` would immediately throw `.tooLarge`), and later
+            // layers override earlier ones at materialized leaves.
+            var largeBaseProps: [String: Value] = [:]
+            var midLayerProps: [String: Value] = [:]
+            for i in 0..<600 {
+                largeBaseProps["k\(i)"] = ["type": "string"]
+                midLayerProps["m\(i)"] = ["type": "string"]
+            }
+            var chainBaseDefs: [String: Value] = [:]
+            for level in 0..<30 {
+                let next: Value = level == 29
+                    ? ["type": "string"]
+                    : ["$ref": .string("#/$defs/Step\(level + 1)")]
+                let stepProps: [String: Value] = level == 0 ? midLayerProps : ["s\(level)": ["type": "string"]]
+                chainBaseDefs["Step\(level)"] = [
+                    "properties": .object(stepProps),
+                    "anyOf": [next],
+                ]
+            }
+            let nonObjectDiscardSchema: [String: Value] = [
+                "type": "object",
+                "properties": [
+                    "p": [
+                        "properties": .object(largeBaseProps),
+                        "anyOf": .array(
+                            Array(repeating: Value.object(["$ref": "#/$defs/Step0"]), count: 25)
+                                + [Value.object(["type": "integer"])]),
+                    ]
+                ],
+                "$defs": .object(chainBaseDefs),
+            ]
+            var nonObjectDiscardConverter = JSONSchemaConverter(
+                document: .object(nonObjectDiscardSchema), rootName: "t")
+            _ = try nonObjectDiscardConverter.convertRoot()
+
+            let layeredOverride = try converted([
+                "type": "object",
+                "properties": ["x": ["type": "integer"], "outer": ["type": "string"]],
+                "anyOf": [
+                    [
+                        "type": "object",
+                        "properties": ["x": ["type": "string"], "mid": ["type": "boolean"]],
+                        "oneOf": [
+                            ["type": "object", "properties": ["x": ["type": "boolean"]]],
+                            ["type": "object", "properties": ["leaf": ["type": "integer"]]],
+                        ],
+                    ]
+                ],
+            ])
+            let layeredDefs = try #require(layeredOverride.objectValue?["$defs"]?.objectValue)
+            expectWire(
+                try #require(layeredDefs["t.0"]),
+                matches: ["properties": ["x": ["type": "boolean"], "outer": ["type": "string"], "mid": ["type": "boolean"]]])
+            expectWire(
+                try #require(layeredDefs["t.1"]),
+                matches: [
+                    "properties": [
+                        "x": ["type": "string"], "outer": ["type": "string"],
+                        "mid": ["type": "boolean"], "leaf": ["type": "integer"],
+                    ]
+                ])
+        }
+
+        @Test("Root choices reject empty, non-array, and null-only lists with exact pointers")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func rootChoiceEmptyAndNullOnlyRejections() throws {
+            let emptyRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: ["type": "object", "anyOf": []], name: "t")
+            }
+            #expect(emptyRoot?.reason == .invalidSchema)
+            #expect(emptyRoot?.pointer == "/anyOf")
+
+            let nonArrayRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: ["type": "object", "oneOf": "bad"], name: "t")
+            }
+            #expect(nonArrayRoot?.reason == .invalidSchema)
+            #expect(nonArrayRoot?.pointer == "/oneOf")
+
+            let nullOnlyRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(jsonSchema: ["type": "object", "anyOf": [["type": "null"]]], name: "t")
+            }
+            #expect(nullOnlyRoot?.reason == .unsupportedKeyword)
+            #expect(nullOnlyRoot?.pointer == "")
+
+            let nestedEmpty = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["type": "object", "oneOf": []]]], name: "t")
+            }
+            #expect(nestedEmpty?.reason == .invalidSchema)
+            #expect(nestedEmpty?.pointer == "/anyOf/0/oneOf")
+
+            let nestedNullOnly = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["type": "object", "oneOf": [["type": "null"]]]]],
+                    name: "t")
+            }
+            #expect(nestedNullOnly?.reason == .unsupportedKeyword)
+            #expect(nestedNullOnly?.pointer == "/anyOf/0")
+
+            let allOfTrueSoleRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["allOf": [true]]]],
+                    name: "t")
+            }
+            #expect(allOfTrueSoleRoot?.reason == .invalidRoot)
+            #expect(allOfTrueSoleRoot?.pointer == "/anyOf/0")
+
+            let allOfTrueMixedRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [
+                            ["type": "object", "properties": ["a": ["type": "string"]]],
+                            ["allOf": [true]],
+                        ],
+                    ],
+                    name: "t")
+            }
+            #expect(allOfTrueMixedRoot?.reason == .invalidRoot)
+            #expect(allOfTrueMixedRoot?.pointer == "/anyOf/1")
+
+            let nestedAllOfTrueRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["allOf": [["allOf": [true]]]]]],
+                    name: "t")
+            }
+            #expect(nestedAllOfTrueRoot?.reason == .invalidRoot)
+            #expect(nestedAllOfTrueRoot?.pointer == "/anyOf/0")
+
+            let refAllOfTrueRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/AnyAllOf"]],
+                        "$defs": ["AnyAllOf": ["allOf": [true]]],
+                    ],
+                    name: "t")
+            }
+            #expect(refAllOfTrueRoot?.reason == .invalidRoot)
+            #expect(refAllOfTrueRoot?.pointer == "/anyOf/0")
+
+            // Malformed or `[false]` `allOf` branches still preserve their specific conversion errors.
+            let allOfFalseRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["allOf": [false]]]],
+                    name: "t")
+            }
+            #expect(allOfFalseRoot?.reason == .unsupportedKeyword)
+
+            let allOfInvalidRoot = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "anyOf": [["allOf": [123]]]],
+                    name: "t")
+            }
+            #expect(allOfInvalidRoot?.reason == .invalidSchema)
+
+            // Sibling keywords (`anyOf`, `patternProperties`, `enum`, `items`, `type`, and
+            // oversized `required`/`type`) must not mask malformed or unsupported `allOf` errors
+            // in `resolveObjectChoiceBranch`, `rootObjectChoices`, `convertChoiceBranch`, or `isNamed`.
+            let oversizedSiblingReq = (0...(JSONSchemaConverter.maxKeywordListEntries)).map { Value.string("r\($0)") }
+            let oversizedSiblingTypes = Array(
+                repeating: Value.string("string"), count: JSONSchemaConverter.maxKeywordListEntries + 1)
+            var maxRootSiblingProps: [String: Value] = [:]
+            for i in 0..<JSONSchemaConverter.maxNodes {
+                maxRootSiblingProps["r\(i)"] = ["type": "string"]
+            }
+            var nonRootLayerAProps: [String: Value] = [:]
+            var nonRootLayerBProps: [String: Value] = [:]
+            for i in 0..<600 {
+                nonRootLayerAProps["a\(i)"] = ["type": "string"]
+                nonRootLayerBProps["b\(i)"] = ["type": "string"]
+            }
+            let allOfPrecedenceCases: [(doc: Value, expectedReason: GenerationSchema.JSONSchemaError.Reason, expectedPointer: String)] = [
+                (
+                    ["type": "object", "anyOf": [["allOf": [false], "anyOf": [["type": "string"]]]]],
+                    .unsupportedKeyword,
+                    "/anyOf/0/allOf/0"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [false], "type": "string"]]],
+                    .unsupportedKeyword,
+                    "/anyOf/0/allOf/0"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [], "enum": ["a"]]]],
+                    .invalidSchema,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [], "items": ["type": "string"]]]],
+                    .invalidSchema,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [], "type": .array(oversizedSiblingTypes)]]],
+                    .invalidSchema,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [], "patternProperties": ["^a": ["type": "string"]]]]],
+                    .invalidSchema,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": .object(maxRootSiblingProps),
+                        "anyOf": [["allOf": []]],
+                    ],
+                    .invalidSchema,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/BadAllOf"]],
+                        "$defs": ["BadAllOf": ["allOf": []]],
+                    ],
+                    .invalidSchema,
+                    "/$defs/BadAllOf/allOf"
+                ),
+                (
+                    ["type": "object", "anyOf": [["allOf": [["allOf": []]]]]],
+                    .invalidSchema,
+                    "/anyOf/0/allOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "anyOf": [
+                            [
+                                "allOf": [["type": "string"], ["minLength": 1]],
+                                "required": .array(oversizedSiblingReq),
+                            ]
+                        ],
+                    ],
+                    .unsupportedKeyword,
+                    "/anyOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": .object(nonRootLayerAProps),
+                                "anyOf": [
+                                    [
+                                        "properties": .object(nonRootLayerBProps),
+                                        "anyOf": [["allOf": []]],
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ],
+                    .invalidSchema,
+                    "/properties/p/anyOf/0/anyOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/BadAllOf"]],
+                            ]
+                        ],
+                        "$defs": ["BadAllOf": ["allOf": []]],
+                    ],
+                    .invalidSchema,
+                    "/$defs/BadAllOf/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": [
+                            "p": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "allOf": [["type": "string"], ["minLength": 1]],
+                                        "required": .array(oversizedSiblingReq),
+                                        "type": .array(oversizedSiblingTypes),
+                                        "anyOf": [["type": "string"]],
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ],
+                    .unsupportedKeyword,
+                    "/properties/p/anyOf/0/allOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "properties": ["p": ["$ref": "#/$defs/AllOfOverType"]],
+                        "$defs": [
+                            "AllOfOverType": [
+                                "properties": ["base": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "allOf": [],
+                                        "type": .array(oversizedSiblingTypes),
+                                    ]
+                                ],
+                            ]
+                        ],
+                    ],
+                    .invalidSchema,
+                    "/$defs/AllOfOverType/anyOf/0/allOf"
+                ),
+            ]
+            for (doc, expectedReason, expectedPointer) in allOfPrecedenceCases {
+                let err = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: doc, name: "t")
+                }
+                #expect(err?.reason == expectedReason)
+                #expect(err?.pointer == expectedPointer)
+            }
+
+            // Redirected `$ref` root-choice errors report canonical target document pointers.
+            let redirectedRootChoiceCases: [(doc: Value, expectedReason: GenerationSchema.JSONSchemaError.Reason, expectedPointer: String)] = [
+                (
+                    [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/Map"]],
+                        "$defs": ["Map": ["type": "object", "patternProperties": ["^a": ["type": "string"]]]],
+                    ],
+                    .invalidRoot,
+                    "/$defs/Map/patternProperties"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/EmptyChoice"]],
+                        "$defs": ["EmptyChoice": ["anyOf": []]],
+                    ],
+                    .invalidSchema,
+                    "/$defs/EmptyChoice/anyOf"
+                ),
+                (
+                    [
+                        "type": "object",
+                        "anyOf": [["$ref": "#/$defs/NullOnly"]],
+                        "$defs": ["NullOnly": ["anyOf": [["type": "null"]]]],
+                    ],
+                    .unsupportedKeyword,
+                    "/$defs/NullOnly"
+                ),
+            ]
+            for (doc, expectedReason, expectedPointer) in redirectedRootChoiceCases {
+                let err = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: doc, name: "t")
+                }
+                #expect(err?.reason == expectedReason)
+                #expect(err?.pointer == expectedPointer)
+            }
+        }
+
+        @Test("Root choices exceeding maxDepth throw tooDeep with canonical pointers")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func rootChoiceMaxDepthReportsCanonicalPointer() throws {
+            for keyword in ["anyOf", "oneOf"] {
+                // Place a non-object leaf (`string`) past `maxDepth` so deleting the `rootObjectChoices`
+                // depth guard would throw `.invalidRoot` instead of `.tooDeep`.
+                var inlineDeep: Value = ["type": "string"]
+                for _ in 0...(JSONSchemaConverter.maxDepth + 1) {
+                    inlineDeep = [keyword: [inlineDeep]]
+                }
+                let inlineErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: inlineDeep, name: "t")
+                }
+                #expect(inlineErr?.reason == .tooDeep)
+                #expect(
+                    inlineErr?.pointer
+                        == String(repeating: "/\(keyword)/0", count: JSONSchemaConverter.maxDepth + 1))
+
+                var refDefs: [String: Value] = [:]
+                for level in 0...JSONSchemaConverter.maxDepth {
+                    let next: Value =
+                        level == JSONSchemaConverter.maxDepth
+                        ? [keyword: [["type": "string"]]]
+                        : [keyword: [["$ref": .string("#/$defs/L\(level + 1)")]]]
+                    refDefs["L\(level)"] = next
+                }
+                let refDeep: Value = [
+                    "type": "object",
+                    keyword: [["$ref": "#/$defs/L0"]],
+                    "$defs": .object(refDefs),
+                ]
+                let refErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: refDeep, name: "t")
+                }
+                #expect(refErr?.reason == .tooDeep)
+                #expect(refErr?.pointer == "/$defs/L\(JSONSchemaConverter.maxDepth)")
+
+                // Exact `depth == maxDepth` boundary: `rootObjectChoices` accepts depth 32 and
+                // rejects the non-object leaf with `.invalidRoot` rather than `.tooDeep` (binding `<=`).
+                var boundaryDefs: [String: Value] = [:]
+                for level in 0..<JSONSchemaConverter.maxDepth {
+                    let next: Value =
+                        level == JSONSchemaConverter.maxDepth - 1
+                        ? [keyword: [["type": "string"]]]
+                        : [keyword: [["$ref": .string("#/$defs/L\(level + 1)")]]]
+                    boundaryDefs["L\(level)"] = next
+                }
+                let boundaryDoc: Value = [
+                    "type": "object",
+                    keyword: [["$ref": "#/$defs/L0"]],
+                    "$defs": .object(boundaryDefs),
+                ]
+                let boundaryErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: boundaryDoc, name: "t")
+                }
+                #expect(boundaryErr?.reason == .invalidRoot)
+            }
+        }
+
+        @Test("RFC 6901 array index parsing enforces canonical non-negative indices")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func rfc6901ArrayIndexCanonicalization() throws {
+            let elements = Array(repeating: Value.object(["type": "string"]), count: 11)
+            for valid in ["#/$defs/Arr/0", "#/$defs/Arr/10"] {
+                let validPointer: Value = [
+                    "type": "object",
+                    "properties": ["x": ["$ref": .string(valid)]],
+                    "$defs": ["Arr": .array(elements)],
+                ]
+                #expect(try converted(validPointer).objectValue?["type"] == "object")
+            }
+            for nonCanonical in [
+                "#/$defs/Arr/00",
+                "#/$defs/Arr/01",
+                "#/$defs/Arr/+0",
+                "#/$defs/Arr/-0",
+                "#/$defs/Arr/-",
+                "#/$defs/Arr/-1",
+                "#/$defs/Arr/",
+                "#/$defs/Arr/1a",
+                "#/$defs/Arr/99999999999999999999999999999",
+            ] {
+                let badPointer: Value = [
+                    "type": "object",
+                    "properties": ["x": ["$ref": .string(nonCanonical)]],
+                    "$defs": ["Arr": .array(elements)],
+                ]
+                let refError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: badPointer, name: "t")
+                }
+                #expect(refError?.reason == .invalidReference)
+            }
+
+            // RFC 6901 §4 unescaping (`~1` before `~0` so `~01` decodes to `~1`), trailing empty
+            // object-key segment, and `escaped(_:)` fast path for `~` and `/` in error pointers.
+            let escapedRefsSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "tilde": ["$ref": "#/$defs/a~0b"],
+                    "slash": ["$ref": "#/$defs/a~1b"],
+                    "tildeOne": ["$ref": "#/$defs/~01"],
+                    "emptyKey": ["$ref": "#/$defs/Obj/"],
+                ],
+                "$defs": [
+                    "a~b": ["type": "string"],
+                    "a/b": ["type": "integer"],
+                    "~1": ["type": "boolean"],
+                    "/": ["type": "number"],
+                    "Obj": ["": ["type": "string"]],
+                ],
+            ])
+            let escapedProps = try #require(escapedRefsSchema.objectValue?["properties"]?.objectValue)
+            #expect(escapedProps["tilde"] == ["type": "string"])
+            #expect(escapedProps["slash"] == ["type": "integer"])
+            #expect(escapedProps["tildeOne"] == ["type": "boolean"])
+            #expect(escapedProps["emptyKey"] == ["type": "string"])
+
+            let tildeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["a~b": false]], name: "t")
+            }
+            #expect(tildeError?.reason == .unsupportedKeyword)
+            #expect(tildeError?.pointer == "/properties/a~0b")
+
+            let tildeSlashError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["a~b/c": false]], name: "t")
+            }
+            #expect(tildeSlashError?.reason == .unsupportedKeyword)
+            #expect(tildeSlashError?.pointer == "/properties/a~0b~1c")
+
+            // RFC 6901 keys starting with or following combining marks (e.g. U+0301) must split on
+            // UTF-8 `/` and escape/unescape `~`/`/` literally rather than merging grapheme clusters.
+            let combiningRefsSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "rawCombining": ["$ref": "#/$defs/\u{0301}"],
+                    "pctCombining": ["$ref": "#/$defs/%CC%81"],
+                    "rootRawCombining": ["$ref": "#/\u{0301}"],
+                    "rootPctCombining": ["$ref": "#/%CC%81"],
+                    "escapedSlashCombining": ["$ref": "#/$defs/~1\u{0301}"],
+                    "escapedTildeCombining": ["$ref": "#/$defs/~0\u{0301}"],
+                ],
+                "\u{0301}": ["type": "integer"],
+                "$defs": [
+                    "\u{0301}": ["type": "string"],
+                    "/\u{0301}": ["type": "boolean"],
+                    "~\u{0301}": ["type": "number"],
+                ],
+            ])
+            let combiningProps = try #require(combiningRefsSchema.objectValue?["properties"]?.objectValue)
+            #expect(combiningProps["rawCombining"] == ["type": "string"])
+            #expect(combiningProps["pctCombining"] == ["type": "string"])
+            #expect(combiningProps["rootRawCombining"] == ["type": "integer"])
+            #expect(combiningProps["rootPctCombining"] == ["type": "integer"])
+            #expect(combiningProps["escapedSlashCombining"] == ["type": "boolean"])
+            #expect(combiningProps["escapedTildeCombining"] == ["type": "number"])
+
+            let combiningEscapeError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try GenerationSchema(
+                    jsonSchema: ["type": "object", "properties": ["~\u{0301}/\u{0301}": false]], name: "t")
+            }
+            #expect(combiningEscapeError?.reason == .unsupportedKeyword)
+            #expect(combiningEscapeError?.pointer == "/properties/~0\u{0301}~1\u{0301}")
+        }
+
         @Test("A choice that refers to itself through $ref throws instead of recursing without bound")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func selfReferencingChoice() throws {
@@ -1154,12 +5502,39 @@ import Testing
             #expect(single.objectValue?["required"] == ["x"])
         }
 
+        /// Returns the first object subschema declaring `property` anywhere in `schema`,
+        /// whether `GenerationSchema` hoisted it to `$defs` (macOS 27) or encoded it inline
+        /// inside an `anyOf` branch (macOS 26 / iOS 26).
+        private func objectDeclaring(_ property: String, in schema: Value) -> [String: Value]? {
+            switch schema {
+            case .object(let keywords):
+                if keywords["properties"]?.objectValue?[property] != nil {
+                    return keywords
+                }
+                for key in keywords.keys.sorted() {
+                    if let value = keywords[key], let found = objectDeclaring(property, in: value) {
+                        return found
+                    }
+                }
+                return nil
+            case .array(let items):
+                for item in items {
+                    if let found = objectDeclaring(property, in: item) {
+                        return found
+                    }
+                }
+                return nil
+            default:
+                return nil
+            }
+        }
+
         /// Whether every choice of a converted root is an object, inline or under `$defs`,
         /// following nested choices.
         private func rootChoicesAreObjects(_ schema: Value) -> Bool {
             let defs = schema.objectValue?["$defs"]?.objectValue ?? [:]
             func isObject(_ node: Value, depth: Int) -> Bool {
-                guard depth < 8, let keywords = node.objectValue else { return false }
+                guard depth < 16, let keywords = node.objectValue else { return false }
                 if let ref = keywords["$ref"]?.stringValue {
                     guard ref.hasPrefix("#/$defs/"), let target = defs[String(ref.dropFirst("#/$defs/".count))] else {
                         return false
@@ -3618,6 +7993,40 @@ import Testing
                 ],
             ]
             #expect(normalized(untouched) == untouched)
+
+            // Dependency `anyOf` object branches are hoisted into `$defs` on macOS 27 and
+            // inlined inside `$defs["Node"]["anyOf"]` on macOS 26 / iOS 26.
+            let hoistedBranch: Value = [
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": ["anyOf": [["$ref": "#/$defs/Node.0"], ["$ref": "#/$defs/Node.1"]]],
+                    "Node.0": [
+                        "type": "object",
+                        "properties": ["next": ["$ref": "#/$defs/Node"]],
+                        "required": ["next"],
+                    ],
+                    "Node.1": ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                ],
+            ]
+            let inlinedBranch: Value = [
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/Node"]],
+                "$defs": [
+                    "Node": [
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                "required": ["next"],
+                            ],
+                            ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                        ]
+                    ]
+                ],
+            ]
+            #expect(objectDeclaring("next", in: hoistedBranch)?["required"] == ["next"])
+            #expect(objectDeclaring("next", in: inlinedBranch)?["required"] == ["next"])
         }
 
         @Test("A Generable schema converts back to itself", arguments: ["FMWeatherQuery", "FMNode"])
