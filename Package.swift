@@ -118,10 +118,15 @@ let package = Package(
                 .enableUpcomingFeature("StrictConcurrency")
             ]
         ),
+        .target(
+            name: "CMCPTestHelpers",
+            path: "Tests/CMCPTestHelpers"
+        ),
         .testTarget(
             name: "MCPTests",
             dependencies: [
                 "MCP",
+                "CMCPTestHelpers",
                 .product(name: "SystemPackage", package: "swift-system"),
                 .product(name: "Logging", package: "swift-log"),
                 .product(name: "Crypto", package: "swift-crypto"),

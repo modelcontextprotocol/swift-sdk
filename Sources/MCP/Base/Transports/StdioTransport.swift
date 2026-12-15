@@ -195,7 +195,8 @@ import Synchronization
         /// (falling back to `send` / `sendmsg` with `MSG_NOSIGNAL` if `F_SETNOSIGPIPE` fails
         /// on a socket) so writes throw `EPIPE` instead of raising `SIGPIPE`.
         ///
-        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open,
+        /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open or, on
+        ///   Linux, when the shared poll monitor cannot be initialized,
         ///   ``MCPError/alreadyConnected`` when the transport is already connected, and
         ///   ``MCPError/connectionClosed`` after ``disconnect()``.
         public func connect() async throws {

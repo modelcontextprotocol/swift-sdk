@@ -1182,10 +1182,11 @@ struct StdioTransportTests {
         func testTerminalInput() async throws {
             let primary = posix_openpt(O_RDWR | O_NOCTTY)
             try #require(primary >= 0)
+            CloseOnExec.mark(primary)
             defer { _ = close(primary) }
             try #require(grantpt(primary) == 0 && unlockpt(primary) == 0)
             let path = try Self.replicaTerminalPath(for: primary)
-            let terminalDescriptor = open(path, O_RDONLY | O_NOCTTY)
+            let terminalDescriptor = open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC)
             try #require(terminalDescriptor >= 0)
             let terminal = FileDescriptor(rawValue: terminalDescriptor)
             let (reader, output) = try CloseOnExec.makePipe()
