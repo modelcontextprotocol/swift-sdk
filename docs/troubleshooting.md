@@ -461,8 +461,11 @@ Other causes of requests that do not complete:
   (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
   and SSE GET streams, preserving larger finite values), and
   `HTTPClientTransport(sessionIDWaitTimeout:)` (default 10 seconds; negative
-  values clamp to zero) bounds the wait for a session ID after a handshake
-  revision is known. With the default `protocolVersion: nil`, no
+  values clamp to zero) bounds the wait for session initialization
+  (`notifications/initialized` after `initialize`, or a session ID when
+  `initialize` is not sent; with a positive timeout, an already in-flight
+  `POST notifications/initialized` completes through its response status first,
+  while zero opens immediately) after a handshake revision is known. With the default `protocolVersion: nil`, no
   standalone GET task exists during discovery. A raw initialize response does not
   negotiate the transport: direct callers must pass a handshake `protocolVersion:`
   or call `didNegotiate(protocolVersion:)` themselves.
