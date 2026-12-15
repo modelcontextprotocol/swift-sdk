@@ -57,8 +57,8 @@ private struct TransportFixture: Sendable {
                 tearDown: { await peer.disconnect() })
 
         case .stdio:
-            let (input, writer) = try FileDescriptor.pipe()
-            let (reader, output) = try FileDescriptor.pipe()
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
             return TransportFixture(
                 transport: StdioTransport(input: input, output: output, logger: nil),
                 deliver: { message in

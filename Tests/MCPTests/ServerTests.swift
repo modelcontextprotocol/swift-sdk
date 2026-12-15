@@ -829,8 +829,9 @@ struct ServerCompletionTests {
     @Test("A failed stdio read makes waitUntilFinished throw transportError with the errno")
     func failedStdioReadThrows() async throws {
         // A read from a directory fails with EISDIR on Darwin and Linux.
-        let input = try FileDescriptor.open(FileManager.default.temporaryDirectory.path, .readOnly)
-        let (reader, output) = try FileDescriptor.pipe()
+        let input = try FileDescriptor.open(
+            FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? reader.close()
@@ -847,8 +848,8 @@ struct ServerCompletionTests {
 
     @Test("The end of standard input makes waitUntilFinished return")
     func endOfInputReturns() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? reader.close()
