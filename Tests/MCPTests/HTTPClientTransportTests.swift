@@ -490,7 +490,7 @@ import Testing
                         "Content-Type": "application/json",
                         "MCP-Session-Id": newSessionID,
                     ])!
-                return (response, Data())
+                return (response, Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8))
             }
 
             try await transport.send(messageData)
@@ -528,7 +528,7 @@ import Testing
                         "Content-Type": "application/json",
                         "MCP-Session-Id": initialSessionID,
                     ])!
-                return (response, Data())
+                return (response, Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8))
             }
             try await transport.send(firstMessageData)
             #expect(await transport.sessionID == initialSessionID)
@@ -1199,7 +1199,7 @@ import Testing
                         "Content-Type": "application/json",
                         "MCP-Session-Id": initialSessionID,
                     ])!
-                return (response, Data())
+                return (response, Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8))
             }
 
             let transport = HTTPClientTransport(

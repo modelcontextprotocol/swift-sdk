@@ -162,7 +162,7 @@ public actor HTTPClientTransport: Transport {
     }
 
     private var handshakeState: HandshakeState = .none
-    /// Monotonic counter incremented on each 2xx `initialize` reply and handshake reset,
+    /// Monotonic counter incremented on each successful 2xx `initialize` result and handshake reset,
     /// ensuring a stale `notifications/initialized` reply cannot affect a newer handshake.
     private var handshakeGeneration: UInt64 = 0
 
@@ -1394,36 +1394,23 @@ public actor HTTPClientTransport: Transport {
 
         let contentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType) ?? ""
 
-        var replaceOpenStreamAfterInitialize = false
-        if acceptSessionID,
-            message.method == Initialize.name,
-            message.requestID != nil,
-            (200..<300).contains(httpResponse.statusCode),
-            acceptsSessionID(inReplyTo: message)
-        {
-            replaceOpenStreamAfterInitialize =
-                standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
-            handshakeGeneration &+= 1
-            handshakeState = .awaitingInitialized
-            awaitingInitializedTimedOut = false
-            awaitingInitializedSignal?.signal()
-            awaitingInitializedSignal = SessionIDSignal()
-            clearInitializedInFlight()
-            acceptedStandaloneStreamBinding = nil
-            lastEventID = nil
-            if !replaceOpenStreamAfterInitialize {
-                // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
-                // directly to awaitingInitializedSignal with a single timeout.
-                sessionIDSignal.signal()
-            }
-        }
+        let isInitializeRequest = message.method == Initialize.name && message.requestID != nil
+        let isCandidateInitializeReply =
+            acceptSessionID
+            && isInitializeRequest
+            && (200..<300).contains(httpResponse.statusCode)
+            && acceptsSessionID(inReplyTo: message)
+        let pendingInitializeSessionID =
+            isCandidateInitializeReply
+            ? httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
+            : nil
 
         let isStaleInitialized =
             message.method == InitializedNotification.name
             && message.requestID == nil
             && sentHandshakeGeneration != handshakeGeneration
 
-        if let newSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) {
+        if !isInitializeRequest, let newSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) {
             if acceptSessionID, acceptsSessionID(inReplyTo: message), !isStaleInitialized {
                 let wasReady = isReadyForStandaloneStream
                 self.sessionID = newSessionID
@@ -1438,18 +1425,14 @@ public actor HTTPClientTransport: Transport {
             } else {
                 logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
             }
-        }
-
-        if replaceOpenStreamAfterInitialize {
-            // Stop an open standalone stream from a superseded session immediately so it
-            // cannot deliver events for the old session while awaiting notifications/initialized.
-            streamingTask?.cancel()
-            streamingTask = nil
-            standaloneStreamExited = false
-            standaloneStreamHasDispatchedGET = false
-            standaloneStreamOpen = false
-            acceptedStandaloneStreamBinding = nil
-            startStreamingIfNeeded()
+        } else if isInitializeRequest, !isCandidateInitializeReply,
+            httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) != nil
+        {
+            if !acceptSessionID {
+                logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
+            } else if !acceptsSessionID(inReplyTo: message) {
+                logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
+            }
         }
 
         if message.requestID != nil, Self.mayCarryPeerError(httpResponse.statusCode),
@@ -1529,18 +1512,40 @@ public actor HTTPClientTransport: Transport {
             var lastEventID: String?
             var retry: Int?
             var responded = false
+            var initializeSucceeded = false
             do {
                 try await processSSE(
                     body, until: awaited,
                     onEventID: { lastEventID = $0.isEmpty ? nil : $0 },
                     onRetry: { retry = Self.clampedRetryInterval($0) },
-                    onResponse: { if $0 == awaited { responded = true } })
+                    onResponse: { id, data in
+                        guard id == awaited else { return }
+                        responded = true
+                        if isCandidateInitializeReply,
+                            Self.isSuccessfulInitializeResponse(data, for: id)
+                        {
+                            initializeSucceeded = true
+                            beginAwaitingInitialized(newSessionID: pendingInitializeSessionID, for: message)
+                        }
+                    })
             } catch where awaited != nil && lastEventID != nil && !Task.isCancelled && !Self.isOversizedEvent(error) {
                 logger.debug("POST SSE stream failed before its response", metadata: ["error": "\(error)"])
             }
             if let awaited, !responded, !Task.isCancelled {
                 try await resumeResponseStream(
-                    after: lastEventID, retry: retry, awaiting: awaited, request: message)
+                    after: lastEventID, retry: retry, awaiting: awaited, request: message,
+                    sessionIDOverride: pendingInitializeSessionID,
+                    onMatchingResponse: { data, replySessionID in
+                        guard isCandidateInitializeReply,
+                            Self.isSuccessfulInitializeResponse(data, for: awaited)
+                        else { return }
+                        initializeSucceeded = true
+                        beginAwaitingInitialized(
+                            newSessionID: pendingInitializeSessionID ?? replySessionID, for: message)
+                    })
+            }
+            if isCandidateInitializeReply, !initializeSucceeded, pendingInitializeSessionID != nil {
+                logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
             }
         } else if contentType.contains(ContentType.json) {
             // As on the SSE path, a body over the limit is not read whole:
@@ -1557,12 +1562,86 @@ public actor HTTPClientTransport: Transport {
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             logger.trace("Received JSON response", metadata: ["size": "\(buffer.count)"])
+            if isCandidateInitializeReply, let requestID = message.requestID {
+                if Self.isSuccessfulInitializeResponse(buffer, for: requestID) {
+                    beginAwaitingInitialized(newSessionID: pendingInitializeSessionID, for: message)
+                } else if pendingInitializeSessionID != nil {
+                    logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
+                }
+            }
             messageContinuation.yield(buffer)
         } else if httpResponse.statusCode != 202 || message.requestID != nil {
             // 202 Accepted has no body: how a server accepts a notification or a response.
             // A request is owed JSON or SSE.
+            if isCandidateInitializeReply, pendingInitializeSessionID != nil {
+                logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
+            }
             logger.warning("Unexpected content type: \(contentType)")
         }
+    }
+
+    /// Transitions handshake state to `.awaitingInitialized`, records any session ID
+    /// assigned by the `initialize` reply, and replaces an already-open standalone GET
+    /// stream from a superseded session. Called synchronously right before yielding a
+    /// verified JSON-RPC `result` for `POST initialize`.
+    private func beginAwaitingInitialized(newSessionID: String?, for message: OutgoingMessage) {
+        guard isConnected, acceptsSessionID(inReplyTo: message) else { return }
+        let replaceOpenStreamAfterInitialize =
+            standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
+        handshakeGeneration &+= 1
+        handshakeState = .awaitingInitialized
+        awaitingInitializedTimedOut = false
+        awaitingInitializedSignal?.signal()
+        awaitingInitializedSignal = SessionIDSignal()
+        clearInitializedInFlight()
+        acceptedStandaloneStreamBinding = nil
+        lastEventID = nil
+        if let newSessionID {
+            self.sessionID = newSessionID
+            logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+        }
+        if replaceOpenStreamAfterInitialize {
+            // Stop an open standalone stream from a superseded session immediately so it
+            // cannot deliver events for the old session while awaiting notifications/initialized.
+            streamingTask?.cancel()
+            streamingTask = nil
+            standaloneStreamExited = false
+            standaloneStreamHasDispatchedGET = false
+            standaloneStreamOpen = false
+            acceptedStandaloneStreamBinding = nil
+            startStreamingIfNeeded()
+        } else {
+            // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
+            // directly to awaitingInitializedSignal with a single timeout.
+            sessionIDSignal.signal()
+        }
+    }
+
+    /// Whether `data` is a JSON-RPC 2.0 `result` response (with an object `result`
+    /// and no `error`) answering `requestID`.
+    static func isSuccessfulInitializeResponse(_ data: Data, for requestID: ID) -> Bool {
+        if let scanned = TopLevelJSONScanner.scan(data) {
+            guard scanned.jsonrpcIs2_0,
+                scanned.id == requestID,
+                scanned.hasResult,
+                !scanned.hasError,
+                let resultRange = scanned.resultValueRange,
+                resultRange.lowerBound < resultRange.upperBound,
+                data[data.startIndex + resultRange.lowerBound] == 0x7B  // '{'
+            else {
+                return false
+            }
+            return true
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            json["jsonrpc"] as? String == "2.0",
+            JSONRPCMessageKind.extractID(from: json) == requestID,
+            json["result"] is [String: Any],
+            json["error"] == nil
+        else {
+            return false
+        }
+        return true
     }
 
     /// Whether a reply to `message` may set the session ID. Revisions without
@@ -1636,10 +1715,10 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    /// Sets `Mcp-Session-Id` to the current session ID, or removes it on a
-    /// connection without one.
-    private func setSessionHeader(on request: inout URLRequest) {
-        request.setValue(isStateless ? nil : sessionID, forHTTPHeaderField: HTTPHeaderName.sessionID)
+    /// Sets `Mcp-Session-Id` to `override` (if provided) or the current session ID,
+    /// or removes it on a connection without one.
+    private func setSessionHeader(on request: inout URLRequest, override: String? = nil) {
+        request.setValue(isStateless ? nil : (override ?? sessionID), forHTTPHeaderField: HTTPHeaderName.sessionID)
     }
 
     /// Shows the authorizer the headers of a response to `request`, for the
@@ -2233,7 +2312,9 @@ public actor HTTPClientTransport: Transport {
 
     /// A GET for an SSE stream with the transport's current headers, before
     /// the `requestModifier` and the authorizer's headers.
-    private func eventStreamBaseRequest(lastEventID: String?, protocolVersion: String?) -> URLRequest {
+    private func eventStreamBaseRequest(
+        lastEventID: String?, protocolVersion: String?, sessionIDOverride: String? = nil
+    ) -> URLRequest {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "GET"
         request.timeoutInterval = effectiveListenIdleTimeout
@@ -2242,7 +2323,7 @@ public actor HTTPClientTransport: Transport {
         if let protocolVersion {
             request.addValue(protocolVersion, forHTTPHeaderField: HTTPHeaderName.protocolVersion)
         }
-        setSessionHeader(on: &request)
+        setSessionHeader(on: &request, override: sessionIDOverride)
         if let lastEventID {
             request.addValue(lastEventID, forHTTPHeaderField: HTTPHeaderName.lastEventID)
         }
@@ -2252,7 +2333,7 @@ public actor HTTPClientTransport: Transport {
     /// `request` once the `requestModifier` and the authorizer are done with
     /// it: with the session ID current now.
     private func finishEventStreamRequest(
-        _ request: URLRequest, isStandalone: Bool, generation: UInt64?
+        _ request: URLRequest, isStandalone: Bool, generation: UInt64?, sessionIDOverride: String? = nil
     ) throws -> (request: URLRequest, handshakeGeneration: UInt64) {
         // disconnect() may have run, and the session ID may have changed,
         // while the modifier and the authorizer were awaited.
@@ -2275,7 +2356,7 @@ public actor HTTPClientTransport: Transport {
             standaloneStreamHasDispatchedGET = true
         }
         var request = request
-        setSessionHeader(on: &request)
+        setSessionHeader(on: &request, override: sessionIDOverride)
         HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
         return (request, handshakeGeneration)
     }
@@ -2292,7 +2373,8 @@ public actor HTTPClientTransport: Transport {
         lastEventID: String?,
         protocolVersion: String?,
         requestID: ID? = nil,
-        generation: UInt64? = nil
+        generation: UInt64? = nil,
+        sessionIDOverride: String? = nil
     ) async throws -> EventStreamReply? {
         guard let inputs = await reference.transport?.eventStreamInputs else { return nil }
         if let authorizer = inputs.authorizer {
@@ -2310,7 +2392,8 @@ public actor HTTPClientTransport: Transport {
         while true {
             guard
                 var request = await reference.transport?.eventStreamBaseRequest(
-                    lastEventID: lastEventID, protocolVersion: protocolVersion)
+                    lastEventID: lastEventID, protocolVersion: protocolVersion,
+                    sessionIDOverride: sessionIDOverride)
             else { return nil }
             if let requestModifier = inputs.requestModifier {
                 do {
@@ -2344,7 +2427,8 @@ public actor HTTPClientTransport: Transport {
             // Back on the transport: still connected, with which session ID?
             guard
                 let finished = try await reference.transport?.finishEventStreamRequest(
-                    request, isStandalone: requestID == nil, generation: generation)
+                    request, isStandalone: requestID == nil, generation: generation,
+                    sessionIDOverride: sessionIDOverride)
             else {
                 return nil
             }
@@ -2507,7 +2591,9 @@ public actor HTTPClientTransport: Transport {
     /// waiting forever. Revisions without sessions (2026-07-28) have no
     /// resumability: the request fails at once.
     private func resumeResponseStream(
-        after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage
+        after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage,
+        sessionIDOverride: String? = nil,
+        onMatchingResponse: (Data, String?) -> Void = { _, _ in }
     ) async throws {
         let requestData = message.data
         let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
@@ -2555,7 +2641,8 @@ public actor HTTPClientTransport: Transport {
                         WeakReference(self),
                         lastEventID: resumeFrom,
                         protocolVersion: version,
-                        requestID: id
+                        requestID: id,
+                        sessionIDOverride: sessionIDOverride
                     )
                 else { return }
                 reply = opened
@@ -2599,7 +2686,11 @@ public actor HTTPClientTransport: Transport {
                         lastEventIDDigest = digest
                         if seenEventIDs.insert(digest: digest) { progressed = true }
                     },
-                    onResponse: { if $0 == id { responded = true } })
+                    onResponse: { responseID, data in
+                        guard responseID == id else { return }
+                        responded = true
+                        onMatchingResponse(data, reply.acceptSessionID ? reply.sessionID : nil)
+                    })
             } catch {
                 if Task.isCancelled { return }
                 // The replay would fail the same way.
@@ -2693,10 +2784,10 @@ public actor HTTPClientTransport: Transport {
 
     /// Reads SSE events and yields their messages. `onEventID` and
     /// `onRetry` see each event's `id` (empty when the event resets it) and
-    /// `retry`, `onMessage` each message, `onResponse` the ID of each
-    /// response. With `until`, reading
+    /// `retry`, `onMessage` each message, `onResponse` the ID and raw payload
+    /// of each response when `until` is set. With `until`, reading
     /// stops once that response is delivered. Messages are only parsed for
-    /// their ID when `until` or `onResponse` needs it. Returns whether any
+    /// their ID when `until` is set. Returns whether any
     /// event arrived. A line or event over the configured limit throws
     /// `MCPError.internalError` with a limit-specific diagnostic.
     @discardableResult
@@ -2706,7 +2797,7 @@ public actor HTTPClientTransport: Transport {
         onEventID: (String) -> Void = { _ in },
         onRetry: (Int) -> Void = { _ in },
         onMessage: () -> Void = {},
-        onResponse: ((ID) -> Void)? = nil
+        onResponse: (ID, Data) -> Void = { _, _ in }
     ) async throws -> Bool {
         logger.debug("📥 Starting SSE event processing")
         var eventCount = 0
@@ -2745,10 +2836,10 @@ public actor HTTPClientTransport: Transport {
                     hadDataEvent = true
                     onMessage()
                     var delivered: ID?
-                    if responseID != nil || onResponse != nil,
+                    if responseID != nil,
                         let id = Self.answeredRequestID(in: data)
                     {
-                        onResponse?(id)
+                        onResponse(id, data)
                         delivered = id
                     }
                     messageContinuation.yield(data)

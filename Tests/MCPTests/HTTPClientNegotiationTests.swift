@@ -67,16 +67,22 @@ struct HTTPClientNegotiationTests {
             case .complete(let response, let data):
                 stop.ifLoading(self) { [self] in
                     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                    if !data.isEmpty {
+                }
+                if !data.isEmpty {
+                    stop.ifLoading(self) { [self] in
                         client?.urlProtocol(self, didLoad: data)
                     }
+                }
+                stop.ifLoading(self) { [self] in
                     client?.urlProtocolDidFinishLoading(self)
                 }
             case .holdOpen(let response, let data, let stopCallback):
                 onStop.withLock { $0 = stopCallback }
                 stop.ifLoading(self) { [self] in
                     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                    if !data.isEmpty {
+                }
+                if !data.isEmpty {
+                    stop.ifLoading(self) { [self] in
                         client?.urlProtocol(self, didLoad: data)
                     }
                 }
@@ -2911,6 +2917,333 @@ struct HTTPClientNegotiationTests {
             #expect(await eventually { getSessions.withLock { $0 == ["slow-4xx-sess"] } })
         } cleanup: {
             await transport.disconnect()
+        }
+    }
+
+    @Test("isSuccessfulInitializeResponse distinguishes matching JSON-RPC 2.0 object results from errors and malformed bodies")
+    func initializePayloadClassification() {
+        #expect(
+            HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25"}}"#.utf8),
+                for: .number(1)))
+        #expect(
+            HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":"init-1","result":{}}"#.utf8),
+                for: .string("init-1")))
+        // Escaped key exercises the JSONSerialization fallback path.
+        #expect(
+            HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"\u0072esult":{}}"#.utf8),
+                for: .number(1)))
+        // JSON-RPC error, mixed result+error, non-object result, wrong ID, wrong version, malformed/empty.
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Already initialized"}}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"result":{},"error":{"code":-32603,"message":"both"}}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"result":null}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":1,"result":[]}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":"1","result":{}}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"2.0","id":2,"result":{}}"#.utf8),
+                for: .number(1)))
+        #expect(
+            !HTTPClientTransport.isSuccessfulInitializeResponse(
+                Data(#"{"jsonrpc":"1.0","id":1,"result":{}}"#.utf8),
+                for: .number(1)))
+        #expect(!HTTPClientTransport.isSuccessfulInitializeResponse(Data(), for: .number(1)))
+        #expect(!HTTPClientTransport.isSuccessfulInitializeResponse(Data("not json".utf8), for: .number(1)))
+    }
+
+    @Test("HTTP 200 JSON-RPC error, unexpected content-type, or oversized body on initialize does not enter awaitingInitialized, adopt sessionID, or kill an open standalone GET")
+    func failedInitialize2xxPayloadsPreserveHandshakeAndOpenStream() async throws {
+        // Case 1: Initial POST initialize fails with HTTP 200 + JSON-RPC error + stray Mcp-Session-Id.
+        do {
+            let key = UUID().uuidString
+            let getSessions = Mutex<[String?]>([])
+            let initAttempt = Mutex(0)
+            let initPayload = try Self.response(2, result: Self.initializeResult)
+            let errorPayload = Data(
+                #"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unsupported protocol version"}}"#.utf8)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    getSessions.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                    return Self.reply(request, status: 405)
+                }
+                let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+                if bodyText.contains("\"initialize\"") {
+                    let n = initAttempt.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if n == 1 {
+                        return Self.reply(
+                            request, status: 200, data: errorPayload,
+                            headers: [HTTPHeaderName.sessionID: "rejected-init-sess"])
+                    }
+                    return Self.reply(
+                        request, status: 200, data: initPayload,
+                        headers: [HTTPHeaderName.sessionID: "accepted-init-sess"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                protocolVersion: Version.v2025_11_25)
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                // Error payload must still be delivered to the caller, while sessionID and GET stay untouched.
+                let stream = await transport.receive()
+                var iterator = stream.makeAsyncIterator()
+                let firstReceived = try await iterator.next()
+                #expect(firstReceived == errorPayload)
+                #expect(await transport.sessionID == nil)
+                #expect(getSessions.withLock { $0.isEmpty })
+
+                // A subsequent valid initialize + notifications/initialized succeeds and opens GET.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.utf8))
+                #expect(await transport.sessionID == "accepted-init-sess")
+                #expect(getSessions.withLock { $0.isEmpty })
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getSessions.withLock { $0 == ["accepted-init-sess"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+
+        // Case 2: Active session with an open standalone GET receives rejected/malformed/oversized 2xx initialize replies.
+        do {
+            let key = UUID().uuidString
+            defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
+
+            let getSessions = Mutex<[String?]>([])
+            let firstStreamStopped = Mutex(false)
+            let initAttempt = Mutex(0)
+            let initPayload = try Self.response(1, result: Self.initializeResult)
+            let reinitErrorPayload = Data(
+                #"{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"Already initialized"}}"#.utf8)
+            let oversizedPayload = Data(
+                #"{"jsonrpc":"2.0","id":4,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":""#.utf8
+                    + Data(repeating: UInt8(ascii: "x"), count: 1024)
+                    + Data(#"","version":"1"}}}"#.utf8))
+
+            KeyedStreamingURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let count = getSessions.withLock { sessions -> Int in
+                        sessions.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        return sessions.count
+                    }
+                    let response = HTTPURLResponse(
+                        url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [HTTPHeaderName.contentType: "text/event-stream"])!
+                    if count == 1 {
+                        return .holdOpen(response, Data("id: ev-1\ndata: \n\n".utf8)) {
+                            firstStreamStopped.withLock { $0 = true }
+                        }
+                    }
+                    return .complete(response, Data())
+                }
+                let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+                if bodyText.contains("\"initialize\"") {
+                    let n = initAttempt.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    switch n {
+                    case 1:
+                        let response = HTTPURLResponse(
+                            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                HTTPHeaderName.contentType: "application/json",
+                                HTTPHeaderName.sessionID: "active-sess-1",
+                            ])!
+                        return .complete(response, initPayload)
+                    case 2:
+                        let response = HTTPURLResponse(
+                            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                HTTPHeaderName.contentType: "application/json",
+                                HTTPHeaderName.sessionID: "stray-error-sess",
+                            ])!
+                        return .complete(response, reinitErrorPayload)
+                    case 3:
+                        let response = HTTPURLResponse(
+                            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                HTTPHeaderName.contentType: "text/plain",
+                                HTTPHeaderName.sessionID: "stray-plain-sess",
+                            ])!
+                        return .complete(response, Data("not json".utf8))
+                    default:
+                        let response = HTTPURLResponse(
+                            url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                HTTPHeaderName.contentType: "application/json",
+                                HTTPHeaderName.sessionID: "stray-oversized-sess",
+                            ])!
+                        return .complete(response, oversizedPayload)
+                    }
+                }
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return .complete(response, Data())
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: streamingConfiguration(key: key),
+                maximumMessageLength: 512,
+                sessionIDWaitTimeout: .seconds(60))
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getSessions.withLock { $0 == ["active-sess-1"] } })
+
+                // Re-initialize rejected with 200 JSON-RPC error.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.utf8))
+                #expect(!firstStreamStopped.withLock { $0 })
+                #expect(await transport.sessionID == "active-sess-1")
+
+                // Re-initialize answered with 200 text/plain.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#.utf8))
+                #expect(!firstStreamStopped.withLock { $0 })
+                #expect(await transport.sessionID == "active-sess-1")
+
+                // Re-initialize answered with oversized 200 JSON body.
+                await #expect {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":4,"method":"initialize","params":{}}"#.utf8))
+                } throws: { error in
+                    if case .internalError(let detail?) = error as? MCPError {
+                        return detail.contains("JSON response body longer than 512 bytes")
+                    }
+                    return false
+                }
+                #expect(!firstStreamStopped.withLock { $0 })
+                #expect(await transport.sessionID == "active-sess-1")
+                #expect(getSessions.withLock { $0 == ["active-sess-1"] })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+    }
+
+    @Test("SSE initialize replies only enter awaitingInitialized and adopt sessionID on a matching JSON-RPC result, including across SEP-1699 resumption")
+    func sseInitializeRepliesCheckPayloadAndResumption() async throws {
+        // Case 1: SSE initialize carrying a JSON-RPC error does not adopt sessionID or open GET.
+        do {
+            let key = UUID().uuidString
+            let gets = Mutex(0)
+            let sseError = Data(
+                "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad init\"}}\n\n".utf8)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    gets.withLock { $0 += 1 }
+                    return Self.reply(request, status: 405)
+                }
+                return Self.reply(
+                    request, status: 200, data: sseError,
+                    headers: [
+                        HTTPHeaderName.contentType: "text/event-stream",
+                        HTTPHeaderName.sessionID: "sse-error-sess",
+                    ])
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                protocolVersion: Version.v2025_11_25)
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                let stream = await transport.receive()
+                var iterator = stream.makeAsyncIterator()
+                let received = try await iterator.next()
+                #expect(received != nil)
+                #expect(await transport.sessionID == nil)
+                #expect(gets.withLock { $0 == 0 })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+
+        // Case 2: SSE initialize primed then resumed via SEP-1699 carries pending sessionID on resumption GET,
+        // adopts sessionID on the resumed result, holds standalone GET until notifications/initialized, and then opens GET.
+        do {
+            let key = UUID().uuidString
+            let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
+            let resumeRequests = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
+            let standaloneGets = Mutex<[String?]>([])
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    if let lastEventID = request.value(forHTTPHeaderField: HTTPHeaderName.lastEventID) {
+                        resumeRequests.withLock {
+                            $0.append((request.value(forHTTPHeaderField: HTTPHeaderName.sessionID), lastEventID))
+                        }
+                        return Self.reply(
+                            request, status: 200,
+                            data: Data("id: p2\ndata: \(initPayload)\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    standaloneGets.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                    return Self.reply(request, status: 405)
+                }
+                let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+                if bodyText.contains("\"initialize\"") {
+                    return Self.reply(
+                        request, status: 200,
+                        data: Data("id: p1\nretry: 10\ndata: \n\n".utf8),
+                        headers: [
+                            HTTPHeaderName.contentType: "text/event-stream",
+                            HTTPHeaderName.sessionID: "sse-resumed-sess",
+                        ])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                protocolVersion: Version.v2025_11_25)
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                let resumes = resumeRequests.withLock { $0 }
+                #expect(resumes.count == 1)
+                #expect(resumes.first?.sessionID == "sse-resumed-sess")
+                #expect(resumes.first?.lastEventID == "p1")
+                #expect(await transport.sessionID == "sse-resumed-sess")
+                // Standalone GET must still be parked until notifications/initialized completes.
+                #expect(standaloneGets.withLock { $0.isEmpty })
+
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { standaloneGets.withLock { $0 == ["sse-resumed-sess"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
         }
     }
 
