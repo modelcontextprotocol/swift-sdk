@@ -1620,6 +1620,7 @@ public actor HTTPClientTransport: Transport {
                 try await resumeResponseStream(
                     after: lastEventID, retry: retry, awaiting: awaited, request: message,
                     sessionIDOverride: pendingInitializeSessionID,
+                    latchResumedSessionID: isCandidateInitializeReply,
                     onBeforeYieldMessage: { data, replySessionID in
                         guard let initializeStreamToken,
                             let effectiveSessionID = pendingInitializeSessionID ?? replySessionID,
@@ -1737,11 +1738,13 @@ public actor HTTPClientTransport: Transport {
         return true
     }
 
-    /// The ID of an incoming server-to-client JSON-RPC request (a message with
-    /// a string `method`, a non-null `id`, and neither `result` nor `error`), or `nil`.
+    /// The ID of an incoming server-to-client JSON-RPC 2.0 request (a message with
+    /// `"jsonrpc": "2.0"`, a string `method`, a non-null `id`, and neither `result`
+    /// nor `error`), or `nil`.
     static func incomingRequestID(in data: Data) -> ID? {
         if let scanned = TopLevelJSONScanner.scan(data) {
-            guard scanned.method != nil,
+            guard scanned.jsonrpcIs2_0,
+                scanned.method != nil,
                 !scanned.hasResult,
                 !scanned.hasError,
                 let id = scanned.id
@@ -1751,6 +1754,7 @@ public actor HTTPClientTransport: Transport {
             return id
         }
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            json["jsonrpc"] as? String == "2.0",
             json["method"] is String,
             json["result"] == nil,
             json["error"] == nil
@@ -2709,6 +2713,7 @@ public actor HTTPClientTransport: Transport {
     private func resumeResponseStream(
         after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage,
         sessionIDOverride: String? = nil,
+        latchResumedSessionID: Bool = false,
         onBeforeYieldMessage: (Data, String?) -> Void = { _, _ in },
         onMatchingResponse: (Data, String?) -> Void = { _, _ in }
     ) async throws {
@@ -2718,6 +2723,7 @@ public actor HTTPClientTransport: Transport {
             deliverStreamLoss(for: requestData, reason: "The server closed the response stream without a response")
             return
         }
+        var activeSessionIDOverride = sessionIDOverride
         var lastEventID = eventID
         var lastEventIDDigest: SHA256Digest?
         var retry = retry
@@ -2759,7 +2765,7 @@ public actor HTTPClientTransport: Transport {
                         lastEventID: resumeFrom,
                         protocolVersion: version,
                         requestID: id,
-                        sessionIDOverride: sessionIDOverride
+                        sessionIDOverride: activeSessionIDOverride
                     )
                 else { return }
                 reply = opened
@@ -2777,6 +2783,11 @@ public actor HTTPClientTransport: Transport {
                     "The server refused to resume a response stream",
                     metadata: ["status": "\(reply.statusCode)"])
                 break
+            }
+            if latchResumedSessionID, activeSessionIDOverride == nil,
+                reply.acceptSessionID, let replySessionID = reply.sessionID
+            {
+                activeSessionIDOverride = replySessionID
             }
             var responded = false
             var progressed = false
@@ -2804,12 +2815,12 @@ public actor HTTPClientTransport: Transport {
                         if seenEventIDs.insert(digest: digest) { progressed = true }
                     },
                     onBeforeYieldMessage: { data in
-                        onBeforeYieldMessage(data, reply.acceptSessionID ? reply.sessionID : nil)
+                        onBeforeYieldMessage(data, activeSessionIDOverride)
                     },
                     onResponse: { responseID, data in
                         guard responseID == id else { return }
                         responded = true
-                        onMatchingResponse(data, reply.acceptSessionID ? reply.sessionID : nil)
+                        onMatchingResponse(data, activeSessionIDOverride)
                     })
             } catch {
                 if Task.isCancelled { return }

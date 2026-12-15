@@ -968,18 +968,21 @@ struct HTTPClientNegotiationTests {
                 return Self.reply(request, status: 500)
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
-                sessionIDWaitTimeout: .seconds(60))
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.init-500") { _ in log })
             try await withCleanup {
                 try await transport.connect()
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
                 await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
                 await #expect(throws: MCPError.self) {
                     try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
                 }
-                try await Task.sleep(for: .milliseconds(150))
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
                 #expect(gets.withLock { $0 } == 0)
             } cleanup: {
                 await transport.disconnect()
@@ -1016,10 +1019,12 @@ struct HTTPClientNegotiationTests {
                     headers: [HTTPHeaderName.sessionID: "sess-\(n)"])
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
-                sessionIDWaitTimeout: .seconds(60))
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.stateless-reset") { _ in log })
             try await withCleanup {
                 try await transport.connect()
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
@@ -1030,11 +1035,13 @@ struct HTTPClientNegotiationTests {
                 // Switch to stateless and back to handshake: GET must stay parked until re-initialized.
                 await transport.didNegotiate(protocolVersion: Version.v2026_07_28)
                 await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-                try await Task.sleep(for: .milliseconds(150))
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting for session initialization") } })
                 #expect(getSessions.withLock { $0 } == ["sess-1"])
 
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{}}"#.utf8))
-                try await Task.sleep(for: .milliseconds(100))
+                #expect(await eventually {
+                    log.messages.filter { $0.contains("Starting SSE retry loop") }.count >= 2
+                })
                 #expect(getSessions.withLock { $0 } == ["sess-1"])
 
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -1076,10 +1083,12 @@ struct HTTPClientNegotiationTests {
                 return Self.reply(request, status: 404)
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
-                sessionIDWaitTimeout: .seconds(60))
+                sessionIDWaitTimeout: .seconds(60),
+                logger: Logger(label: "mcp.test.expiry-reset") { _ in log })
             try await withCleanup {
                 try await transport.connect()
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
@@ -1095,11 +1104,13 @@ struct HTTPClientNegotiationTests {
 
                 // Re-negotiating without a new session must not open GET with nil session ID.
                 await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-                try await Task.sleep(for: .milliseconds(150))
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting for session initialization") } })
                 #expect(getSessions.withLock { $0 } == ["exp-1"])
 
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{}}"#.utf8))
-                try await Task.sleep(for: .milliseconds(100))
+                #expect(await eventually {
+                    log.messages.filter { $0.contains("Starting SSE retry loop") }.count >= 2
+                })
                 #expect(getSessions.withLock { $0 } == ["exp-1"])
 
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
@@ -3008,6 +3019,29 @@ struct HTTPClientNegotiationTests {
                 for: .number(1)))
         #expect(!HTTPClientTransport.isSuccessfulInitializeResponse(Data(), for: .number(1)))
         #expect(!HTTPClientTransport.isSuccessfulInitializeResponse(Data("not json".utf8), for: .number(1)))
+
+        // incomingRequestID requires jsonrpc == "2.0", a string method, a non-null id, and no result/error.
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"jsonrpc":"2.0","id":"srv-1","method":"ping"}"#.utf8)) == .string("srv-1"))
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"jsonrpc":"2.0","id":7,"\u006dethod":"ping"}"#.utf8)) == .number(7))
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"jsonrpc":"1.0","id":"srv-1","method":"ping"}"#.utf8)) == nil)
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"id":"srv-1","method":"ping"}"#.utf8)) == nil)
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"id":7,"\u006dethod":"ping"}"#.utf8)) == nil)
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"jsonrpc":"2.0","method":"notifications/test"}"#.utf8)) == nil)
+        #expect(
+            HTTPClientTransport.incomingRequestID(
+                in: Data(#"{"jsonrpc":"2.0","id":1,"result":{}}"#.utf8)) == nil)
     }
 
     @Test("HTTP 200 JSON-RPC error, unexpected content-type, or oversized body on initialize does not enter awaitingInitialized, adopt sessionID, or kill an open standalone GET")
@@ -3214,13 +3248,16 @@ struct HTTPClientNegotiationTests {
                     ])
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
                 sessionIDWaitTimeout: .seconds(60),
-                protocolVersion: Version.v2025_11_25)
+                protocolVersion: Version.v2025_11_25,
+                logger: Logger(label: "mcp.test.init-non2xx-\(status)") { _ in log })
             try await withCleanup {
                 try await transport.connect()
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting for session initialization") } })
                 await #expect {
                     try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
                 } throws: { error in
@@ -3230,6 +3267,7 @@ struct HTTPClientNegotiationTests {
                     return httpError.statusCode == status
                 }
                 #expect(await transport.sessionID == nil)
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
                 #expect(gets.withLock { $0 == 0 })
             } cleanup: {
                 await transport.disconnect()
@@ -3259,19 +3297,23 @@ struct HTTPClientNegotiationTests {
                     ])
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
                 sessionIDWaitTimeout: .seconds(60),
-                protocolVersion: Version.v2025_11_25)
+                protocolVersion: Version.v2025_11_25,
+                logger: Logger(label: "mcp.test.sse-init-error") { _ in log })
             try await withCleanup {
                 try await transport.connect()
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting for session initialization") } })
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
                 let stream = await transport.receive()
                 var iterator = stream.makeAsyncIterator()
                 let received = try await iterator.next()
                 #expect(received != nil)
                 #expect(await transport.sessionID == nil)
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
                 #expect(gets.withLock { $0 == 0 })
             } cleanup: {
                 await transport.disconnect()
@@ -3409,13 +3451,16 @@ struct HTTPClientNegotiationTests {
                     ])
             }
 
+            let log = CapturingLogHandler(minimumLevel: .debug)
             let transport = HTTPClientTransport(
                 endpoint: endpoint,
                 configuration: configuration(key: key),
                 sessionIDWaitTimeout: .seconds(60),
-                protocolVersion: Version.v2025_11_25)
+                protocolVersion: Version.v2025_11_25,
+                logger: Logger(label: "mcp.test.sse-resumed-err") { _ in log })
             try await withCleanup {
                 try await transport.connect()
+                #expect(await eventually { log.messages.contains { $0.contains("Waiting for session initialization") } })
                 try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
                 let stream = await transport.receive()
                 var iterator = stream.makeAsyncIterator()
@@ -3423,6 +3468,7 @@ struct HTTPClientNegotiationTests {
                 #expect(received != nil)
                 #expect(resumeCount.withLock { $0 == 1 })
                 #expect(await transport.sessionID == nil)
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
                 #expect(standaloneGets.withLock { $0 == 0 })
             } cleanup: {
                 await transport.disconnect()
@@ -3473,6 +3519,75 @@ struct HTTPClientNegotiationTests {
 
                 try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
                 #expect(await eventually { standaloneGets.withLock { $0 == ["sse-resume-header-sess"] } })
+            } cleanup: {
+                await transport.disconnect()
+            }
+        }
+
+        // Case 6: Multi-hop SEP-1699 initialize resumption where POST initialize omits Mcp-Session-Id,
+        // resumption GET #1 supplies Mcp-Session-Id and closes after an intermediate event, and resumption
+        // GET #2 carries that latched session ID and omits the header on the final InitializeResult reply.
+        do {
+            let key = UUID().uuidString
+            let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
+            let resumeRequests = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
+            let standaloneGets = Mutex<[String?]>([])
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    if let lastEventID = request.value(forHTTPHeaderField: HTTPHeaderName.lastEventID) {
+                        let hop = resumeRequests.withLock { list -> Int in
+                            list.append((request.value(forHTTPHeaderField: HTTPHeaderName.sessionID), lastEventID))
+                            return list.count
+                        }
+                        if hop == 1 {
+                            return Self.reply(
+                                request, status: 200,
+                                data: Data(
+                                    "id: p2\nretry: 10\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"t\",\"progress\":1}}\n\n"
+                                        .utf8),
+                                headers: [
+                                    HTTPHeaderName.contentType: "text/event-stream",
+                                    HTTPHeaderName.sessionID: "sse-hop1-sess",
+                                ])
+                        }
+                        return Self.reply(
+                            request, status: 200,
+                            data: Data("id: p3\ndata: \(initPayload)\n\n".utf8),
+                            headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                    }
+                    standaloneGets.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                    return Self.reply(request, status: 405)
+                }
+                let bodyText = String(decoding: Self.body(of: request), as: UTF8.self)
+                if bodyText.contains("\"initialize\"") {
+                    return Self.reply(
+                        request, status: 200,
+                        data: Data("id: p1\nretry: 10\ndata: \n\n".utf8),
+                        headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                sessionIDWaitTimeout: .seconds(60),
+                protocolVersion: Version.v2025_11_25)
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                let resumes = resumeRequests.withLock { $0 }
+                #expect(resumes.count == 2)
+                #expect(resumes[0].sessionID == nil)
+                #expect(resumes[0].lastEventID == "p1")
+                #expect(resumes[1].sessionID == "sse-hop1-sess")
+                #expect(resumes[1].lastEventID == "p2")
+                #expect(await transport.sessionID == "sse-hop1-sess")
+                #expect(standaloneGets.withLock { $0.isEmpty })
+
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { standaloneGets.withLock { $0 == ["sse-hop1-sess"] } })
             } cleanup: {
                 await transport.disconnect()
             }
