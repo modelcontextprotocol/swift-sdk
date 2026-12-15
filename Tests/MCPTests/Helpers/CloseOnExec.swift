@@ -13,6 +13,14 @@
 #endif
 
 #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+    #if canImport(Glibc) || canImport(Musl)
+        // Swift's Glibc/Musl modules do not export `pipe2` without `_GNU_SOURCE`, and
+        // `FileDescriptor.pipe(options: .closeOnExec)` requires swift-system 1.7+ while
+        // Package.swift allows `from: "1.0.0"`. Both glibc (2.9+) and musl export `pipe2`.
+        @_silgen_name("pipe2")
+        private func linuxPipe2(_ fds: UnsafeMutablePointer<Int32>, _ flags: Int32) -> Int32
+    #endif
+
     /// Helpers for creating test pipes, sockets, and duplicated descriptors with `FD_CLOEXEC`
     /// set so concurrent exit-test child processes on Linux cannot inherit parent test
     /// descriptors and delay or suppress EOF, `ECONNRESET`, or `EPIPE`.
@@ -29,7 +37,11 @@
         /// Creates a pipe whose descriptors have `FD_CLOEXEC` set (atomically via `pipe2` on Linux).
         static func makePipe() throws -> (readEnd: FileDescriptor, writeEnd: FileDescriptor) {
             #if canImport(Glibc) || canImport(Musl)
-                return try FileDescriptor.pipe(options: .closeOnExec)
+                var fds: [Int32] = [-1, -1]
+                guard linuxPipe2(&fds, O_CLOEXEC) == 0 else {
+                    throw Errno(rawValue: errno)
+                }
+                return (FileDescriptor(rawValue: fds[0]), FileDescriptor(rawValue: fds[1]))
             #else
                 let (readEnd, writeEnd) = try FileDescriptor.pipe()
                 mark(readEnd.rawValue)

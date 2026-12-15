@@ -134,7 +134,9 @@ enum LoopbackTCP {
         }
     }
 
-    /// Returns the two ends of a new TCP connection on 127.0.0.1.
+    /// Returns the two ends of a new TCP connection on 127.0.0.1 as `(accepted, client)`,
+    /// so callers passing the second element to ``reset(_:)`` close the atomically
+    /// `SOCK_CLOEXEC` client descriptor on Linux.
     static func connectedPair() throws -> (Int32, Int32) {
         let (listener, port) = try bindListener(backlog: 1)
         defer { _ = close(listener) }
@@ -153,14 +155,13 @@ enum LoopbackTCP {
             throw error
         }
         // The connection is in the listen backlog already, so this returns at once.
-        let server = accept(listener, nil, nil)
+        let server = acceptConnection(on: listener)
         guard server >= 0 else {
             let error = Errno(rawValue: errno)
             _ = close(client)
             throw error
         }
-        CloseOnExec.mark(server)
-        return (client, server)
+        return (server, client)
     }
 
     /// Closes `socket` with a reset instead of a normal close (`SO_LINGER` with a zero

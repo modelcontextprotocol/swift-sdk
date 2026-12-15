@@ -1623,10 +1623,11 @@ struct StdioTransportTests {
                     do {
                         let primary = posix_openpt(O_RDWR | O_NOCTTY)
                         try #require(primary >= 0)
+                        CloseOnExec.mark(primary)
                         defer { _ = close(primary) }
                         try #require(grantpt(primary) == 0 && unlockpt(primary) == 0)
                         let path = try Self.replicaTerminalPath(for: primary)
-                        let terminalDescriptor = open(path, O_WRONLY | O_NOCTTY)
+                        let terminalDescriptor = open(path, O_WRONLY | O_NOCTTY | O_CLOEXEC)
                         try #require(terminalDescriptor >= 0)
                         let terminal = FileDescriptor(rawValue: terminalDescriptor)
                         let (input, writer) = try CloseOnExec.makePipe()
@@ -2091,21 +2092,35 @@ struct StdioTransportTests {
             let queue = DispatchQueue(label: "mcp.test.poll-readiness.write")
             let monitor = try PollReadinessMonitor.shared()
             let writable = try DescriptorReadiness(writer, for: .write, queue: queue, pollMonitor: monitor)
-            #expect(!writable.isReadyNow())
+            var waiter: Task<Void, Swift.Error>?
+            var bodyError: (any Swift.Error)?
+            do {
+                #expect(!writable.isReadyNow())
 
-            let waiter = Task {
-                try await writable.wait(cancellable: false)
-            }
-            #expect(await eventually { writable.isPollingInMonitor })
-            readerClosed = true
-            try reader.close()
+                let task = Task {
+                    try await writable.wait(cancellable: false)
+                }
+                waiter = task
+                #expect(await eventually { writable.isPollingInMonitor })
+                readerClosed = true
+                try reader.close()
 
-            let woke = await outcome(within: .seconds(30)) {
-                try await waiter.value
+                let woke = await outcome(within: .seconds(30)) {
+                    try await task.value
+                }
+                #expect(!woke.didTimeOut, "PollReadinessMonitor failed to wake full-pipe writer on POLLERR")
+                #expect(woke.error == nil, "Got \(woke)")
+            } catch {
+                bodyError = error
             }
-            #expect(!woke.didTimeOut, "PollReadinessMonitor failed to wake full-pipe writer on POLLERR")
-            #expect(woke.error == nil, "Got \(woke)")
+            waiter?.cancel()
             await writable.close()
+            if let waiter {
+                _ = await waiter.result
+            }
+            if let bodyError {
+                throw bodyError
+            }
         }
 
         @Test(
@@ -2128,35 +2143,51 @@ struct StdioTransportTests {
                 }
                 let readableA = try DescriptorReadiness(readerA, for: .read, queue: queue, pollMonitor: monitor)
                 let readableB = try DescriptorReadiness(readerB, for: .read, queue: queue, pollMonitor: monitor)
-                #expect(!readableA.isReadyNow())
-                #expect(!readableB.isReadyNow())
+                var waiters: [Task<Void, Swift.Error>] = []
+                var bodyError: (any Swift.Error)?
+                do {
+                    #expect(!readableA.isReadyNow())
+                    #expect(!readableB.isReadyNow())
 
-                let waitA = Task { try await readableA.wait(cancellable: true) }
-                let waitB = Task { try await readableB.wait(cancellable: true) }
-                #expect(await eventually { readableA.isPollingInMonitor && readableB.isPollingInMonitor })
+                    let waitA = Task { try await readableA.wait(cancellable: true) }
+                    let waitB = Task { try await readableB.wait(cancellable: true) }
+                    waiters.append(contentsOf: [waitA, waitB])
+                    #expect(await eventually { readableA.isPollingInMonitor && readableB.isPollingInMonitor })
 
-                try writerA.writeAll(Data("x".utf8))
-                let wokeA = await outcome(within: .seconds(30)) { try await waitA.value }
-                #expect(!wokeA.didTimeOut && wokeA.error == nil)
-                #expect(await eventually { readableB.isPollingInMonitor })
+                    try writerA.writeAll(Data("x".utf8))
+                    let wokeA = await outcome(within: .seconds(30)) { try await waitA.value }
+                    #expect(!wokeA.didTimeOut && wokeA.error == nil)
+                    #expect(await eventually { readableB.isPollingInMonitor })
 
-                // Drain byte, then verify EOF (POLLHUP) wakes readableA.
-                var byte: UInt8 = 0
-                _ = try withUnsafeMutableBytes(of: &byte) { try readerA.read(into: $0) }
-                let waitEOF = Task { try await readableA.wait(cancellable: true) }
-                #expect(await eventually { readableA.isPollingInMonitor })
-                writerAClosed = true
-                try writerA.close()
-                let wokeEOF = await outcome(within: .seconds(30)) { try await waitEOF.value }
-                #expect(!wokeEOF.didTimeOut && wokeEOF.error == nil)
+                    // Drain byte, then verify EOF (POLLHUP) wakes readableA.
+                    var byte: UInt8 = 0
+                    _ = try withUnsafeMutableBytes(of: &byte) { try readerA.read(into: $0) }
+                    let waitEOF = Task { try await readableA.wait(cancellable: true) }
+                    waiters.append(waitEOF)
+                    #expect(await eventually { readableA.isPollingInMonitor })
+                    writerAClosed = true
+                    try writerA.close()
+                    let wokeEOF = await outcome(within: .seconds(30)) { try await waitEOF.value }
+                    #expect(!wokeEOF.didTimeOut && wokeEOF.error == nil)
 
-                // readableB stayed parked until cancelled.
-                waitB.cancel()
-                let cancelledB = await outcome(within: .seconds(30)) { try await waitB.value }
-                #expect(cancelledB.error is CancellationError)
-
+                    // readableB stayed parked until cancelled.
+                    waitB.cancel()
+                    let cancelledB = await outcome(within: .seconds(30)) { try await waitB.value }
+                    #expect(cancelledB.error is CancellationError)
+                } catch {
+                    bodyError = error
+                }
+                for waiter in waiters {
+                    waiter.cancel()
+                }
                 await readableA.close()
                 await readableB.close()
+                for waiter in waiters {
+                    _ = await waiter.result
+                }
+                if let bodyError {
+                    throw bodyError
+                }
             }
 
             // 2. close() resumes pending waiters with connectionClosed and releases the descriptor.
@@ -2186,7 +2217,7 @@ struct StdioTransportTests {
                     try? writer.close()
                 }
                 let highFD = try #require(
-                    [Int32(4096), 512, 128].lazy
+                    [Int32(4224), 576, 160].lazy
                         .map { fcntl(reader.rawValue, F_DUPFD_CLOEXEC, $0) }
                         .first(where: { $0 >= 0 })
                 )

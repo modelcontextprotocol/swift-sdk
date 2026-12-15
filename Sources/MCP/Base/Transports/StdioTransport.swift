@@ -99,7 +99,8 @@ import Synchronization
         #endif
         private var readTask: Task<Void, Never>?
         private var disconnectTask: Task<Void, Never>?
-        /// The queue the readiness sources of both descriptors run their handlers on.
+        /// The queue used for Darwin dispatch source handlers and unwatched retry timers
+        /// (Linux watched descriptors use ``PollReadinessMonitor``).
         private let queue = DispatchQueue(label: "mcp.transport.stdio")
         /// Waits until `input` can be read; set by ``connect()``.
         private var readable: DescriptorReadiness?
@@ -817,8 +818,7 @@ import Synchronization
             var releaseWaiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
         }
 
-        private final class ThreadBox: @unchecked Sendable {
-            // @unchecked Sendable: read once by the newly spawned monitor thread.
+        private final class ThreadBox: Sendable {
             let body: @Sendable () -> Void
             init(_ body: @escaping @Sendable () -> Void) { self.body = body }
         }
@@ -845,17 +845,9 @@ import Synchronization
         private let state = Mutex(State())
 
         private init() throws {
-            let (readEnd, writeEnd) = try FileDescriptor.pipe()
-            do {
-                try Self.configureWakeDescriptor(readEnd.rawValue)
-                try Self.configureWakeDescriptor(writeEnd.rawValue)
-            } catch {
-                try? readEnd.close()
-                try? writeEnd.close()
-                throw error
-            }
-            self.wakeReadFD = readEnd.rawValue
-            self.wakeWriteFD = writeEnd.rawValue
+            let (readFD, writeFD) = try Self.makeWakeChannel()
+            self.wakeReadFD = readFD
+            self.wakeWriteFD = writeFD
 
             let status = Self.spawnMonitorThread { [self] in
                 self.runLoop()
@@ -867,15 +859,49 @@ import Synchronization
             }
         }
 
-        private static func configureWakeDescriptor(_ fd: Int32) throws {
-            guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
-                throw Errno(rawValue: errno)
-            }
-            let flags = fcntl(fd, F_GETFL)
-            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
-                throw Errno(rawValue: errno)
-            }
+        private static func makeWakeChannel() throws -> (readFD: Int32, writeFD: Int32) {
+            #if canImport(Glibc) || canImport(Musl)
+                // Create the wake channel atomically with `SOCK_CLOEXEC | SOCK_NONBLOCK` so a
+                // concurrent fork/exec cannot inherit the descriptors, without relying on
+                // `pipe2` (not exported by Swift's Glibc/Musl modules) or swift-system 1.7+.
+                #if canImport(Glibc)
+                    let type =
+                        Int32(SOCK_STREAM.rawValue)
+                        | Int32(bitPattern: Glibc.SOCK_CLOEXEC.rawValue)
+                        | Int32(bitPattern: Glibc.SOCK_NONBLOCK.rawValue)
+                #else
+                    let type = SOCK_STREAM | Musl.SOCK_CLOEXEC | Musl.SOCK_NONBLOCK
+                #endif
+                var fds: [Int32] = [-1, -1]
+                guard socketpair(AF_UNIX, type, 0, &fds) == 0 else {
+                    throw Errno(rawValue: errno)
+                }
+                return (fds[0], fds[1])
+            #else
+                let (readEnd, writeEnd) = try FileDescriptor.pipe()
+                do {
+                    try Self.configureWakeDescriptor(readEnd.rawValue)
+                    try Self.configureWakeDescriptor(writeEnd.rawValue)
+                } catch {
+                    try? readEnd.close()
+                    try? writeEnd.close()
+                    throw error
+                }
+                return (readEnd.rawValue, writeEnd.rawValue)
+            #endif
         }
+
+        #if canImport(Darwin)
+            private static func configureWakeDescriptor(_ fd: Int32) throws {
+                guard fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 else {
+                    throw Errno(rawValue: errno)
+                }
+                let flags = fcntl(fd, F_GETFL)
+                guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
+                    throw Errno(rawValue: errno)
+                }
+            }
+        #endif
 
         private static func spawnMonitorThread(_ body: @escaping @Sendable () -> Void) -> Int32 {
             var attr = pthread_attr_t()
@@ -1167,9 +1193,11 @@ import Synchronization
             Int16(direction == .read ? POLLIN : POLLOUT)
         }
 
-        /// Creates a waiter for `descriptor`, whose source runs its handlers on `queue`.
+        /// Creates a waiter for `descriptor`, using `queue` for Darwin dispatch source handlers
+        /// and unwatched retry timers (Linux watched descriptors use ``PollReadinessMonitor``).
         ///
-        /// - Throws: ``MCPError/transportError(_:)`` when the descriptor is not open.
+        /// - Throws: ``MCPError/transportError(_:)`` when the descriptor is not open or the
+        ///   Linux poll monitor cannot be initialized.
         convenience init(
             _ descriptor: FileDescriptor,
             for direction: Direction,
