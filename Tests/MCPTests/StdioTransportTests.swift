@@ -22,8 +22,8 @@ import Testing
 struct StdioTransportTests {
     @Test("Connection")
     func testStdioTransportConnection() async throws {
-        let (input, _) = try FileDescriptor.pipe()
-        let (_, output) = try FileDescriptor.pipe()
+        let (input, _) = try CloseOnExec.makePipe()
+        let (_, output) = try CloseOnExec.makePipe()
         let transport = StdioTransport(input: input, output: output, logger: nil)
         try await transport.connect()
         await transport.disconnect()
@@ -56,8 +56,8 @@ struct StdioTransportTests {
         "connect() and disconnect() leave the descriptors' flags unchanged",
         arguments: DescriptorMode.allCases)
     func testFlagsUnchanged(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -86,8 +86,8 @@ struct StdioTransportTests {
 
     @Test("Disconnect releases a send waiting for room in the output", arguments: DescriptorMode.allCases)
     func testDisconnectDuringBackpressuredSend(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -113,8 +113,8 @@ struct StdioTransportTests {
 
     @Test("Disconnect releases a read waiting for input", arguments: DescriptorMode.allCases)
     func testDisconnectReleasesWaitingRead(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -168,8 +168,8 @@ struct StdioTransportTests {
 
     @Test("Concurrent backpressured sends write whole frames in call order")
     func testConcurrentSendsDoNotInterleave() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -211,8 +211,8 @@ struct StdioTransportTests {
 
     @Test("A send cancelled while it waits for its turn throws, and later sends still go out")
     func testCancelledWaitingSend() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -243,8 +243,8 @@ struct StdioTransportTests {
 
     @Test("A send cancelled mid-frame finishes it before the next send writes", arguments: DescriptorMode.allCases)
     func testSendCancelledMidFrame(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -299,8 +299,8 @@ struct StdioTransportTests {
         "A send cancelled before it writes anything leaves the output to the next send",
         arguments: DescriptorMode.allCases)
     func testSendCancelledBeforeWriting(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -351,8 +351,8 @@ struct StdioTransportTests {
 
     @Test("Disconnect ends a cancelled send that is finishing its message")
     func testDisconnectEndsCancelledSendMidFrame() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -379,8 +379,8 @@ struct StdioTransportTests {
 
     @Test("Disconnect releases sends waiting for their turn")
     func testDisconnectReleasesWaitingSends() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -415,38 +415,31 @@ struct StdioTransportTests {
     func testSocketPair() async throws {
         // Node.js gives a child process socket pairs, not pipes, as stdin and stdout;
         // on Darwin their st_dev is negative.
-        #if canImport(Glibc)
-            let stream = Int32(SOCK_STREAM.rawValue)
-        #else
-            let stream = SOCK_STREAM
-        #endif
-        var input: [Int32] = [0, 0]
-        var output: [Int32] = [0, 0]
-        #expect(socketpair(AF_UNIX, stream, 0, &input) == 0)
-        #expect(socketpair(AF_UNIX, stream, 0, &output) == 0)
-        defer { for fd in input + output { _ = close(fd) } }
-        let inputFlags = Self.statusFlags(input[0])
-        let outputFlags = Self.statusFlags(output[0])
+        let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+        let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+        defer { for fd in [input0, input1, output0, output1] { _ = close(fd) } }
+        let inputFlags = Self.statusFlags(input0)
+        let outputFlags = Self.statusFlags(output0)
 
         let transport = StdioTransport(
-            input: FileDescriptor(rawValue: input[0]), output: FileDescriptor(rawValue: output[0]),
+            input: FileDescriptor(rawValue: input0), output: FileDescriptor(rawValue: output0),
             logger: nil)
         try await transport.connect()
         let received: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
         var messages = received.makeAsyncIterator()
-        try FileDescriptor(rawValue: input[1]).writeAll(Data("{\"a\":1}\n".utf8))
+        try FileDescriptor(rawValue: input1).writeAll(Data("{\"a\":1}\n".utf8))
         #expect(try await messages.next() == Data("{\"a\":1}".utf8))
         try await transport.send(Data("{}".utf8))
-        #expect(try await Self.read(FileDescriptor(rawValue: output[1]), upTo: 3) == Data("{}\n".utf8))
+        #expect(try await Self.read(FileDescriptor(rawValue: output1), upTo: 3) == Data("{}\n".utf8))
         await transport.disconnect()
-        #expect(Self.statusFlags(input[0]) == inputFlags)
-        #expect(Self.statusFlags(output[0]) == outputFlags)
+        #expect(Self.statusFlags(input0) == inputFlags)
+        #expect(Self.statusFlags(output0) == outputFlags)
     }
 
     @Test("Send Message")
     func testStdioTransportSendMessage() async throws {
-        let (reader, output) = try FileDescriptor.pipe()
-        let (input, _) = try FileDescriptor.pipe()
+        let (reader, output) = try CloseOnExec.makePipe()
+        let (input, _) = try CloseOnExec.makePipe()
         let transport = StdioTransport(input: input, output: output, logger: nil)
         try await transport.connect()
 
@@ -468,8 +461,8 @@ struct StdioTransportTests {
 
     @Test("Receive Message")
     func testStdioTransportReceiveMessage() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (_, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (_, output) = try CloseOnExec.makePipe()
         let transport = StdioTransport(input: input, output: output, logger: nil)
         try await transport.connect()
 
@@ -492,8 +485,8 @@ struct StdioTransportTests {
 
     @Test("Read buffer releases parsed messages")
     func testReadBufferStaysBounded() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -567,8 +560,8 @@ struct StdioTransportTests {
 
     @Test("A message read in many pieces is searched for its newline once")
     func testLongMessageIsSearchedOnce() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -598,8 +591,8 @@ struct StdioTransportTests {
 
     @Test("A message longer than 16 MiB ends the receive stream")
     func testMessageOverLimitEndsStream() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -625,8 +618,8 @@ struct StdioTransportTests {
 
     @Test("A custom limit bounds an unterminated message across reads")
     func customMessageOverLimit() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -660,8 +653,8 @@ struct StdioTransportTests {
 
     @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
     func testCompletedMessageOverLimitEndsStream() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -695,8 +688,8 @@ struct StdioTransportTests {
 
     @Test("A terminated custom oversize frame discards following messages")
     func terminatedCustomOversizeDiscardsFollowing() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -719,8 +712,8 @@ struct StdioTransportTests {
 
     @Test("A message of exactly 16 MiB is delivered")
     func testMessageAtLimitIsDelivered() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -743,8 +736,8 @@ struct StdioTransportTests {
 
     @Test("Custom and raised limits deliver exact-boundary messages", arguments: [1024, 20 << 20, Int.max])
     func customMessageAtLimit(limit: Int) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -767,8 +760,8 @@ struct StdioTransportTests {
 
     @Test("Invalid JSON")
     func testStdioTransportInvalidJSON() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (_, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (_, output) = try CloseOnExec.makePipe()
         let transport = StdioTransport(input: input, output: output, logger: nil)
         try await transport.connect()
 
@@ -787,7 +780,7 @@ struct StdioTransportTests {
 
     @Test("Send Error")
     func testStdioTransportSendError() async throws {
-        let (input, _) = try FileDescriptor.pipe()
+        let (input, _) = try CloseOnExec.makePipe()
         let transport = StdioTransport(
             input: input,
             output: FileDescriptor(rawValue: -1),  // Invalid fd
@@ -806,7 +799,7 @@ struct StdioTransportTests {
 
     @Test("Receive Error")
     func testStdioTransportReceiveError() async throws {
-        let (_, output) = try FileDescriptor.pipe()
+        let (_, output) = try CloseOnExec.makePipe()
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: -1),  // Invalid fd
             output: output,
@@ -827,8 +820,8 @@ struct StdioTransportTests {
 
     @Test("A read waits without polling")
     func testIdleReadDoesNotPoll() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -858,8 +851,8 @@ struct StdioTransportTests {
 
     @Test("A cancelled send still writes when the output has room", arguments: DescriptorMode.allCases)
     func testCancelledSendWithRoomWrites(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -883,8 +876,8 @@ struct StdioTransportTests {
 
     @Test("A 16 MiB send through a pipe completes", arguments: DescriptorMode.allCases)
     func testLargeSendCompletes(mode: DescriptorMode) async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -910,8 +903,8 @@ struct StdioTransportTests {
 
     @Test("A send to a blocking output with room writes every chunk without waiting")
     func testSendWithRoomDoesNotWait() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -941,9 +934,10 @@ struct StdioTransportTests {
             try? FileManager.default.removeItem(at: outputURL)
         }
         try Self.framed(Self.framingMessages).write(to: inputURL)
-        let input = try FileDescriptor.open(inputURL.path, .readOnly)
+        let input = try FileDescriptor.open(inputURL.path, .readOnly, options: .closeOnExec)
         let output = try FileDescriptor.open(
-            outputURL.path, .writeOnly, options: [.create, .truncate], permissions: .ownerReadWrite)
+            outputURL.path, .writeOnly, options: [.create, .truncate, .closeOnExec],
+            permissions: .ownerReadWrite)
         defer {
             try? input.close()
             try? output.close()
@@ -974,8 +968,8 @@ struct StdioTransportTests {
 
     @Test("/dev/null as input ends the stream, and as output takes every send")
     func testDevNull() async throws {
-        let input = try FileDescriptor.open("/dev/null", .readOnly)
-        let output = try FileDescriptor.open("/dev/null", .writeOnly)
+        let input = try FileDescriptor.open("/dev/null", .readOnly, options: .closeOnExec)
+        let output = try FileDescriptor.open("/dev/null", .writeOnly, options: .closeOnExec)
         defer {
             try? input.close()
             try? output.close()
@@ -1023,8 +1017,8 @@ struct StdioTransportTests {
 
     @Test("The end of the input finishes the stream without an error")
     func testEndOfInputFinishesNormally() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? reader.close()
@@ -1046,8 +1040,9 @@ struct StdioTransportTests {
     @Test("A failed read finishes the stream with transportError and its errno; sends still work")
     func testFailedReadFinishesWithError() async throws {
         // A read from a directory fails with EISDIR on Darwin and Linux.
-        let input = try FileDescriptor.open(FileManager.default.temporaryDirectory.path, .readOnly)
-        let (reader, output) = try FileDescriptor.pipe()
+        let input = try FileDescriptor.open(
+            FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? reader.close()
@@ -1079,7 +1074,7 @@ struct StdioTransportTests {
             _ = close(input)
             if !peerClosed { _ = close(peer) }
         }
-        let (reader, output) = try FileDescriptor.pipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? reader.close()
             try? output.close()
@@ -1103,7 +1098,7 @@ struct StdioTransportTests {
 
     @Test("DescriptorReadiness.wait(afterWouldBlock: true) observes cancellation even when poll reports ready")
     func testDescriptorReadinessAfterWouldBlockChecksCancellation() async throws {
-        let (reader, writer) = try FileDescriptor.pipe()
+        let (reader, writer) = try CloseOnExec.makePipe()
         defer {
             try? reader.close()
             try? writer.close()
@@ -1134,7 +1129,7 @@ struct StdioTransportTests {
 
     @Test("DescriptorReadiness treats a closed descriptor (POLLNVAL) as ready instead of hanging")
     func testDescriptorReadinessClosedDescriptorDoesNotHang() async throws {
-        let (reader, writer) = try FileDescriptor.pipe()
+        let (reader, writer) = try CloseOnExec.makePipe()
         defer {
             try? reader.close()
             try? writer.close()
@@ -1143,7 +1138,7 @@ struct StdioTransportTests {
         // so closing it cannot collide with a low descriptor allocated by another test.
         let highFD = try #require(
             [Int32(4096), 512, 128].lazy
-                .map { fcntl(reader.rawValue, F_DUPFD, $0) }
+                .map { fcntl(reader.rawValue, F_DUPFD_CLOEXEC, $0) }
                 .first(where: { $0 >= 0 })
         )
         var highClosed = false
@@ -1173,17 +1168,28 @@ struct StdioTransportTests {
     // (they need `_XOPEN_SOURCE`), and the watchOS and tvOS simulators may refuse /dev/ptmx,
     // so the test opens a pseudo-terminal on macOS and iOS (checked on the simulator) only.
     #if os(macOS) || os(iOS)
+        /// Returns the replica device path of a pseudo-terminal primary descriptor using the
+        /// thread-safe `ptsname_r` so concurrent tests in this suite do not race on `ptsname`'s
+        /// shared static buffer.
+        private static func replicaTerminalPath(for primary: Int32) throws -> String {
+            var buffer = [CChar](repeating: 0, count: 128)
+            try #require(ptsname_r(primary, &buffer, buffer.count) == 0)
+            let bytes = buffer.prefix(while: { $0 != 0 }).map(UInt8.init(bitPattern:))
+            return String(decoding: bytes, as: UTF8.self)
+        }
+
         @Test("A terminal as input is read when a line arrives, while sends go on")
         func testTerminalInput() async throws {
             let primary = posix_openpt(O_RDWR | O_NOCTTY)
             try #require(primary >= 0)
+            CloseOnExec.mark(primary)
             defer { _ = close(primary) }
             try #require(grantpt(primary) == 0 && unlockpt(primary) == 0)
-            let path = try #require(ptsname(primary).map { String(cString: $0) })
-            let terminalDescriptor = open(path, O_RDONLY | O_NOCTTY)
+            let path = try Self.replicaTerminalPath(for: primary)
+            let terminalDescriptor = open(path, O_RDONLY | O_NOCTTY | O_CLOEXEC)
             try #require(terminalDescriptor >= 0)
             let terminal = FileDescriptor(rawValue: terminalDescriptor)
-            let (reader, output) = try FileDescriptor.pipe()
+            let (reader, output) = try CloseOnExec.makePipe()
             defer {
                 try? terminal.close()
                 try? reader.close()
@@ -1224,8 +1230,8 @@ struct StdioTransportTests {
 
     @Test("Messages arrive intact when a read ends at any byte")
     func testReadEndingAtEveryByte() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -1253,8 +1259,8 @@ struct StdioTransportTests {
 
     @Test("Messages arrive intact when each read gets one byte")
     func testOneBytePerRead() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         var writerClosed = false
         defer {
             try? input.close()
@@ -1290,8 +1296,8 @@ struct StdioTransportTests {
 
     @Test("Several messages in one read arrive intact and in order")
     func testSeveralMessagesPerRead() async throws {
-        let (input, writer) = try FileDescriptor.pipe()
-        let (reader, output) = try FileDescriptor.pipe()
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
         defer {
             try? input.close()
             try? writer.close()
@@ -1323,8 +1329,8 @@ struct StdioTransportTests {
             .timeLimit(.minutes(2)),
             arguments: DescriptorMode.allCases)
         func testPreCancelledLargeSendThrowsWithoutPartialWrite(mode: DescriptorMode) async throws {
-            let (input, writer) = try FileDescriptor.pipe()
-            let (reader, output) = try FileDescriptor.pipe()
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
             defer {
                 try? input.close()
                 try? writer.close()
@@ -1365,8 +1371,8 @@ struct StdioTransportTests {
             .timeLimit(.minutes(2)),
             arguments: DescriptorMode.allCases)
         func testPreCancelledSmallSendOnNonReadyOutputThrows(mode: DescriptorMode) async throws {
-            let (input, writer) = try FileDescriptor.pipe()
-            let (reader, output) = try FileDescriptor.pipe()
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
             var outputClosed = false
             defer {
                 try? input.close()
@@ -1418,7 +1424,7 @@ struct StdioTransportTests {
 
         @Test("DescriptorReadiness unwatched wait(afterWouldBlock: true) honors cancellation and close", .timeLimit(.minutes(2)))
         func testUnwatchedReadinessAfterWouldBlock() async throws {
-            let devNull = try FileDescriptor.open("/dev/null", .writeOnly)
+            let devNull = try FileDescriptor.open("/dev/null", .writeOnly, options: .closeOnExec)
             defer { try? devNull.close() }
             let queue = DispatchQueue(label: "mcp.test.unwatched")
             let readiness = try DescriptorReadiness(devNull, for: .write, queue: queue)
@@ -1488,6 +1494,778 @@ struct StdioTransportTests {
 
             await #expect(throws: MCPError.connectionClosed) {
                 try await readiness.wait(cancellable: true, afterWouldBlock: true)
+            }
+        }
+
+        // MARK: - Broken Pipe (SIGPIPE / EPIPE)
+
+        @Test(
+            "Sending after the peer closes the pipe or socket throws EPIPE",
+            arguments: DescriptorMode.allCases)
+        func testSendAfterPeerClosesThrowsBrokenPipe(mode: DescriptorMode) async throws {
+            let payloads = [
+                Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8),
+                Data(),
+                Data(repeating: UInt8(ascii: "x"), count: StdioTransport.blockingWriteLength * 2),
+            ]
+
+            // Pipe
+            do {
+                let (input, writer) = try CloseOnExec.makePipe()
+                let (reader, output) = try CloseOnExec.makePipe()
+                defer {
+                    try? input.close()
+                    try? writer.close()
+                    try? output.close()
+                }
+                mode.apply(to: output)
+                let transport = StdioTransport(input: input, output: output, logger: nil)
+                try await transport.connect()
+                try reader.close()
+
+                for payload in payloads {
+                    let result = await outcome(within: .seconds(30)) {
+                        try await transport.send(payload)
+                    }
+                    #expect(!result.didTimeOut)
+                    #expect(Self.transportErrno(result) == .brokenPipe, "Got \(result)")
+                }
+                #expect(await transport.activeSends == 0)
+                await transport.disconnect()
+            }
+
+            // Unix socket pair
+            do {
+                let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+                let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+                var outputPeerClosed = false
+                defer {
+                    _ = close(input0)
+                    _ = close(input1)
+                    _ = close(output0)
+                    if !outputPeerClosed { _ = close(output1) }
+                }
+                mode.apply(to: FileDescriptor(rawValue: output0))
+                let transport = StdioTransport(
+                    input: FileDescriptor(rawValue: input0),
+                    output: FileDescriptor(rawValue: output0),
+                    logger: nil)
+                try await transport.connect()
+                outputPeerClosed = true
+                _ = close(output1)
+
+                for payload in payloads {
+                    let result = await outcome(within: .seconds(30)) {
+                        try await transport.send(payload)
+                    }
+                    #expect(!result.didTimeOut)
+                    #expect(Self.transportErrno(result) == .brokenPipe, "Got \(result)")
+                }
+                #expect(await transport.activeSends == 0)
+                await transport.disconnect()
+            }
+        }
+
+        #if canImport(Darwin)
+            @Test("Darwin enables F_SETNOSIGPIPE for pipes, sockets, and terminals without clobbering overlapping transports or unwatched descriptors")
+            func testDarwinNoSigPipeFlagHandling() async throws {
+                // Pipe: enabled on connect, stays enabled across disconnect so overlapping or
+                // duplicated descriptors sharing the open file description stay protected.
+                do {
+                    let (inputA, writerA) = try CloseOnExec.makePipe()
+                    let (inputB, writerB) = try CloseOnExec.makePipe()
+                    let (reader, outputA) = try CloseOnExec.makePipe()
+                    let outputB = try CloseOnExec.duplicate(outputA.rawValue)
+                    defer {
+                        try? inputA.close()
+                        try? writerA.close()
+                        try? inputB.close()
+                        try? writerB.close()
+                        try? reader.close()
+                        try? outputA.close()
+                        try? outputB.close()
+                    }
+                    #expect(fcntl(outputA.rawValue, F_GETNOSIGPIPE) == 0)
+
+                    let transportA = StdioTransport(input: inputA, output: outputA, logger: nil)
+                    let transportB = StdioTransport(input: inputB, output: outputB, logger: nil)
+                    try await transportA.connect()
+                    try await transportB.connect()
+                    #expect(fcntl(outputA.rawValue, F_GETNOSIGPIPE) == 1)
+                    #expect(fcntl(outputB.rawValue, F_GETNOSIGPIPE) == 1)
+
+                    await transportA.disconnect()
+                    #expect(fcntl(outputB.rawValue, F_GETNOSIGPIPE) == 1)
+
+                    await transportB.disconnect()
+                    #expect(fcntl(outputB.rawValue, F_GETNOSIGPIPE) == 1)
+                }
+
+                // Unix socket pair: enabled on connect and stays enabled on disconnect.
+                do {
+                    let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+                    let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+                    defer { for fd in [input0, input1, output0, output1] { _ = close(fd) } }
+
+                    #expect(fcntl(output0, F_GETNOSIGPIPE) == 0)
+                    let transport = StdioTransport(
+                        input: FileDescriptor(rawValue: input0),
+                        output: FileDescriptor(rawValue: output0),
+                        logger: nil)
+                    try await transport.connect()
+                    #expect(fcntl(output0, F_GETNOSIGPIPE) == 1)
+
+                    await transport.disconnect()
+                    #expect(fcntl(output0, F_GETNOSIGPIPE) == 1)
+                }
+
+                // Terminal (pty): enabled on connect and stays enabled on disconnect.
+                #if os(macOS) || os(iOS)
+                    do {
+                        let primary = posix_openpt(O_RDWR | O_NOCTTY)
+                        try #require(primary >= 0)
+                        CloseOnExec.mark(primary)
+                        defer { _ = close(primary) }
+                        try #require(grantpt(primary) == 0 && unlockpt(primary) == 0)
+                        let path = try Self.replicaTerminalPath(for: primary)
+                        let terminalDescriptor = open(path, O_WRONLY | O_NOCTTY | O_CLOEXEC)
+                        try #require(terminalDescriptor >= 0)
+                        let terminal = FileDescriptor(rawValue: terminalDescriptor)
+                        let (input, writer) = try CloseOnExec.makePipe()
+                        defer {
+                            try? terminal.close()
+                            try? input.close()
+                            try? writer.close()
+                        }
+
+                        #expect(fcntl(terminal.rawValue, F_GETNOSIGPIPE) == 0)
+                        let transport = StdioTransport(input: input, output: terminal, logger: nil)
+                        try await transport.connect()
+                        #expect(fcntl(terminal.rawValue, F_GETNOSIGPIPE) == 1)
+
+                        await transport.disconnect()
+                        #expect(fcntl(terminal.rawValue, F_GETNOSIGPIPE) == 1)
+                    }
+                #endif
+
+                // Unwatched descriptor (/dev/null): F_SETNOSIGPIPE is not modified.
+                do {
+                    let input = try FileDescriptor.open("/dev/null", .readOnly, options: .closeOnExec)
+                    let output = try FileDescriptor.open("/dev/null", .writeOnly, options: .closeOnExec)
+                    defer {
+                        try? input.close()
+                        try? output.close()
+                    }
+                    #expect(fcntl(output.rawValue, F_GETNOSIGPIPE) == 0)
+                    let transport = StdioTransport(input: input, output: output, logger: nil)
+                    try await transport.connect()
+                    #expect(fcntl(output.rawValue, F_GETNOSIGPIPE) == 0)
+                    await transport.disconnect()
+                }
+            }
+        #endif
+
+        #if os(macOS) || os(Linux)
+            /// Resets the process-wide `SIGPIPE` disposition to `SIG_DFL` and fails loudly if
+            /// `SIGPIPE` is blocked on the calling thread at exit-test start.
+            private static func requireDefaultUnblockedSIGPIPE() {
+                _ = signal(SIGPIPE, SIG_DFL)
+                var current = sigset_t()
+                precondition(pthread_sigmask(SIG_SETMASK, nil, &current) == 0)
+                precondition(
+                    sigismember(&current, SIGPIPE) == 0,
+                    "Exit test inherited SIGPIPE blocked on the calling thread")
+            }
+
+            @Test(
+                "Sending to a closed pipe with SIGPIPE set to SIG_DFL throws EPIPE without terminating the process",
+                .timeLimit(.minutes(2)))
+            func testSendToClosedPipeDoesNotTerminateWithSIGPIPE() async {
+                await #expect(processExitsWith: .success) {
+                    StdioTransportTests.requireDefaultUnblockedSIGPIPE()
+                    let (input, writer) = try CloseOnExec.makePipe()
+                    let (reader, output) = try CloseOnExec.makePipe()
+                    defer {
+                        try? input.close()
+                        try? writer.close()
+                        try? output.close()
+                    }
+                    let transport = StdioTransport(input: input, output: output, logger: nil)
+                    try await transport.connect()
+                    try reader.close()
+
+                    let payloads = [
+                        Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8),
+                        Data(),
+                        Data(repeating: UInt8(ascii: "x"), count: StdioTransport.blockingWriteLength * 2),
+                    ]
+                    for payload in payloads {
+                        do {
+                            try await transport.send(payload)
+                            preconditionFailure("Expected EPIPE on closed blocking pipe")
+                        } catch MCPError.transportError(let underlying) {
+                            precondition(
+                                (underlying as? Errno) == .brokenPipe,
+                                "Expected Errno.brokenPipe, got \(underlying)")
+                        }
+                    }
+
+                    let flags = fcntl(output.rawValue, F_GETFL)
+                    precondition(flags >= 0 && fcntl(output.rawValue, F_SETFL, flags | O_NONBLOCK) == 0)
+                    do {
+                        try await transport.send(Data("{}".utf8))
+                        preconditionFailure("Expected EPIPE on closed non-blocking pipe")
+                    } catch MCPError.transportError(let underlying) {
+                        precondition(
+                            (underlying as? Errno) == .brokenPipe,
+                            "Expected Errno.brokenPipe, got \(underlying)")
+                    }
+
+                    #if canImport(Glibc) || canImport(Musl)
+                        var pipeSet = sigset_t()
+                        _ = sigemptyset(&pipeSet)
+                        _ = sigaddset(&pipeSet, SIGPIPE)
+
+                        // 1. Unblocked before call on this thread: mask is preserved for
+                        //    if: false, normal return, non-EPIPE errors, and EPIPE failures.
+                        var currentSet = sigset_t()
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(
+                            sigismember(&currentSet, SIGPIPE) == 0,
+                            "Expected SIGPIPE unblocked on this thread before synchronous helper checks")
+                        _ = try StdioTransport.suppressingSIGPIPE(if: false) { _ in 1 }
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 0)
+                        _ = try StdioTransport.suppressingSIGPIPE(if: true) { _ in 1 }
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 0)
+                        do {
+                            _ = try StdioTransport.suppressingSIGPIPE(if: true) { _ -> Int in
+                                throw Errno.resourceTemporarilyUnavailable
+                            }
+                            preconditionFailure("Expected EAGAIN")
+                        } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                            // Expected.
+                        }
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 0)
+                        do {
+                            _ = try StdioTransport.suppressingSIGPIPE(if: true) { _ in
+                                var byte = UInt8(ascii: "\n")
+                                return try withUnsafeBytes(of: &byte) { try output.write($0) }
+                            }
+                            preconditionFailure("Expected EPIPE on closed pipe")
+                        } catch let error as Errno where error == .brokenPipe {
+                            // Expected.
+                        }
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 0)
+
+                        // 2. Partial pipe write that returns normally with SIGPIPE pending:
+                        //    signaling sawShortWrite drains the thread-pending SIGPIPE before
+                        //    restoring the unblocked mask so the process does not terminate.
+                        let partial = try StdioTransport.suppressingSIGPIPE(if: true) { sawShortWrite in
+                            sawShortWrite = true
+                            precondition(raise(SIGPIPE) == 0)
+                            return 1
+                        }
+                        precondition(partial == 1)
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 0)
+
+                        // 3. Caller already blocked SIGPIPE (not pending): write drains the
+                        //    SIGPIPE it caused and keeps SIGPIPE blocked until caller unblocks.
+                        var oldSet = sigset_t()
+                        precondition(pthread_sigmask(SIG_BLOCK, &pipeSet, &oldSet) == 0)
+                        do {
+                            _ = try StdioTransport.suppressingSIGPIPE(if: true) { _ in
+                                var byte = UInt8(ascii: "\n")
+                                return try withUnsafeBytes(of: &byte) { try output.write($0) }
+                            }
+                            preconditionFailure("Expected EPIPE on closed pipe with SIGPIPE pre-blocked")
+                        } catch let error as Errno where error == .brokenPipe {
+                            // Expected.
+                        }
+                        precondition(pthread_sigmask(SIG_SETMASK, nil, &currentSet) == 0)
+                        precondition(sigismember(&currentSet, SIGPIPE) == 1)
+                        precondition(pthread_sigmask(SIG_SETMASK, &oldSet, nil) == 0)
+
+                        // 4. Caller already blocked SIGPIPE and had one pending: write preserves
+                        //    the caller's pending SIGPIPE instead of draining it.
+                        precondition(pthread_sigmask(SIG_BLOCK, &pipeSet, &oldSet) == 0)
+                        precondition(raise(SIGPIPE) == 0)
+                        do {
+                            _ = try StdioTransport.suppressingSIGPIPE(if: true) { _ in
+                                var byte = UInt8(ascii: "\n")
+                                return try withUnsafeBytes(of: &byte) { try output.write($0) }
+                            }
+                            preconditionFailure("Expected EPIPE with pre-pending SIGPIPE")
+                        } catch let error as Errno where error == .brokenPipe {
+                            // Expected.
+                        }
+                        var pending = sigset_t()
+                        precondition(sigpending(&pending) == 0)
+                        precondition(sigismember(&pending, SIGPIPE) == 1)
+                        var timeout = timespec()
+                        while sigtimedwait(&pipeSet, nil, &timeout) < 0 && errno == EINTR {}
+                        precondition(pthread_sigmask(SIG_SETMASK, &oldSet, nil) == 0)
+                    #endif
+
+                    let previousHandler = signal(SIGPIPE, SIG_DFL)
+                    precondition(
+                        previousHandler == nil,
+                        "StdioTransport must not modify process-wide SIGPIPE disposition")
+
+                    await transport.disconnect()
+                }
+            }
+
+            @Test(
+                "Disconnecting one transport on a duplicated output does not re-enable SIGPIPE for another",
+                .timeLimit(.minutes(2)))
+            func testOverlappingDisconnectDoesNotReEnableSIGPIPE() async {
+                await #expect(processExitsWith: .success) {
+                    StdioTransportTests.requireDefaultUnblockedSIGPIPE()
+                    let (inputA, writerA) = try CloseOnExec.makePipe()
+                    let (inputB, writerB) = try CloseOnExec.makePipe()
+                    let (reader, outputA) = try CloseOnExec.makePipe()
+                    let outputB = try CloseOnExec.duplicate(outputA.rawValue)
+                    defer {
+                        try? inputA.close()
+                        try? writerA.close()
+                        try? inputB.close()
+                        try? writerB.close()
+                        try? outputA.close()
+                        try? outputB.close()
+                    }
+
+                    let transportA = StdioTransport(input: inputA, output: outputA, logger: nil)
+                    let transportB = StdioTransport(input: inputB, output: outputB, logger: nil)
+                    try await transportA.connect()
+                    try await transportB.connect()
+                    await transportA.disconnect()
+
+                    try reader.close()
+                    do {
+                        try await transportB.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
+                        preconditionFailure("Expected EPIPE on second transport after first disconnected")
+                    } catch MCPError.transportError(let underlying) {
+                        precondition(
+                            (underlying as? Errno) == .brokenPipe,
+                            "Expected Errno.brokenPipe, got \(underlying)")
+                    }
+                    await transportB.disconnect()
+                }
+            }
+
+            @Test(
+                "Sending to a closed socket pair with SIGPIPE set to SIG_DFL throws EPIPE without terminating the process",
+                .timeLimit(.minutes(2)))
+            func testSendToClosedSocketPairDoesNotTerminateWithSIGPIPE() async {
+                await #expect(processExitsWith: .success) {
+                    StdioTransportTests.requireDefaultUnblockedSIGPIPE()
+                    let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+                    let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+                    var outputPeerClosed = false
+                    defer {
+                        _ = close(input0)
+                        _ = close(input1)
+                        _ = close(output0)
+                        if !outputPeerClosed { _ = close(output1) }
+                    }
+
+                    let transport = StdioTransport(
+                        input: FileDescriptor(rawValue: input0),
+                        output: FileDescriptor(rawValue: output0),
+                        logger: nil)
+                    try await transport.connect()
+                    outputPeerClosed = true
+                    _ = close(output1)
+
+                    let payloads = [
+                        Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8),
+                        Data(),
+                        Data(repeating: UInt8(ascii: "x"), count: StdioTransport.blockingWriteLength * 2),
+                    ]
+                    for payload in payloads {
+                        do {
+                            try await transport.send(payload)
+                            preconditionFailure("Expected EPIPE on closed socket pair")
+                        } catch MCPError.transportError(let underlying) {
+                            precondition(
+                                (underlying as? Errno) == .brokenPipe,
+                                "Expected Errno.brokenPipe, got \(underlying)")
+                        }
+                    }
+
+                    let previousHandler = signal(SIGPIPE, SIG_DFL)
+                    precondition(
+                        previousHandler == nil,
+                        "StdioTransport must not modify process-wide SIGPIPE disposition")
+
+                    await transport.disconnect()
+                }
+            }
+
+            @Test(
+                "Sending to a socket pair closed before connect() throws EPIPE without terminating the process",
+                .timeLimit(.minutes(2)))
+            func testSendToPreClosedSocketPairDoesNotTerminateWithSIGPIPE() async {
+                await #expect(processExitsWith: .success) {
+                    StdioTransportTests.requireDefaultUnblockedSIGPIPE()
+                    let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+                    let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+                    var inputPeerClosed = false
+                    var outputPeerClosed = false
+                    defer {
+                        _ = close(input0)
+                        if !inputPeerClosed { _ = close(input1) }
+                        _ = close(output0)
+                        if !outputPeerClosed { _ = close(output1) }
+                    }
+
+                    // Buffer an incoming message and close both peer ends BEFORE connect().
+                    // On Darwin, F_SETNOSIGPIPE returns EINVAL on a pre-closed AF_UNIX socketpair,
+                    // exercising the MSG_NOSIGNAL fallback while readLoop drains buffered input.
+                    try FileDescriptor(rawValue: input1).writeAll(Data("{\"a\":1}\n".utf8))
+                    inputPeerClosed = true
+                    _ = close(input1)
+                    outputPeerClosed = true
+                    _ = close(output1)
+
+                    let transport = StdioTransport(
+                        input: FileDescriptor(rawValue: input0),
+                        output: FileDescriptor(rawValue: output0),
+                        logger: nil)
+                    try await transport.connect()
+                    #if canImport(Darwin)
+                        let fallbackEnabled = await transport.usesSendNoSignal
+                        precondition(
+                            fallbackEnabled,
+                            "Expected MSG_NOSIGNAL fallback after F_SETNOSIGPIPE failure on pre-closed socket pair")
+                        precondition(
+                            fcntl(output0, F_GETNOSIGPIPE) != 1,
+                            "Expected F_GETNOSIGPIPE to remain disabled on pre-closed socket pair")
+                    #endif
+
+                    let streamIn = await transport.receive()
+                    var messages = streamIn.makeAsyncIterator()
+                    let buffered = try await messages.next()
+                    precondition(buffered == Data("{\"a\":1}".utf8))
+
+                    let payloads = [
+                        Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8),
+                        Data(),
+                        Data(repeating: UInt8(ascii: "x"), count: StdioTransport.blockingWriteLength * 2),
+                    ]
+                    for payload in payloads {
+                        do {
+                            try await transport.send(payload)
+                            preconditionFailure("Expected EPIPE on pre-closed blocking socket pair")
+                        } catch MCPError.transportError(let underlying) {
+                            precondition(
+                                (underlying as? Errno) == .brokenPipe,
+                                "Expected Errno.brokenPipe, got \(underlying)")
+                        }
+                    }
+
+                    let flags = fcntl(output0, F_GETFL)
+                    precondition(flags >= 0 && fcntl(output0, F_SETFL, flags | O_NONBLOCK) == 0)
+                    do {
+                        try await transport.send(Data("{}".utf8))
+                        preconditionFailure("Expected EPIPE on pre-closed non-blocking socket pair")
+                    } catch MCPError.transportError(let underlying) {
+                        precondition(
+                            (underlying as? Errno) == .brokenPipe,
+                            "Expected Errno.brokenPipe, got \(underlying)")
+                    }
+
+                    let previousHandler = signal(SIGPIPE, SIG_DFL)
+                    precondition(
+                        previousHandler == nil,
+                        "StdioTransport must not modify process-wide SIGPIPE disposition")
+
+                    await transport.disconnect()
+                }
+            }
+
+            private static func assertPeerClosingPipeMidFrameThrowsEPIPE(nonBlocking: Bool) async throws {
+                StdioTransportTests.requireDefaultUnblockedSIGPIPE()
+                let (input, writer) = try CloseOnExec.makePipe()
+                let (reader, output) = try CloseOnExec.makePipe()
+                defer {
+                    try? input.close()
+                    try? writer.close()
+                    try? output.close()
+                }
+                if nonBlocking {
+                    let flags = fcntl(output.rawValue, F_GETFL)
+                    precondition(flags >= 0 && fcntl(output.rawValue, F_SETFL, flags | O_NONBLOCK) == 0)
+                }
+                let transport = StdioTransport(input: input, output: output, logger: nil)
+                try await transport.connect()
+
+                // Exceed the 1 MiB default pipe capacity of 64 KiB-page Linux kernels
+                // (PIPE_DEF_BUFFERS = 16 pages) so the first send fills the pipe and
+                // suspends mid-frame waiting for room.
+                let firstSend = Task {
+                    try await transport.send(Data(repeating: UInt8(ascii: "a"), count: 2 * 1024 * 1024))
+                }
+                let deadline = ContinuousClock.now + .seconds(30)
+                while await transport.sendWaitCount == 0 && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let waits = await transport.sendWaitCount
+                let firstInFlight = await transport.activeSends
+                precondition(waits > 0 && firstInFlight == 1)
+
+                // Queue a second send behind the suspended writer to verify releaseOutput()
+                // hands off cleanly after EPIPE and both sends fail with Errno.brokenPipe.
+                let secondSend = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
+                }
+                while await transport.activeSends < 2 && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                let bothInFlight = await transport.activeSends
+                precondition(bothInFlight == 2)
+
+                try reader.close()
+
+                for (index, pending) in [firstSend, secondSend].enumerated() {
+                    let result = await outcome(within: .seconds(30)) {
+                        try await pending.value
+                    }
+                    precondition(
+                        !result.didTimeOut,
+                        "Timed out waiting for EPIPE on send \(index) after peer closed mid-frame")
+                    precondition(
+                        Self.transportErrno(result) == .brokenPipe,
+                        "Expected Errno.brokenPipe for send \(index), got \(result)")
+                }
+                let remaining = await transport.activeSends
+                precondition(remaining == 0)
+                let disconnected = await outcome(within: .seconds(30)) {
+                    await transport.disconnect()
+                }
+                precondition(!disconnected.didTimeOut, "Timed out waiting for disconnect()")
+            }
+
+            @Test(
+                "Peer closing the pipe mid-frame throws EPIPE for active and queued sends without terminating the process",
+                .timeLimit(.minutes(2)),
+                arguments: DescriptorMode.allCases)
+            func testPeerClosingPipeMidFrameThrowsEPIPEWithoutSIGPIPE(mode: DescriptorMode) async {
+                switch mode {
+                case .blocking:
+                    await #expect(processExitsWith: .success) {
+                        try await Self.assertPeerClosingPipeMidFrameThrowsEPIPE(nonBlocking: false)
+                    }
+                case .nonBlocking:
+                    await #expect(processExitsWith: .success) {
+                        try await Self.assertPeerClosingPipeMidFrameThrowsEPIPE(nonBlocking: true)
+                    }
+                }
+            }
+        #endif
+
+        @Test(
+            "PollReadinessMonitor wakes write waiters when a full pipe's read end closes (POLLERR)",
+            .timeLimit(.minutes(2)))
+        func testPollReadinessWakesWriteWaiterOnFullPipePeerClose() async throws {
+            let (reader, writer) = try CloseOnExec.makePipe()
+            var readerClosed = false
+            defer {
+                if !readerClosed { try? reader.close() }
+                try? writer.close()
+            }
+            // Fill the pipe until a non-blocking write returns EAGAIN so POLLOUT is false.
+            DescriptorMode.nonBlocking.apply(to: writer)
+            let chunk = Data(repeating: UInt8(ascii: "p"), count: 4096)
+            while true {
+                do {
+                    _ = try chunk.withUnsafeBytes { try writer.write($0) }
+                } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                    break
+                }
+            }
+
+            let queue = DispatchQueue(label: "mcp.test.poll-readiness.write")
+            let monitor = try PollReadinessMonitor.shared()
+            let writable = try DescriptorReadiness(writer, for: .write, queue: queue, pollMonitor: monitor)
+            var waiter: Task<Void, Swift.Error>?
+            var bodyError: (any Swift.Error)?
+            do {
+                #expect(!writable.isReadyNow())
+
+                let task = Task {
+                    try await writable.wait(cancellable: false)
+                }
+                waiter = task
+                #expect(await eventually { writable.isPollingInMonitor })
+                readerClosed = true
+                try reader.close()
+
+                let woke = await outcome(within: .seconds(30)) {
+                    try await task.value
+                }
+                #expect(!woke.didTimeOut, "PollReadinessMonitor failed to wake full-pipe writer on POLLERR")
+                #expect(woke.error == nil, "Got \(woke)")
+            } catch {
+                bodyError = error
+            }
+            waiter?.cancel()
+            await writable.close()
+            if let waiter {
+                _ = await waiter.result
+            }
+            if let bodyError {
+                throw bodyError
+            }
+        }
+
+        @Test(
+            "PollReadinessMonitor wakes read waiters on data/EOF and handles cancellation, POLLNVAL, and close()",
+            .timeLimit(.minutes(2)))
+        func testPollReadinessReadCancelInvalidAndClose() async throws {
+            let queue = DispatchQueue(label: "mcp.test.poll-readiness.lifecycle")
+            let monitor = try PollReadinessMonitor.shared()
+
+            // 1. Read readiness on data (POLLIN) and EOF (POLLHUP) with a second idle pipe watched.
+            do {
+                let (readerA, writerA) = try CloseOnExec.makePipe()
+                let (readerB, writerB) = try CloseOnExec.makePipe()
+                var writerAClosed = false
+                defer {
+                    try? readerA.close()
+                    if !writerAClosed { try? writerA.close() }
+                    try? readerB.close()
+                    try? writerB.close()
+                }
+                let readableA = try DescriptorReadiness(readerA, for: .read, queue: queue, pollMonitor: monitor)
+                let readableB = try DescriptorReadiness(readerB, for: .read, queue: queue, pollMonitor: monitor)
+                var waiters: [Task<Void, Swift.Error>] = []
+                var bodyError: (any Swift.Error)?
+                do {
+                    #expect(!readableA.isReadyNow())
+                    #expect(!readableB.isReadyNow())
+
+                    let waitA = Task { try await readableA.wait(cancellable: true) }
+                    let waitB = Task { try await readableB.wait(cancellable: true) }
+                    waiters.append(contentsOf: [waitA, waitB])
+                    #expect(await eventually { readableA.isPollingInMonitor && readableB.isPollingInMonitor })
+
+                    try writerA.writeAll(Data("x".utf8))
+                    let wokeA = await outcome(within: .seconds(30)) { try await waitA.value }
+                    #expect(!wokeA.didTimeOut && wokeA.error == nil)
+                    #expect(await eventually { readableB.isPollingInMonitor })
+
+                    // Drain byte, then verify EOF (POLLHUP) wakes readableA.
+                    var byte: UInt8 = 0
+                    _ = try withUnsafeMutableBytes(of: &byte) { try readerA.read(into: $0) }
+                    let waitEOF = Task { try await readableA.wait(cancellable: true) }
+                    waiters.append(waitEOF)
+                    #expect(await eventually { readableA.isPollingInMonitor })
+                    writerAClosed = true
+                    try writerA.close()
+                    let wokeEOF = await outcome(within: .seconds(30)) { try await waitEOF.value }
+                    #expect(!wokeEOF.didTimeOut && wokeEOF.error == nil)
+
+                    // readableB stayed parked until cancelled.
+                    waitB.cancel()
+                    let cancelledB = await outcome(within: .seconds(30)) { try await waitB.value }
+                    #expect(cancelledB.error is CancellationError)
+                } catch {
+                    bodyError = error
+                }
+                for waiter in waiters {
+                    waiter.cancel()
+                }
+                await readableA.close()
+                await readableB.close()
+                for waiter in waiters {
+                    _ = await waiter.result
+                }
+                if let bodyError {
+                    throw bodyError
+                }
+            }
+
+            // 2. close() resumes pending waiters with connectionClosed and releases the descriptor.
+            do {
+                let (reader, writer) = try CloseOnExec.makePipe()
+                defer {
+                    try? reader.close()
+                    try? writer.close()
+                }
+                let readable = try DescriptorReadiness(reader, for: .read, queue: queue, pollMonitor: monitor)
+                let waiting = Task { try await readable.wait(cancellable: false) }
+                #expect(await eventually { readable.isPollingInMonitor })
+                await readable.close()
+                #expect(!readable.isPollingInMonitor)
+                let result = await outcome(within: .seconds(30)) { try await waiting.value }
+                #expect(result.mcpError == .connectionClosed)
+            }
+
+            // 3. Closed descriptor (POLLNVAL) wakes immediately through both readinessNow() and
+            //    PollReadinessMonitor (via afterWouldBlock: true), and afterWouldBlock observes
+            //    pre-cancellation. Duplicate onto a high descriptor number so parallel tests cannot
+            //    reuse the closed fd in between.
+            do {
+                let (reader, writer) = try CloseOnExec.makePipe()
+                defer {
+                    try? reader.close()
+                    try? writer.close()
+                }
+                let highFD = try #require(
+                    [Int32(4224), 576, 160].lazy
+                        .map { fcntl(reader.rawValue, F_DUPFD_CLOEXEC, $0) }
+                        .first(where: { $0 >= 0 })
+                )
+                var highClosed = false
+                defer {
+                    if !highClosed { _ = close(highFD) }
+                }
+                let readable = try DescriptorReadiness(
+                    FileDescriptor(rawValue: highFD), for: .read, queue: queue, pollMonitor: monitor)
+                let cancelledAfterWouldBlock = Task {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    try await readable.wait(cancellable: true, afterWouldBlock: true)
+                }
+                let cancelledResult = await outcome(within: .seconds(30)) {
+                    try await cancelledAfterWouldBlock.value
+                }
+                #expect(cancelledResult.error is CancellationError)
+
+                highClosed = true
+                _ = close(highFD)
+                let invalidMonitorResult = await outcome(within: .seconds(30)) {
+                    try await readable.wait(cancellable: true, afterWouldBlock: true)
+                }
+                #expect(!invalidMonitorResult.didTimeOut && invalidMonitorResult.error == nil)
+                let invalidDirectResult = await outcome(within: .seconds(30)) {
+                    try await readable.wait(cancellable: true)
+                }
+                #expect(!invalidDirectResult.didTimeOut && invalidDirectResult.error == nil)
+                await readable.close()
+            }
+        }
+
+        @Test("CloseOnExec helpers mark pipes, Unix socket pairs, and duplicates with FD_CLOEXEC")
+        func testCloseOnExecHelpersSetFlag() throws {
+            let (readEnd, writeEnd) = try CloseOnExec.makePipe()
+            let dupWrite = try CloseOnExec.duplicate(writeEnd.rawValue)
+            let (sock0, sock1) = try CloseOnExec.makeUnixSocketPair()
+            defer {
+                try? readEnd.close()
+                try? writeEnd.close()
+                try? dupWrite.close()
+                _ = close(sock0)
+                _ = close(sock1)
+            }
+            for fd in [readEnd.rawValue, writeEnd.rawValue, dupWrite.rawValue, sock0, sock1] {
+                let flags = fcntl(fd, F_GETFD)
+                #expect(flags >= 0 && (flags & FD_CLOEXEC) != 0)
             }
         }
     #endif

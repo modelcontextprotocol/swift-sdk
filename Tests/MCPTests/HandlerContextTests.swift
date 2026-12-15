@@ -482,8 +482,8 @@ struct HandlerContextTests {
         @Test("After return over StdioTransport, every operation throws requestFinished and writes no frame")
         @available(*, deprecated)
         func operationsAfterReturnStdio() async throws {
-            let (serverIn, clientOut) = try FileDescriptor.pipe()
-            let (clientIn, serverOut) = try FileDescriptor.pipe()
+            let (serverIn, clientOut) = try CloseOnExec.makePipe()
+            let (clientIn, serverOut) = try CloseOnExec.makePipe()
             defer {
                 try? serverIn.close()
                 try? clientOut.close()
