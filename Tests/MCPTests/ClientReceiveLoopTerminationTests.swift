@@ -325,8 +325,8 @@ struct ClientReceiveLoopTerminationTests {
 
     @Test("A stdio server closing its output fails the request in flight")
     func stdioEndOfFileFailsInFlightRequest() async throws {
-        let (clientInput, serverOutput) = try FileDescriptor.pipe()
-        let (serverInput, clientOutput) = try FileDescriptor.pipe()
+        let (clientInput, serverOutput) = try CloseOnExec.makePipe()
+        let (serverInput, clientOutput) = try CloseOnExec.makePipe()
         // Closing clientOutput also ends the fake server's blocking read if the
         // test fails early. serverOutput is closed below to send end of file.
         defer {
@@ -384,7 +384,7 @@ struct ClientReceiveLoopTerminationTests {
                 _ = close(serverOutput)
             }
         }
-        let (serverInput, clientOutput) = try FileDescriptor.pipe()
+        let (serverInput, clientOutput) = try CloseOnExec.makePipe()
         defer {
             try? clientOutput.close()
             try? serverInput.close()

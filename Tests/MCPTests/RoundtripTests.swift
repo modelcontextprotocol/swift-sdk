@@ -16,8 +16,8 @@ struct RoundtripTests {
         .timeLimit(.minutes(2))
     )
     func testRoundtrip() async throws {
-        let (clientToServerRead, clientToServerWrite) = try FileDescriptor.pipe()
-        let (serverToClientRead, serverToClientWrite) = try FileDescriptor.pipe()
+        let (clientToServerRead, clientToServerWrite) = try CloseOnExec.makePipe()
+        let (serverToClientRead, serverToClientWrite) = try CloseOnExec.makePipe()
 
         var logger = Logger(
             label: "mcp.test.initialize",

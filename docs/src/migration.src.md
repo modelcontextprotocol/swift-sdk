@@ -1863,7 +1863,7 @@ counter `0` is rejected with HTTP 400.
   stream. When a transport configured for 2026-07-28 falls back to `initialize`
   against a handshake-only server, it still records `Mcp-Session-Id` from the
   `initialize` reply and opens the GET stream once `didNegotiate` switches to
-  the handshake revision.
+  the handshake revision and `notifications/initialized` completes.
 - `HTTPClientAuthorizer.didReceiveResponse(headers:for:)` receives the URL that
   actually answered the request (after redirects), not the initial request URL.
 - Redirect handling:
@@ -2049,7 +2049,7 @@ counter `0` is rejected with HTTP 400.
 The package requires Swift 6.2.3 tools (Xcode 26.2 or later):
 `Package@swift-6.0.swift` is removed.
 
-The `MCP` target depends on swift-crypto (`3.0.0..<5.0.0`). It seals
+The `MCP` target depends on swift-crypto (`4.0.0..<6.0.0`). It seals
 `requestState` with AES-GCM, computes PKCE challenges and signs
 `private_key_jwt` assertions. It depends on Yams (`from: "6.0.0"`), which
 parses the YAML frontmatter of skills. It no longer depends on eventsource:
