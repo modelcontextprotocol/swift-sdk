@@ -930,6 +930,17 @@ await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ i
 }
 ```
 
+Prompts and resources use `PromptListChangedNotification` and `ResourceListChangedNotification` the same way:
+
+```swift
+await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in
+    do { try await prompts.refresh(from: client) } catch { print("refresh failed: \(error)") }
+}
+await client.addNotificationHandler(for: ResourceListChangedNotification.self) { _ in
+    do { try await resources.refresh(from: client) } catch { print("refresh failed: \(error)") }
+}
+```
+
 | | 2025-11-25 | 2026-07-28 |
 |---|---|---|
 | Delivery | On the connection | Only on `subscriptions/listen` streams |

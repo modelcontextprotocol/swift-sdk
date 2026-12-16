@@ -27,6 +27,44 @@ func watchToolList(_ client: Client, cache: ToolCache) async {
     // endsnippet
 }
 
+/// The prompts the client last listed.
+actor PromptCache {
+    private(set) var prompts: [Prompt] = []
+    private(set) var refreshes = 0
+
+    func refresh(from client: Client) async throws {
+        prompts = try await client.listPrompts().prompts
+        refreshes += 1
+    }
+}
+
+/// The resources the client last listed.
+actor ResourceCache {
+    private(set) var resources: [Resource] = []
+    private(set) var refreshes = 0
+
+    func refresh(from client: Client) async throws {
+        resources = try await client.listResources().resources
+        refreshes += 1
+    }
+}
+
+/// Refetches the prompt and resource lists when the server says they changed.
+func watchPromptsAndResources(
+    _ client: Client,
+    prompts: PromptCache,
+    resources: ResourceCache
+) async {
+    // snippet: prompt-and-resource-list-changed
+    await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in
+        do { try await prompts.refresh(from: client) } catch { print("refresh failed: \(error)") }
+    }
+    await client.addNotificationHandler(for: ResourceListChangedNotification.self) { _ in
+        do { try await resources.refresh(from: client) } catch { print("refresh failed: \(error)") }
+    }
+    // endsnippet
+}
+
 /// Opens a `subscriptions/listen` stream by hand (2026-07-28).
 func listenForChanges(_ client: Client) async throws -> SubscriptionFilter {
     // snippet: listen

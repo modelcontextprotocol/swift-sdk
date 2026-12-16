@@ -473,6 +473,10 @@ The server sends `notifications/tools/list_changed`, `prompts/list_changed` or `
 
 %include Examples/Snippets/Client/Notifications.swift list-changed
 
+Prompts and resources use `PromptListChangedNotification` and `ResourceListChangedNotification` the same way:
+
+%include Examples/Snippets/Client/Notifications.swift prompt-and-resource-list-changed
+
 | | 2025-11-25 | 2026-07-28 |
 |---|---|---|
 | Delivery | On the connection | Only on `subscriptions/listen` streams |

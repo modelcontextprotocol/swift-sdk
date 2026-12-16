@@ -712,6 +712,28 @@ func makeDynamicServer() async -> (Server, ToolCatalog) {
 }
 ```
 
+Prompts and resources follow the same pattern — declare `listChanged: true` on each capability and notify with `PromptListChangedNotification` or `ResourceListChangedNotification`:
+
+```swift
+func makeDynamicContentServer() -> Server {
+    Server(
+        name: "dynamic-content",
+        version: "1.0.0",
+        capabilities: [
+            .prompts(listChanged: true),
+            .resources(listChanged: true),
+        ])
+}
+
+func promptListDidChange(on server: Server) async throws {
+    try await server.notify(PromptListChangedNotification.message())
+}
+
+func resourceListDidChange(on server: Server) async throws {
+    try await server.notify(ResourceListChangedNotification.message())
+}
+```
+
 `Server.notify(_:)` delivers a notification outside a request:
 
 | Situation | Delivery |
