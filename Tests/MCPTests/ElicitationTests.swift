@@ -62,6 +62,161 @@ struct ElicitationTests {
         #expect(decoded.requiredProperties == ["a"])
     }
 
+    @Test("RequestedSchema.defaultValues extracts all SEP-1034 primitive types")
+    func testDefaultValuesPrimitiveTypes() {
+        let schema = Elicitation.RequestedSchema(properties: [
+            "name": ["type": "string", "default": "John Doe"],
+            "age": ["type": "integer", "default": 30],
+            "score": ["type": "number", "default": 95.5],
+            "status": ["type": "string", "enum": ["active", "inactive"], "default": "active"],
+            "titledStatus": [
+                "type": "string",
+                "oneOf": [
+                    ["const": "active", "title": "Active"],
+                    ["const": "inactive", "title": "Inactive"],
+                ],
+                "default": "active",
+            ],
+            "verified": ["type": "boolean", "default": true],
+            "emptyString": ["type": "string", "default": ""],
+            "zeroCount": ["type": "integer", "default": 0],
+            "disabled": ["type": "boolean", "default": false],
+        ])
+
+        #expect(
+            schema.defaultValues == [
+                "name": .string("John Doe"),
+                "age": .int(30),
+                "score": .double(95.5),
+                "status": .string("active"),
+                "titledStatus": .string("active"),
+                "verified": .bool(true),
+                "emptyString": .string(""),
+                "zeroCount": .int(0),
+                "disabled": .bool(false),
+            ]
+        )
+    }
+
+    @Test("RequestedSchema.defaultValues extracts multi-select array defaults")
+    func testDefaultValuesMultiSelectArray() {
+        let schema = Elicitation.RequestedSchema(properties: [
+            "tags": [
+                "type": "array",
+                "items": ["type": "string", "enum": ["a", "b", "c"]],
+                "default": ["a", "b"],
+            ],
+            "titledTags": [
+                "type": "array",
+                "items": [
+                    "anyOf": [
+                        ["const": "swift", "title": "Swift"],
+                        ["const": "mcp", "title": "MCP"],
+                    ]
+                ],
+                "default": ["swift", "mcp"],
+            ],
+            "emptyTags": [
+                "type": "array",
+                "items": ["type": "string", "enum": ["x", "y"]],
+                "default": [],
+            ],
+        ])
+
+        #expect(
+            schema.defaultValues == [
+                "tags": .array([.string("a"), .string("b")]),
+                "titledTags": .array([.string("swift"), .string("mcp")]),
+                "emptyTags": .array([]),
+            ]
+        )
+    }
+
+    @Test("RequestedSchema.defaultValues omits missing, invalid-shape, and non-object fragments")
+    func testDefaultValuesOmitsMissingNullAndNonObjectFragments() {
+        let schema = Elicitation.RequestedSchema(properties: [
+            "kept": ["type": "string", "default": "value"],
+            "keptEmptyArray": ["type": "array", "default": .array([])],
+            "keptStringArray": ["type": "array", "default": .array([.string("a")])],
+            "noDefault": ["type": "string"],
+            "nullDefault": ["type": "string", "default": .null],
+            "objectDefault": ["type": "object", "default": .object(["nested": .string("v")])],
+            "mixedArrayDefault": ["type": "array", "default": .array([.string("a"), .int(1)])],
+            "nullArrayDefault": ["type": "array", "default": .array([.null])],
+            "boolFragment": .bool(true),
+            "stringFragment": .string("bad"),
+            "intFragment": .int(42),
+            "arrayFragment": .array([.string("a")]),
+            "nullFragment": .null,
+        ])
+
+        #expect(
+            schema.defaultValues == [
+                "kept": .string("value"),
+                "keptEmptyArray": .array([]),
+                "keptStringArray": .array([.string("a")]),
+            ]
+        )
+    }
+
+    @Test("RequestedSchema.defaultValues returns empty dictionary when properties are empty")
+    func testDefaultValuesEmptyProperties() {
+        let schema = Elicitation.RequestedSchema()
+        #expect(schema.defaultValues.isEmpty)
+    }
+
+    @Test("RequestedSchema.defaultValues works on wire-decoded and round-tripped form parameters")
+    func testDefaultValuesDecodedFromWireFormParameters() throws {
+        let wireJSON = #"""
+        {
+            "mode": "form",
+            "message": "Provide details",
+            "requestedSchema": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "default": "John Doe"},
+                    "age": {"type": "integer", "default": 30},
+                    "score": {"type": "number", "default": 95.5},
+                    "status": {"type": "string", "enum": ["active", "pending"], "default": "active"},
+                    "verified": {"type": "boolean", "default": true},
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["a", "b"]},
+                        "default": ["a", "b"]
+                    },
+                    "optional": {"type": "string"},
+                    "cleared": {"type": "string", "default": null}
+                }
+            }
+        }
+        """#
+
+        let decoder = JSONDecoder()
+        let decoded = try decoder.decode(CreateElicitation.Parameters.self, from: Data(wireJSON.utf8))
+        let expected: [String: Value] = [
+            "name": .string("John Doe"),
+            "age": .int(30),
+            "score": .double(95.5),
+            "status": .string("active"),
+            "verified": .bool(true),
+            "tags": .array([.string("a"), .string("b")]),
+        ]
+
+        guard case .form(let form) = decoded else {
+            Issue.record("Expected form parameters, got \(decoded)")
+            return
+        }
+        #expect(form.requestedSchema.defaultValues == expected)
+
+        let roundTrippedData = try MCPJSON.makeEncoder().encode(decoded)
+        let roundTripped = try decoder.decode(CreateElicitation.Parameters.self, from: roundTrippedData)
+        guard case .form(let roundTrippedForm) = roundTripped else {
+            Issue.record("Expected round-tripped form parameters, got \(roundTripped)")
+            return
+        }
+        #expect(roundTrippedForm.requestedSchema.defaultValues == expected)
+    }
+
     @Test("Enumeration support")
     func testEnumerationSupport() throws {
         let encoder = JSONEncoder()
@@ -311,6 +466,69 @@ struct ElicitationIntegrationTests {
         #expect(result.action == .accept)
         #expect(result.content?["email"]?.stringValue == "user@example.com")
         #expect(result.content?["name"]?.stringValue == "Test User")
+
+        await server.stop()
+        await client.disconnect()
+    }
+
+    @Test("Form elicitation handler returns RequestedSchema.defaultValues end to end")
+    func testFormElicitationDefaultValuesFlow() async throws {
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+
+        let server = Server(
+            info: .init(name: "DefaultsTestServer", version: "1.0")
+        )
+
+        let client = Client(
+            info: .init(name: "DefaultsTestClient", version: "1.0"),
+            capabilities: .init(elicitation: .init()),
+            configuration: .handshake
+        )
+
+        await client.setElicitationHandler { parameters, _ in
+            guard case .form(let formParams) = parameters else {
+                Issue.record("Expected form parameters")
+                return .decline
+            }
+            return .accept(formParams.requestedSchema.defaultValues)
+        }
+
+        try await server.start(transport: serverTransport)
+        try await client.connect(transport: clientTransport)
+
+        let schema = Elicitation.RequestedSchema(
+            properties: [
+                "name": ["type": "string", "default": "Ada"],
+                "retries": ["type": "integer", "default": 3],
+                "threshold": ["type": "number", "default": 0.75],
+                "enabled": ["type": "boolean", "default": true],
+                "tags": [
+                    "type": "array",
+                    "items": ["type": "string", "enum": ["a", "b"]],
+                    "default": ["a", "b"],
+                ],
+                "nullDefault": ["type": "string", "default": .null],
+                "objectDefault": ["type": "object", "default": ["nested": "value"]],
+                "mixedArrayDefault": ["type": "array", "default": [.string("a"), .int(1)]],
+                "omitted": ["type": "string"],
+            ]
+        )
+
+        let result = try await server.requestElicitation(
+            message: "Confirm defaults",
+            requestedSchema: schema
+        )
+
+        #expect(result.action == .accept)
+        #expect(
+            result.content == [
+                "name": .string("Ada"),
+                "retries": .int(3),
+                "threshold": .double(0.75),
+                "enabled": .bool(true),
+                "tags": .array([.string("a"), .string("b")]),
+            ]
+        )
 
         await server.stop()
         await client.disconnect()

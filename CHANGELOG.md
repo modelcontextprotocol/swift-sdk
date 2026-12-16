@@ -423,6 +423,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `ElicitationCompleteNotification.message(elicitationID:meta:)`), `Method.request(id:meta:)` for all
   `NotRequired` methods, `Client.Configuration.MultiRoundTripOptions` (`.enabled`/`.disabled`),
   `Client.Configuration.TaskOptions` (`.enabled`), and `Client.SkillLoadingOptions` (`.default`).
+- Elicitation schema defaults (SEP-1034): `Elicitation.RequestedSchema.defaultValues` extracts valid
+  elicitation content defaults (`string`, `number`, `boolean`, or `string[]`) from form properties.
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
   (SEP-2663): `Server.serveTasks(with:)`, `Server.HandlerContext.runAsTask(timeToLive:pollInterval:_:)`,
   `TaskManager`, `TaskStore` (with pagination `records(owner:startingAt:limit:)` and conditional

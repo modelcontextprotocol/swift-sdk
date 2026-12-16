@@ -176,7 +176,7 @@ A change that implements a SEP updates its row.
 | 991 | Client ID metadata documents | Standards | Implemented | An https `clientID` URL, used when the authorization server sets `client_id_metadata_document_supported`; otherwise dynamic registration |
 | 994 | Shared communication practices | Process | Not applicable | Community process. |
 | 1024 | Client security for local server installation | Standards | Not applicable | Applies to host applications that install local servers. The SDK installs nothing. |
-| 1034 | Default values for primitive types in elicitation schemas | Standards | Implemented | The requested schema is `Value` (`Elicitation.RequestedSchema.properties`); conformance `elicitation-sep1034-*` |
+| 1034 | Default values for primitive types in elicitation schemas | Standards | Implemented | `Elicitation.RequestedSchema.defaultValues` extracts valid defaults from `Elicitation.RequestedSchema.properties`; conformance `elicitation-sep1034-*` |
 | 1036 | URL mode elicitation | Standards | Implemented | `CreateElicitation.Parameters.url`, `Elicitation.Mode.url`, `ElicitationCompleteNotification` (2025-11-25) |
 | 1046 | OAuth client credentials flow | Standards | Implemented | `OAuthConfiguration.clientCredentials(...)` |
 | 1302 | Working groups and interest groups | Standards | Not applicable | Governance. |
