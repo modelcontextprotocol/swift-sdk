@@ -131,7 +131,10 @@ public actor HTTPClientTransport: Transport {
     /// Maximum wait for session initialization (`notifications/initialized` after `initialize`,
     /// or a session ID when `initialize` is not sent) once a handshake revision is known.
     /// With a positive timeout, a `POST notifications/initialized` already in flight completes
-    /// through its response status before the standalone stream opens.
+    /// through its response status before the standalone stream opens, and completing an
+    /// `initialize` handshake waits up to this duration for the initial standalone GET request
+    /// to be dispatched on the shared `URLSession` before `send` (and ``Client/connect(transport:)``)
+    /// returns.
     /// Negative values clamp to zero; zero opens the standalone stream immediately without waiting.
     public let sessionIDWaitTimeout: Duration
 
@@ -205,12 +208,39 @@ public actor HTTPClientTransport: Transport {
     private var standaloneStreamHasDispatchedGET = false
     private var standaloneStreamOpen = false
     private var acceptedStandaloneStreamBinding: (handshakeGeneration: UInt64, sessionID: String?)?
+    /// Signalled once the current `standaloneStreamGeneration`'s initial GET request
+    /// has been dispatched (`URLSessionDataTask.resume()`), or fails/exits before
+    /// dispatching, so `POST notifications/initialized` can wait for the standalone
+    /// GET task to schedule, run `requestModifier`/authorization, and submit its
+    /// request to the shared `URLSession` before returning. Waiting for dispatch
+    /// rather than response headers avoids stalling on Darwin `CFNetwork`, which
+    /// buffers `didReceive response:` until the first body byte arrives for
+    /// unprimed `text/event-stream` responses.
+    private var standaloneStreamDispatchedSignal: SessionIDSignal?
+    /// The JSON-RPC request ID of the active `initialize` handshake so initial
+    /// standalone GET `authorizer` and `requestModifier` intervals awaited during
+    /// `POST notifications/initialized` are excluded from `Client.connectTimeout`.
+    private var handshakeAuthRequestID: ID?
 
     /// Internal sleep seam for deterministic timeout and reconnect-backoff tests.
     var sleeper: AsyncSleeper = .live
 
     func setSleeper(_ sleeper: AsyncSleeper) {
         self.sleeper = sleeper
+    }
+
+    /// Internal hook invoked right after a request POST finishes and before
+    /// `send(_:options:)` runs its `inFlightPosts` cleanup `defer`, for
+    /// deterministically testing actor interleavings.
+    private var beforeInFlightPostCleanup: (@Sendable (ID) async -> Void)?
+
+    func setBeforeInFlightPostCleanup(_ hook: (@Sendable (ID) async -> Void)?) {
+        beforeInFlightPostCleanup = hook
+    }
+
+    /// Whether `id` still has an active entry in `inFlightPosts` (for tests).
+    func hasInFlightPost(for id: ID) -> Bool {
+        inFlightPosts[id] != nil
     }
 
     /// Number of standalone-stream waiters currently suspended on `initializedInFlightSignal`.
@@ -395,8 +425,10 @@ public actor HTTPClientTransport: Transport {
     ///     (`notifications/initialized` after `initialize`, or a session ID when `initialize`
     ///     is not sent) once a handshake revision is known. With a positive timeout, an already
     ///     in-flight `POST notifications/initialized` completes through its response status before
-    ///     the standalone stream opens. Defaults to 10 seconds; negative values clamp to zero,
-    ///     and zero opens the standalone stream immediately without waiting.
+    ///     the standalone stream opens, and completing an `initialize` handshake waits up to this
+    ///     duration for the initial standalone GET request to be dispatched before returning.
+    ///     Defaults to 10 seconds; negative values clamp to zero, and zero opens the standalone
+    ///     stream immediately without waiting.
     ///   - protocolVersion: Initial revision, or `nil` (the default) to wait for
     ///     negotiation before starting a standalone GET. An explicit handshake
     ///     revision starts the GET task in `connect()`; a stateless revision never does.
@@ -527,11 +559,12 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// A one-shot broadcast signal coordinating the GET stream's wait for session
-    /// readiness (`sessionIDSignal`, `awaitingInitializedSignal`, and
-    /// `initializedInFlightSignal`). Calling `signal()` permanently ends all
-    /// current and future waits (on readiness, ``disconnect()``, `useStatelessProtocol(_:)`,
-    /// `sessionExpired(_:)`, or release of the transport); a waiter's timeout or
-    /// task cancellation ends only that waiter without signalling others.
+    /// readiness (`sessionIDSignal`, `awaitingInitializedSignal`,
+    /// `initializedInFlightSignal`, and `standaloneStreamDispatchedSignal`). Calling
+    /// `signal()` permanently ends all current and future waits (on readiness,
+    /// ``disconnect()``, `useStatelessProtocol(_:)`, `sessionExpired(_:)`, or
+    /// release of the transport); a waiter's timeout or task cancellation ends only
+    /// that waiter without signalling others.
     /// The transport owns it; waiting tasks hold it, not the transport.
     final class SessionIDSignal: Sendable {
         enum Outcome { case signalled, timedOut, cancelled }
@@ -549,6 +582,11 @@ public actor HTTPClientTransport: Transport {
         }
 
         private let state = Mutex(State())
+
+        /// Whether `signal()` has already been called.
+        var isSignalled: Bool {
+            state.withLock { $0.signalled }
+        }
 
         /// Number of waiters currently suspended in `withCheckedContinuation`.
         var waitingCount: Int {
@@ -689,7 +727,10 @@ public actor HTTPClientTransport: Transport {
     /// bounds the initial wait from that task's start and, once an `initialize` reply arrives,
     /// bounds the subsequent wait for `notifications/initialized` (while letting an already
     /// in-flight `POST notifications/initialized` complete through its response status when
-    /// the timeout is positive; zero opens immediately).
+    /// the timeout is positive; zero opens immediately). With a positive timeout, completing
+    /// an `initialize` handshake also waits up to ``sessionIDWaitTimeout`` for the initial
+    /// standalone GET request to be dispatched before `POST notifications/initialized` returns
+    /// (zero skips this wait).
     /// Call ``disconnect()`` to end the
     /// connection. A transport dropped without it is still released, and its
     /// GET stream stops then.
@@ -752,6 +793,8 @@ public actor HTTPClientTransport: Transport {
         standaloneStreamHasDispatchedGET = false
         standaloneStreamOpen = false
         acceptedStandaloneStreamBinding = nil
+        standaloneStreamDispatchedSignal?.signal()
+        standaloneStreamDispatchedSignal = SessionIDSignal()
         let reference = WeakReference(self)
         let signal = sessionIDSignal
         let timeout = sessionIDWaitTimeout
@@ -773,6 +816,7 @@ public actor HTTPClientTransport: Transport {
         sessionIDSignal.signal()
         awaitingInitializedSignal?.signal()
         initializedInFlightSignal?.signal()
+        standaloneStreamDispatchedSignal?.signal()
         messageContinuation.finish()
         if !streamingSession.lifetime.isInvalidated {
             streamingSession.invalidate(along: session)
@@ -858,6 +902,9 @@ public actor HTTPClientTransport: Transport {
         standaloneStreamHasDispatchedGET = false
         standaloneStreamOpen = false
         acceptedStandaloneStreamBinding = nil
+        standaloneStreamDispatchedSignal?.signal()
+        standaloneStreamDispatchedSignal = nil
+        handshakeAuthRequestID = nil
         lastEventID = nil
         streamingTask?.cancel()
         streamingTask = nil
@@ -926,23 +973,29 @@ public actor HTTPClientTransport: Transport {
             let task = Task { try await self.post(message, headers: headers) }
             inFlightPosts[id] = InFlightPost(generation: generation, task: task)
             defer {
-                // The first send's cleanup must not drop a superseding send's entry.
+                // The first send's cleanup must not drop a superseding send's entry
+                // or an active standalone GET authorization attributed to this ID.
                 if inFlightPosts[id]?.generation == generation {
                     inFlightPosts[id] = nil
-                    var ended = authorizations.removeValue(forKey: id)
-                    if let ended, let lastEnded = ended.lastEnded {
-                        recordCompletedAuthorization(
-                            CompletedAuthorization(lastEnded: lastEnded, intervals: ended.intervals),
-                            for: id
-                        )
+                    if authorizations[id]?.active ?? 0 == 0 {
+                        var ended = authorizations.removeValue(forKey: id)
+                        if let ended, let lastEnded = ended.lastEnded {
+                            recordCompletedAuthorization(
+                                CompletedAuthorization(lastEnded: lastEnded, intervals: ended.intervals),
+                                for: id
+                            )
+                        }
+                        ended?.resumeWaiters()
                     }
-                    ended?.resumeWaiters()
                 }
             }
             try await withTaskCancellationHandler {
                 try await task.value
             } onCancel: {
                 task.cancel()
+            }
+            if let hook = beforeInFlightPostCleanup {
+                await hook(id)
             }
             return
         }
@@ -1124,10 +1177,19 @@ public actor HTTPClientTransport: Transport {
 
     private func beginAuthorization(for id: ID) -> (started: ContinuousClock.Instant, generation: UInt64)? {
         guard isConnected, !Task.isCancelled, authorizer != nil || requestModifier != nil else { return nil }
-        let generation = inFlightPosts[id]?.generation ?? 0
-        var state = authorizations[id] ?? Authorization(generation: generation)
-        if state.generation != generation {
-            state.resumeWaiters()
+        let generation = inFlightPosts[id]?.generation ?? authorizations[id]?.generation ?? 0
+        var state: Authorization
+        if let existing = authorizations[id] {
+            state = existing
+            if state.generation != generation {
+                state.resumeWaiters()
+                state = Authorization(generation: generation)
+            }
+        } else if inFlightPosts[id] == nil, let completed = completedAuthorizations[id] {
+            state = Authorization(generation: generation)
+            state.lastEnded = completed.lastEnded
+            state.intervals = completed.intervals
+        } else {
             state = Authorization(generation: generation)
         }
         state.active += 1
@@ -1160,6 +1222,16 @@ public actor HTTPClientTransport: Transport {
             }
             if state.active == 0 {
                 state.resumeWaiters()
+                if inFlightPosts[id] == nil {
+                    authorizations.removeValue(forKey: id)
+                    if let lastEnded = state.lastEnded {
+                        recordCompletedAuthorization(
+                            CompletedAuthorization(lastEnded: lastEnded, intervals: state.intervals),
+                            for: id
+                        )
+                    }
+                    return
+                }
             }
             authorizations[id] = state
         }
@@ -1522,6 +1594,8 @@ public actor HTTPClientTransport: Transport {
         try processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
         guard case 200..<300 = httpResponse.statusCode else { return }
 
+        var standaloneStreamDispatchWait: SessionIDSignal?
+        var clearHandshakeAuthGeneration: UInt64?
         if acceptSessionID,
             message.method == InitializedNotification.name,
             message.requestID == nil,
@@ -1529,6 +1603,7 @@ public actor HTTPClientTransport: Transport {
             usesSessions || handshakeState == .awaitingInitialized,
             !isStaleInitialized
         {
+            let priorHandshakeState = handshakeState
             let wasReady = isReadyForStandaloneStream
             handshakeState = .initialized
             awaitingInitializedTimedOut = false
@@ -1543,7 +1618,8 @@ public actor HTTPClientTransport: Transport {
                     $0.handshakeGeneration == handshakeGeneration && $0.sessionID == self.sessionID
                 } == true
             if streamingTask == nil || streamingTask?.isCancelled == true || standaloneStreamExited
-                || (standaloneStreamHasDispatchedGET && !streamMatchesCurrentSession)
+                || ((standaloneStreamHasDispatchedGET || standaloneStreamDispatchedSignal?.isSignalled == true)
+                    && !streamMatchesCurrentSession)
             {
                 streamingTask?.cancel()
                 streamingTask = nil
@@ -1553,6 +1629,15 @@ public actor HTTPClientTransport: Transport {
                 acceptedStandaloneStreamBinding = nil
                 lastEventID = nil
                 startStreamingIfNeeded()
+            }
+            if priorHandshakeState == .awaitingInitialized,
+                opensStandaloneStream, isConnected, usesSessions, sessionIDWaitTimeout > .zero,
+                streamingTask != nil, !streamMatchesCurrentSession
+            {
+                standaloneStreamDispatchWait = standaloneStreamDispatchedSignal
+                clearHandshakeAuthGeneration = handshakeGeneration
+            } else {
+                handshakeAuthRequestID = nil
             }
         } else if !acceptSessionID,
             message.method == InitializedNotification.name,
@@ -1672,6 +1757,27 @@ public actor HTTPClientTransport: Transport {
             }
             logger.warning("Unexpected content type: \(contentType)")
         }
+
+        if let standaloneStreamDispatchWait {
+            defer {
+                if let clearHandshakeAuthGeneration, handshakeGeneration == clearHandshakeAuthGeneration {
+                    handshakeAuthRequestID = nil
+                }
+            }
+            let outcome = await standaloneStreamDispatchWait.wait(timeout: sessionIDWaitTimeout, sleeper: sleeper)
+            guard isConnected else { throw notConnectedError }
+            switch outcome {
+            case .signalled:
+                try Task.checkCancellation()
+            case .timedOut:
+                try Task.checkCancellation()
+                logger.debug(
+                    "⏱️ Timeout waiting for initial standalone GET dispatch (\(sessionIDWaitTimeout)); proceeding anyway"
+                )
+            case .cancelled:
+                throw CancellationError()
+            }
+        }
     }
 
     /// Transitions handshake state to `.awaitingInitialized`, records any session ID
@@ -1684,6 +1790,7 @@ public actor HTTPClientTransport: Transport {
             standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
         handshakeGeneration &+= 1
         handshakeState = .awaitingInitialized
+        handshakeAuthRequestID = message.requestID
         awaitingInitializedTimedOut = false
         awaitingInitializedSignal?.signal()
         awaitingInitializedSignal = SessionIDSignal()
@@ -2026,6 +2133,12 @@ public actor HTTPClientTransport: Transport {
         guard standaloneStreamGeneration == generation else { return }
         standaloneStreamOpen = false
         standaloneStreamExited = true
+        standaloneStreamDispatchedSignal?.signal()
+    }
+
+    private func signalStandaloneStreamDispatched(generation: UInt64?) {
+        guard generation == nil || standaloneStreamGeneration == generation else { return }
+        standaloneStreamDispatchedSignal?.signal()
     }
 
     /// Waits while handshake initialization is pending (`awaitingInitialized` or an in-flight
@@ -2158,6 +2271,7 @@ public actor HTTPClientTransport: Transport {
                 logger.debug("⏳ Deferring standalone GET until notifications/initialized completes")
                 continue
             } catch {
+                await reference.transport?.signalStandaloneStreamDispatched(generation: generation)
                 consecutiveFailures += 1
                 if !Task.isCancelled {
                     logger.error("❌ SSE connection error (attempt #\(attemptCount)): \(error)")
@@ -2195,6 +2309,7 @@ public actor HTTPClientTransport: Transport {
         _ reference: WeakReference, generation: UInt64, maximumMessageLength: Int, logger: Logger
     ) async throws -> Bool {
         guard let stream = try await openStandaloneStream(reference, generation: generation, logger: logger) else {
+            await reference.transport?.signalStandaloneStreamDispatched(generation: generation)
             return false
         }
 
@@ -2255,10 +2370,18 @@ public actor HTTPClientTransport: Transport {
             }
             return nil
         }
+        let onRequestResumed: (@Sendable () -> Void)?
+        if let signal = resumeFrom.dispatchedSignal {
+            onRequestResumed = { signal.signal() }
+        } else {
+            onRequestResumed = nil
+        }
         guard
             let reply = try await openEventStream(
                 reference, lastEventID: resumeFrom.lastEventID, protocolVersion: resumeFrom.protocolVersion,
-                generation: generation)
+                generation: generation,
+                initialAuthRequestID: resumeFrom.handshakeAuthRequestID,
+                onRequestResumed: onRequestResumed)
         else { return nil }
         guard try await reference.transport?.acceptStandaloneStream(reply, generation: generation) != nil else {
             logger.debug("⏹️ Transport released, closing the SSE stream")
@@ -2271,7 +2394,10 @@ public actor HTTPClientTransport: Transport {
     /// Reads what the standalone GET stream resumes from: `nil` when the
     /// transport is not connected, serves a revision without sessions, or
     /// has replaced this stream generation.
-    private func standaloneStreamStart(generation: UInt64) -> (lastEventID: String?, protocolVersion: String?)? {
+    private func standaloneStreamStart(generation: UInt64) -> (
+        lastEventID: String?, protocolVersion: String?, dispatchedSignal: SessionIDSignal?,
+        handshakeAuthRequestID: ID?
+    )? {
         guard isConnected && usesSessions && standaloneStreamGeneration == generation else { return nil }
 
         if let lastEventID = lastEventID {
@@ -2279,7 +2405,11 @@ public actor HTTPClientTransport: Transport {
         } else {
             logger.info("→ Connecting to SSE stream (no last event ID to resume from)")
         }
-        return (lastEventID, protocolVersion)
+        let authID: ID? =
+            (handshakeState == .initialized && standaloneStreamDispatchedSignal?.isSignalled == false)
+            ? handshakeAuthRequestID
+            : nil
+        return (lastEventID, protocolVersion, standaloneStreamDispatchedSignal, authID)
     }
 
     /// Records the reply to the standalone GET: its session ID, or why the
@@ -2494,13 +2624,17 @@ public actor HTTPClientTransport: Transport {
         protocolVersion: String?,
         requestID: ID? = nil,
         generation: UInt64? = nil,
-        sessionIDOverride: String? = nil
+        sessionIDOverride: String? = nil,
+        initialAuthRequestID: ID? = nil,
+        onRequestResumed: (@Sendable () -> Void)? = nil
     ) async throws -> EventStreamReply? {
         guard let inputs = await reference.transport?.eventStreamInputs else { return nil }
         if let authorizer = inputs.authorizer {
             try Self.requireAuthorizableEndpoint(inputs.endpoint)
             do {
-                try await Self.authorizingEventStream(reference, requestID: requestID) {
+                try await Self.authorizingEventStream(
+                    reference, requestID: requestID ?? initialAuthRequestID
+                ) {
                     try await authorizer.prepare(for: inputs.endpoint, session: inputs.session)
                 }
             } catch {
@@ -2510,6 +2644,7 @@ public actor HTTPClientTransport: Transport {
         var attempts = 0
         var retriedNonce = false
         while true {
+            let attemptAuthRequestID = requestID ?? (attempts == 0 && !retriedNonce ? initialAuthRequestID : nil)
             guard
                 var request = await reference.transport?.eventStreamBaseRequest(
                     lastEventID: lastEventID, protocolVersion: protocolVersion,
@@ -2518,7 +2653,9 @@ public actor HTTPClientTransport: Transport {
             if let requestModifier = inputs.requestModifier {
                 do {
                     let unmodified = request
-                    request = try await Self.authorizingEventStream(reference, requestID: requestID) {
+                    request = try await Self.authorizingEventStream(
+                        reference, requestID: attemptAuthRequestID
+                    ) {
                         var copy = unmodified
                         try await requestModifier(&copy)
                         return copy
@@ -2534,7 +2671,9 @@ public actor HTTPClientTransport: Transport {
                 let method = request.httpMethod ?? "GET"
                 try Self.requireAuthorizableEndpoint(url)
                 do {
-                    let headers = try await Self.authorizingEventStream(reference, requestID: requestID) {
+                    let headers = try await Self.authorizingEventStream(
+                        reference, requestID: attemptAuthRequestID
+                    ) {
                         try await authorizer.authorizationHeaders(for: url, method: method)
                     }
                     for (name, value) in headers {
@@ -2555,7 +2694,7 @@ public actor HTTPClientTransport: Transport {
             request = finished.request
             let sentHandshakeGeneration: UInt64? = requestID == nil ? finished.handshakeGeneration : nil
             let (stream, response) = try await inputs.session.responseBody(
-                for: request, streaming: inputs.streamingSession)
+                for: request, streaming: inputs.streamingSession, onResumed: onRequestResumed)
             if let failure = stream.redirectChain.failure {
                 // The authorizer's error stopped a redirect; the 3xx is not the answer.
                 stream.cancel()
