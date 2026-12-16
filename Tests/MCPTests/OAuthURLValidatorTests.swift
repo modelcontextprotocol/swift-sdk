@@ -207,6 +207,37 @@ struct OAuthURLValidatorTests {
         #expect(!v.isPrivateIPHost("deadbeef.example"))
     }
 
+    // MARK: - parseNumbersAndDots
+
+    @Test(
+        "Reads every form of the numbers-and-dots notation",
+        arguments: [
+            ("127.1", "127.0.0.1"), ("0x7f.1", "127.0.0.1"), ("017700000001", "127.0.0.1"),
+            ("2130706433", "127.0.0.1"), ("1.2.3", "1.2.0.3"), ("1.16777215", "1.255.255.255"),
+            ("1.0x10.0377.1", "1.16.255.1"), ("0x1.0x2", "1.0.0.2"), ("0", "0.0.0.0"),
+            ("00", "0.0.0.0"), ("0x0", "0.0.0.0"), ("4294967295", "255.255.255.255"),
+            ("0xffffffff", "255.255.255.255"), ("255.255.255.255", "255.255.255.255"),
+            ("0XA.0.0.1", "10.0.0.1"),
+        ])
+    func testParseNumbersAndDots(text: String, address: String) {
+        let value = OAuthURLPolicy.parseNumbersAndDots(text)
+        let octets = value.map { [$0 >> 24, $0 >> 16 & 0xff, $0 >> 8 & 0xff, $0 & 0xff] }
+        #expect(octets?.map(String.init).joined(separator: ".") == address)
+    }
+
+    // glibc's inet_aton and Windows' inet_addr reject these; Darwin's inet_aton wraps
+    // `4294967296` and `0x100000000` around to 0.0.0.0 and reads `0x.1` as 0.0.0.1.
+    @Test(
+        "Rejects what is no address in the numbers-and-dots notation",
+        arguments: [
+            "", "0x", "0x.1", "1.0x", "1..2", "1.2.", ".1", "08", "09.1", "1e", "1.2.3.4.5",
+            "256.1.1.1", "1.16777216", "1.2.65536", "1.2.3.256", "4294967296", "0x100000000",
+            "99999999999999999999", "1.2.3.-4", "１.2.3.4",
+        ])
+    func testParseNumbersAndDotsRejects(text: String) {
+        #expect(OAuthURLPolicy.parseNumbersAndDots(text) == nil)
+    }
+
     /// The host of `url`, extracted the same way the OAuth flow does before calling
     /// `isPrivateIPHost`. `URLComponents` keeps the brackets around an IPv6 literal.
     private func host(of url: String) throws -> String {

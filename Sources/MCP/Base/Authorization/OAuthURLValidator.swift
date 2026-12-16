@@ -9,6 +9,8 @@ import Foundation
     import Glibc
 #elseif canImport(Musl)
     import Musl
+#elseif canImport(WinSDK)
+    import WinSDK
 #endif
 
 /// Internal protocol for URL security validation in OAuth flows.
@@ -281,9 +283,7 @@ struct OAuthURLPolicy: Sendable {
         guard !trimmed.isEmpty, trimmed.first?.isNumber == true,
             trimmed.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
         else { return nil }
-        var address = in_addr()
-        guard inet_aton(trimmed, &address) != 0 else { return nil }
-        let value = UInt32(bigEndian: address.s_addr)
+        guard let value = numericIPv4Address(trimmed) else { return nil }
         return [
             UInt8((value >> 24) & 0xff),
             UInt8((value >> 16) & 0xff),
@@ -382,8 +382,62 @@ struct OAuthURLPolicy: Sendable {
         guard !host.isEmpty, host.first?.isNumber == true,
             host.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
         else { return false }
-        var address = in_addr()
-        return inet_aton(host, &address) != 0
+        return numericIPv4Address(host) != nil
+    }
+
+    /// The address, in host byte order, that `text` names in the numbers-and-dots notation
+    /// the platform's resolver reads: `inet_aton`, or on Windows, which has no `inet_aton`,
+    /// ``parseNumbersAndDots(_:)``.
+    private static func numericIPv4Address(_ text: String) -> UInt32? {
+        #if canImport(WinSDK)
+            return parseNumbersAndDots(text)
+        #else
+            var address = in_addr()
+            guard inet_aton(text, &address) != 0 else { return nil }
+            return UInt32(bigEndian: address.s_addr)
+        #endif
+    }
+
+    /// The address, in host byte order, that `text` names in the numbers-and-dots notation of
+    /// `inet_aton`: one to four parts, each decimal, octal (a leading `0`) or hexadecimal (a
+    /// leading `0x`), the last filling the remaining bytes, as `127.1` names 127.0.0.1.
+    ///
+    /// It reads the notation as glibc's `inet_aton` and Windows' `inet_addr` do: a part
+    /// without digits, or one that overflows, makes `text` invalid. Windows uses it in place
+    /// of `inet_aton`; it's built everywhere so the tests cover it.
+    static func parseNumbersAndDots(_ text: String) -> UInt32? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(parts.count) else { return nil }
+        var values: [UInt64] = []
+        for part in parts {
+            var digits = part
+            var radix: UInt64 = 10
+            if digits.hasPrefix("0x") || digits.hasPrefix("0X") {
+                radix = 16
+                digits = digits.dropFirst(2)
+            } else if digits.count > 1, digits.hasPrefix("0") {
+                radix = 8
+                digits = digits.dropFirst()
+            }
+            guard !digits.isEmpty else { return nil }
+            var value: UInt64 = 0
+            for character in digits {
+                guard character.isASCII, let digit = character.hexDigitValue, UInt64(digit) < radix
+                else { return nil }
+                value = value * radix + UInt64(digit)
+                guard value <= UInt64(UInt32.max) else { return nil }
+            }
+            values.append(value)
+        }
+        // The last part fills the bytes the others leave: 32 bits alone, 8 after three parts
+        let last = values.removeLast()
+        guard values.allSatisfy({ $0 <= 0xff }), last < UInt64(1) << (8 * (4 - values.count)) else {
+            return nil
+        }
+        let leading = values.enumerated().reduce(UInt64(0)) {
+            $0 | $1.element << (8 * (3 - $1.offset))
+        }
+        return UInt32(leading | last)
     }
 }
 
