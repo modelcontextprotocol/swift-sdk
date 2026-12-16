@@ -10,6 +10,13 @@ Work beyond 1.0.0 is tracked in GitHub milestones ([1.1.0](https://github.com/mo
 [1.2.0](https://github.com/modelcontextprotocol/swift-sdk/milestone/2)) and the rows marked Planned
 or Partial in [SEP coverage](#sep-coverage).
 
+### Specification release commitment
+
+Within 30 days of any new MCP specification release, the SDK commits to shipping a release that
+implements the new revision—covering both client and server behavior and passing the corresponding
+conformance requirement set—in accordance with
+[VERSIONING.md](VERSIONING.md#specification-revisions-and-releases).
+
 ### 1.1.0
 
 - **Events extension** (SEP-3415, `io.modelcontextprotocol/events`, Beta): `events/list`, and poll,
