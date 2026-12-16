@@ -147,6 +147,7 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
         scope: nil,
         refreshToken: nil
     )
+    var onRequest: (([String: String], OAuthConfiguration.TokenEndpointAuthentication) throws -> OAuthTokenResponse?)?
 
     func request(
         parameters: inout [String: String],
@@ -163,6 +164,9 @@ final class MockTokenClient: OAuthTokenRequesting, @unchecked Sendable {
         capturedIssuer = issuer
         capturedAuthentication = authentication
         capturedRequests.append((endpoint: endpoint, parameters: parameters, authentication: authentication))
+        if let onRequest, let override = try onRequest(parameters, authentication) {
+            return override
+        }
         return tokenResponse
     }
 }
@@ -908,11 +912,24 @@ struct OAuthAuthorizerTests {
             ),
             updatedAuthentication: .clientSecretBasic(clientID: "dcr-v1", clientSecret: "secret-v1")
         )
+        let discovery = MockDiscoveryClient(authorizationServer: authServer)
+        discovery.authorizationServerMetadataResult = (
+            server: authServer,
+            metadata: OAuthAuthorizationServerMetadata(
+                issuer: authServer,
+                authorizationEndpoint: URL(string: "https://auth.example.com/authorize"),
+                tokenEndpoint: URL(string: "https://auth.example.com/token"),
+                registrationEndpoint: URL(string: "https://auth.example.com/register"),
+                codeChallengeMethodsSupported: ["S256"],
+                tokenEndpointAuthMethodsSupported: nil,
+                clientIDMetadataDocumentSupported: true
+            )
+        )
         let authorizer = OAuthAuthorizer(
             configuration: .clientCredentials(authentication: configuredAuth),
             tokenStorage: storage,
             urlValidator: MockURLValidator(),
-            discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+            discoveryClient: discovery,
             tokenEndpointClient: tokenClient,
             clientRegistrar: registrar,
             authCodeFlow: MockAuthCodeFlow()
@@ -951,6 +968,368 @@ struct OAuthAuthorizerTests {
         #expect(registrar.registerCallCount == 2)
         #expect(tokenClient.capturedParameters?["grant_type"] == "refresh_token")
         #expect(tokenClient.capturedAuthentication == configuredAuth)
+    }
+
+    @Test("Relaunched dynamicRegistration authorizer refreshes with stored clientID and preserves it")
+    func testRelaunchRefreshUsesStoredClientIDForDynamicRegistration() async throws {
+        struct StubDelegate: OAuthAuthorizationDelegate {
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL { redirectURI }
+        }
+        let authServer = URL(string: "https://auth.example.com")!
+        let storage = InMemoryOAuthTokenStorage()
+        let canonical = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "expired-access-token",
+                expiresAt: Date().addingTimeInterval(-60),
+                authorizationServer: authServer,
+                refreshToken: "rt-relaunch",
+                clientID: "dyn-public-client"
+            ),
+            for: canonical
+        )
+
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "refreshed-access-token",
+            tokenType: "Bearer",
+            expiresIn: 3600,
+            scope: nil,
+            refreshToken: nil
+        )
+        let registrar = MockClientRegistrar()
+        let authFlow = MockAuthCodeFlow()
+
+        // Fresh authorizer simulating a relaunch where DCR state is no longer in memory.
+        let authorizer = OAuthAuthorizer(
+            configuration: .authorizationCode(
+                authentication: .dynamicRegistration,
+                redirectURI: URL(string: "http://127.0.0.1:8080/callback")!,
+                delegate: StubDelegate()
+            ),
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: authFlow
+        )
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+
+        #expect(handled == true)
+        #expect(registrar.registerCallCount == 0)
+        #expect(authFlow.performCallCount == 0)
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(tokenClient.capturedParameters?["grant_type"] == "refresh_token")
+        #expect(tokenClient.capturedParameters?["refresh_token"] == "rt-relaunch")
+        #expect(tokenClient.capturedAuthentication == .publicClient(clientID: "dyn-public-client"))
+
+        // Refreshed token must preserve clientID so subsequent launches can still refresh.
+        let updated = storage.load(for: canonical)
+        #expect(updated?.value == "refreshed-access-token")
+        #expect(updated?.refreshToken == "rt-relaunch")
+        #expect(updated?.clientID == "dyn-public-client")
+    }
+
+    @Test("Relaunched dynamicRegistration authorizer skips refresh without clientID and falls back on 401")
+    func testRelaunchRefreshSkipsWithoutClientIDAndFallsBackWhenConfidentialServerRejects() async throws {
+        struct StubDelegate: OAuthAuthorizationDelegate {
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL { redirectURI }
+        }
+        let authServer = URL(string: "https://auth.example.com")!
+        let canonical = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: endpoint)
+
+        // Case 1: Stored token has no clientID -> skip refresh and run DCR + full grant.
+        do {
+            let storage = InMemoryOAuthTokenStorage()
+            storage.save(
+                OAuthAccessToken(
+                    value: "expired-no-client-id",
+                    expiresAt: Date().addingTimeInterval(-60),
+                    authorizationServer: authServer,
+                    refreshToken: "rt-no-client-id",
+                    clientID: nil
+                ),
+                for: canonical
+            )
+            let tokenClient = MockTokenClient()
+            let registrar = MockClientRegistrar()
+            registrar.registrationResult = (
+                response: OAuthClientRegistrationResponse(
+                    clientID: "fresh-dyn-id",
+                    clientSecret: nil,
+                    tokenEndpointAuthMethod: "none",
+                    clientSecretExpiresAt: nil
+                ),
+                updatedAuthentication: .publicClient(clientID: "fresh-dyn-id")
+            )
+            let authorizer = OAuthAuthorizer(
+                configuration: .authorizationCode(
+                    authentication: .dynamicRegistration,
+                    redirectURI: URL(string: "http://127.0.0.1:8080/callback")!,
+                    delegate: StubDelegate()
+                ),
+                tokenStorage: storage,
+                urlValidator: MockURLValidator(),
+                discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+                tokenEndpointClient: tokenClient,
+                clientRegistrar: registrar,
+                authCodeFlow: MockAuthCodeFlow()
+            )
+
+            let handled = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+            #expect(handled == true)
+            #expect(registrar.registerCallCount == 1)
+            #expect(tokenClient.capturedRequests.allSatisfy { $0.parameters["grant_type"] != "refresh_token" })
+        }
+
+        // Case 2: Confidential DCR token after relaunch (secret not persisted) -> server rejects
+        // public refresh with 401 -> falls back cleanly to DCR + full grant.
+        do {
+            let storage = InMemoryOAuthTokenStorage()
+            storage.save(
+                OAuthAccessToken(
+                    value: "expired-confidential",
+                    expiresAt: Date().addingTimeInterval(-60),
+                    authorizationServer: authServer,
+                    refreshToken: "rt-confidential",
+                    clientID: "old-conf-client"
+                ),
+                for: canonical
+            )
+            let tokenClient = MockTokenClient()
+            tokenClient.onRequest = { params, _ in
+                if params["grant_type"] == "refresh_token" {
+                    throw OAuthAuthorizationError.makeTokenRequestFailed(
+                        statusCode: 401, oauthError: "invalid_client")
+                }
+                return nil
+            }
+            let registrar = MockClientRegistrar()
+            let newAuth = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
+                clientID: "new-conf-client", clientSecret: "new-conf-secret")
+            registrar.registrationResult = (
+                response: OAuthClientRegistrationResponse(
+                    clientID: "new-conf-client",
+                    clientSecret: "new-conf-secret",
+                    tokenEndpointAuthMethod: "client_secret_basic",
+                    clientSecretExpiresAt: 0
+                ),
+                updatedAuthentication: newAuth
+            )
+            let authorizer = OAuthAuthorizer(
+                configuration: .authorizationCode(
+                    authentication: .dynamicRegistration,
+                    redirectURI: URL(string: "http://127.0.0.1:8080/callback")!,
+                    delegate: StubDelegate()
+                ),
+                tokenStorage: storage,
+                urlValidator: MockURLValidator(),
+                discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+                tokenEndpointClient: tokenClient,
+                clientRegistrar: registrar,
+                authCodeFlow: MockAuthCodeFlow()
+            )
+
+            let handled = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+            #expect(handled == true)
+            #expect(registrar.registerCallCount == 1)
+            #expect(tokenClient.capturedRequests.count == 2)
+            #expect(tokenClient.capturedRequests[0].parameters["grant_type"] == "refresh_token")
+            #expect(tokenClient.capturedRequests[0].authentication == .publicClient(clientID: "old-conf-client"))
+            #expect(tokenClient.capturedRequests[1].parameters["grant_type"] == "authorization_code")
+            #expect(tokenClient.capturedRequests[1].authentication == newAuth)
+        }
+    }
+
+    @Test("Rejected registration response is cached per issuer and cleared on server switch")
+    func testRejectedRegistrationResponseCachedPerIssuerAndClearedOnSwitch() async throws {
+        let authServerA = URL(string: "https://auth-a.example.com")!
+        let authServerB = URL(string: "https://auth-b.example.com")!
+        let discovery = MockDiscoveryClient(
+            authorizationServer: authServerA,
+            tokenEndpoint: URL(string: "https://auth-a.example.com/token")!
+        )
+        let tokenClient = MockTokenClient()
+        let registrar = MockClientRegistrar()
+        registrar.registrationError = OAuthAuthorizationError.makeRegistrationResponseInvalid(
+            "unsupported token_endpoint_auth_method 'tls_client_auth'")
+
+        let authorizer = OAuthAuthorizer(
+            configuration: .clientCredentials(authentication: .dynamicRegistration),
+            tokenStorage: InMemoryOAuthTokenStorage(),
+            urlValidator: MockURLValidator(),
+            discoveryClient: discovery,
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        // First 401 against Server A calls /register and fails with registrationResponseInvalid.
+        let firstError = await #expect(throws: OAuthAuthorizationError.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(firstError?.code == .registrationResponseInvalid)
+        #expect(firstError?.detail?.contains("tls_client_auth") == true)
+        #expect(registrar.registerCallCount == 1)
+
+        // Second 401 against the same Server A rethrows the cached rejection without re-posting /register.
+        let secondError = await #expect(throws: OAuthAuthorizationError.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(secondError?.code == .registrationResponseInvalid)
+        #expect(secondError?.detail?.contains("tls_client_auth") == true)
+        #expect(registrar.registerCallCount == 1)
+
+        // Switching to Server B clears the cached rejection and allows registration to succeed.
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: [authServerB],
+            scopesSupported: nil
+        )
+        discovery.authorizationServerMetadataResult = (
+            server: authServerB,
+            metadata: OAuthAuthorizationServerMetadata(
+                issuer: authServerB,
+                authorizationEndpoint: URL(string: "https://auth-b.example.com/authorize"),
+                tokenEndpoint: URL(string: "https://auth-b.example.com/token"),
+                registrationEndpoint: URL(string: "https://auth-b.example.com/register"),
+                codeChallengeMethodsSupported: ["S256"],
+                tokenEndpointAuthMethodsSupported: ["client_secret_basic"],
+                clientIDMetadataDocumentSupported: nil
+            )
+        )
+        registrar.registrationError = nil
+        let authB = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
+            clientID: "client-b", clientSecret: "secret-b")
+        registrar.registrationResult = (
+            response: OAuthClientRegistrationResponse(
+                clientID: "client-b",
+                clientSecret: "secret-b",
+                tokenEndpointAuthMethod: "client_secret_basic",
+                clientSecretExpiresAt: 0
+            ),
+            updatedAuthentication: authB
+        )
+        // Switching to Server B clears the cached rejection via PRM refresh even when token storage is empty.
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        #expect(handled == true)
+        #expect(registrar.registerCallCount == 2)
+        #expect(tokenClient.capturedAuthentication == authB)
+    }
+
+    @Test("Non-JSON 2xx registration decode failure (detail == nil) is retried on next challenge")
+    func testNonJSONRegistrationDecodeFailureIsRetried() async throws {
+        let authServer = URL(string: "https://auth.example.com")!
+        let tokenClient = MockTokenClient()
+        let registrar = MockClientRegistrar()
+        registrar.registrationError = OAuthAuthorizationError.registrationResponseInvalid
+
+        let authorizer = OAuthAuthorizer(
+            configuration: .clientCredentials(authentication: .dynamicRegistration),
+            tokenStorage: InMemoryOAuthTokenStorage(),
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: MockAuthCodeFlow()
+        )
+
+        let firstError = await #expect(throws: OAuthAuthorizationError.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(firstError == .registrationResponseInvalid)
+        #expect(registrar.registerCallCount == 1)
+
+        // Next 401 retries /register and recovers once the server returns a valid response.
+        registrar.registrationError = nil
+        let recoveredAuth = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
+            clientID: "recovered-client", clientSecret: "recovered-secret")
+        registrar.registrationResult = (
+            response: OAuthClientRegistrationResponse(
+                clientID: "recovered-client",
+                clientSecret: "recovered-secret",
+                tokenEndpointAuthMethod: "client_secret_basic",
+                clientSecretExpiresAt: 0
+            ),
+            updatedAuthentication: recoveredAuth
+        )
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        #expect(handled == true)
+        #expect(registrar.registerCallCount == 2)
+        #expect(tokenClient.capturedAuthentication == recoveredAuth)
+    }
+
+    @Test("Relaunched CIMD authorizer after DCR fallback refreshes with stored clientID and preserves it")
+    func testRelaunchRefreshUsesStoredClientIDForCIMDFallback() async throws {
+        struct StubDelegate: OAuthAuthorizationDelegate {
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL { redirectURI }
+        }
+        let authServer = URL(string: "https://auth.example.com")!
+        let cimdURL = URL(string: "https://client.example.com/metadata.json")!
+        let storage = InMemoryOAuthTokenStorage()
+        let canonical = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "expired-dcr-fallback-token",
+                expiresAt: Date().addingTimeInterval(-60),
+                authorizationServer: authServer,
+                refreshToken: "rt-cimd-fallback",
+                clientID: "dyn-fallback-id"
+            ),
+            for: canonical
+        )
+
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "refreshed-dcr-fallback-token",
+            tokenType: "Bearer",
+            expiresIn: 3600,
+            scope: nil,
+            refreshToken: nil
+        )
+        let registrar = MockClientRegistrar()
+        let authFlow = MockAuthCodeFlow()
+
+        // Discovery metadata does not advertise client_id_metadata_document_supported: true.
+        let authorizer = OAuthAuthorizer(
+            configuration: .authorizationCode(
+                authentication: .clientIDMetadataDocument(cimdURL),
+                redirectURI: URL(string: "http://127.0.0.1:8080/callback")!,
+                delegate: StubDelegate()
+            ),
+            tokenStorage: storage,
+            urlValidator: MockURLValidator(),
+            discoveryClient: MockDiscoveryClient(authorizationServer: authServer),
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: registrar,
+            authCodeFlow: authFlow
+        )
+
+        let handled = try await authorizer.handleChallenge(
+            statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+
+        #expect(handled == true)
+        #expect(registrar.registerCallCount == 0)
+        #expect(authFlow.performCallCount == 0)
+        #expect(tokenClient.requestCallCount == 1)
+        #expect(tokenClient.capturedParameters?["grant_type"] == "refresh_token")
+        #expect(tokenClient.capturedAuthentication == .publicClient(clientID: "dyn-fallback-id"))
+
+        // Refreshed token must keep the DCR clientID rather than overwriting it with the CIMD URL.
+        let updated = storage.load(for: canonical)
+        #expect(updated?.value == "refreshed-dcr-fallback-token")
+        #expect(updated?.clientID == "dyn-fallback-id")
     }
 
     // MARK: - Refused authorization servers

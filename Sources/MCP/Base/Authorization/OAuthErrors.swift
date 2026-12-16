@@ -97,7 +97,7 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         /// The client registration endpoint answered with a 2xx response that is not a valid
         /// client information response (RFC 7591 §3.2.1), has an empty `client_id`, names an
         /// unsupported `token_endpoint_auth_method`, or omits `client_secret` for a secret-based
-        /// authentication method.
+        /// authentication method: optional ``detail``.
         public static let registrationResponseInvalid = Code(rawValue: "registrationResponseInvalid")
         /// The authorization server supports neither Client ID Metadata Documents nor dynamic
         /// registration: ``clientID``.
@@ -199,7 +199,8 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
     public let clientID: String?
 
     /// Why the value or request failed, for ``Code/invalidResourceURI``,
-    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``.
+    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``
+    /// and ``Code/registrationResponseInvalid``.
     public let detail: String?
 
     /// What the SDK required: one value for most codes, several for
@@ -318,6 +319,9 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
             }
             return "Client registration failed with status \(status)"
         case .registrationResponseInvalid:
+            if let detail, !detail.isEmpty {
+                return "Client registration response is invalid: \(detail)"
+            }
             return "Client registration response is invalid"
         case .clientIDMetadataDocumentNotSupported:
             return
@@ -404,8 +408,6 @@ extension OAuthAuthorizationError {
     public static let tokenResponseInvalid = Self(code: .tokenResponseInvalid)
     /// See ``Code/registrationInformationRequired``.
     public static let registrationInformationRequired = Self(code: .registrationInformationRequired)
-    /// See ``Code/registrationResponseInvalid``.
-    public static let registrationResponseInvalid = Self(code: .registrationResponseInvalid)
     /// See ``Code/authorizationResponseMissingRedirectLocation``.
     public static let authorizationResponseMissingRedirectLocation = Self(
         code: .authorizationResponseMissingRedirectLocation)
@@ -428,6 +430,8 @@ extension OAuthAuthorizationError {
     public static let tokenRequestFailed = Self(code: .tokenRequestFailed)
     /// Every error with code ``Code/registrationRequestFailed``, for `catch` and `case` patterns.
     public static let registrationRequestFailed = Self(code: .registrationRequestFailed)
+    /// Every error with code ``Code/registrationResponseInvalid``, for `catch` and `case` patterns.
+    public static let registrationResponseInvalid = Self(code: .registrationResponseInvalid)
     /// Every error with code ``Code/authorizationEndpointInvalid``, for `catch` and `case` patterns.
     public static let authorizationEndpointInvalid = Self(code: .authorizationEndpointInvalid)
     /// Every error with code ``Code/invalidResourceURI``, for `catch` and `case` patterns.
@@ -605,6 +609,10 @@ extension OAuthAuthorizationError {
 
     static func makeRegistrationRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
         Self(code: .registrationRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    static func makeRegistrationResponseInvalid(_ detail: String) -> Self {
+        Self(code: .registrationResponseInvalid, detail: detail)
     }
 
     static func makeAuthorizationEndpointInvalid(url: String) -> Self {

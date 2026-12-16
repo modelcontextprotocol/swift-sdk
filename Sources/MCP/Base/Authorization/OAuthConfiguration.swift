@@ -260,7 +260,7 @@ public struct OAuthConfiguration: Sendable {
             requestedAuthMethod: String? = nil
         ) throws -> Self {
             guard !clientID.isEmpty else {
-                throw OAuthAuthorizationError.registrationResponseInvalid
+                throw OAuthAuthorizationError.makeRegistrationResponseInvalid("empty client_id")
             }
             let nonEmptySecret = clientSecret.flatMap { $0.isEmpty ? nil : $0 }
             switch method {
@@ -287,16 +287,22 @@ public struct OAuthConfiguration: Sendable {
                     return .publicClient(clientID: clientID)
                 case OAuthTokenEndpointAuthMethod.clientSecretBasic:
                     guard let secret = nonEmptySecret else {
-                        throw OAuthAuthorizationError.registrationResponseInvalid
+                        throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                            "token_endpoint_auth_method '\(OAuthTokenEndpointAuthMethod.clientSecretBasic)' requires a non-empty client_secret"
+                        )
                     }
                     return .clientSecretBasic(clientID: clientID, clientSecret: secret)
                 case OAuthTokenEndpointAuthMethod.clientSecretPost:
                     guard let secret = nonEmptySecret else {
-                        throw OAuthAuthorizationError.registrationResponseInvalid
+                        throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                            "token_endpoint_auth_method '\(OAuthTokenEndpointAuthMethod.clientSecretPost)' requires a non-empty client_secret"
+                        )
                     }
                     return .clientSecretPost(clientID: clientID, clientSecret: secret)
-                default:
-                    throw OAuthAuthorizationError.registrationResponseInvalid
+                case let unsupported?:
+                    throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                        "unsupported token_endpoint_auth_method '\(unsupported)'"
+                    )
                 }
             case .unauthenticated:
                 return self

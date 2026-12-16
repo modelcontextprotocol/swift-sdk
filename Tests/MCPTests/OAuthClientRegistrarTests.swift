@@ -782,35 +782,50 @@ import Testing
 
         @Test("Rejects invalid registration responses with registrationResponseInvalid")
         func testRegisterRejectsInvalidResponses() async throws {
-            let invalidResponses: [[String: Any]] = [
+            let invalidResponses: [(body: [String: Any], expectedDetailFragment: String)] = [
                 // Empty client_id
-                ["client_id": "", "token_endpoint_auth_method": "none"],
+                (["client_id": "", "token_endpoint_auth_method": "none"], "client_id"),
                 // client_secret_basic without secret or with empty secret
-                ["client_id": "id", "token_endpoint_auth_method": "client_secret_basic"],
-                ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_basic"],
+                (["client_id": "id", "token_endpoint_auth_method": "client_secret_basic"], "client_secret_basic"),
+                (
+                    ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_basic"],
+                    "client_secret_basic"
+                ),
                 // client_secret_post without secret or with empty secret
-                ["client_id": "id", "token_endpoint_auth_method": "client_secret_post"],
-                ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_post"],
+                (["client_id": "id", "token_endpoint_auth_method": "client_secret_post"], "client_secret_post"),
+                (
+                    ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_post"],
+                    "client_secret_post"
+                ),
                 // Unsupported methods
-                [
-                    "client_id": "id",
-                    "client_secret": "top-secret-value",
-                    "token_endpoint_auth_method": "private_key_jwt",
-                ],
-                [
-                    "client_id": "id",
-                    "client_secret": "top-secret-value",
-                    "token_endpoint_auth_method": "client_secret_jwt",
-                ],
-                [
-                    "client_id": "id",
-                    "client_secret": "top-secret-value",
-                    "token_endpoint_auth_method": "tls_client_auth",
-                ],
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "private_key_jwt",
+                    ],
+                    "private_key_jwt"
+                ),
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "client_secret_jwt",
+                    ],
+                    "client_secret_jwt"
+                ),
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "tls_client_auth",
+                    ],
+                    "tls_client_auth"
+                ),
             ]
 
-            for responseDict in invalidResponses {
-                let body = try JSONSerialization.data(withJSONObject: responseDict)
+            for testCase in invalidResponses {
+                let body = try JSONSerialization.data(withJSONObject: testCase.body)
                 let (session, key) = makeIsolatedSession()
                 await IsolatedMockURLProtocol.setHandler(key: key) { _ in
                     let response = HTTPURLResponse(
@@ -827,7 +842,9 @@ import Testing
                         session: session
                     )
                 }
-                #expect(error == .registrationResponseInvalid)
+                #expect(error?.code == .registrationResponseInvalid)
+                #expect(error?.detail?.contains(testCase.expectedDetailFragment) == true)
+                #expect(error?.errorDescription?.contains(testCase.expectedDetailFragment) == true)
                 #expect(error?.localizedDescription.contains("top-secret-value") == false)
             }
         }

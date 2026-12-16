@@ -550,6 +550,15 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `http://[::1]` counts as loopback, more private address forms are blocked, error descriptions
   redact URL userinfo, query, and fragment, and `private_key_jwt` signing uses `Int64`
   `NumericDate`s with a positive `Duration` lifetime and rejects `Int64` overflow.
+- OAuth dynamic client registration (RFC 7591): negotiates `token_endpoint_auth_method` from
+  `token_endpoint_auth_methods_supported` per grant type (`client_secret_basic` default for
+  `.clientCredentials`, `"none"` first for `.authorizationCode`, omitted when none of the
+  supported methods are advertised); adopts issued `client_secret` and `client_secret_expires_at`
+  (`Int64`), resetting credentials on expiry or server switch; rejects empty `client_id`,
+  missing secrets, or unsupported methods with `registrationResponseInvalid` (including `detail`)
+  and caches the rejection per issuer so subsequent challenges do not create orphaned clients;
+  and refreshes stored `.dynamicRegistration` tokens after relaunch as a public client when
+  `token.clientID` is present and issuer-matched.
 - HTTP redirects: `HTTPClientTransport`, OAuth discovery/token requests, and `ServerCard.fetch`
   separate credentials from `URLSessionConfiguration.httpAdditionalHeaders` and keep them
   same-origin; on Linux `HTTPClientTransport` follows up to 20 redirects itself, preserving

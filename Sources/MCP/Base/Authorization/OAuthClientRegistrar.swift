@@ -44,7 +44,9 @@ struct OAuthClientRegistrar: Sendable {
     /// Throws ``OAuthAuthorizationError/registrationRequestFailed``
     /// for a non-2xx or non-HTTP response, and
     /// ``OAuthAuthorizationError/registrationResponseInvalid`` for a 2xx response that is
-    /// not a client information response.
+    /// not a valid client information response (RFC 7591 §3.2.1), has an empty `client_id`,
+    /// names an unsupported `token_endpoint_auth_method`, or omits `client_secret` for a
+    /// secret-based authentication method.
     func register(
         configuration: OAuthConfiguration,
         asMetadata: OAuthAuthorizationServerMetadata,
@@ -172,10 +174,13 @@ struct OAuthClientRegistrar: Sendable {
     /// For `.clientCredentials` (RFC 6749 §4.4.2), prefers confidential client methods:
     /// `"client_secret_basic"` when metadata is omitted (RFC 8414 §2 default) or advertised,
     /// then `"client_secret_post"`, and never `"none"`.
-    /// For `.authorizationCode` and other grants, prefers `"none"` when the server omits the
-    /// metadata field or advertises `"none"`, then `"client_secret_basic"`, then
-    /// `"client_secret_post"`. Returns `nil` when none of the eligible methods are advertised
-    /// so the field is omitted from the registration payload.
+    /// For `.authorizationCode` and other grants, sends `"none"` explicitly when the server omits
+    /// `token_endpoint_auth_methods_supported` (because omitting `token_endpoint_auth_method` in
+    /// the registration request defaults to `"client_secret_basic"` per RFC 7591 §2, whereas PKCE
+    /// public clients prefer `"none"`), or when `"none"` is advertised; otherwise falls back to
+    /// `"client_secret_basic"` then `"client_secret_post"`. Returns `nil` when `supportedMethods`
+    /// is present and contains none of the eligible methods so the field is omitted from the
+    /// registration payload.
     static func registrationAuthMethod(
         supportedMethods: [String]?,
         grantType: OAuthConfiguration.GrantType
@@ -195,6 +200,8 @@ struct OAuthClientRegistrar: Sendable {
         }
 
         guard let supportedMethods else {
+            // Send "none" explicitly: per RFC 7591 §2, omitting the field defaults to
+            // "client_secret_basic", whereas public authorization_code clients prefer "none".
             return OAuthTokenEndpointAuthMethod.none
         }
         if supportedMethods.contains(OAuthTokenEndpointAuthMethod.none) {
