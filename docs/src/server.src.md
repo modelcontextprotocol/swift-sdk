@@ -282,6 +282,10 @@ A server whose tools, prompts or resources change at run time tells clients with
 
 %include Examples/Snippets/Server/Notifications.swift list-changed
 
+Prompts and resources follow the same pattern — declare `listChanged: true` on each capability and notify with `PromptListChangedNotification` or `ResourceListChangedNotification`:
+
+%include Examples/Snippets/Server/Notifications.swift prompt-and-resource-list-changed
+
 `Server.notify(_:)` delivers a notification outside a request:
 
 | Situation | Delivery |

@@ -457,6 +457,34 @@ struct ClientSnippetTests {
         await server.stop()
     }
 
+    @Test("prompt and resource list-changed handlers refetch at both eras", arguments: bothEras)
+    func promptAndResourceListChanged(mode: Client.ProtocolMode) async throws {
+        let server = await makeDemoServer()
+        let client = Client(
+            name: "test", version: "1.0",
+            configuration: Client.Configuration(protocolMode: mode))
+        let prompts = PromptCache()
+        let resources = ResourceCache()
+        await watchPromptsAndResources(client, prompts: prompts, resources: resources)
+        try await client.connect(transport: try await start(server))
+        if mode != .handshake {
+            // The handlers opened a listen stream in the background.
+            #expect(await eventually { await server.openSubscriptionCount == 1 })
+        }
+        try await server.notify(PromptListChangedNotification.message())
+        try await server.notify(ResourceListChangedNotification.message())
+        #expect(
+            await eventually {
+                let promptRefreshes = await prompts.refreshes
+                let resourceRefreshes = await resources.refreshes
+                return promptRefreshes == 1 && resourceRefreshes == 1
+            })
+        #expect(await prompts.prompts.contains { $0.name == "greeting" })
+        #expect(await resources.resources.contains { $0.uri == "file:///notes.txt" })
+        await client.disconnect()
+        await server.stop()
+    }
+
     @Test("listen returns the honored filter")
     func listen() async throws {
         let (server, client) = try await connected(.automatic)

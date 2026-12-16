@@ -38,3 +38,23 @@ func makeDynamicServer() async -> (Server, ToolCatalog) {
     return (server, catalog)
 }
 // endsnippet
+
+// snippet: prompt-and-resource-list-changed
+func makeDynamicContentServer() -> Server {
+    Server(
+        name: "dynamic-content",
+        version: "1.0.0",
+        capabilities: [
+            .prompts(listChanged: true),
+            .resources(listChanged: true),
+        ])
+}
+
+func promptListDidChange(on server: Server) async throws {
+    try await server.notify(PromptListChangedNotification.message())
+}
+
+func resourceListDidChange(on server: Server) async throws {
+    try await server.notify(ResourceListChangedNotification.message())
+}
+// endsnippet
