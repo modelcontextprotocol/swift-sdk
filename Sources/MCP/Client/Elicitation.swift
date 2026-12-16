@@ -91,6 +91,35 @@ public enum Elicitation {
             fatalError()
         }
 
+        /// The default values declared on ``properties`` (SEP-1034).
+        ///
+        /// Extracts each property's `"default"` entry from its JSON Schema fragment,
+        /// omitting fields without a `"default"`, non-object schema fragments, and
+        /// defaults that are not valid elicitation content values (`string`, `number`,
+        /// `boolean`, or an array of `string`s).
+        ///
+        /// The SDK does not automatically fill in answers for an elicitation handler;
+        /// pass these defaults as initial values in your form UI or merge them with
+        /// user-provided entries in ``CreateElicitation/Result/content``.
+        ///
+        /// - Complexity: O(*n*), where *n* is the number of entries in ``properties``.
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation#requested-schema
+        public var defaultValues: [String: Value] {
+            var defaults: [String: Value] = [:]
+            for (name, field) in properties {
+                guard let value = field.objectValue?["default"] else { continue }
+                switch value {
+                case .bool, .int, .double, .string:
+                    defaults[name] = value
+                case .array(let items) where items.allSatisfy({ $0.stringValue != nil }):
+                    defaults[name] = value
+                case .null, .object, .array:
+                    break
+                }
+            }
+            return defaults
+        }
+
         private enum CodingKeys: String, CodingKey {
             case title, description, properties
             case requiredProperties = "required"
