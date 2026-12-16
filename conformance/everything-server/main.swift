@@ -80,8 +80,6 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             Tool(name: "test_embedded_resource", description: "Tests embedded resource content response", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_multiple_content_types", description: "Tests response with multiple content types", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_error_handling", description: "Tests error response handling", inputSchema: .object(["type": "object", "properties": [:]])),
-            Tool(name: "test_logging", description: "Tests logging capabilities", inputSchema: .object(["type": "object", "properties": [:]])),
-            Tool(name: "test_progress", description: "Tests progress notifications", inputSchema: .object(["type": "object", "properties": ["duration_ms": ["type": "number", "description": "Duration in milliseconds to report progress"]]])),
             Tool(name: "add_numbers", description: "Adds two numbers together", inputSchema: .object(["type": "object", "properties": ["a": ["type": "number", "description": "First number"], "b": ["type": "number", "description": "Second number"]]])),
             Tool(name: "test_tool_with_progress", description: "Tool reports progress notifications", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_tool_with_logging", description: "Tool sends log messages during execution", inputSchema: .object(["type": "object", "properties": [:]])),
@@ -93,7 +91,7 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             Tool(name: "test_client_elicitation_defaults", description: "Tests that client applies defaults for omitted elicitation fields", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_missing_capability", description: "Requires the sampling client capability (SEP-2575 -32021)", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_logging_tool", description: "Attempts to log; dropped unless the request set a log level (SEP-2575)", inputSchema: .object(["type": "object", "properties": [:]])),
-            Tool(name: "test_streaming_elicitation", description: "Returns a plain result; the response stream must carry no requests (SEP-2575)", inputSchema: .object(["type": "object", "properties": [:]])),
+            Tool(name: "test_streaming_elicitation", description: "Requests elicitation via input-required result without top-level requests on the stream (SEP-2575 / SEP-2322)", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_trigger_tool_change", description: "Adds a tool and sends notifications/tools/list_changed (SEP-2575)", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_trigger_prompt_change", description: "Adds a prompt and sends notifications/prompts/list_changed (SEP-2575)", inputSchema: .object(["type": "object", "properties": [:]])),
             Tool(name: "test_x_mcp_header", description: "Mirrors region into the Mcp-Param-Region header (SEP-2243)", inputSchema: .object([
@@ -164,12 +162,6 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
                 .resource(.text("{\"test\":\"data\",\"value\":123}", uri: "test://mixed-content-resource", mimeType: "application/json"))], isError: false)
         case "test_error_handling":
             return .init(content: [.text("An error occurred during tool execution")], isError: true)
-        case "test_logging":
-            return .init(content: [.text("Logging test completed")], isError: false)
-        case "test_progress":
-            let duration = params.arguments?["duration_ms"]?.intValue ?? 1000
-            try? await Task.sleep(for: .milliseconds(duration))
-            return .init(content: [.text("Progress test completed")], isError: false)
         case "add_numbers":
             guard let a = params.arguments?["a"]?.intValue, let b = params.arguments?["b"]?.intValue else {
                 return .init(content: [.text("Invalid arguments: expected numbers a and b")], isError: true)
@@ -209,14 +201,39 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
             try await context.log(level: .info, data: "test_logging_tool executed")
             return .init(content: [.text("Log attempted; the server gates on the request log level.")], isError: false)
         case "test_streaming_elicitation":
-            // The response stream carries no independent requests at 2026-07-28.
-            return .init(content: [.text("stream observed: result frames only, no top-level requests")], isError: false)
+            // SEP-2575 / SEP-2322: at 2026-07-28, request elicitation via an
+            // input-required result (never a top-level JSON-RPC request on the
+            // response stream); at 2025-11-25, Server bridges this to
+            // elicitation/create.
+            let hasResponse = params.inputResponses?["confirm"]?.elicitation != nil
+            let supportsFormElicitation =
+                context.clientCapabilities?.elicitation.map { $0.form != nil || $0.url == nil } ?? false
+            if params.meta?.progressToken != nil, hasResponse || supportsFormElicitation {
+                try await context.reportProgress(hasResponse ? 100 : 0, total: 100)
+            }
+            guard let response = params.inputResponses?["confirm"]?.elicitation else {
+                return .inputRequired(
+                    .requests([
+                        "confirm": .elicitation(
+                            message: "Confirm streaming elicitation",
+                            requestedSchema: .init(
+                                properties: ["ok": ["type": "boolean"]],
+                                requiredProperties: ["ok"]))
+                    ]))
+            }
+            let detail: String =
+                if response.action == .accept, let ok = response.content?["ok"]?.boolValue {
+                    String(ok)
+                } else {
+                    response.action.rawValue
+                }
+            return .init(content: [.text("Streaming elicitation completed: \(detail)")], isError: false)
         case "test_reconnection":
             // SEP-1699: Close the SSE stream mid-call to trigger client reconnection.
             // The client should reconnect via GET with Last-Event-ID and receive the
             // response on the new stream.
             if let stateful = transport as? StatefulHTTPServerTransport {
-                await stateful.closeSSEStream(forRequestID: context.requestID)
+                await stateful.closeSSEStream(for: context.requestID)
             }
             // Wait briefly for the client to reconnect before sending the response.
             try await Task.sleep(for: .milliseconds(100))
@@ -480,12 +497,6 @@ func createConformanceServer(state: ServerState, transport: any Transport) async
         default:
             throw MCPError.invalidParams("Unknown prompt: \(params.name)")
         }
-    }
-
-    await server.setHandler(for: SetLoggingLevel.self) { _, _ in
-        // Accept any logging level (debug, info, notice, warning, error, critical, alert, emergency)
-        // For conformance testing, we just accept it without doing anything
-        return .init()
     }
 
     await server.setHandler(for: Complete.self) { _, _ in

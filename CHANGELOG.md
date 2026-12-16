@@ -495,6 +495,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of the
   `initialize` request that created it; requests from another principal get the 404 of an unknown
   session.
+- `StatefulHTTPServerTransport.closeSSEStream(for:)` closes an in-flight request's live SSE stream
+  once an event ID has been emitted to prompt client `Last-Event-ID` reconnection mid-call
+  (SEP-1699).
 - From `main` after 0.12.1: `Implementation` carries `description`, `websiteURL` and `icons`, sent
   in `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226);
