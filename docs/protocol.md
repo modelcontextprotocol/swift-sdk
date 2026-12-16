@@ -440,6 +440,8 @@ actor SessionRouter {
 
 The transport stores the messages it sends for replay, up to `eventStoreCapacity` events (default 1000) and `eventStoreByteCapacity` bytes (default 16 MiB) per session; when the store is full the oldest event is dropped, but the newest is always kept. Priming events are not stored. A resumption finds its stream from the `Last-Event-ID` (`<stream>_<counter>`), so a quiet stream stays resumable while other streams fill the store. It gets HTTP 400 "Invalid Last-Event-ID" only when the ID is unknown or an event of that stream after it was dropped. All events are dropped when the session ends. End idle sessions in your router (the example server and the conformance fixture do this on a timer).
 
+To prompt a client to reconnect mid-call (SEP-1699), call `closeSSEStream(for:)` with the in-flight request's JSON-RPC ID; subsequent notifications and the response are stored for `Last-Event-ID` replay. The call is a no-op if the request has no open SSE stream or has not yet emitted an event ID (for example on `2024-11-05` before any notification is sent), and detaching the stream immediately clears `httpRequest(for:)` so it returns `nil`.
+
 Validation errors:
 
 | Status | Cause |
