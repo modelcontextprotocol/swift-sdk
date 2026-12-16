@@ -139,6 +139,10 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// stream is disconnected, so a resuming client receives them.
     private var openRequestIDs: Set<ID> = []
 
+    /// Request IDs whose SSE stream has emitted at least one event ID,
+    /// enabling `Last-Event-ID` resumption if the server closes the stream.
+    private var requestStreamsWithEventID: Set<ID> = []
+
     // MARK: - Standalone GET SSE stream
 
     /// The standalone SSE stream channel for server-initiated messages.
@@ -991,6 +995,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// The server sends no response for it, so nothing else would.
     private func releaseCancelledRequest(_ requestID: ID) {
         guard openRequestIDs.remove(requestID) != nil else { return }
+        requestStreamsWithEventID.remove(requestID)
         httpRequestContexts.removeValue(forKey: requestID)
         streamGenerations[.request(requestID)] = nil
         requestSSEContinuations.removeValue(forKey: requestID)?.finish()
@@ -1013,6 +1018,8 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return
         }
 
+        requestStreamsWithEventID.insert(requestID)
+
         // Format as SSE and yield (but don't close the stream)
         let sseEvent = SSEEvent.message(data: data, id: eventID)
         yieldSSE(sseEvent.formatted(), to: continuation, stream: .request(requestID))
@@ -1023,6 +1030,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     private func routeResponse(_ data: Data, requestID: ID) {
         routeToRequestStream(data, requestID: requestID)
         openRequestIDs.remove(requestID)
+        requestStreamsWithEventID.remove(requestID)
 
         // Response means the request is complete — close the stream
         streamGenerations[.request(requestID)] = nil
@@ -1634,6 +1642,9 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     ) {
         guard Version.profile(for: protocolVersion).allowsPrimingEvents else { return }
 
+        if case .request(let requestID) = stream {
+            requestStreamsWithEventID.insert(requestID)
+        }
         let primingEventID = unstoredEventID(on: stream)
         let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval?.wholeMilliseconds)
         yieldSSE(primingEvent.formatted(), to: continuation, stream: stream)
@@ -1698,12 +1709,27 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - Stream Control
 
-    /// Closes the SSE stream for a specific request without sending a response.
+    /// Closes the live SSE stream for `requestID` without sending a response,
+    /// prompting client reconnection mid-call (SEP-1699).
     ///
-    /// Used to trigger client reconnection mid-call (SEP-1699). The response,
-    /// when eventually sent, will be stored and replayed to the reconnected stream.
-    package func closeSSEStream(forRequestID requestID: ID) {
-        guard let continuation = requestSSEContinuations[requestID] else { return }
+    /// Does nothing if `requestID` has no open SSE stream or has not yet
+    /// emitted an SSE event ID (for example on `2024-11-05`, which has no
+    /// priming events, before any notification is sent). Subsequent
+    /// notifications and the eventual response are stored in the transport's
+    /// event store and replayed when the client reconnects with
+    /// `Last-Event-ID`, bounded by `eventStoreCapacity` and
+    /// `eventStoreByteCapacity` (resuming an evicted stream fails with HTTP
+    /// 400). Detaching the stream immediately clears ``httpRequest(for:)`` so
+    /// it returns `nil`.
+    ///
+    /// - Parameter requestID: The JSON-RPC ID of the in-flight request whose
+    ///   SSE stream should be closed.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#resumability-and-redelivery
+    public func closeSSEStream(for requestID: ID) {
+        guard requestStreamsWithEventID.contains(requestID),
+            let continuation = requestSSEContinuations[requestID]
+        else { return }
+        logger.debug("Closing SSE stream for request", metadata: ["requestID": "\(requestID)"])
         detachSSEStream(for: .request(requestID), continuation: continuation)
     }
 
@@ -1740,6 +1766,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         requestSSEContinuations.removeAll()
         httpRequestContexts.removeAll()
         openRequestIDs.removeAll()
+        requestStreamsWithEventID.removeAll()
         streamGenerations.removeAll()
         standaloneSSEContinuation?.finish()
         standaloneSSEContinuation = nil
@@ -1766,6 +1793,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         requestSSEContinuations.removeAll()
         httpRequestContexts.removeAll()
         openRequestIDs.removeAll()
+        requestStreamsWithEventID.removeAll()
         streamGenerations.removeAll()
 
         // Close standalone GET stream

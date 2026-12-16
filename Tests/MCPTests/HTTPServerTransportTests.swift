@@ -56,7 +56,8 @@ private func makeResponseBody(id: String = "2") -> Data {
 private func makeStatefulPOSTRequest(
     body: Data,
     sessionID: String? = nil,
-    authorization: String? = nil
+    authorization: String? = nil,
+    protocolVersion: String? = nil
 ) -> HTTPRequest {
     var headers: [String: String] = [
         "Content-Type": "application/json",
@@ -68,16 +69,26 @@ private func makeStatefulPOSTRequest(
     if let authorization {
         headers[HTTPHeaderName.authorization] = authorization
     }
+    if let protocolVersion {
+        headers[HTTPHeaderName.protocolVersion] = protocolVersion
+    }
     return HTTPRequest(method: "POST", headers: headers, body: body)
 }
 
-private func makeGETRequest(sessionID: String, lastEventID: String? = nil) -> HTTPRequest {
+private func makeGETRequest(
+    sessionID: String,
+    lastEventID: String? = nil,
+    protocolVersion: String? = nil
+) -> HTTPRequest {
     var headers: [String: String] = [
         "Accept": "text/event-stream",
         "Mcp-Session-Id": sessionID,
     ]
     if let lastEventID {
         headers["Last-Event-ID"] = lastEventID
+    }
+    if let protocolVersion {
+        headers[HTTPHeaderName.protocolVersion] = protocolVersion
     }
     return HTTPRequest(method: "GET", headers: headers)
 }
@@ -216,11 +227,12 @@ private func drainSSEStream(
 private func initializeSession(
     transport: StatefulHTTPServerTransport,
     sessionID: String? = nil,
-    authorization: String? = nil
+    authorization: String? = nil,
+    protocolVersion: String = "2025-11-25"
 ) async throws -> String {
     try await transport.connect()
 
-    let initBody = makeInitializeBody()
+    let initBody = makeInitializeBody(protocolVersion: protocolVersion)
 
     // Background task: read the init request from receive() and send back a response
     let respondTask = Task {
@@ -240,7 +252,7 @@ private func initializeSession(
                     "jsonrpc": "2.0",
                     "id": idString,
                     "result": [
-                        "protocolVersion": "2025-11-25",
+                        "protocolVersion": protocolVersion,
                         "serverInfo": ["name": "test", "version": "1.0"],
                         "capabilities": [:] as [String: Any],
                     ] as [String: Any],
@@ -800,7 +812,7 @@ struct StatefulHTTPServerTransportTests {
             }
             break
         }
-        await transport.closeSSEStream(forRequestID: .string(requestID))
+        await transport.closeSSEStream(for: .string(requestID))
 
         let notification = try JSONSerialization.data(withJSONObject: [
             "jsonrpc": "2.0", "method": "notifications/message",
@@ -822,6 +834,204 @@ struct StatefulHTTPServerTransportTests {
             if text.contains(requestID) { break }
         }
         #expect(text.contains("while-disconnected"))
+        await transport.disconnect()
+    }
+
+    @Test("closeSSEStream(for:) is a no-op when request has no open SSE stream")
+    func testCloseSSEStreamNoOpForUnknownRequest() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestID = "active-1"
+        let postResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: makeRequestBody(id: requestID), sessionID: sessionID)
+        )
+        guard case .stream(let postStream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            return
+        }
+
+        // Closing an unrelated request ID leaves the active stream open.
+        await transport.closeSSEStream(for: .string("unknown-request"))
+        try await transport.send(makeResponseBody(id: requestID))
+
+        var text = ""
+        for try await chunk in postStream {
+            text += String(decoding: chunk, as: UTF8.self)
+        }
+        #expect(text.contains(requestID))
+
+        // Calling again after the stream has finished is also a no-op.
+        await transport.closeSSEStream(for: .string(requestID))
+        await transport.disconnect()
+    }
+
+    @Test(
+        "closeSSEStream(for:) clears httpRequest(for:), ignores repeated/post-disconnect calls, and supports closing a resumed replay stream",
+        .timeLimit(.minutes(2))
+    )
+    func testCloseSSEStreamClearsHTTPRequestAndSupportsMultipleResumptions() async throws {
+        func extractEventID(from data: Data) -> String? {
+            let text = String(decoding: data, as: UTF8.self)
+            guard let line = text.split(separator: "\n").first(where: { $0.hasPrefix("id:") }) else {
+                return nil
+            }
+            return line.dropFirst(3).trimmingCharacters(in: .whitespaces)
+        }
+
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport)
+
+        let requestID = "multi-resume-1"
+        let postResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(body: makeRequestBody(id: requestID), sessionID: sessionID)
+        )
+        guard case .stream(let postStream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            return
+        }
+
+        #expect(await transport.httpRequest(for: .string(requestID)) != nil)
+
+        var postIterator = postStream.makeAsyncIterator()
+        let primingChunk = try #require(try await postIterator.next())
+        let primingID = try #require(extractEventID(from: primingChunk))
+
+        await transport.closeSSEStream(for: .string(requestID))
+        #expect(await transport.httpRequest(for: .string(requestID)) == nil)
+        #expect(try await postIterator.next() == nil)
+
+        // Calling a second time while the request is still open is a safe no-op.
+        await transport.closeSSEStream(for: .string(requestID))
+
+        // Buffer a notification while disconnected so resumption goes through ReplayStreamPump.
+        let bufferedNotification = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "method": "notifications/message",
+            "params": ["level": "info", "data": "buffered-before-first-resume"] as [String: Any],
+        ])
+        try await transport.send(
+            bufferedNotification,
+            options: TransportSendOptions(relatedRequestID: .string(requestID))
+        )
+
+        // First resumption replays the buffered notification, then transitions to the live stream.
+        let firstResume = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: primingID)
+        )
+        #expect(firstResume.statusCode == 200)
+        guard case .stream(let firstResumeStream) = firstResume.body else {
+            Issue.record("Expected .stream response for first resume")
+            return
+        }
+        var firstResumeIterator = firstResumeStream.makeAsyncIterator()
+        let replayedChunk = try #require(try await firstResumeIterator.next())
+        #expect(String(decoding: replayedChunk, as: UTF8.self).contains("buffered-before-first-resume"))
+        let secondPrimingChunk = try #require(try await firstResumeIterator.next())
+        let secondEventID = try #require(extractEventID(from: secondPrimingChunk))
+
+        // Closing the resumed stream detaches it cleanly without losing the in-flight request.
+        await transport.closeSSEStream(for: .string(requestID))
+        #expect(try await firstResumeIterator.next() == nil)
+
+        // Buffer a second notification and final response while disconnected.
+        let secondNotification = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "method": "notifications/message",
+            "params": ["level": "info", "data": "buffered-before-second-resume"] as [String: Any],
+        ])
+        try await transport.send(
+            secondNotification,
+            options: TransportSendOptions(relatedRequestID: .string(requestID))
+        )
+        try await transport.send(makeResponseBody(id: requestID))
+
+        // Second resumption delivers the remaining notification and the final response.
+        let secondResume = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: secondEventID)
+        )
+        #expect(secondResume.statusCode == 200)
+        guard case .stream(let secondResumeStream) = secondResume.body else {
+            Issue.record("Expected .stream response for second resume")
+            return
+        }
+        var secondText = ""
+        for try await chunk in secondResumeStream {
+            secondText += String(decoding: chunk, as: UTF8.self)
+        }
+        #expect(!secondText.contains("buffered-before-first-resume"))
+        #expect(secondText.contains("buffered-before-second-resume"))
+        #expect(secondText.contains("\"\(requestID)\""))
+
+        await transport.disconnect()
+        // Calling after disconnect() is also a safe no-op.
+        await transport.closeSSEStream(for: .string(requestID))
+    }
+
+    @Test(
+        "closeSSEStream(for:) on 2024-11-05 is a no-op before an event ID is emitted and detaches once a notification is sent",
+        .timeLimit(.minutes(2))
+    )
+    func testCloseSSEStreamRequiresEventIDOn20241105() async throws {
+        let transport = makeStatefulTransport()
+        let sessionID = try await initializeSession(transport: transport, protocolVersion: "2024-11-05")
+
+        let requestID = "legacy-2024-11-05"
+        let postResponse = await transport.handleRequest(
+            makeStatefulPOSTRequest(
+                body: makeRequestBody(id: requestID),
+                sessionID: sessionID,
+                protocolVersion: "2024-11-05"
+            )
+        )
+        guard case .stream(let postStream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            return
+        }
+        var postIterator = postStream.makeAsyncIterator()
+
+        // Before any event ID has been sent on 2024-11-05 (no priming event), closeSSEStream is a no-op.
+        #expect(await transport.httpRequest(for: .string(requestID)) != nil)
+        await transport.closeSSEStream(for: .string(requestID))
+        #expect(await transport.httpRequest(for: .string(requestID)) != nil)
+
+        // Sending a notification delivers an event with an ID on the still-open stream.
+        let notification = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0", "method": "notifications/message",
+            "params": ["level": "info", "data": "first-legacy-event"] as [String: Any],
+        ])
+        try await transport.send(
+            notification,
+            options: TransportSendOptions(relatedRequestID: .string(requestID))
+        )
+
+        let notificationChunk = try #require(try await postIterator.next())
+        let notificationText = String(decoding: notificationChunk, as: UTF8.self)
+        #expect(notificationText.contains("first-legacy-event"))
+        let idLine = try #require(
+            notificationText.split(separator: "\n").first(where: { $0.hasPrefix("id:") })
+        )
+        let eventID = idLine.dropFirst(3).trimmingCharacters(in: .whitespaces)
+
+        // Now that an event ID has been emitted, closeSSEStream detaches the stream cleanly.
+        await transport.closeSSEStream(for: .string(requestID))
+        #expect(await transport.httpRequest(for: .string(requestID)) == nil)
+        #expect(try await postIterator.next() == nil)
+
+        // Send the final response while disconnected and verify Last-Event-ID resumption delivers it.
+        try await transport.send(makeResponseBody(id: requestID))
+        let resumed = await transport.handleRequest(
+            makeGETRequest(sessionID: sessionID, lastEventID: eventID, protocolVersion: "2024-11-05")
+        )
+        #expect(resumed.statusCode == 200)
+        guard case .stream(let resumedStream) = resumed.body else {
+            Issue.record("Expected .stream response for resume")
+            return
+        }
+        var resumedText = ""
+        for try await chunk in resumedStream {
+            resumedText += String(decoding: chunk, as: UTF8.self)
+        }
+        #expect(!resumedText.contains("first-legacy-event"))
+        #expect(resumedText.contains("\"\(requestID)\""))
         await transport.disconnect()
     }
 
@@ -2197,7 +2407,7 @@ struct StatefulHTTPServerTransportTests {
         let primingID = try #require(primingEventID(priming))
         #expect(primingID.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "%_".contains($0)) })
 
-        await transport.closeSSEStream(forRequestID: .string(requestID))
+        await transport.closeSSEStream(for: .string(requestID))
         #expect(try await iterator.next() == nil)
         try await transport.send(makeResponseBody(id: requestID))
 
@@ -2232,7 +2442,7 @@ struct StatefulHTTPServerTransportTests {
         }
         var iterator = postStream.makeAsyncIterator()
         let primingID = try #require(try await iterator.next().flatMap(primingEventID))
-        await transport.closeSSEStream(forRequestID: id)
+        await transport.closeSSEStream(for: id)
         #expect(try await iterator.next() == nil)
         try await transport.send(Data(#"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"tools":[]}}"#.utf8))
 
@@ -3237,7 +3447,7 @@ struct StatelessHTTPServerTransportTests {
             }
         }
         let resumeID = try #require(primingID)
-        await transport.closeSSEStream(forRequestID: .string(requestID))
+        await transport.closeSSEStream(for: .string(requestID))
 
         let replayedNotification = Data(
             #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"replayed-before-ka"}}"#
@@ -5046,7 +5256,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
         var postIterator = postStream.makeAsyncIterator()
         let priming = String(decoding: try #require(try await postIterator.next()), as: UTF8.self)
         let primingID = try extractEventID(from: priming)
-        await transport.closeSSEStream(forRequestID: .number(77))
+        await transport.closeSSEStream(for: .number(77))
 
         // While disconnected, emit >1024 notifications and the final JSON-RPC response,
         // closing the request stream (`!isOpen`).
