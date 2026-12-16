@@ -4117,6 +4117,745 @@ struct HTTPClientNegotiationTests {
         }
     }
 
+    @Test("Client.connect waits for initial standalone GET dispatch after notifications/initialized without blocking on headers")
+    func connectWaitsForInitialStandaloneGETDispatchAfterInitialized() async throws {
+        // Case 1: Gated GET requestModifier + authorizer — connect() waits until both requestModifier
+        // and authorizer.authorizationHeaders complete and GET is dispatched on URLSession, then
+        // listTools() runs strictly after.
+        do {
+            actor Flag {
+                var value = false
+                func set() { value = true }
+            }
+            final class RecordingAuthorizer: HTTPClientAuthorizer {
+                let onGETAuth: @Sendable () -> Void
+                var maximumAuthorizationAttempts: Int { 1 }
+                init(onGETAuth: @escaping @Sendable () -> Void) { self.onGETAuth = onGETAuth }
+                func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+                    if method == "GET" {
+                        onGETAuth()
+                    }
+                    return ["Authorization": "Bearer test-token"]
+                }
+                func handleChallenge(
+                    _ challenge: HTTPAuthorizationChallenge, session: URLSession
+                ) async throws -> HTTPChallengeResult { .unhandled }
+            }
+
+            let key = UUID().uuidString
+            let getGate = AuthorizerGate()
+            let getModifierEntered = Mutex(false)
+            let getReceived = Mutex(false)
+            let connectFinished = Flag()
+            let events = Mutex<[String]>([])
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    getReceived.withLock { $0 = true }
+                    return Self.reply(
+                        request,
+                        status: 200,
+                        data: Data("retry: 60000\n\n".utf8),
+                        headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    events.withLock { $0.append("POST initialize") }
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "ordered-session"])
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    events.withLock { $0.append("POST notifications/initialized") }
+                    return Self.reply(request, status: 202)
+                }
+                if object["method"] == .string(ListTools.name) {
+                    events.withLock { $0.append("POST tools/list") }
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: .object(["tools": .array([])])))
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let authorizer = RecordingAuthorizer {
+                events.withLock { $0.append("GET authorized") }
+            }
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(3600),
+                authorizer: authorizer
+            ) { request in
+                if request.httpMethod == "GET" {
+                    getModifierEntered.withLock { $0 = true }
+                    await getGate.wait()
+                    events.withLock { $0.append("GET modifier finished") }
+                }
+            }
+            let client = Client(info: .init(name: "ordered", version: "1"), configuration: .handshake)
+
+            try await withCleanup {
+                let connectTask = Task {
+                    _ = try await client.connect(transport: transport)
+                    await connectFinished.set()
+                }
+                #expect(await eventually { getModifierEntered.withLock { $0 } })
+                // Both handshake POSTs completed before GET entered requestModifier, and connect()
+                // stays suspended until GET finishes modification, authorization, and dispatch.
+                #expect(events.withLock { $0 } == ["POST initialize", "POST notifications/initialized"])
+                #expect(await !connectFinished.value)
+
+                await getGate.open()
+                try await connectTask.value
+                #expect(await connectFinished.value)
+                #expect(
+                    events.withLock { $0 } == [
+                        "POST initialize",
+                        "POST notifications/initialized",
+                        "GET modifier finished",
+                        "GET authorized",
+                    ])
+
+                _ = try await client.listTools()
+                #expect(await eventually { getReceived.withLock { $0 } })
+            } cleanup: {
+                await getGate.open()
+                await client.disconnect()
+            }
+
+            #expect(
+                events.withLock { $0 } == [
+                    "POST initialize",
+                    "POST notifications/initialized",
+                    "GET modifier finished",
+                    "GET authorized",
+                    "POST tools/list",
+                ])
+        }
+
+        // Case 2: Unprimed SSE stream whose response headers do not arrive immediately (matching
+        // Darwin CFNetwork buffering didReceive response: until the first body byte on 0-byte
+        // text/event-stream responses) — connect() returns promptly once GET is dispatched instead
+        // of stalling for sessionIDWaitTimeout.
+        do {
+            let key = UUID().uuidString
+            let headersGate = AuthorizerGate()
+            let getArrived = Mutex(false)
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    getArrived.withLock { $0 = true }
+                    await headersGate.wait()
+                    return Self.reply(
+                        request,
+                        status: 200,
+                        data: Data("retry: 60000\n\n".utf8),
+                        headers: [HTTPHeaderName.contentType: "text/event-stream"])
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "unprimed-sse-session"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(3600),
+                logger: Logger(label: "mcp.test.unprimed-sse") { _ in log })
+            let client = Client(info: .init(name: "unprimed-sse", version: "1"), configuration: .handshake)
+
+            try await withCleanup {
+                _ = try await client.connect(transport: transport)
+                #expect(await eventually { getArrived.withLock { $0 } })
+            } cleanup: {
+                await headersGate.open()
+                await client.disconnect()
+            }
+
+            #expect(!log.messages.contains { $0.contains("Timeout waiting for initial standalone GET dispatch") })
+        }
+    }
+
+    @Test(
+        "Client.connect settles promptly without failing when initial standalone GET gets 405, network error, or modifier error",
+        arguments: [405, -1, -2])
+    func connectDoesNotFailWhenInitialStandaloneGETFails(getOutcome: Int) async throws {
+        let key = UUID().uuidString
+        let getAttempted = Mutex(false)
+        let log = CapturingLogHandler(minimumLevel: .debug)
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                getAttempted.withLock { $0 = true }
+                if getOutcome == -1 {
+                    throw URLError(.cannotConnectToHost)
+                }
+                return Self.reply(request, status: getOutcome)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "fail-get-session"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            opensStandaloneStream: true,
+            sessionIDWaitTimeout: .seconds(3600),
+            requestModifier: { request in
+                if request.httpMethod == "GET", getOutcome == -2 {
+                    getAttempted.withLock { $0 = true }
+                    throw URLError(.userAuthenticationRequired)
+                }
+            },
+            logger: Logger(label: "mcp.test.fail-get-\(getOutcome)") { _ in log })
+        let client = Client(info: .init(name: "fail-get", version: "1"), configuration: .handshake)
+
+        try await withCleanup {
+            _ = try await client.connect(transport: transport)
+            #expect(await eventually { getAttempted.withLock { $0 } })
+        } cleanup: {
+            await client.disconnect()
+        }
+
+        #expect(!log.messages.contains { $0.contains("Timeout waiting for initial standalone GET dispatch") })
+    }
+
+    @Test("Client.connect proceeds on sessionIDWaitTimeout and cancels promptly if initial standalone GET dispatch stalls")
+    func connectBoundsAndCancelsStalledInitialStandaloneGET() async throws {
+        // Case 1: Initial GET stalled in requestModifier times out deterministically on sleeper
+        // expiration without failing connect().
+        do {
+            let key = UUID().uuidString
+            let getGate = AuthorizerGate()
+            let getEntered = Mutex(false)
+            let initializedReplied = Mutex(false)
+            let dispatchSleepEntered = Mutex(false)
+            let dispatchSleepGate = HTTPClientTransport.SessionIDSignal()
+            let log = CapturingLogHandler(minimumLevel: .debug)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "stall-timeout-session"])
+                }
+                if object["method"] == .string(InitializedNotification.name) {
+                    initializedReplied.withLock { $0 = true }
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let sleeper = AsyncSleeper(
+                now: { ContinuousClock.now },
+                sleepUntil: { _ in },
+                sleepFor: { _ in
+                    // Once notifications/initialized has received 202, the only sleep is
+                    // standaloneStreamDispatchWait.wait(...). Gate it deterministically so it cannot
+                    // fire before GET enters requestModifier regardless of task scheduling order.
+                    if initializedReplied.withLock({ $0 }) {
+                        dispatchSleepEntered.withLock { $0 = true }
+                        if await dispatchSleepGate.wait(timeout: nil) == .cancelled {
+                            throw CancellationError()
+                        }
+                        return
+                    }
+                    // Hold pre-ready waits open until cancelled by notifications/initialized.
+                    if await HTTPClientTransport.SessionIDSignal().wait(timeout: nil) == .cancelled {
+                        throw CancellationError()
+                    }
+                },
+                wallClock: { Date() },
+                randomUnit: { 0.5 })
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(60),
+                requestModifier: { request in
+                    if request.httpMethod == "GET" {
+                        getEntered.withLock { $0 = true }
+                        await getGate.wait()
+                    }
+                },
+                logger: Logger(label: "mcp.test.stall-timeout") { _ in log })
+            await transport.setSleeper(sleeper)
+            let client = Client(info: .init(name: "stall-timeout", version: "1"), configuration: .handshake)
+
+            try await withCleanup {
+                let connectTask = Task {
+                    try await client.connect(transport: transport)
+                }
+                #expect(await eventually { getEntered.withLock { $0 } })
+                #expect(await eventually { dispatchSleepEntered.withLock { $0 } })
+                dispatchSleepGate.signal()
+                _ = try await connectTask.value
+                #expect(getEntered.withLock { $0 })
+            } cleanup: {
+                dispatchSleepGate.signal()
+                await getGate.open()
+                await client.disconnect()
+            }
+
+            #expect(log.messages.contains { $0.contains("Timeout waiting for initial standalone GET dispatch") })
+        }
+
+        // Case 2: Cancelling connect() while awaiting stalled GET dispatch exits promptly with CancellationError.
+        do {
+            let key = UUID().uuidString
+            let getGate = AuthorizerGate()
+            let getEntered = Mutex(false)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "stall-cancel-session"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(60)
+            ) { request in
+                if request.httpMethod == "GET" {
+                    getEntered.withLock { $0 = true }
+                    await getGate.wait()
+                }
+            }
+            let client = Client(info: .init(name: "stall-cancel", version: "1"), configuration: .handshake)
+
+            try await withCleanup {
+                let connectTask = Task {
+                    try await client.connect(transport: transport)
+                }
+                #expect(await eventually { getEntered.withLock { $0 } })
+                connectTask.cancel()
+                await #expect(throws: CancellationError.self) {
+                    _ = try await connectTask.value
+                }
+            } cleanup: {
+                await getGate.open()
+                await client.disconnect()
+            }
+        }
+    }
+
+    @Test("disconnect() during initial standalone GET dispatch wait fails notifications/initialized with connectionClosed")
+    func disconnectDuringStandaloneGETDispatchWaitFailsSend() async throws {
+        let key = UUID().uuidString
+        let getGate = AuthorizerGate()
+        let getEntered = Mutex(false)
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                return Self.reply(request, status: 405)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "disconnect-wait-session"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            opensStandaloneStream: true,
+            sessionIDWaitTimeout: .seconds(3600),
+            protocolVersion: Version.v2025_11_25
+        ) { request in
+            if request.httpMethod == "GET" {
+                getEntered.withLock { $0 = true }
+                await getGate.wait()
+            }
+        }
+
+        try await withCleanup {
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            let sendTask = Task {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            }
+            #expect(await eventually { getEntered.withLock { $0 } })
+            await transport.disconnect()
+            await #expect(throws: MCPError.connectionClosed) {
+                try await sendTask.value
+            }
+        } cleanup: {
+            await getGate.open()
+            await transport.disconnect()
+        }
+    }
+
+    @Test("Pre-initialization GET modifier error restarts backing-off stream on notifications/initialized")
+    func preInitGETModifierErrorRestartsBackingOffStreamOnInitialized() async throws {
+        let key = UUID().uuidString
+        let modifierAttempts = Mutex(0)
+        let backoffEntered = Mutex(false)
+        let backoffGate = HTTPClientTransport.SessionIDSignal()
+        let secondGETDispatched = Mutex(false)
+        let gets = Mutex<[String?]>([])
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                gets.withLock { $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)) }
+                return Self.reply(request, status: 405)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "restart-backoff-session"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let sleeper = AsyncSleeper(
+            now: { ContinuousClock.now },
+            sleepUntil: { _ in },
+            sleepFor: { _ in
+                // Once the first GET failed in requestModifier, hold the reconnect backoff sleep open
+                // until notifications/initialized cancels and replaces the stream task.
+                if modifierAttempts.withLock({ $0 }) >= 1 {
+                    backoffEntered.withLock { $0 = true }
+                    if await backoffGate.wait(timeout: nil) == .cancelled {
+                        throw CancellationError()
+                    }
+                }
+                // Let the initial pre-init wait expire so GET attempt #1 fires before notifications/initialized.
+            },
+            wallClock: { Date() },
+            randomUnit: { 0.5 })
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            opensStandaloneStream: true,
+            sessionIDWaitTimeout: .seconds(60),
+            protocolVersion: Version.v2025_11_25
+        ) { request in
+            guard request.httpMethod == "GET" else { return }
+            let attempt = modifierAttempts.withLock { count -> Int in
+                count += 1
+                return count
+            }
+            if attempt == 1 {
+                throw URLError(.userAuthenticationRequired)
+            }
+            secondGETDispatched.withLock { $0 = true }
+        }
+        await transport.setSleeper(sleeper)
+
+        try await withCleanup {
+            try await transport.connect()
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+            // Wait until pre-init GET #1 failed in requestModifier and parked in reconnect backoff.
+            #expect(await eventually { backoffEntered.withLock { $0 } })
+            #expect(gets.withLock { $0.isEmpty })
+
+            // notifications/initialized must replace the backing-off stream and wait for GET #2 dispatch.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+            #expect(secondGETDispatched.withLock { $0 })
+            #expect(await eventually { gets.withLock { $0 } == ["restart-backoff-session"] })
+        } cleanup: {
+            backoffGate.signal()
+            await transport.disconnect()
+        }
+    }
+
+    @Test("Client.connectTimeout excludes standalone GET requestModifier and authorizer time after notifications/initialized")
+    func connectTimeoutExcludesStandaloneGETAuthorizationTime() async throws {
+        final class GatedGETAuthorizer: HTTPClientAuthorizer {
+            let clock: TestClock
+            let getAuthEntered = Mutex(false)
+            let getAuthGate = AuthorizerGate()
+            let initAuthRan = Mutex(false)
+            var maximumAuthorizationAttempts: Int { 1 }
+
+            init(clock: TestClock) {
+                self.clock = clock
+            }
+
+            func authorizationHeaders(for url: URL, method: String) async throws -> [String: String] {
+                if method == "GET" {
+                    getAuthEntered.withLock { $0 = true }
+                    await getAuthGate.wait()
+                } else if !initAuthRan.withLock({ let was = $0; $0 = true; return was }) {
+                    // Simulate 3s of OAuth work during POST initialize so we also verify
+                    // initialize's completed intervals are preserved when standalone GET appends its own.
+                    clock.advance(by: .seconds(3))
+                }
+                return ["Authorization": "Bearer gated-token"]
+            }
+
+            func handleChallenge(
+                _ challenge: HTTPAuthorizationChallenge, session: URLSession
+            ) async throws -> HTTPChallengeResult { .unhandled }
+        }
+
+        let key = UUID().uuidString
+        let clock = TestClock()
+        let getModifierEntered = Mutex(false)
+        let getModifierGate = AuthorizerGate()
+        let authorizer = GatedGETAuthorizer(clock: clock)
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                return Self.reply(request, status: 405)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "connect-timeout-auth-session"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            opensStandaloneStream: true,
+            sessionIDWaitTimeout: .seconds(30),
+            authorizer: authorizer
+        ) { request in
+            if request.httpMethod == "GET" {
+                getModifierEntered.withLock { $0 = true }
+                await getModifierGate.wait()
+            }
+        }
+        await transport.setClock { clock.now }
+        await transport.setSleeper(clock.sleeper)
+
+        var clientConfig = Client.Configuration.handshake
+        clientConfig.connectTimeout = .seconds(5)
+        let client = Client(info: .init(name: "connect-timeout-auth", version: "1"), configuration: clientConfig)
+        await client.setSleeper(clock.sleeper)
+
+        try await withCleanup {
+            let connectTask = Task {
+                try await client.connect(transport: transport)
+            }
+
+            // 1. Standalone GET enters requestModifier; advance virtual clock 6s past connectTimeout (5s).
+            // The connectTimeout timer wakes and suspends on active authorization for initialize's ID.
+            #expect(await eventually { getModifierEntered.withLock { $0 } })
+            clock.advance(by: .seconds(6))
+            #expect(await eventually { await transport.authorizationWaiterCount >= 1 })
+            await getModifierGate.open()
+
+            // 2. Standalone GET enters authorizer.authorizationHeaders; advance another 6s past the
+            // re-armed connectTimeout deadline (total virtual elapsed: 15s, 3x connectTimeout).
+            #expect(await eventually { authorizer.getAuthEntered.withLock { $0 } })
+            clock.advance(by: .seconds(6))
+            #expect(await eventually { await transport.authorizationWaiterCount >= 1 })
+            await authorizer.getAuthGate.open()
+
+            _ = try await connectTask.value
+        } cleanup: {
+            await getModifierGate.open()
+            await authorizer.getAuthGate.open()
+            await client.disconnect()
+        }
+    }
+
+    @Test("send(initialize) cleanup does not delete active standalone GET authorization state")
+    func sendInitializeCleanupPreservesActiveStandaloneGETAuthorization() async throws {
+        // Reproduces F9 deterministically: pauses send(initialize) right before its cleanup defer
+        // so inFlightPosts[initID] is guaranteed still present when Client sends
+        // notifications/initialized and standalone GET enters requestModifier and calls
+        // beginAuthorization(for: initID). Releasing send(initialize)'s defer while GET's
+        // requestModifier is still suspended must clear inFlightPosts[initID] without deleting
+        // active authorizations[initID] or prematurely expiring connectTimeout.
+        let key = UUID().uuidString
+        let clock = TestClock()
+        let capturedInitID = Mutex<ID?>(nil)
+        let releaseInitCleanupGate = AuthorizerGate()
+        let getModifierEntered = Mutex(false)
+        let getModifierGate = AuthorizerGate()
+
+        await IsolatedMockURLProtocol.setHandler(key: key) { request in
+            if request.httpMethod == "GET" {
+                return Self.reply(request, status: 405)
+            }
+            let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+            if object["method"] == .string(Initialize.name) {
+                return Self.reply(
+                    request,
+                    data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                    headers: [HTTPHeaderName.sessionID: "f9-session"])
+            }
+            return Self.reply(request, status: 202)
+        }
+
+        let transport = HTTPClientTransport(
+            endpoint: endpoint,
+            configuration: configuration(key: key),
+            opensStandaloneStream: true,
+            sessionIDWaitTimeout: .seconds(30)
+        ) { request in
+            if request.httpMethod == "GET" {
+                getModifierEntered.withLock { $0 = true }
+                await getModifierGate.wait()
+            }
+        }
+        await transport.setClock { clock.now }
+        await transport.setSleeper(clock.sleeper)
+        await transport.setBeforeInFlightPostCleanup { id in
+            capturedInitID.withLock { $0 = id }
+            await releaseInitCleanupGate.wait()
+        }
+
+        var clientConfig = Client.Configuration.handshake
+        clientConfig.connectTimeout = .seconds(5)
+        let client = Client(info: .init(name: "f9-race", version: "1"), configuration: clientConfig)
+        await client.setSleeper(clock.sleeper)
+
+        try await withCleanup {
+            let connectTask = Task {
+                try await client.connect(transport: transport)
+            }
+
+            // 1. Both conditions hold simultaneously: send(initialize) is paused before its defer
+            // (inFlightPosts[initID] is still active) AND standalone GET has entered requestModifier.
+            #expect(await eventually { capturedInitID.withLock { $0 != nil } && getModifierEntered.withLock { $0 } })
+            let initID = try #require(capturedInitID.withLock { $0 })
+            #expect(await transport.hasInFlightPost(for: initID))
+
+            // 2. Release send(initialize)'s defer while standalone GET's requestModifier is still
+            // suspended, verify inFlightPosts[initID] clears, then advance past connectTimeout (5s).
+            await releaseInitCleanupGate.open()
+            #expect(await eventually { await !transport.hasInFlightPost(for: initID) })
+            clock.advance(by: .seconds(6))
+            #expect(await eventually { await transport.authorizationWaiterCount >= 1 })
+
+            // 3. Release GET's requestModifier; connect() must succeed without timing out.
+            await getModifierGate.open()
+            _ = try await connectTask.value
+        } cleanup: {
+            await releaseInitCleanupGate.open()
+            await getModifierGate.open()
+            await client.disconnect()
+        }
+    }
+
+    @Test("sessionIDWaitTimeout: .zero and non-handshake notifications/initialized do not wait on a gated GET")
+    func zeroTimeoutAndNonHandshakeInitializedDoNotWaitOnGatedGET() async throws {
+        // Case 1: sessionIDWaitTimeout: .zero skips waiting on a gated standalone GET after handshake.
+        do {
+            let key = UUID().uuidString
+            let getGate = AuthorizerGate()
+            let getEntered = Mutex(false)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    return Self.reply(request, status: 405)
+                }
+                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                if object["method"] == .string(Initialize.name) {
+                    return Self.reply(
+                        request,
+                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                        headers: [HTTPHeaderName.sessionID: "zero-bypass-session"])
+                }
+                return Self.reply(request, status: 202)
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .zero
+            ) { request in
+                if request.httpMethod == "GET" {
+                    getEntered.withLock { $0 = true }
+                    await getGate.wait()
+                }
+            }
+            let client = Client(info: .init(name: "zero-bypass", version: "1"), configuration: .handshake)
+
+            try await withCleanup {
+                _ = try await client.connect(transport: transport)
+                #expect(await eventually { getEntered.withLock { $0 } })
+            } cleanup: {
+                await getGate.open()
+                await client.disconnect()
+            }
+        }
+
+        // Case 2: Non-handshake direct notifications/initialized (priorHandshakeState == .none) does not
+        // wait on a gated standalone GET even with a long sessionIDWaitTimeout.
+        do {
+            let key = UUID().uuidString
+            let getGate = AuthorizerGate()
+            let getEntered = Mutex(false)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    return Self.reply(request, status: 405)
+                }
+                return Self.reply(request, status: 202, headers: [HTTPHeaderName.sessionID: "direct-bypass-session"])
+            }
+
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: configuration(key: key),
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .seconds(3600),
+                protocolVersion: Version.v2025_11_25
+            ) { request in
+                if request.httpMethod == "GET" {
+                    getEntered.withLock { $0 = true }
+                    await getGate.wait()
+                }
+            }
+
+            try await withCleanup {
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                #expect(await eventually { getEntered.withLock { $0 } })
+            } cleanup: {
+                await getGate.open()
+                await transport.disconnect()
+            }
+        }
+    }
+
     @Test("URLSession network failures remain unwrapped URLError values")
     func urlErrorPassesThrough() async throws {
         let key = UUID().uuidString

@@ -321,7 +321,7 @@ struct ResponseBody: AsyncSequence, Sendable {
     }
 
     /// The `maximumBytes` cap to pass to
-    /// ``URLSession/responseBody(for:streaming:maximumBytes:)`` when a caller
+    /// ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` when a caller
     /// enforces `limit` bytes via ``collect(limit:)``.
     ///
     /// Adds one sentinel byte past `limit` so exact-limit bodies complete
@@ -392,7 +392,7 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         /// A delegate that leaves the redirects to
-        /// ``URLSession/responseBody(for:streaming:maximumBytes:)`` when there is a
+        /// ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` when there is a
         /// `redirects` policy, and follows every redirect otherwise.
         init(redirects: (any HTTPRedirectDeciding)? = nil) {
             self.redirects = redirects
@@ -500,7 +500,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             // swift-corelibs-foundation sends no body after a redirect it
             // follows, and traps when the handler is called after the task
             // was cancelled: the 3xx is the response, and
-            // `responseBody(for:streaming:maximumBytes:)` sends the request the
+            // `responseBody(for:streaming:maximumBytes:onResumed:)` sends the request the
             // policy returns.
             completionHandler(redirects == nil ? request : nil)
         }
@@ -820,8 +820,13 @@ extension URLSession {
     /// ``ResponseBody/Backpressure`` bounds buffering; callers must still
     /// enforce body size limits when reading (for example via
     /// ``ResponseBody/collect(limit:)``).
+    ///
+    /// When `onResumed` is provided, it runs synchronously right after the
+    /// initial request's underlying `URLSessionDataTask` is resumed (or fails
+    /// before resuming), before response headers arrive.
     func responseBody(
-        for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil
+        for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil,
+        onResumed: (@Sendable () -> Void)? = nil
     ) async throws -> (ResponseBody, URLResponse) {
         #if canImport(FoundationNetworking)
             let original = request.addingAdditionalHeaders(of: streaming.session.configuration)
@@ -830,7 +835,8 @@ extension URLSession {
             var chain = HTTPRedirectChain()
             while true {
                 var (body, response) = try await streamingResponseBody(
-                    for: current, streaming: streaming, maximumBytes: maximumBytes)
+                    for: current, streaming: streaming, maximumBytes: maximumBytes,
+                    onResumed: redirects == 0 ? onResumed : nil)
                 guard let policy = streaming.redirects, let response = response as? HTTPURLResponse,
                     let proposed = HTTPRedirect.proposedRequest(after: current, response: response)
                 else {
@@ -858,7 +864,10 @@ extension URLSession {
             }
         #else
             // The lifetime ends at the transport's disconnect().
-            guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
+            guard streaming.lifetime.begin() else {
+                onResumed?()
+                throw MCPError.connectionClosed
+            }
             let task = self.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancellation = ResponseBody.Cancellation()
@@ -879,7 +888,10 @@ extension URLSession {
             }
             let response: URLResponse
             do {
-                response = try await delegate.start(task, resumed: streaming.lifetime.end)
+                response = try await delegate.start(task) {
+                    streaming.lifetime.end()
+                    onResumed?()
+                }
             } catch {
                 delegate.cancelRedirect()
                 throw error
@@ -898,10 +910,14 @@ extension URLSession {
     #if canImport(FoundationNetworking)
         /// The response to `request` and its body, without following redirects.
         private func streamingResponseBody(
-            for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil
+            for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil,
+            onResumed: (@Sendable () -> Void)? = nil
         ) async throws -> (ResponseBody, URLResponse) {
             // The lifetime ends at the transport's disconnect().
-            guard streaming.lifetime.begin() else { throw MCPError.connectionClosed }
+            guard streaming.lifetime.begin() else {
+                onResumed?()
+                throw MCPError.connectionClosed
+            }
             let task = streaming.session.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
             let cancellation = ResponseBody.Cancellation()
@@ -930,7 +946,11 @@ extension URLSession {
             }
             let response = try await streaming.delegate.start(
                 task, body: continuation, completion: completion,
-                maximumBytes: maximumBytes, resumed: streaming.lifetime.end)
+                maximumBytes: maximumBytes)
+            {
+                streaming.lifetime.end()
+                onResumed?()
+            }
             return (
                 ResponseBody(
                     chunks: chunks, task: task, cancellation: cancellation,
@@ -1013,7 +1033,7 @@ struct StreamingSession: Sendable {
     }
 
     /// Cancels the session's tasks, and those of `others`, and releases its
-    /// delegate. Later ``URLSession/responseBody(for:streaming:maximumBytes:)`` calls
+    /// delegate. Later ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` calls
     /// throw.
     func invalidate(along others: URLSession...) {
         #if canImport(FoundationNetworking)
