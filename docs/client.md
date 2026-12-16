@@ -547,19 +547,15 @@ The result's `action` is `.accept`, `.decline` or `.cancel`, with static result 
 
 Any field can also have a `title` and a `description`.
 
-**Default values.** Any field can carry a `default`. The specification asks a client that supports defaults to pre-populate the form with them. The SDK has no form UI and never fills in an answer for you, so your handler returns the complete `content`. Start from the server's values and let the user change them:
+**Default values.** Any field can carry a `default`. The specification asks a client that supports defaults to pre-populate the form with them. The SDK has no form UI and never fills in an answer for you, so your handler returns the complete `content`. Read `requestedSchema.defaultValues` to extract each field's valid default (`string`, `number`, `boolean`, or `string[]`), let the user override any fields, and return the merged result:
 
 ```swift
-/// Starting values for a form: each field's `default`, if the server sent one.
-func initialAnswers(for schema: Elicitation.RequestedSchema) -> [String: Value] {
-    var answers: [String: Value] = [:]
-    for (name, field) in schema.properties {
-        // A `null` default is not an answer: `content` has no null values.
-        if let value = field.objectValue?["default"], !value.isNull {
-            answers[name] = value
-        }
-    }
-    return answers
+/// Starts a form from the schema's valid defaults and applies the user's edits.
+func answersWithDefaults(
+    for schema: Elicitation.RequestedSchema,
+    userEdits: [String: Value] = [:]
+) -> [String: Value] {
+    schema.defaultValues.merging(userEdits) { _, edited in edited }
 }
 ```
 

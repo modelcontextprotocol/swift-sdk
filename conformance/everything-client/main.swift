@@ -636,33 +636,20 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
 
     // Set up elicitation handler that accepts defaults BEFORE connecting
     await client.setElicitationHandler { [logger] params, _ in
-        let message: String
         switch params {
         case .form(let formParams):
-            message = formParams.message
+            logger.debug("Elicitation handler invoked", metadata: [
+                "message": "\(formParams.message)"
+            ])
+            return .accept(formParams.requestedSchema.defaultValues)
         case .url(let urlParams):
-            message = urlParams.message
+            logger.debug("Declining URL elicitation in form-defaults scenario", metadata: [
+                "message": "\(urlParams.message)"
+            ])
+            return .decline
         case .unknown:
-            return CreateElicitation.Result(action: .decline)
+            return .decline
         }
-
-        logger.debug("Elicitation handler invoked", metadata: [
-            "message": "\(message)"
-        ])
-
-        // Accept with default values applied
-        // The schema has optional fields with defaults:
-        // name: "John Doe", age: 30, score: 95.5, status: "active", verified: true
-        return CreateElicitation.Result(
-            action: .accept,
-            content: [
-                "name": "John Doe",
-                "age": 30,
-                "score": 95.5,
-                "status": "active",
-                "verified": true
-            ]
-        )
     }
 
     // Connect
@@ -676,18 +663,19 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
     ])
 
     // Call the test_client_elicitation_defaults tool
-    if tools.contains(where: { $0.name == "test_client_elicitation_defaults" }) {
-        let result = try await client.callTool(
-            name: "test_client_elicitation_defaults",
-            arguments: [:]
-        )
-        logger.debug("Tool call result", metadata: [
-            "isError": "\(result.isError)",
-            "contentCount": "\(result.content.count)"
-        ])
-    } else {
-        logger.warning("test_client_elicitation_defaults tool not found")
+    guard tools.contains(where: { $0.name == "test_client_elicitation_defaults" }) else {
+        await client.disconnect()
+        throw ConformanceError.invalidArguments("test_client_elicitation_defaults tool not found")
     }
+
+    let result = try await client.callTool(
+        name: "test_client_elicitation_defaults",
+        arguments: [:]
+    )
+    logger.debug("Tool call result", metadata: [
+        "isError": "\(result.isError)",
+        "contentCount": "\(result.content.count)"
+    ])
 
     // Disconnect
     await client.disconnect()

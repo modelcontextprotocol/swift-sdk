@@ -67,9 +67,9 @@ func connectWithSampling(transport: any Transport) async throws -> Client {
 
 /// A stand-in for the application's UI: the user accepts with a name.
 func showForm(_ message: String, _ schema: Elicitation.RequestedSchema) async -> [String: Value]? {
-    var answers: [String: Value] = [:]
-    for (name, property) in schema.properties {
-        answers[name] = property.objectValue?["default"] ?? "Ada"
+    var answers = schema.defaultValues
+    for name in schema.properties.keys where answers[name] == nil {
+        answers[name] = "Ada"
     }
     return answers
 }
@@ -110,16 +110,12 @@ func connectWithElicitation(transport: any Transport) async throws -> Client {
 }
 
 // snippet: elicitation-defaults
-/// Starting values for a form: each field's `default`, if the server sent one.
-func initialAnswers(for schema: Elicitation.RequestedSchema) -> [String: Value] {
-    var answers: [String: Value] = [:]
-    for (name, field) in schema.properties {
-        // A `null` default is not an answer: `content` has no null values.
-        if let value = field.objectValue?["default"], !value.isNull {
-            answers[name] = value
-        }
-    }
-    return answers
+/// Starts a form from the schema's valid defaults and applies the user's edits.
+func answersWithDefaults(
+    for schema: Elicitation.RequestedSchema,
+    userEdits: [String: Value] = [:]
+) -> [String: Value] {
+    schema.defaultValues.merging(userEdits) { _, edited in edited }
 }
 // endsnippet
 

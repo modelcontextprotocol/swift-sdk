@@ -308,7 +308,11 @@ struct ClientSnippetTests {
             "empty": ["type": "string"],
         ])
         // A `null` default is not an answer, and a field without a default has none.
-        #expect(initialAnswers(for: schema) == ["title": "Quarterly report", "pages": 10])
+        #expect(answersWithDefaults(for: schema) == ["title": "Quarterly report", "pages": 10])
+        #expect(
+            answersWithDefaults(for: schema, userEdits: ["pages": 12, "empty": "Added"])
+                == ["title": "Quarterly report", "pages": 12, "empty": "Added"]
+        )
 
         let titled = choices(of: ["oneOf": [["const": "#FF0000", "title": "Red"], ["const": "#00FF00"]]])
         #expect(titled.map(\.value) == ["#FF0000", "#00FF00"])
