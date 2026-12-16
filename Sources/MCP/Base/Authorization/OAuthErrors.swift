@@ -94,8 +94,10 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         /// or a response that is not HTTP: ``statusCode`` (`nil` without an HTTP response),
         /// ``oauthError``.
         public static let registrationRequestFailed = Code(rawValue: "registrationRequestFailed")
-        /// The client registration endpoint answered with a 2xx response that is not a client
-        /// information response (RFC 7591 §3.2.1).
+        /// The client registration endpoint answered with a 2xx response that is not a valid
+        /// client information response (RFC 7591 §3.2.1), has an empty `client_id`, names an
+        /// unsupported `token_endpoint_auth_method`, or omits `client_secret` for a secret-based
+        /// authentication method.
         public static let registrationResponseInvalid = Code(rawValue: "registrationResponseInvalid")
         /// The authorization server supports neither Client ID Metadata Documents nor dynamic
         /// registration: ``clientID``.

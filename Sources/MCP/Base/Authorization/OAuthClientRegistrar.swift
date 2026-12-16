@@ -114,8 +114,15 @@ struct OAuthClientRegistrar: Sendable {
             "client_name": configuration.clientName,
             "application_type": configuration.registrationApplicationType.rawValue,
             "grant_types": grantTypes,
-            "token_endpoint_auth_method": configuration.authentication.methodName,
         ]
+        // RFC 7591 §2: request a token endpoint auth method supported by the AS.
+        let requestedAuthMethod = Self.registrationAuthMethod(
+            supportedMethods: asMetadata.tokenEndpointAuthMethodsSupported,
+            grantType: configuration.grantType
+        )
+        if let requestedAuthMethod {
+            registrationPayload["token_endpoint_auth_method"] = requestedAuthMethod
+        }
         if !responseTypes.isEmpty {
             registrationPayload["response_types"] = responseTypes
         }
@@ -150,19 +157,77 @@ struct OAuthClientRegistrar: Sendable {
             throw OAuthAuthorizationError.registrationResponseInvalid
         }
 
-        let updatedAuth = OAuthClientRegistrar.updatedAuthentication(
-            from: registration, current: configuration.authentication)
+        let updatedAuth = try OAuthClientRegistrar.updatedAuthentication(
+            from: registration,
+            current: configuration.authentication,
+            requestedAuthMethod: requestedAuthMethod
+        )
         return (response: registration, updatedAuthentication: updatedAuth)
     }
 
-    /// Derives the updated token endpoint authentication from a registration response.
+    /// Selects the `token_endpoint_auth_method` to send in a dynamic client registration request
+    /// (RFC 7591 §2) based on the authorization server's `token_endpoint_auth_methods_supported`
+    /// and the configured OAuth grant type.
     ///
-    /// Updates the client ID (and secret, if issued) while preserving the authentication method.
+    /// For `.clientCredentials` (RFC 6749 §4.4.2), prefers confidential client methods:
+    /// `"client_secret_basic"` when metadata is omitted (RFC 8414 §2 default) or advertised,
+    /// then `"client_secret_post"`, and never `"none"`.
+    /// For `.authorizationCode` and other grants, prefers `"none"` when the server omits the
+    /// metadata field or advertises `"none"`, then `"client_secret_basic"`, then
+    /// `"client_secret_post"`. Returns `nil` when none of the eligible methods are advertised
+    /// so the field is omitted from the registration payload.
+    static func registrationAuthMethod(
+        supportedMethods: [String]?,
+        grantType: OAuthConfiguration.GrantType
+    ) -> String? {
+        if grantType == .clientCredentials {
+            guard let supportedMethods else {
+                // RFC 8414 §2 default; RFC 6749 §4.4.2 requires confidential client auth.
+                return OAuthTokenEndpointAuthMethod.clientSecretBasic
+            }
+            if supportedMethods.contains(OAuthTokenEndpointAuthMethod.clientSecretBasic) {
+                return OAuthTokenEndpointAuthMethod.clientSecretBasic
+            }
+            if supportedMethods.contains(OAuthTokenEndpointAuthMethod.clientSecretPost) {
+                return OAuthTokenEndpointAuthMethod.clientSecretPost
+            }
+            return nil
+        }
+
+        guard let supportedMethods else {
+            return OAuthTokenEndpointAuthMethod.none
+        }
+        if supportedMethods.contains(OAuthTokenEndpointAuthMethod.none) {
+            return OAuthTokenEndpointAuthMethod.none
+        }
+        if supportedMethods.contains(OAuthTokenEndpointAuthMethod.clientSecretBasic) {
+            return OAuthTokenEndpointAuthMethod.clientSecretBasic
+        }
+        if supportedMethods.contains(OAuthTokenEndpointAuthMethod.clientSecretPost) {
+            return OAuthTokenEndpointAuthMethod.clientSecretPost
+        }
+        return nil
+    }
+
+    /// Derives the updated token endpoint authentication from a registration response
+    /// (RFC 7591 §2, §3.2.1).
+    ///
+    /// Throws ``OAuthAuthorizationError/registrationResponseInvalid`` when `client_id`
+    /// is empty, or (for dynamically registered clients) when a secret-based authentication
+    /// method is returned without a non-empty `client_secret` or `token_endpoint_auth_method`
+    /// is unsupported. Pre-configured secret, JWT, and unauthenticated modes preserve their
+    /// configured method.
     static func updatedAuthentication(
         from registration: OAuthClientRegistrationResponse,
-        current: OAuthConfiguration.TokenEndpointAuthentication
-    ) -> OAuthConfiguration.TokenEndpointAuthentication {
-        current.registered(clientID: registration.clientID, clientSecret: registration.clientSecret)
+        current: OAuthConfiguration.TokenEndpointAuthentication,
+        requestedAuthMethod: String? = nil
+    ) throws -> OAuthConfiguration.TokenEndpointAuthentication {
+        try current.registered(
+            clientID: registration.clientID,
+            clientSecret: registration.clientSecret,
+            tokenEndpointAuthMethod: registration.tokenEndpointAuthMethod,
+            requestedAuthMethod: requestedAuthMethod
+        )
     }
 
     // MARK: - CIMD Helpers

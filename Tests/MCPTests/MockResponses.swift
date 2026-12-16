@@ -176,11 +176,19 @@ import Testing
 
         static func registrationSuccess(
             clientID: String,
-            clientSecret: String? = nil
+            clientSecret: String? = nil,
+            tokenEndpointAuthMethod: String? = nil,
+            clientSecretExpiresAt: Int64? = nil
         ) -> Route {
             { request in
                 var dict: [String: Any] = ["client_id": clientID]
                 if let clientSecret { dict["client_secret"] = clientSecret }
+                if let tokenEndpointAuthMethod {
+                    dict["token_endpoint_auth_method"] = tokenEndpointAuthMethod
+                }
+                if let clientSecretExpiresAt {
+                    dict["client_secret_expires_at"] = clientSecretExpiresAt
+                }
                 let data = try JSONSerialization.data(withJSONObject: dict)
                 let response = HTTPURLResponse(
                     url: request.url!, statusCode: 201, httpVersion: "HTTP/1.1",

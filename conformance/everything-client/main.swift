@@ -119,22 +119,6 @@ private func makeOAuthConfiguration(
             )
         )
 
-    case "auth/token-endpoint-auth-basic":
-        configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: .clientSecretBasic(
-                clientID: clientID,
-                clientSecret: clientSecret
-            )
-        )
-
-    case "auth/token-endpoint-auth-post":
-        configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: .clientSecretPost(
-                clientID: clientID,
-                clientSecret: clientSecret
-            )
-        )
-
     case "auth/client-credentials-basic":
         configuration = .clientCredentials(
             authentication: .clientSecretBasic(
