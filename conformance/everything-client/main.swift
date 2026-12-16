@@ -90,6 +90,15 @@ private func makeHeadlessAuthorizationCodeConfiguration(
     return configuration
 }
 
+private let defaultCIMDURL = URL(string: "https://conformance-test.local/client-metadata.json")!
+
+private func requiredContextValue(_ key: String, in context: [String: String]) throws -> String {
+    guard let value = context[key], !value.isEmpty else {
+        throw ConformanceError.invalidArguments("Missing required conformance context field '\(key)'")
+    }
+    return value
+}
+
 private func publicClientAuthentication(
     for clientID: String?
 ) -> OAuthConfiguration.TokenEndpointAuthentication {
@@ -102,24 +111,27 @@ private func publicClientAuthentication(
     return .publicClient(clientID: clientID)
 }
 
+private func authorizationCodeAuthentication(
+    from context: [String: String]
+) -> OAuthConfiguration.TokenEndpointAuthentication {
+    if let clientID = context["client_id"], !clientID.isEmpty {
+        if let clientSecret = context["client_secret"], !clientSecret.isEmpty {
+            return .clientSecretBasic(clientID: clientID, clientSecret: clientSecret)
+        }
+        return publicClientAuthentication(for: clientID)
+    }
+    return .clientIDMetadataDocument(defaultCIMDURL)
+}
+
 private func makeOAuthConfiguration(
     for scenario: String,
     context: [String: String]
 ) throws -> OAuthConfiguration {
-    let clientID = context["client_id"] ?? "test-client"
-    let clientSecret = context["client_secret"] ?? "test-secret"
-
     var configuration: OAuthConfiguration
     switch scenario {
-    case "auth/pre-registration":
-        configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: .clientSecretBasic(
-                clientID: clientID,
-                clientSecret: clientSecret
-            )
-        )
-
     case "auth/client-credentials-basic":
+        let clientID = try requiredContextValue("client_id", in: context)
+        let clientSecret = try requiredContextValue("client_secret", in: context)
         configuration = .clientCredentials(
             authentication: .clientSecretBasic(
                 clientID: clientID,
@@ -128,7 +140,8 @@ private func makeOAuthConfiguration(
         )
 
     case "auth/client-credentials-jwt":
-        let privateKeyPEM = context["private_key_pem"] ?? ""
+        let clientID = try requiredContextValue("client_id", in: context)
+        let privateKeyPEM = try requiredContextValue("private_key_pem", in: context)
         let signingAlgorithm = context["signing_algorithm"] ?? "ES256"
         guard signingAlgorithm.uppercased() == "ES256" else {
             throw ConformanceError.invalidArguments(
@@ -143,21 +156,25 @@ private func makeOAuthConfiguration(
             )
         )
 
-    case "auth/basic-cimd":
-        let cimdClientID = context["client_id"]
-            ?? "https://conformance-test.local/client-metadata.json"
-        configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: publicClientAuthentication(for: cimdClientID)
-        )
-
     case "auth/enterprise-managed-authorization":
         // SEP-990: ID token -> ID-JAG at the IdP -> access token at the AS.
         // The harness names the AS only in the protected resource metadata.
-        let idToken = context["idp_id_token"] ?? ""
+        let clientID = try requiredContextValue("client_id", in: context)
+        let clientSecret = try requiredContextValue("client_secret", in: context)
+        let idToken = try requiredContextValue("idp_id_token", in: context)
+        let idpTokenEndpointString = try requiredContextValue("idp_token_endpoint", in: context)
+        guard let idpTokenEndpoint = URL(string: idpTokenEndpointString),
+            idpTokenEndpoint.scheme != nil,
+            idpTokenEndpoint.host != nil
+        else {
+            throw ConformanceError.invalidArguments(
+                "Invalid conformance context URL for 'idp_token_endpoint': \(idpTokenEndpointString)"
+            )
+        }
+        let idpClientID = try requiredContextValue("idp_client_id", in: context)
         var identityProvider = OAuthConfiguration.EnterpriseIdentityProvider(
-            endpoint: .tokenEndpoint(
-                URL(string: context["idp_token_endpoint"] ?? "") ?? URL(string: "http://localhost/token")!),
-            authentication: publicClientAuthentication(for: context["idp_client_id"]))
+            endpoint: .tokenEndpoint(idpTokenEndpoint),
+            authentication: publicClientAuthentication(for: idpClientID))
         identityProvider.allowsLoopbackHTTP = true
         configuration = .enterpriseManaged(
             authentication: .clientSecretBasic(clientID: clientID, clientSecret: clientSecret),
@@ -168,15 +185,15 @@ private func makeOAuthConfiguration(
 
     case "auth/wif-jwt-bearer":
         // SEP-1933: the workload's JWT is the assertion; the client is public.
-        let workloadJWT = context["valid_jwt"] ?? ""
+        let workloadJWT = try requiredContextValue("valid_jwt", in: context)
         // The harness names the AS only in the protected resource metadata.
         configuration = .jwtBearer(assertionProvider: { _, _ in workloadJWT })
         configuration.allowsDiscoveredAuthorizationServer = true
 
     case "auth/dpop", "auth/dpop-nonce":
-        // SEP-1932: DPoP-bound tokens for a dynamically registered client.
+        // SEP-1932: DPoP-bound tokens.
         configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: .dynamicRegistration
+            authentication: authorizationCodeAuthentication(from: context)
         )
         configuration.dpop = .ephemeral()
 
@@ -188,7 +205,7 @@ private func makeOAuthConfiguration(
 
     default:
         configuration = makeHeadlessAuthorizationCodeConfiguration(
-            authentication: publicClientAuthentication(for: context["client_id"])
+            authentication: authorizationCodeAuthentication(from: context)
         )
     }
 
@@ -224,35 +241,14 @@ func runAuthorizationScenario(scenario: String, args: [String]) async throws {
 
     let client = makeConformanceClient()
 
-    // Scenarios that expect the connection to fail with a specific error.
-    if scenario == "auth/resource-mismatch" {
-        do {
-            _ = try await client.connect(transport: transport)
-            throw ConformanceError.invalidArguments(
-                "Expected authorization to fail with resource mismatch, but connection succeeded"
-            )
-        } catch let error as MCPError {
-            guard case .internalError(let detail) = error,
-                detail?.contains("resource mismatch") == true
-            else {
-                throw ConformanceError.invalidArguments(
-                    "Connection failed, but not due to resource mismatch: \(error.localizedDescription)"
-                )
-            }
-            logger.debug("Client correctly rejected mismatched PRM resource")
-        }
-        return
-    }
-
     _ = try await client.connect(transport: transport)
 
     // Exercise both initialization and regular request paths.
     let tools = try await client.listTools().tools
     logger.debug("Auth scenario listed tools", metadata: ["count": "\(tools.count)"])
 
-    // Trigger an additional request for scenarios that involve runtime scope behavior.
-    if scenario.contains("scope"), let firstTool = tools.first {
-        _ = try? await client.callTool(name: firstTool.name, arguments: [:])
+    if let firstTool = tools.first {
+        _ = try await client.callTool(name: firstTool.name, arguments: stubArguments(for: firstTool))
     }
 
     await client.disconnect()
@@ -548,38 +544,39 @@ func runSSEScenario(_ args: [String]) async throws {
         throw ConformanceError.invalidArguments("Valid server URL is required")
     }
 
-    // Create HTTP transport with streaming enabled
+    // POST response stream resumption runs independently of the standalone GET stream;
+    // disabling the standalone stream avoids racing a background GET with tools/call.
     let transport = HTTPClientTransport(
         endpoint: serverURL,
-        opensStandaloneStream: true,
+        opensStandaloneStream: false,
         logger: logger
     )
 
     // Create client
     let client = makeConformanceClient()
 
-    // Connect - this will start the SSE stream in the background
+    // Connect
     let initResult = try await client.connect(transport: transport)
     logger.debug("Successfully connected to MCP server", metadata: [
         "serverName": "\(initResult.serverInfo?.name ?? "-")",
         "serverVersion": "\(initResult.serverInfo?.version ?? "-")"
     ])
 
-    // Give the GET SSE stream time to establish
-    try await Task.sleep(for: .milliseconds(500))
+    // List tools and verify test_reconnection is advertised
+    let tools = try await client.listTools().tools
+    guard tools.contains(where: { $0.name == "test_reconnection" }) else {
+        throw ConformanceError.invalidArguments("test_reconnection tool not listed")
+    }
 
     // Call the test_reconnection tool to trigger SSE stream closure and retry test.
     // The server will close the POST SSE stream without the response,
-    // then deliver it on the GET SSE stream after we reconnect.
+    // then deliver it on the resumed GET SSE stream after we reconnect.
     logger.debug("Calling test_reconnection tool...")
     let result = try await client.callTool(name: "test_reconnection", arguments: [:])
     logger.debug("Tool call result received", metadata: [
         "isError": "\(result.isError)",
         "contentCount": "\(result.content.count)"
     ])
-
-    // Keep the connection open briefly for the test to collect timing data
-    try await Task.sleep(for: .seconds(2))
 
     // Disconnect
     await client.disconnect()
@@ -667,46 +664,6 @@ func runElicitationSEP1034ClientDefaults(_ args: [String]) async throws {
     logger.debug("Elicitation client defaults scenario completed successfully")
 }
 
-// MARK: - Default Handler for Unimplemented Scenarios
-
-/// Default handler that performs basic connection test for unimplemented scenarios
-func runDefaultScenario(_ args: [String]) async throws {
-    var logger = Logger(
-        label: "mcp.conformance.client.default",
-        factory: { StreamLogHandler.standardError(label: $0) }
-    )
-    logger.logLevel = .debug
-
-    logger.debug("Running default scenario handler")
-
-    // Get server URL from args
-    guard let serverURLString = args.last,
-          let serverURL = URL(string: serverURLString) else {
-        throw ConformanceError.invalidArguments("Valid server URL is required")
-    }
-
-    // Create HTTP transport
-    let transport = HTTPClientTransport(
-        endpoint: serverURL,
-        logger: logger
-    )
-
-    // Create client
-    let client = makeConformanceClient()
-
-    // Connect
-    let initResult = try await client.connect(transport: transport)
-    logger.debug("Successfully connected to MCP server", metadata: [
-        "serverName": "\(initResult.serverInfo?.name ?? "-")",
-        "serverVersion": "\(initResult.serverInfo?.version ?? "-")"
-    ])
-
-    // Disconnect
-    await client.disconnect()
-
-    logger.debug("Default scenario completed successfully")
-}
-
 // MARK: - Scenario Registry
 
 nonisolated(unsafe) let scenarioHandlers: [String: ScenarioHandler] = [
@@ -731,12 +688,15 @@ nonisolated(unsafe) let scenarioHandlers: [String: ScenarioHandler] = [
 
 enum ConformanceError: Error, CustomStringConvertible {
     case missingScenario
+    case unknownScenario(String)
     case invalidArguments(String)
 
     var description: String {
         switch self {
         case .missingScenario:
             return "MCP_CONFORMANCE_SCENARIO environment variable not set"
+        case .unknownScenario(let scenario):
+            return "Unknown conformance scenario: \(scenario)"
         case .invalidArguments(let message):
             return "Invalid arguments: \(message)"
         }
@@ -771,9 +731,7 @@ struct ConformanceClient {
                     try await runAuthorizationScenario(scenario: scenario, args: args)
                 }
             } else {
-                handler = runDefaultScenario
-                var stderr = StandardError()
-                print("⚠️  Scenario '\(scenario)' not fully implemented - using default handler", to: &stderr)
+                throw ConformanceError.unknownScenario(scenario)
             }
 
             // Run the scenario
