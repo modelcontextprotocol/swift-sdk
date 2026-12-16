@@ -39,15 +39,28 @@ struct OpenTypeTests {
         #expect(jwt != .privateKeyJWT(clientID: "d") { _ in "a" })
     }
 
-    @Test("Registration replaces the client ID and keeps the method")
-    func registered() {
+    @Test("Registration replaces the client ID and adopts negotiated method and secret")
+    func registered() throws {
         typealias Authentication = OAuthConfiguration.TokenEndpointAuthentication
         let post = Authentication.clientSecretPost(clientID: "", clientSecret: "old")
-        #expect(post.registered(clientID: "new", clientSecret: nil) == .clientSecretPost(clientID: "new", clientSecret: "old"))
-        #expect(post.registered(clientID: "new", clientSecret: "s") == .clientSecretPost(clientID: "new", clientSecret: "s"))
-        #expect(Authentication.dynamicRegistration.registered(clientID: "new", clientSecret: "s") == .publicClient(clientID: "new"))
+        #expect(
+            try post.registered(clientID: "new", clientSecret: nil)
+                == .clientSecretPost(clientID: "new", clientSecret: "old"))
+        #expect(
+            try post.registered(clientID: "new", clientSecret: "s")
+                == .clientSecretPost(clientID: "new", clientSecret: "s"))
+        #expect(
+            try Authentication.dynamicRegistration.registered(clientID: "new", clientSecret: "s")
+                == .clientSecretBasic(clientID: "new", clientSecret: "s"))
+        #expect(
+            try Authentication.dynamicRegistration.registered(
+                clientID: "new", clientSecret: "s", tokenEndpointAuthMethod: "none")
+                == .publicClient(clientID: "new"))
+        #expect(
+            try Authentication.dynamicRegistration.registered(clientID: "new", clientSecret: nil)
+                == .publicClient(clientID: "new"))
         let cimd = Authentication.clientIDMetadataDocument(URL(string: "https://client.example.com/metadata.json")!)
-        #expect(cimd.registered(clientID: "new", clientSecret: nil) == .publicClient(clientID: "new"))
+        #expect(try cimd.registered(clientID: "new", clientSecret: nil) == .publicClient(clientID: "new"))
     }
 
     @Test("OAuthAccessToken.TokenType compares and hashes case-insensitively and round-trips")

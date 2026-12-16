@@ -117,7 +117,12 @@ public struct OAuthConfiguration: Sendable {
             Self(clientID: clientID, method: .publicClient)
         }
 
-        /// Public client that registers dynamically with the authorization server (RFC 7591).
+        /// Client that registers dynamically with the authorization server (RFC 7591).
+        ///
+        /// Negotiates `token_endpoint_auth_method` from the authorization server's
+        /// `token_endpoint_auth_methods_supported` metadata (`none`, `client_secret_basic`,
+        /// or `client_secret_post`) and adopts the method and credentials returned in the
+        /// registration response.
         public static var dynamicRegistration: Self {
             Self(clientID: "", method: .dynamicRegistration)
         }
@@ -240,15 +245,65 @@ public struct OAuthConfiguration: Sendable {
             }
         }
 
-        /// The same method for another client ID, and another secret when one is given.
-        func registered(clientID: String, clientSecret: String?) -> Self {
+        /// Derives updated token endpoint authentication from a client registration response
+        /// (RFC 7591 §2, §3.2.1).
+        ///
+        /// For dynamically registered clients (`.dynamicRegistration`, `.publicClient`, and
+        /// `.clientIDMetadataDocument` falling back to DCR), adopts the returned
+        /// `token_endpoint_auth_method` and `client_secret`. For already-configured secret or JWT
+        /// methods, preserves the configured method while updating the client ID (and secret when
+        /// non-empty).
+        func registered(
+            clientID: String,
+            clientSecret: String?,
+            tokenEndpointAuthMethod: String? = nil,
+            requestedAuthMethod: String? = nil
+        ) throws -> Self {
+            guard !clientID.isEmpty else {
+                throw OAuthAuthorizationError.makeRegistrationResponseInvalid("empty client_id")
+            }
+            let nonEmptySecret = clientSecret.flatMap { $0.isEmpty ? nil : $0 }
             switch method {
             case .clientSecretBasic(let current):
-                return .clientSecretBasic(clientID: clientID, clientSecret: clientSecret ?? current)
+                return .clientSecretBasic(clientID: clientID, clientSecret: nonEmptySecret ?? current)
             case .clientSecretPost(let current):
-                return .clientSecretPost(clientID: clientID, clientSecret: clientSecret ?? current)
+                return .clientSecretPost(clientID: clientID, clientSecret: nonEmptySecret ?? current)
             case .publicClient, .dynamicRegistration, .clientIDMetadataDocument:
-                return .publicClient(clientID: clientID)
+                let normalizedMethod = tokenEndpointAuthMethod?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                switch normalizedMethod {
+                case nil, "":
+                    // RFC 7591 §2: `client_secret_basic` is the default when omitted, unless the
+                    // client negotiated `client_secret_post`; if no secret was issued, the
+                    // registered client is a public client (`none`).
+                    if let secret = nonEmptySecret {
+                        if requestedAuthMethod == OAuthTokenEndpointAuthMethod.clientSecretPost {
+                            return .clientSecretPost(clientID: clientID, clientSecret: secret)
+                        }
+                        return .clientSecretBasic(clientID: clientID, clientSecret: secret)
+                    }
+                    return .publicClient(clientID: clientID)
+                case OAuthTokenEndpointAuthMethod.none:
+                    return .publicClient(clientID: clientID)
+                case OAuthTokenEndpointAuthMethod.clientSecretBasic:
+                    guard let secret = nonEmptySecret else {
+                        throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                            "token_endpoint_auth_method '\(OAuthTokenEndpointAuthMethod.clientSecretBasic)' requires a non-empty client_secret"
+                        )
+                    }
+                    return .clientSecretBasic(clientID: clientID, clientSecret: secret)
+                case OAuthTokenEndpointAuthMethod.clientSecretPost:
+                    guard let secret = nonEmptySecret else {
+                        throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                            "token_endpoint_auth_method '\(OAuthTokenEndpointAuthMethod.clientSecretPost)' requires a non-empty client_secret"
+                        )
+                    }
+                    return .clientSecretPost(clientID: clientID, clientSecret: secret)
+                case let unsupported?:
+                    throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
+                        "unsupported token_endpoint_auth_method '\(unsupported)'"
+                    )
+                }
             case .unauthenticated:
                 return self
             case .privateKeyJWT:

@@ -92,6 +92,13 @@ struct OAuthAuthorizationErrorTests {
         #expect(
             OAuthAuthorizationError.registrationResponseInvalid.errorDescription
                 == "Client registration response is invalid")
+        let invalidRegistration = OAuthAuthorizationError.makeRegistrationResponseInvalid(
+            "unsupported token_endpoint_auth_method 'tls_client_auth'")
+        #expect(invalidRegistration.code == .registrationResponseInvalid)
+        #expect(invalidRegistration.detail == "unsupported token_endpoint_auth_method 'tls_client_auth'")
+        #expect(
+            invalidRegistration.errorDescription
+                == "Client registration response is invalid: unsupported token_endpoint_auth_method 'tls_client_auth'")
         #expect(
             OAuthAuthorizationError.authorizationEndpointMissing.errorDescription
                 == "Authorization server metadata is missing authorization_endpoint")

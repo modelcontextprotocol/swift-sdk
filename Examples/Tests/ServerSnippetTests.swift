@@ -220,6 +220,31 @@ struct ServerSnippetTests {
         }
     }
 
+    @Test("Prompt and resource list-changed notifications reach both eras")
+    func promptAndResourceListChanged() async throws {
+        for mode in eras {
+            let server = makeDynamicContentServer()
+            let inbox = Inbox<String>()
+            let client = try await connect(server, mode: mode)
+            await client.addNotificationHandler(for: PromptListChangedNotification.self) { _ in
+                await inbox.add("prompts")
+            }
+            await client.addNotificationHandler(for: ResourceListChangedNotification.self) { _ in
+                await inbox.add("resources")
+            }
+            if await client.connectionInfo?.isStateless == true {
+                let subscription = try await client.listen(for: [.promptsListChanged, .resourcesListChanged])
+                #expect(subscription.notifications.promptsListChanged)
+                #expect(subscription.notifications.resourcesListChanged)
+            }
+            try await promptListDidChange(on: server)
+            try await resourceListDidChange(on: server)
+            #expect(await eventually { Set(await inbox.items) == ["prompts", "resources"] })
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
     @Test("Multi round-trip: one handler serves both eras", arguments: eras)
     func multiRoundTrip(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "deployer", version: "1.0", capabilities: [.tools])

@@ -2666,6 +2666,123 @@ import Testing
             await transport.disconnect()
         }
 
+        @Test(
+            "OAuth dynamic registration negotiates client_secret_basic and uses percent-encoded Basic header",
+            .httpClientTransportSetup)
+        func testOAuthDynamicRegistrationClientSecretBasic() async throws {
+            let scenario = await MockURLProtocol.requestHandlerStorage
+                .configureOAuthDynamicRegistrationClientSecretBasic()
+
+            let transport = HTTPClientTransport(
+                endpoint: scenario.testEndpoint,
+                configuration: MockResponses.ephemeralConfiguration(),
+                opensStandaloneStream: scenario.opensStandaloneStream,
+                authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
+                logger: nil
+            )
+
+            try await transport.connect()
+            try await transport.send(scenario.messageData)
+
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+            #expect(received == scenario.expectedResponseData)
+
+            await MockURLProtocol.verifyCallCounts(scenario.expectedCallCounts)
+            await transport.disconnect()
+        }
+
+        @Test(
+            "OAuth dynamic registration negotiates client_secret_post and sends credentials in form body",
+            .httpClientTransportSetup)
+        func testOAuthDynamicRegistrationClientSecretPost() async throws {
+            let scenario = await MockURLProtocol.requestHandlerStorage
+                .configureOAuthDynamicRegistrationClientSecretPost()
+
+            let transport = HTTPClientTransport(
+                endpoint: scenario.testEndpoint,
+                configuration: MockResponses.ephemeralConfiguration(),
+                opensStandaloneStream: scenario.opensStandaloneStream,
+                authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
+                logger: nil
+            )
+
+            try await transport.connect()
+            try await transport.send(scenario.messageData)
+
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+            #expect(received == scenario.expectedResponseData)
+
+            await MockURLProtocol.verifyCallCounts(scenario.expectedCallCounts)
+            await transport.disconnect()
+        }
+
+        @Test(
+            "OAuth re-registers cleanly when dynamically registered client_secret_basic expires",
+            .httpClientTransportSetup)
+        func testOAuthDynamicRegistrationSecretExpiryReRegisters() async throws {
+            let scenario = await MockURLProtocol.requestHandlerStorage
+                .configureOAuthDynamicRegistrationSecretExpiryReRegisters()
+
+            let transport = HTTPClientTransport(
+                endpoint: scenario.testEndpoint,
+                configuration: MockResponses.ephemeralConfiguration(),
+                opensStandaloneStream: false,
+                authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
+                logger: nil
+            )
+
+            try await transport.connect()
+
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+
+            try await transport.send(scenario.messageData)
+            let receivedFirst = try await iterator.next()
+            #expect(receivedFirst == scenario.expectedResponseData)
+
+            try await transport.send(scenario.secondMessageData!)
+            let receivedSecond = try await iterator.next()
+            #expect(receivedSecond == scenario.secondExpectedResponseData)
+
+            await MockURLProtocol.verifyCallCounts(scenario.expectedCallCounts)
+            await transport.disconnect()
+        }
+
+        @Test(
+            "OAuth authorization_code dynamic registration negotiates secret-based auth method",
+            .httpClientTransportSetup,
+            arguments: ["client_secret_basic", "client_secret_post"]
+        )
+        func testOAuthAuthorizationCodeDynamicRegistrationSecretAuth(authMethod: String)
+            async throws
+        {
+            let scenario = await MockURLProtocol.requestHandlerStorage
+                .configureOAuthAuthorizationCodeDynamicRegistration(authMethod: authMethod)
+
+            let transport = HTTPClientTransport(
+                endpoint: scenario.testEndpoint,
+                configuration: MockResponses.ephemeralConfiguration(),
+                opensStandaloneStream: scenario.opensStandaloneStream,
+                authorizer: OAuthAuthorizer(configuration: scenario.oauthConfiguration),
+                logger: nil
+            )
+
+            try await transport.connect()
+            try await transport.send(scenario.messageData)
+
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+            let received = try await iterator.next()
+            #expect(received == scenario.expectedResponseData)
+
+            await MockURLProtocol.verifyCallCounts(scenario.expectedCallCounts)
+            await transport.disconnect()
+        }
+
         @Test("Send With Protocol Version Header", .httpClientTransportSetup)
         func testProtocolVersionHeader() async throws {
             let configuration = URLSessionConfiguration.ephemeral

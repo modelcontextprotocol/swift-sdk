@@ -1318,4 +1318,113 @@ struct ResponseBodyTests {
         #expect((response as? HTTPURLResponse)?.statusCode == 200)
         #expect(data == Data("hello-max".utf8))
     }
+
+    @Test("responseBody onResumed fires before headers, once across redirects, and on invalidated session", .timeLimit(.minutes(2)))
+    func testResponseBodyOnResumedContract() async throws {
+        final class AtomicCount: Sendable {
+            private let count = Mutex(0)
+            func increment() { count.withLock { $0 += 1 } }
+            var value: Int { count.withLock { $0 } }
+        }
+
+        // Case 1: onResumed fires synchronously on task resumption before response headers arrive.
+        do {
+            let key = UUID().uuidString
+            let headersGate = AuthorizerGate()
+            let resumedCount = AtomicCount()
+            let headersSent = Mutex(false)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                await headersGate.wait()
+                headersSent.withLock { $0 = true }
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "text/plain"])!
+                return (response, Data("ok".utf8))
+            }
+
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [IsolatedMockURLProtocol.self]
+            config.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            let session = URLSession(configuration: config)
+            let streaming = StreamingSession(configuration: config)
+            defer { streaming.invalidate(along: session) }
+
+            let fetchTask = Task {
+                let (body, response) = try await session.responseBody(
+                    for: URLRequest(url: URL(string: "http://127.0.0.1:9/mcp")!),
+                    streaming: streaming,
+                    onResumed: { resumedCount.increment() }
+                )
+                let data = try await body.collect()
+                return ((response as? HTTPURLResponse)?.statusCode, data)
+            }
+            defer {
+                fetchTask.cancel()
+                Task { await headersGate.open() }
+            }
+
+            #expect(await eventually { resumedCount.value == 1 })
+            #expect(!headersSent.withLock { $0 })
+
+            await headersGate.open()
+            let (status, data) = try await fetchTask.value
+            #expect(status == 200)
+            #expect(data == Data("ok".utf8))
+            #expect(resumedCount.value == 1)
+        }
+
+        // Case 2: Following a 302 redirect invokes onResumed exactly once for the initial request.
+        do {
+            let server = try LoopbackHTTPServer()
+            defer { server.stop() }
+            let resumedCount = AtomicCount()
+            let seenPaths = Mutex<[String]>([])
+            let finalURL = "\(server.baseURL)/final"
+
+            server.respond = { request in
+                seenPaths.withLock { $0.append(request.path) }
+                if request.path == "/start" {
+                    return (302, ["Location": finalURL], Data())
+                }
+                return (200, ["Content-Type": "text/plain"], Data("redirected".utf8))
+            }
+
+            let config = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: config)
+            let redirects = OAuthRedirectGuard(
+                policy: .validated, validator: OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true))
+            let streaming = StreamingSession(configuration: config, redirects: redirects)
+            defer { streaming.invalidate(along: session) }
+
+            let (body, response) = try await session.responseBody(
+                for: URLRequest(url: try #require(URL(string: "\(server.baseURL)/start"))),
+                streaming: streaming,
+                onResumed: { resumedCount.increment() }
+            )
+            let data = try await body.collect()
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(data == Data("redirected".utf8))
+            #expect(seenPaths.withLock { $0 } == ["/start", "/final"])
+            #expect(resumedCount.value == 1)
+        }
+
+        // Case 3: An already-invalidated StreamingSession still invokes onResumed before throwing connectionClosed.
+        do {
+            let config = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: config)
+            let streaming = StreamingSession(configuration: config)
+            streaming.invalidate(along: session)
+
+            let resumedCount = Mutex(0)
+            await #expect(throws: MCPError.connectionClosed) {
+                _ = try await session.responseBody(
+                    for: URLRequest(url: URL(string: "http://127.0.0.1:9/mcp")!),
+                    streaming: streaming,
+                    onResumed: { resumedCount.withLock { $0 += 1 } }
+                )
+            }
+            #expect(resumedCount.withLock { $0 } == 1)
+        }
+    }
 }

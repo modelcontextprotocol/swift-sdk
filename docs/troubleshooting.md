@@ -391,7 +391,7 @@ as `Authentication required` and `Access forbidden`).
 | `Token request failed with status 400 (oauth_error: use_dpop_nonce)` | `tokenRequestFailed` | The token endpoint asked for a nonce twice in a row, or sent no `DPoP-Nonce` header. |
 | `Token response is invalid` | `tokenResponseInvalid` | Among other causes: a body that is not a token response, a `token_type` other than `Bearer`, or `DPoP` for a request without `dpop`. |
 | `Client registration failed with status` | `registrationRequestFailed` | The registration endpoint (RFC 7591) refused the client; `oauthError` has its `error`, such as `invalid_redirect_uri`. A status of `unknown` means the response was not HTTP. |
-| `Client registration response is invalid` | `registrationResponseInvalid` | The registration endpoint answered 2xx without a client information response, for example without `client_id`. |
+| `Client registration response is invalid` | `registrationResponseInvalid` | The registration endpoint answered 2xx with an unusable client information response: missing or empty `client_id`, a secret-based `token_endpoint_auth_method` without a non-empty `client_secret`, or an unsupported `token_endpoint_auth_method`. |
 | `Authorization server metadata is missing authorization_endpoint` | `authorizationEndpointMissing` | `grantType` is `.authorizationCode`, and the metadata names no authorization endpoint. |
 | `Authorization endpoint cannot be made into an authorization request URL` | `authorizationEndpointInvalid` | The metadata's `authorization_endpoint` is not a URL that the authorization request's query can be added to. The error names it without user information, query or fragment, or as `<url>` when it can't be read. Fix the metadata. |
 

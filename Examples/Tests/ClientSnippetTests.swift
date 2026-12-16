@@ -308,7 +308,11 @@ struct ClientSnippetTests {
             "empty": ["type": "string"],
         ])
         // A `null` default is not an answer, and a field without a default has none.
-        #expect(initialAnswers(for: schema) == ["title": "Quarterly report", "pages": 10])
+        #expect(answersWithDefaults(for: schema) == ["title": "Quarterly report", "pages": 10])
+        #expect(
+            answersWithDefaults(for: schema, userEdits: ["pages": 12, "empty": "Added"])
+                == ["title": "Quarterly report", "pages": 12, "empty": "Added"]
+        )
 
         let titled = choices(of: ["oneOf": [["const": "#FF0000", "title": "Red"], ["const": "#00FF00"]]])
         #expect(titled.map(\.value) == ["#FF0000", "#00FF00"])
@@ -449,6 +453,34 @@ struct ClientSnippetTests {
         try await server.notify(ToolListChangedNotification.message())
         #expect(await eventually { await cache.refreshes == 1 })
         #expect(await cache.tools.contains { $0.name == "echo" })
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("prompt and resource list-changed handlers refetch at both eras", arguments: bothEras)
+    func promptAndResourceListChanged(mode: Client.ProtocolMode) async throws {
+        let server = await makeDemoServer()
+        let client = Client(
+            name: "test", version: "1.0",
+            configuration: Client.Configuration(protocolMode: mode))
+        let prompts = PromptCache()
+        let resources = ResourceCache()
+        await watchPromptsAndResources(client, prompts: prompts, resources: resources)
+        try await client.connect(transport: try await start(server))
+        if mode != .handshake {
+            // The handlers opened a listen stream in the background.
+            #expect(await eventually { await server.openSubscriptionCount == 1 })
+        }
+        try await server.notify(PromptListChangedNotification.message())
+        try await server.notify(ResourceListChangedNotification.message())
+        #expect(
+            await eventually {
+                let promptRefreshes = await prompts.refreshes
+                let resourceRefreshes = await resources.refreshes
+                return promptRefreshes == 1 && resourceRefreshes == 1
+            })
+        #expect(await prompts.prompts.contains { $0.name == "greeting" })
+        #expect(await resources.resources.contains { $0.uri == "file:///notes.txt" })
         await client.disconnect()
         await server.stop()
     }

@@ -34,18 +34,27 @@ func runSkillsListingScenario(_ args: [String]) async throws {
     await client.disconnect()
 }
 
-/// Loads each listed skill, then reads the reference its SKILL.md names.
-/// A skill that fails verification is not loaded, and none of its other
-/// files is read.
+/// Loads each listed skill, then reads a supporting resource listed in its
+/// manifest. A skill that fails verification is not loaded, and none of its
+/// other files is read.
 func runSkillsLoadingScenario(_ args: [String]) async throws {
     let client = try await connectedClient(args)
     for skill in try await listAllSkills(from: client) {
+        let loaded: LoadedSkill
         do {
-            let loaded = try await client.loadSkill(skill)
-            _ = try await loaded.read(path: "references/FORMS.md")
+            loaded = try await client.loadSkill(skill)
         } catch let error as SkillVerificationError {
             var stderr = StandardError()
             print("refused \(skill.uri): \(error)", to: &stderr)
+            continue
+        }
+        if let resource = loaded.files?.first(where: { $0.uri != skill.uri }) {
+            do {
+                _ = try await loaded.read(uri: resource.uri)
+            } catch let error as SkillVerificationError where error.reason != .unlistedFile {
+                var stderr = StandardError()
+                print("refused \(resource.uri) in \(skill.uri): \(error)", to: &stderr)
+            }
         }
     }
     await client.disconnect()

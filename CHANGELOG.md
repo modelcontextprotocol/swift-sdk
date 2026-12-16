@@ -423,6 +423,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `ElicitationCompleteNotification.message(elicitationID:meta:)`), `Method.request(id:meta:)` for all
   `NotRequired` methods, `Client.Configuration.MultiRoundTripOptions` (`.enabled`/`.disabled`),
   `Client.Configuration.TaskOptions` (`.enabled`), and `Client.SkillLoadingOptions` (`.default`).
+- Elicitation schema defaults (SEP-1034): `Elicitation.RequestedSchema.defaultValues` extracts valid
+  elicitation content defaults (`string`, `number`, `boolean`, or `string[]`) from form properties.
 - Tasks for `tools/call` at 2025-11-25 (SEP-1686) and the 2026-07-28 tasks extension
   (SEP-2663): `Server.serveTasks(with:)`, `Server.HandlerContext.runAsTask(timeToLive:pollInterval:_:)`,
   `TaskManager`, `TaskStore` (with pagination `records(owner:startingAt:limit:)` and conditional
@@ -493,6 +495,9 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `StatefulHTTPServerTransport(sessionPrincipal:)` binds a session to the principal of the
   `initialize` request that created it; requests from another principal get the 404 of an unknown
   session.
+- `StatefulHTTPServerTransport.closeSSEStream(for:)` closes an in-flight request's live SSE stream
+  once an event ID has been emitted to prompt client `Last-Event-ID` reconnection mid-call
+  (SEP-1699).
 - From `main` after 0.12.1: `Implementation` carries `description`, `websiteURL` and `icons`, sent
   in `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226);
@@ -535,6 +540,15 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `http://[::1]` counts as loopback, more private address forms are blocked, error descriptions
   redact URL userinfo, query, and fragment, and `private_key_jwt` signing uses `Int64`
   `NumericDate`s with a positive `Duration` lifetime and rejects `Int64` overflow.
+- OAuth dynamic client registration (RFC 7591): negotiates `token_endpoint_auth_method` from
+  `token_endpoint_auth_methods_supported` per grant type (`client_secret_basic` default for
+  `.clientCredentials`, `"none"` first for `.authorizationCode`, omitted when none of the
+  supported methods are advertised); adopts issued `client_secret` and `client_secret_expires_at`
+  (`Int64`), resetting credentials on expiry or server switch; rejects empty `client_id`,
+  missing secrets, or unsupported methods with `registrationResponseInvalid` (including `detail`)
+  and caches the rejection per issuer so subsequent challenges do not create orphaned clients;
+  and refreshes stored `.dynamicRegistration` tokens after relaunch as a public client when
+  `token.clientID` is present and issuer-matched.
 - HTTP redirects: `HTTPClientTransport`, OAuth discovery/token requests, and `ServerCard.fetch`
   separate credentials from `URLSessionConfiguration.httpAdditionalHeaders` and keep them
   same-origin; on Linux `HTTPClientTransport` follows up to 20 redirects itself, preserving
