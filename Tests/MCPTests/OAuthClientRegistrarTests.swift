@@ -16,15 +16,19 @@ import Testing
         let registrar = OAuthClientRegistrar(urlValidator: OAuthURLPolicy())
         let registrationEndpoint = URL(string: "https://auth.example.com/register")!
 
-        func makeASMetadata(registrationEndpoint: URL? = nil) -> OAuthAuthorizationServerMetadata {
+        func makeASMetadata(
+            registrationEndpoint: URL? = nil,
+            tokenEndpointAuthMethodsSupported: [String]? = nil,
+            clientIDMetadataDocumentSupported: Bool? = nil
+        ) -> OAuthAuthorizationServerMetadata {
             OAuthAuthorizationServerMetadata(
                 issuer: URL(string: "https://auth.example.com"),
                 authorizationEndpoint: URL(string: "https://auth.example.com/authorize"),
                 tokenEndpoint: URL(string: "https://auth.example.com/token"),
                 registrationEndpoint: registrationEndpoint,
                 codeChallengeMethodsSupported: ["S256"],
-                tokenEndpointAuthMethodsSupported: nil,
-                clientIDMetadataDocumentSupported: nil
+                tokenEndpointAuthMethodsSupported: tokenEndpointAuthMethodsSupported,
+                clientIDMetadataDocumentSupported: clientIDMetadataDocumentSupported
             )
         }
 
@@ -428,7 +432,7 @@ import Testing
                     .apply(to: &request, bodyParameters: &body, tokenEndpoint: tokenEndpoint, issuer: issuer)
                 #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
                 #expect(body.isEmpty)
-                #expect(unauth.registered(clientID: "assigned", clientSecret: "sec") == .unauthenticated)
+                #expect(try unauth.registered(clientID: "assigned", clientSecret: "sec") == .unauthenticated)
 
                 let registrar = OAuthClientRegistrar(urlValidator: OAuthURLPolicy())
                 let metadata = OAuthAuthorizationServerMetadata(
@@ -506,34 +510,381 @@ import Testing
             }
         }
 
+        // MARK: - Request-side token_endpoint_auth_method negotiation (RFC 7591 §2)
+
+        @Test(
+            "Negotiates token_endpoint_auth_method from server metadata and grant type",
+            arguments: [
+                // authorization_code prefers public ("none"), then basic, then post
+                (OAuthConfiguration.GrantType.authorizationCode, nil as [String]?, "none" as String?),
+                (.authorizationCode, ["none"], "none"),
+                (.authorizationCode, ["client_secret_basic", "none"], "none"),
+                (.authorizationCode, ["none", "client_secret_basic", "client_secret_post"], "none"),
+                (.authorizationCode, ["client_secret_basic"], "client_secret_basic"),
+                (.authorizationCode, ["client_secret_post"], "client_secret_post"),
+                (.authorizationCode, ["client_secret_basic", "client_secret_post"], "client_secret_basic"),
+                (.authorizationCode, ["client_secret_post", "client_secret_basic"], "client_secret_basic"),
+                (.authorizationCode, ["private_key_jwt"], nil),
+                (.authorizationCode, [], nil),
+                // client_credentials requires confidential auth (RFC 6749 §4.4.2): basic, then post, never "none"
+                (.clientCredentials, nil, "client_secret_basic"),
+                (.clientCredentials, ["none", "client_secret_basic", "client_secret_post"], "client_secret_basic"),
+                (.clientCredentials, ["none", "client_secret_post"], "client_secret_post"),
+                (.clientCredentials, ["client_secret_basic"], "client_secret_basic"),
+                (.clientCredentials, ["client_secret_post"], "client_secret_post"),
+                (.clientCredentials, ["client_secret_post", "client_secret_basic"], "client_secret_basic"),
+                (.clientCredentials, ["none"], nil),
+                (.clientCredentials, ["private_key_jwt"], nil),
+                (.clientCredentials, [], nil),
+            ]
+        )
+        func testRegisterNegotiatesTokenEndpointAuthMethod(
+            grantType: OAuthConfiguration.GrantType,
+            supportedMethods: [String]?,
+            expectedSentMethod: String?
+        ) async throws {
+            actor BodyCapture {
+                var body: Data?
+                func set(_ data: Data) { body = data }
+            }
+            let capture = BodyCapture()
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let data = readRequestBody(request) ?? Data()
+                await capture.set(data)
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                let responseDict: [String: Any] =
+                    if let expectedSentMethod,
+                        expectedSentMethod == "client_secret_basic" || expectedSentMethod == "client_secret_post"
+                    {
+                        [
+                            "client_id": "registered-client",
+                            "client_secret": "issued-secret",
+                            "token_endpoint_auth_method": expectedSentMethod,
+                        ]
+                    } else {
+                        [
+                            "client_id": "registered-client",
+                            "token_endpoint_auth_method": "none",
+                        ]
+                    }
+                return (response, try JSONSerialization.data(withJSONObject: responseDict))
+            }
+
+            let config = OAuthConfiguration(
+                grantType: grantType,
+                authentication: .dynamicRegistration,
+                authorizationRedirectURI: grantType == .authorizationCode
+                    ? URL(string: "http://127.0.0.1:3000/callback") : nil
+            )
+            let result = try await registrar.register(
+                configuration: config,
+                asMetadata: makeASMetadata(
+                    registrationEndpoint: registrationEndpoint,
+                    tokenEndpointAuthMethodsSupported: supportedMethods
+                ),
+                allowingLoopback: false,
+                session: session
+            )
+
+            #expect(result != nil)
+            let bodyData = try #require(await capture.body)
+            let payload = try #require(
+                try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            if let expectedSentMethod {
+                #expect(payload["token_endpoint_auth_method"] as? String == expectedSentMethod)
+            } else {
+                #expect(payload["token_endpoint_auth_method"] == nil)
+            }
+        }
+
+        @Test("Omitted response token_endpoint_auth_method adopts negotiated client_secret_post")
+        func testRegisterOmittedResponseMethodAdoptsRequestedClientSecretPost() async throws {
+            let responses: [[String: Any]] = [
+                ["client_id": "post-id", "client_secret": "post-secret"],
+                [
+                    "client_id": "post-id",
+                    "client_secret": "post-secret",
+                    "token_endpoint_auth_method": "  \n ",
+                ],
+            ]
+
+            for responseDict in responses {
+                let body = try JSONSerialization.data(withJSONObject: responseDict)
+                let (session, key) = makeIsolatedSession()
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    let response = HTTPURLResponse(
+                        url: self.registrationEndpoint, statusCode: 201,
+                        httpVersion: nil, headerFields: nil)!
+                    return (response, body)
+                }
+
+                let result = try await registrar.register(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(
+                        registrationEndpoint: registrationEndpoint,
+                        tokenEndpointAuthMethodsSupported: ["client_secret_post"]
+                    ),
+                    allowingLoopback: false,
+                    session: session
+                )
+                #expect(
+                    try #require(result).updatedAuthentication
+                        == .clientSecretPost(clientID: "post-id", clientSecret: "post-secret"))
+            }
+        }
+
+        @Test("CIMD fallback and empty publicClient negotiate token_endpoint_auth_method")
+        func testCIMDFallbackAndEmptyPublicClientNegotiateAuthMethod() async throws {
+            let cimdURL = URL(string: "https://client.example.com/metadata.json")!
+            let configs: [OAuthConfiguration.TokenEndpointAuthentication] = [
+                .clientIDMetadataDocument(cimdURL),
+                .publicClient(clientID: ""),
+            ]
+
+            for auth in configs {
+                actor MethodCapture {
+                    var method: String?
+                    func set(_ value: String?) { method = value }
+                }
+                let capture = MethodCapture()
+                let (session, key) = makeIsolatedSession()
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    let data = readRequestBody(request) ?? Data()
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    await capture.set(json?["token_endpoint_auth_method"] as? String)
+                    let body = try JSONSerialization.data(withJSONObject: [
+                        "client_id": "dcr-id",
+                        "client_secret": "dcr-secret",
+                        "token_endpoint_auth_method": "client_secret_post",
+                    ])
+                    let response = HTTPURLResponse(
+                        url: self.registrationEndpoint, statusCode: 201,
+                        httpVersion: nil, headerFields: nil)!
+                    return (response, body)
+                }
+
+                let result = try await registrar.register(
+                    configuration: makeConfig(authentication: auth),
+                    asMetadata: makeASMetadata(
+                        registrationEndpoint: registrationEndpoint,
+                        tokenEndpointAuthMethodsSupported: ["client_secret_post"],
+                        clientIDMetadataDocumentSupported: false
+                    ),
+                    allowingLoopback: false,
+                    session: session
+                )
+
+                #expect(await capture.method == "client_secret_post")
+                #expect(
+                    try #require(result).updatedAuthentication
+                        == .clientSecretPost(clientID: "dcr-id", clientSecret: "dcr-secret"))
+            }
+        }
+
+        // MARK: - Response-side auth method & secret handling (RFC 7591 §2, §3.2.1)
+
+        @Test("Adopts client_secret_basic, client_secret_post, none, and omitted method from registration response")
+        func testRegisterResponseAuthMethods() async throws {
+            let cases:
+                [(
+                    response: [String: Any],
+                    expected: OAuthConfiguration.TokenEndpointAuthentication
+                )] = [
+                    (
+                        [
+                            "client_id": "basic-id",
+                            "client_secret": "basic-secret",
+                            "token_endpoint_auth_method": "client_secret_basic",
+                        ],
+                        .clientSecretBasic(clientID: "basic-id", clientSecret: "basic-secret")
+                    ),
+                    (
+                        [
+                            "client_id": "post-id",
+                            "client_secret": "post-secret",
+                            "token_endpoint_auth_method": "client_secret_post",
+                        ],
+                        .clientSecretPost(clientID: "post-id", clientSecret: "post-secret")
+                    ),
+                    (
+                        [
+                            "client_id": "pub-id",
+                            "token_endpoint_auth_method": "none",
+                        ],
+                        .publicClient(clientID: "pub-id")
+                    ),
+                    (
+                        [
+                            "client_id": "pub-with-secret-id",
+                            "client_secret": "ignored-secret",
+                            "token_endpoint_auth_method": "none",
+                        ],
+                        .publicClient(clientID: "pub-with-secret-id")
+                    ),
+                    (
+                        // RFC 7591 §2: omitted token_endpoint_auth_method defaults to client_secret_basic
+                        // when a non-empty client_secret is returned.
+                        [
+                            "client_id": "default-basic-id",
+                            "client_secret": "default-secret",
+                        ],
+                        .clientSecretBasic(clientID: "default-basic-id", clientSecret: "default-secret")
+                    ),
+                    (
+                        // Whitespace-only token_endpoint_auth_method is treated as omitted.
+                        [
+                            "client_id": "ws-basic-id",
+                            "client_secret": "ws-secret",
+                            "token_endpoint_auth_method": "  \n ",
+                        ],
+                        .clientSecretBasic(clientID: "ws-basic-id", clientSecret: "ws-secret")
+                    ),
+                    (
+                        // Omitted method with no secret -> public client.
+                        [
+                            "client_id": "default-pub-id",
+                        ],
+                        .publicClient(clientID: "default-pub-id")
+                    ),
+                    (
+                        // Omitted method with empty secret -> public client.
+                        [
+                            "client_id": "empty-secret-pub-id",
+                            "client_secret": "",
+                            "token_endpoint_auth_method": " ",
+                        ],
+                        .publicClient(clientID: "empty-secret-pub-id")
+                    ),
+                ]
+
+            for testCase in cases {
+                let body = try JSONSerialization.data(withJSONObject: testCase.response)
+                let (session, key) = makeIsolatedSession()
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    let response = HTTPURLResponse(
+                        url: self.registrationEndpoint, statusCode: 201,
+                        httpVersion: nil, headerFields: nil)!
+                    return (response, body)
+                }
+
+                let result = try await registrar.register(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+                #expect(try #require(result).updatedAuthentication == testCase.expected)
+            }
+        }
+
+        @Test("Rejects invalid registration responses with registrationResponseInvalid")
+        func testRegisterRejectsInvalidResponses() async throws {
+            let invalidResponses: [(body: [String: Any], expectedDetailFragment: String)] = [
+                // Empty client_id
+                (["client_id": "", "token_endpoint_auth_method": "none"], "client_id"),
+                // client_secret_basic without secret or with empty secret
+                (["client_id": "id", "token_endpoint_auth_method": "client_secret_basic"], "client_secret_basic"),
+                (
+                    ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_basic"],
+                    "client_secret_basic"
+                ),
+                // client_secret_post without secret or with empty secret
+                (["client_id": "id", "token_endpoint_auth_method": "client_secret_post"], "client_secret_post"),
+                (
+                    ["client_id": "id", "client_secret": "", "token_endpoint_auth_method": "client_secret_post"],
+                    "client_secret_post"
+                ),
+                // Unsupported methods
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "private_key_jwt",
+                    ],
+                    "private_key_jwt"
+                ),
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "client_secret_jwt",
+                    ],
+                    "client_secret_jwt"
+                ),
+                (
+                    [
+                        "client_id": "id",
+                        "client_secret": "top-secret-value",
+                        "token_endpoint_auth_method": "tls_client_auth",
+                    ],
+                    "tls_client_auth"
+                ),
+            ]
+
+            for testCase in invalidResponses {
+                let body = try JSONSerialization.data(withJSONObject: testCase.body)
+                let (session, key) = makeIsolatedSession()
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    let response = HTTPURLResponse(
+                        url: self.registrationEndpoint, statusCode: 201,
+                        httpVersion: nil, headerFields: nil)!
+                    return (response, body)
+                }
+
+                let error = await #expect(throws: OAuthAuthorizationError.self) {
+                    try await registrar.register(
+                        configuration: makeConfig(authentication: .dynamicRegistration),
+                        asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                        allowingLoopback: false,
+                        session: session
+                    )
+                }
+                #expect(error?.code == .registrationResponseInvalid)
+                #expect(error?.detail?.contains(testCase.expectedDetailFragment) == true)
+                #expect(error?.errorDescription?.contains(testCase.expectedDetailFragment) == true)
+                #expect(error?.localizedDescription.contains("top-secret-value") == false)
+            }
+        }
+
         // MARK: - updatedAuthentication helper
 
         @Test("updatedAuthentication updates client ID and secret for basic auth")
-        func testUpdatedAuthenticationBasic() {
+        func testUpdatedAuthenticationBasic() throws {
             let registration = OAuthClientRegistrationResponse(
                 clientID: "new-id", clientSecret: "new-secret",
                 tokenEndpointAuthMethod: nil, clientSecretExpiresAt: nil
             )
-            let result = OAuthClientRegistrar.updatedAuthentication(
+            let result = try OAuthClientRegistrar.updatedAuthentication(
                 from: registration,
                 current: .clientSecretBasic(clientID: "old-id", clientSecret: "old-secret")
             )
-            let expected = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(clientID: "new-id", clientSecret: "new-secret")
+            let expected = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
+                clientID: "new-id", clientSecret: "new-secret")
             #expect(result == expected)
         }
 
-        @Test("updatedAuthentication falls back to existing secret when not returned")
-        func testUpdatedAuthenticationFallsBackToCurrentSecret() {
-            let registration = OAuthClientRegistrationResponse(
-                clientID: "new-id", clientSecret: nil,
-                tokenEndpointAuthMethod: nil, clientSecretExpiresAt: nil
-            )
-            let result = OAuthClientRegistrar.updatedAuthentication(
-                from: registration,
-                current: .clientSecretBasic(clientID: "old-id", clientSecret: "kept-secret")
-            )
-            let expected = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(clientID: "new-id", clientSecret: "kept-secret")
-            #expect(result == expected)
+        @Test("updatedAuthentication falls back to existing secret when omitted or empty")
+        func testUpdatedAuthenticationFallsBackToCurrentSecret() throws {
+            for secret in [nil, ""] as [String?] {
+                let registration = OAuthClientRegistrationResponse(
+                    clientID: "new-id", clientSecret: secret,
+                    tokenEndpointAuthMethod: nil, clientSecretExpiresAt: nil
+                )
+                let basic = try OAuthClientRegistrar.updatedAuthentication(
+                    from: registration,
+                    current: .clientSecretBasic(clientID: "old-id", clientSecret: "kept-secret")
+                )
+                #expect(basic == .clientSecretBasic(clientID: "new-id", clientSecret: "kept-secret"))
+
+                let post = try OAuthClientRegistrar.updatedAuthentication(
+                    from: registration,
+                    current: .clientSecretPost(clientID: "old-id", clientSecret: "kept-secret")
+                )
+                #expect(post == .clientSecretPost(clientID: "new-id", clientSecret: "kept-secret"))
+            }
         }
     }
 

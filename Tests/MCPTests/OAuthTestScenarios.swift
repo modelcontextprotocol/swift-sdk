@@ -1691,7 +1691,7 @@ import Testing
                     let body =
                         String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
                     #expect(body.contains("\"grant_types\":[\"client_credentials\"]"))
-                    #expect(body.contains("\"token_endpoint_auth_method\":\"none\""))
+                    #expect(body.contains("\"token_endpoint_auth_method\":\"client_secret_basic\""))
                     #expect(!body.contains("\"response_types\""))
                     #expect(!body.contains("redirect_uris"))
                     #expect(!body.contains("authorization_code"))
@@ -2368,6 +2368,390 @@ import Testing
                 secondMessageData: #"{"jsonrpc":"2.0","method":"ping","id":97}"#.data(
                     using: .utf8)!,
                 secondExpectedResponseData: secondResponseData
+            )
+        }
+
+        // MARK: 36 - Dynamic Registration Negotiates client_secret_basic (RFC 7591 §2 + RFC 6749 §2.3.1)
+
+        func configureOAuthDynamicRegistrationClientSecretBasic() -> OAuthScenarioContext {
+            let testEndpoint = URL(string: "https://localhost:8080/mcp-dcr-basic")!
+            let resourceMetadataURL = URL(
+                string:
+                    "https://localhost:8080/.well-known/oauth-protected-resource/mcp-dcr-basic")!
+            let asMetadataURL = URL(
+                string: "https://localhost:8080/.well-known/oauth-authorization-server/auth")!
+            let registrationEndpointURL = URL(string: "https://localhost:8080/register")!
+            let tokenEndpointURL = URL(string: "https://localhost:8080/oauth/token")!
+            let finalResponseData = MockResponses.jsonRPCResult(id: 98)
+
+            // Include reserved characters to verify RFC 6749 §2.3.1 percent-encoding in Basic header.
+            let issuedClientID = "client+id/1"
+            let issuedClientSecret = "sec:ret/+= "
+            let expectedBasicPayload = "client%2Bid%2F1:sec%3Aret%2F%2B%3D%20"
+            let expectedAuthHeader =
+                "Basic \(Data(expectedBasicPayload.utf8).base64EncodedString())"
+
+            requestHandler = MockResponses.routingHandler(routes: [
+                testEndpoint: { request in
+                    if request.value(forHTTPHeaderField: "Authorization") == nil {
+                        return try await MockResponses.bearerChallenge(
+                            resourceMetadataURL: resourceMetadataURL)(request)
+                    }
+                    #expect(
+                        request.value(forHTTPHeaderField: "Authorization")
+                            == "Bearer dcr-basic-token")
+                    return try await MockResponses.jsonSuccess(body: finalResponseData)(request)
+                },
+                resourceMetadataURL: MockResponses.resourceMetadata(
+                    authorizationServers: ["https://localhost:8080/auth"]
+                ),
+                asMetadataURL: MockResponses.asMetadata(
+                    issuer: "https://localhost:8080/auth",
+                    tokenEndpoint: "https://localhost:8080/oauth/token",
+                    registrationEndpoint: "https://localhost:8080/register",
+                    tokenEndpointAuthMethodsSupported: ["client_secret_basic"]
+                ),
+                registrationEndpointURL: { request in
+                    let data = readRequestBody(request) ?? Data()
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    #expect(json?["token_endpoint_auth_method"] as? String == "client_secret_basic")
+                    return try await MockResponses.registrationSuccess(
+                        clientID: issuedClientID,
+                        clientSecret: issuedClientSecret,
+                        tokenEndpointAuthMethod: "client_secret_basic"
+                    )(request)
+                },
+                tokenEndpointURL: { request in
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == expectedAuthHeader)
+                    let body =
+                        String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
+                    #expect(body.contains("grant_type=client_credentials"))
+                    #expect(!body.contains("client_id="))
+                    #expect(!body.contains("client_secret="))
+                    return try await MockResponses.tokenSuccess(accessToken: "dcr-basic-token")(
+                        request)
+                },
+            ])
+
+            return OAuthScenarioContext(
+                testEndpoint: testEndpoint,
+                oauthConfiguration: .clientCredentials(authentication: .dynamicRegistration),
+                messageData: #"{"jsonrpc":"2.0","method":"ping","id":98}"#.data(using: .utf8)!,
+                expectedResponseData: finalResponseData,
+                expectedCallCounts: [
+                    registrationEndpointURL: 1,
+                    tokenEndpointURL: 1,
+                ]
+            )
+        }
+
+        // MARK: 37 - Dynamic Registration Negotiates client_secret_post (RFC 7591 §2)
+
+        func configureOAuthDynamicRegistrationClientSecretPost() -> OAuthScenarioContext {
+            let testEndpoint = URL(string: "https://localhost:8080/mcp-dcr-post")!
+            let resourceMetadataURL = URL(
+                string:
+                    "https://localhost:8080/.well-known/oauth-protected-resource/mcp-dcr-post")!
+            let asMetadataURL = URL(
+                string: "https://localhost:8080/.well-known/oauth-authorization-server/auth")!
+            let registrationEndpointURL = URL(string: "https://localhost:8080/register")!
+            let tokenEndpointURL = URL(string: "https://localhost:8080/oauth/token")!
+            let finalResponseData = MockResponses.jsonRPCResult(id: 99)
+
+            requestHandler = MockResponses.routingHandler(routes: [
+                testEndpoint: { request in
+                    if request.value(forHTTPHeaderField: "Authorization") == nil {
+                        return try await MockResponses.bearerChallenge(
+                            resourceMetadataURL: resourceMetadataURL)(request)
+                    }
+                    #expect(
+                        request.value(forHTTPHeaderField: "Authorization")
+                            == "Bearer dcr-post-token")
+                    return try await MockResponses.jsonSuccess(body: finalResponseData)(request)
+                },
+                resourceMetadataURL: MockResponses.resourceMetadata(
+                    authorizationServers: ["https://localhost:8080/auth"]
+                ),
+                asMetadataURL: MockResponses.asMetadata(
+                    issuer: "https://localhost:8080/auth",
+                    tokenEndpoint: "https://localhost:8080/oauth/token",
+                    registrationEndpoint: "https://localhost:8080/register",
+                    tokenEndpointAuthMethodsSupported: ["client_secret_post"]
+                ),
+                registrationEndpointURL: { request in
+                    let data = readRequestBody(request) ?? Data()
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    #expect(json?["token_endpoint_auth_method"] as? String == "client_secret_post")
+                    return try await MockResponses.registrationSuccess(
+                        clientID: "post-client-id",
+                        clientSecret: "post-client-secret",
+                        tokenEndpointAuthMethod: "client_secret_post"
+                    )(request)
+                },
+                tokenEndpointURL: { request in
+                    #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                    let body =
+                        String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
+                    #expect(body.contains("grant_type=client_credentials"))
+                    #expect(body.contains("client_id=post-client-id"))
+                    #expect(body.contains("client_secret=post-client-secret"))
+                    return try await MockResponses.tokenSuccess(accessToken: "dcr-post-token")(
+                        request)
+                },
+            ])
+
+            return OAuthScenarioContext(
+                testEndpoint: testEndpoint,
+                oauthConfiguration: .clientCredentials(authentication: .dynamicRegistration),
+                messageData: #"{"jsonrpc":"2.0","method":"ping","id":99}"#.data(using: .utf8)!,
+                expectedResponseData: finalResponseData,
+                expectedCallCounts: [
+                    registrationEndpointURL: 1,
+                    tokenEndpointURL: 1,
+                ]
+            )
+        }
+
+        // MARK: 38 - Expired Dynamically-Registered Secret Re-registers Cleanly
+
+        func configureOAuthDynamicRegistrationSecretExpiryReRegisters() -> OAuthScenarioContext {
+            let testEndpoint = URL(string: "https://localhost:8080/mcp-dcr-secret-expiry")!
+            let resourceMetadataURL = URL(
+                string:
+                    "https://localhost:8080/.well-known/oauth-protected-resource/mcp-dcr-secret-expiry"
+            )!
+            let asMetadataURL = URL(
+                string: "https://localhost:8080/.well-known/oauth-authorization-server/auth")!
+            let registrationEndpointURL = URL(string: "https://localhost:8080/register")!
+            let tokenEndpointURL = URL(string: "https://localhost:8080/oauth/token")!
+            let firstResponseData = MockResponses.jsonRPCResult(id: 100)
+            let secondResponseData = MockResponses.jsonRPCResult(id: 101)
+            let regTracker = OrderTracker()
+
+            let basicV1 = "Basic \(Data("basic-v1:secret-v1".utf8).base64EncodedString())"
+            let basicV2 = "Basic \(Data("basic-v2:secret-v2".utf8).base64EncodedString())"
+
+            requestHandler = MockResponses.routingHandler(routes: [
+                testEndpoint: { request in
+                    let auth = request.value(forHTTPHeaderField: "Authorization")
+                    let body =
+                        String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
+                    if auth == nil {
+                        return try await MockResponses.bearerChallenge(
+                            resourceMetadataURL: resourceMetadataURL)(request)
+                    }
+                    if auth == "Bearer secret-token-v1" && body.contains("\"id\":100") {
+                        return try await MockResponses.jsonSuccess(body: firstResponseData)(request)
+                    }
+                    if auth == "Bearer secret-token-v1" && body.contains("\"id\":101") {
+                        return try await MockResponses.bearerChallenge()(request)
+                    }
+                    if auth == "Bearer secret-token-v2" {
+                        return try await MockResponses.jsonSuccess(body: secondResponseData)(
+                            request)
+                    }
+                    throw MockResponses.mockError("Unexpected auth: \(String(describing: auth))")
+                },
+                resourceMetadataURL: MockResponses.resourceMetadata(
+                    authorizationServers: ["https://localhost:8080/auth"]
+                ),
+                asMetadataURL: MockResponses.asMetadata(
+                    issuer: "https://localhost:8080/auth",
+                    tokenEndpoint: "https://localhost:8080/oauth/token",
+                    registrationEndpoint: "https://localhost:8080/register",
+                    tokenEndpointAuthMethodsSupported: ["client_secret_basic"]
+                ),
+                registrationEndpointURL: { [regTracker] request in
+                    await regTracker.append(request.url!)
+                    let count = await regTracker.count()
+                    if count == 1 {
+                        return try await MockResponses.registrationSuccess(
+                            clientID: "basic-v1",
+                            clientSecret: "secret-v1",
+                            tokenEndpointAuthMethod: "client_secret_basic",
+                            clientSecretExpiresAt: 1
+                        )(request)
+                    }
+                    return try await MockResponses.registrationSuccess(
+                        clientID: "basic-v2",
+                        clientSecret: "secret-v2",
+                        tokenEndpointAuthMethod: "client_secret_basic",
+                        clientSecretExpiresAt: 0
+                    )(request)
+                },
+                tokenEndpointURL: { request in
+                    let auth = request.value(forHTTPHeaderField: "Authorization")
+                    let body =
+                        String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
+                    // Expired client_secret_basic must not be used for a refresh_token request.
+                    #expect(!body.contains("grant_type=refresh_token"))
+                    if auth == basicV1 {
+                        return try await MockResponses.tokenSuccess(
+                            accessToken: "secret-token-v1",
+                            refreshToken: "rt-v1"
+                        )(request)
+                    }
+                    if auth == basicV2 {
+                        return try await MockResponses.tokenSuccess(accessToken: "secret-token-v2")(
+                            request)
+                    }
+                    throw MockResponses.mockError(
+                        "Unexpected Basic header in token request: \(String(describing: auth))")
+                },
+            ])
+
+            return OAuthScenarioContext(
+                testEndpoint: testEndpoint,
+                oauthConfiguration: .clientCredentials(authentication: .dynamicRegistration),
+                messageData: #"{"jsonrpc":"2.0","method":"ping","id":100}"#.data(using: .utf8)!,
+                expectedResponseData: firstResponseData,
+                expectedCallCounts: [
+                    registrationEndpointURL: 2,
+                    tokenEndpointURL: 2,
+                ],
+                secondMessageData: #"{"jsonrpc":"2.0","method":"ping","id":101}"#.data(
+                    using: .utf8)!,
+                secondExpectedResponseData: secondResponseData
+            )
+        }
+
+        // MARK: 39 - Authorization Code DCR Negotiates client_secret_basic / client_secret_post
+
+        func configureOAuthAuthorizationCodeDynamicRegistration(
+            authMethod: String
+        ) -> OAuthScenarioContext {
+            let testEndpoint = URL(string: "https://localhost:8080/mcp-authcode-dcr-\(authMethod)")!
+            let resourceMetadataURL = URL(
+                string:
+                    "https://localhost:8080/.well-known/oauth-protected-resource/mcp-authcode-dcr-\(authMethod)"
+            )!
+            let asMetadataURL = URL(
+                string: "https://localhost:8080/.well-known/oauth-authorization-server/auth")!
+            let registrationEndpointURL = URL(string: "https://localhost:8080/register")!
+            let authorizationEndpointURL = URL(string: "https://localhost:8080/oauth/authorize")!
+            let tokenEndpointURL = URL(string: "https://localhost:8080/oauth/token")!
+            let redirectURI = URL(string: "http://127.0.0.1:3000/callback")!
+            let finalResponseData = MockResponses.jsonRPCResult(id: 102)
+
+            let issuedClientID = "authcode-\(authMethod)-id"
+            let issuedClientSecret = "authcode-\(authMethod)-secret"
+            let expectedBasicHeader =
+                "Basic \(Data("\(issuedClientID):\(issuedClientSecret)".utf8).base64EncodedString())"
+            let expectedAccessToken = "authcode-\(authMethod)-token"
+
+            struct StubAuthorizationDelegate: OAuthAuthorizationDelegate {
+                let expectedClientID: String
+                let expectedRedirectURI: URL
+                let expectedAuthorizationEndpoint: URL
+
+                func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                    let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                    #expect(components?.scheme == expectedAuthorizationEndpoint.scheme)
+                    #expect(components?.host == expectedAuthorizationEndpoint.host)
+                    #expect(components?.path == expectedAuthorizationEndpoint.path)
+                    let queryItems = components?.queryItems ?? []
+                    #expect(
+                        queryItems.contains(where: {
+                            $0.name == "client_id" && $0.value == expectedClientID
+                        }))
+                    #expect(
+                        queryItems.contains(where: {
+                            $0.name == "response_type" && $0.value == "code"
+                        }))
+                    #expect(
+                        queryItems.contains(where: {
+                            $0.name == "code_challenge_method" && $0.value == "S256"
+                        }))
+                    #expect(redirectURI == expectedRedirectURI)
+                    let state = queryItems.first(where: { $0.name == "state" })?.value ?? ""
+                    #expect(!state.isEmpty)
+                    var callback = URLComponents(url: redirectURI, resolvingAgainstBaseURL: false)!
+                    callback.queryItems = [
+                        URLQueryItem(name: "code", value: "authcode-xyz"),
+                        URLQueryItem(name: "state", value: state),
+                    ]
+                    return callback.url!
+                }
+            }
+
+            requestHandler = MockResponses.routingHandler(routes: [
+                testEndpoint: { request in
+                    if request.value(forHTTPHeaderField: "Authorization") == nil {
+                        return try await MockResponses.bearerChallenge(
+                            resourceMetadataURL: resourceMetadataURL)(request)
+                    }
+                    #expect(
+                        request.value(forHTTPHeaderField: "Authorization")
+                            == "Bearer \(expectedAccessToken)")
+                    return try await MockResponses.jsonSuccess(body: finalResponseData)(request)
+                },
+                resourceMetadataURL: MockResponses.resourceMetadata(
+                    authorizationServers: ["https://localhost:8080/auth"]
+                ),
+                asMetadataURL: MockResponses.asMetadata(
+                    issuer: "https://localhost:8080/auth",
+                    tokenEndpoint: tokenEndpointURL.absoluteString,
+                    authorizationEndpoint: authorizationEndpointURL.absoluteString,
+                    registrationEndpoint: registrationEndpointURL.absoluteString,
+                    codeChallengeMethodsSupported: ["S256"],
+                    tokenEndpointAuthMethodsSupported: [authMethod]
+                ),
+                registrationEndpointURL: { request in
+                    let data = readRequestBody(request) ?? Data()
+                    let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    #expect(
+                        json?["grant_types"] as? [String]
+                            == ["authorization_code", "refresh_token"])
+                    #expect(json?["response_types"] as? [String] == ["code"])
+                    #expect(json?["redirect_uris"] as? [String] == [redirectURI.absoluteString])
+                    #expect(json?["token_endpoint_auth_method"] as? String == authMethod)
+                    return try await MockResponses.registrationSuccess(
+                        clientID: issuedClientID,
+                        clientSecret: issuedClientSecret,
+                        tokenEndpointAuthMethod: authMethod
+                    )(request)
+                },
+                tokenEndpointURL: { request in
+                    let body =
+                        String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
+                    #expect(body.contains("grant_type=authorization_code"))
+                    #expect(body.contains("code=authcode-xyz"))
+                    #expect(body.contains("code_verifier="))
+                    if authMethod == "client_secret_basic" {
+                        #expect(
+                            request.value(forHTTPHeaderField: "Authorization")
+                                == expectedBasicHeader)
+                        #expect(!body.contains("client_id="))
+                        #expect(!body.contains("client_secret="))
+                    } else {
+                        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+                        #expect(body.contains("client_id=\(issuedClientID)"))
+                        #expect(body.contains("client_secret=\(issuedClientSecret)"))
+                    }
+                    return try await MockResponses.tokenSuccess(accessToken: expectedAccessToken)(
+                        request)
+                },
+            ])
+
+            let delegate = StubAuthorizationDelegate(
+                expectedClientID: issuedClientID,
+                expectedRedirectURI: redirectURI,
+                expectedAuthorizationEndpoint: authorizationEndpointURL
+            )
+
+            return OAuthScenarioContext(
+                testEndpoint: testEndpoint,
+                oauthConfiguration: .authorizationCode(
+                    authentication: .dynamicRegistration,
+                    redirectURI: redirectURI,
+                    delegate: delegate
+                ),
+                messageData: #"{"jsonrpc":"2.0","method":"ping","id":102}"#.data(using: .utf8)!,
+                expectedResponseData: finalResponseData,
+                expectedCallCounts: [
+                    registrationEndpointURL: 1,
+                    tokenEndpointURL: 1,
+                ]
             )
         }
 

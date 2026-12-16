@@ -396,7 +396,7 @@ struct OAuthClientRegistrationResponse: Decodable {
     let tokenEndpointAuthMethod: String?
     /// Unix timestamp after which `clientSecret` is no longer valid, per RFC 7591 §3.2.
     /// A value of `0` means the secret does not expire.
-    let clientSecretExpiresAt: Int?
+    let clientSecretExpiresAt: Int64?
 
     enum CodingKeys: String, CodingKey {
         case clientID = "client_id"
