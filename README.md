@@ -2,11 +2,11 @@
 
 # MCP Swift SDK
 
+[![Swift Version Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk) [![Platform Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk)
+
 A Swift SDK for the [Model Context Protocol](https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro)
 (MCP): clients, servers and transports for building tools, prompts and
 resources that language-model applications can use.
-
-[![Swift Version Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dswift-versions)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk) [![Platform Compatibility](https://img.shields.io/endpoint?url=https%3A%2F%2Fswiftpackageindex.com%2Fapi%2Fpackages%2Fmodelcontextprotocol%2Fswift-sdk%2Fbadge%3Ftype%3Dplatforms)](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk)
 
 ## Protocol versions
 
@@ -112,16 +112,23 @@ func greetInProcess() async throws -> String {
 }
 ```
 
-Run the hello examples:
+Run the hello examples (`HelloClient` starts `HelloServer` as a subprocess over
+stdio and exits it when done):
 
 ```bash
-swift build --product HelloServer && swift build --product HelloClient
-"$(swift build --show-bin-path)/HelloClient" "$(swift build --show-bin-path)/HelloServer"
+swift build --product HelloServer
+swift build --product HelloClient
+"$(swift build --show-bin-path)/HelloClient"
 ```
 
 ## Documentation
 
-The [documentation index](docs/README.md) lists every feature. Start with:
+Read the full **[DocC documentation on Swift Package Index](https://swiftpackageindex.com/modelcontextprotocol/swift-sdk/main/documentation/mcp)**
+for interactive tutorials, guides, and the complete API reference (or build it
+locally with `swift package generate-documentation --target MCP`).
+
+In this repository, the [documentation index](docs/README.md) lists every
+feature. Start with:
 
 - [Quick start](docs/quick_start.md): stdio and HTTP servers and clients.
 - [Base protocol](docs/protocol.md): lifecycle, transports, notification
@@ -133,8 +140,6 @@ The [documentation index](docs/README.md) lists every feature. Start with:
   tasks, skills, Server Cards, MCP Apps, subscriptions, cancellation, errors.
 - [Testing](docs/testing.md) and [troubleshooting](docs/troubleshooting.md).
 - [Migration guide](docs/migration.md) and [rough edges](docs/rough_edges.md).
-
-API reference: `swift package generate-documentation --target MCP`.
 
 ## Examples
 
