@@ -12,9 +12,9 @@ or Partial in [SEP coverage](#sep-coverage).
 
 ### Specification release commitment
 
-Within 30 days of any new MCP specification release, the SDK commits to shipping a release that
-implements the new revision—covering both client and server behavior and passing the corresponding
-conformance requirement set—in accordance with
+The SDK commits to shipping a release that supports each new MCP specification revision by the day
+it is released—implementing new features ahead of the specification release, covering both client
+and server behavior, and passing the corresponding conformance requirement set—in accordance with
 [VERSIONING.md](VERSIONING.md#specification-revisions-and-releases).
 
 ### 1.1.0
