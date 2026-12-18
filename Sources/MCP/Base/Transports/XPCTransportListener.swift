@@ -9,8 +9,9 @@
         /// Accepts incoming XPC client connections and vends one ``XPCTransport`` per peer.
         ///
         /// Use ``init(peerRequirement:maximumMessageLength:maximumPendingPeers:logger:)`` for an
-        /// anonymous listener (available on macOS, Mac Catalyst, and iOS; ideal for in-process
-        /// testing or brokered endpoints),
+        /// anonymous listener (available wherever the target Apple SDK exports `XPC`: macOS, Mac
+        /// Catalyst, iOS, and newer visionOS SDKs; ideal for in-process testing or brokered
+        /// endpoints),
         /// `init(machServiceName:peerRequirement:maximumMessageLength:maximumPendingPeers:logger:)`
         /// for a `launchd` Mach service on macOS and Mac Catalyst, or `runService(...)` as the
         /// entry point of a bundled macOS `.xpc` service.
@@ -26,17 +27,14 @@
             ///
             /// Anonymous listeners created with
             /// ``init(peerRequirement:maximumMessageLength:maximumPendingPeers:logger:)`` populate
-            /// `endpoint` immediately at initialization. For a `launchd` Mach service listener,
-            /// `endpoint` is `nil` until ``start()`` activates and checks in the listener port,
-            /// after which the created endpoint is cached.
-            public nonisolated var endpoint: Endpoint? {
-                cachedEndpoint.withLock { $0 }
-            }
+            /// `endpoint` immediately at initialization. For `launchd` Mach service listeners,
+            /// `endpoint` is `nil`—clients connect by `machServiceName` instead.
+            public nonisolated let endpoint: Endpoint?
 
             private enum ListenerEvent: Sendable {
                 case peer(PendingPeerConnection)
                 case callbackDropped
-                case peerRejected(String?)
+                case peerRejected
                 case unexpectedEventType
                 case closed(String?)
                 case failure(MCPError)
@@ -44,9 +42,15 @@
 
             private struct CallbackPeerQueueState: Sendable {
                 var inFlightPeers = 0
+                var bufferedPeers = 0
                 var activeWaiters = 0
                 var callbackDroppedPeers = 0
                 var hasPendingDropNotice = false
+                var rejectedPeers = 0
+                var lastRejectionDetail: String?
+                var hasPendingRejectNotice = false
+                var unexpectedEvents = 0
+                var hasPendingUnexpectedNotice = false
             }
 
             private final class CallbackPeerQueue: Sendable {
@@ -60,7 +64,6 @@
             }
 
             private let connection: any XPCConnectionProtocol
-            private let cachedEndpoint: Mutex<Endpoint?>
             private let callbackPeerQueue = CallbackPeerQueue()
             private let peerRequirement: PeerRequirement?
             private let maximumMessageLength: Int
@@ -80,7 +83,8 @@
 
             /// Creates an anonymous XPC listener.
             ///
-            /// Available on macOS, Mac Catalyst, and iOS. Pass ``endpoint`` to
+            /// Available wherever the target Apple SDK exports `XPC` (macOS, Mac Catalyst, iOS, and
+            /// newer visionOS SDKs). Pass ``endpoint`` to
             /// ``XPCTransport/init(endpoint:peerRequirement:maximumMessageLength:logger:)`` or
             /// embed ``XPCTransport/Endpoint/rawValue`` in another XPC message to broker
             /// connections across processes.
@@ -109,11 +113,11 @@
                 precondition(maximumPendingPeers > 0, "maximumPendingPeers must be positive")
                 let queue = DispatchQueue(label: "mcp.transport.xpc.listener")
                 let raw = xpc_connection_create(nil, queue)
-                let endpoint = Endpoint(unchecked: xpc_endpoint_create(raw))
+                let endpoint = Endpoint(xpc_endpoint_create(raw))
                 let live = LiveXPCConnection(connection: raw, queue: queue)
                 self.init(
                     connection: live,
-                    cachedEndpoint: endpoint,
+                    endpoint: endpoint,
                     peerRequirement: peerRequirement,
                     maximumMessageLength: maximumMessageLength,
                     maximumPendingPeers: maximumPendingPeers,
@@ -169,7 +173,7 @@
                     let live = LiveXPCConnection(connection: raw, queue: queue)
                     self.init(
                         connection: live,
-                        cachedEndpoint: nil,
+                        endpoint: nil,
                         peerRequirement: peerRequirement,
                         maximumMessageLength: maximumMessageLength,
                         maximumPendingPeers: maximumPendingPeers,
@@ -187,28 +191,10 @@
                 maximumPendingPeers: Int = 64,
                 logger: Logger? = nil
             ) {
-                self.init(
-                    connection: connection,
-                    cachedEndpoint: endpoint,
-                    peerRequirement: peerRequirement,
-                    maximumMessageLength: maximumMessageLength,
-                    maximumPendingPeers: maximumPendingPeers,
-                    logger: logger
-                )
-            }
-
-            private init(
-                connection: any XPCConnectionProtocol,
-                cachedEndpoint: Endpoint?,
-                peerRequirement: PeerRequirement?,
-                maximumMessageLength: Int,
-                maximumPendingPeers: Int,
-                logger: Logger?
-            ) {
                 precondition(maximumMessageLength > 0, "maximumMessageLength must be positive")
                 precondition(maximumPendingPeers > 0, "maximumPendingPeers must be positive")
                 self.connection = connection
-                self.cachedEndpoint = Mutex(cachedEndpoint)
+                self.endpoint = endpoint
                 self.peerRequirement = peerRequirement
                 self.maximumMessageLength = maximumMessageLength
                 self.maximumPendingPeers = maximumPendingPeers
@@ -276,15 +262,19 @@
                     let type = xpc_get_type(event)
                     if type == XPC_TYPE_CONNECTION {
                         let decision = callbackPeerQueue.withLock { state -> UInt8 in
-                            let (sum, overflow) = maximumPendingPeers.addingReportingOverflow(
-                                state.activeWaiters
-                            )
-                            let limit = overflow ? Int.max : sum
-                            if state.inFlightPeers < limit {
+                            let (limitSum, limitOverflow) =
+                                maximumPendingPeers.addingReportingOverflow(state.activeWaiters)
+                            let limit = limitOverflow ? Int.max : limitSum
+                            let (queuedSum, queuedOverflow) =
+                                state.inFlightPeers.addingReportingOverflow(state.bufferedPeers)
+                            let totalQueued = queuedOverflow ? Int.max : queuedSum
+                            if totalQueued < limit {
                                 state.inFlightPeers += 1
                                 return 1
                             }
-                            state.callbackDroppedPeers += 1
+                            if state.callbackDroppedPeers < Int.max {
+                                state.callbackDroppedPeers += 1
+                            }
                             if !state.hasPendingDropNotice {
                                 state.hasPendingDropNotice = true
                                 return 2
@@ -306,7 +296,18 @@
                             eventContinuation.yield(.closed(description))
                         } else if xpc_equal(event, XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT) {
                             // An individual unauthorized peer must not tear down the listener.
-                            eventContinuation.yield(.peerRejected(description))
+                            let shouldYield = callbackPeerQueue.withLock { state -> Bool in
+                                if state.rejectedPeers < Int.max {
+                                    state.rejectedPeers += 1
+                                }
+                                state.lastRejectionDetail = description
+                                guard !state.hasPendingRejectNotice else { return false }
+                                state.hasPendingRejectNotice = true
+                                return true
+                            }
+                            if shouldYield {
+                                eventContinuation.yield(.peerRejected)
+                            }
                         } else {
                             // Unsolicited XPC_ERROR_CONNECTION_INVALID (e.g. Mach service check-in
                             // failure), XPC_ERROR_CONNECTION_INTERRUPTED, or any other listener
@@ -323,7 +324,17 @@
                             )
                         }
                     } else {
-                        eventContinuation.yield(.unexpectedEventType)
+                        let shouldYield = callbackPeerQueue.withLock { state -> Bool in
+                            if state.unexpectedEvents < Int.max {
+                                state.unexpectedEvents += 1
+                            }
+                            guard !state.hasPendingUnexpectedNotice else { return false }
+                            state.hasPendingUnexpectedNotice = true
+                            return true
+                        }
+                        if shouldYield {
+                            eventContinuation.yield(.unexpectedEventType)
+                        }
                     }
                 }
 
@@ -335,13 +346,6 @@
                 }
 
                 connection.activate()
-                if cachedEndpoint.withLock({ $0 == nil }), let created = connection.makeEndpoint() {
-                    cachedEndpoint.withLock { current in
-                        if current == nil {
-                            current = created
-                        }
-                    }
-                }
                 logger.debug("XPC listener started")
 
                 // Return an unfolding stream that retains `self` without any cycle back from
@@ -397,17 +401,22 @@
             var peerWaiterCount: Int { peerWaiters.count }
             var pendingPeerCount: Int { pendingPeers.count }
 
+            private func addSuppressedDrops(_ delta: Int) {
+                let (sum, overflow) = suppressedBacklogDropCount.addingReportingOverflow(delta)
+                suppressedBacklogDropCount = overflow ? Int.max : sum
+            }
+
             private func recordBacklogDrop(count: Int) {
                 guard count > 0 else { return }
                 if !didLogBacklogDrop {
                     didLogBacklogDrop = true
-                    suppressedBacklogDropCount += count - 1
+                    addSuppressedDrops(count - 1)
                     logger.warning(
                         "Dropped incoming XPC peer: pending peer backlog limit reached",
                         metadata: ["maximumPendingPeers": "\(maximumPendingPeers)"]
                     )
                 } else {
-                    suppressedBacklogDropCount += count
+                    addSuppressedDrops(count)
                 }
             }
 
@@ -446,6 +455,7 @@
             private func popPendingPeer() -> XPCTransport? {
                 guard !pendingPeers.isEmpty else { return nil }
                 let transport = pendingPeers.removeFirst()
+                callbackPeerQueue.withLock { $0.bufferedPeers = pendingPeers.count }
                 resetBacklogDropHysteresisIfNeeded()
                 return transport
             }
@@ -497,16 +507,21 @@
             private func handleEvent(_ event: ListenerEvent) {
                 switch event {
                 case .peer(let pendingPeer):
-                    callbackPeerQueue.withLock {
-                        $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
-                    }
                     guard !isStopped else {
+                        callbackPeerQueue.withLock {
+                            $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                        }
                         logger.debug("Dropped incoming XPC peer after listener stop")
                         pendingPeer.cancelIfUnclaimed()
                         return
                     }
                     if !peerWaiters.isEmpty {
-                        guard let peerConnection = pendingPeer.accept() else { return }
+                        guard let peerConnection = pendingPeer.accept() else {
+                            callbackPeerQueue.withLock {
+                                $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                            }
+                            return
+                        }
                         let transport = XPCTransport(
                             liveConnection: peerConnection,
                             peerRequirement: peerRequirement,
@@ -515,13 +530,24 @@
                         )
                         logger.debug("Accepted incoming XPC peer connection")
                         let waiter = peerWaiters.removeFirst()
-                        callbackPeerQueue.withLock { $0.activeWaiters = peerWaiters.count }
+                        callbackPeerQueue.withLock {
+                            $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                            $0.activeWaiters = peerWaiters.count
+                        }
                         waiter.resume(returning: transport)
                     } else if pendingPeers.count >= maximumPendingPeers {
+                        callbackPeerQueue.withLock {
+                            $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                        }
                         recordBacklogDrop(count: 1)
                         pendingPeer.cancelIfUnclaimed()
                     } else {
-                        guard let peerConnection = pendingPeer.accept() else { return }
+                        guard let peerConnection = pendingPeer.accept() else {
+                            callbackPeerQueue.withLock {
+                                $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                            }
+                            return
+                        }
                         let transport = XPCTransport(
                             liveConnection: peerConnection,
                             peerRequirement: peerRequirement,
@@ -530,6 +556,10 @@
                         )
                         logger.debug("Accepted incoming XPC peer connection")
                         pendingPeers.append(transport)
+                        callbackPeerQueue.withLock {
+                            $0.inFlightPeers = max(0, $0.inFlightPeers - 1)
+                            $0.bufferedPeers = pendingPeers.count
+                        }
                     }
 
                 case .callbackDropped:
@@ -541,14 +571,40 @@
                     }
                     handleCallbackDropped(count: dropped)
 
-                case .peerRejected(let detail):
+                case .peerRejected:
+                    let (count, detail) = callbackPeerQueue.withLock { state -> (Int, String?) in
+                        let count = state.rejectedPeers
+                        let detail = state.lastRejectionDetail
+                        state.rejectedPeers = 0
+                        state.lastRejectionDetail = nil
+                        state.hasPendingRejectNotice = false
+                        return (count, detail)
+                    }
+                    guard !isStopped, count > 0 else { return }
+                    var metadata: Logger.Metadata = [:]
+                    if let detail {
+                        metadata["reason"] = "\(detail)"
+                    }
+                    if count > 1 {
+                        metadata["count"] = "\(count)"
+                    }
                     logger.warning(
                         "Rejected incoming XPC peer that failed peer requirement",
-                        metadata: detail.map { ["reason": "\($0)"] } ?? [:]
+                        metadata: metadata
                     )
 
                 case .unexpectedEventType:
-                    logger.warning("Ignored unexpected non-connection event on XPC listener")
+                    let count = callbackPeerQueue.withLock { state -> Int in
+                        let count = state.unexpectedEvents
+                        state.unexpectedEvents = 0
+                        state.hasPendingUnexpectedNotice = false
+                        return count
+                    }
+                    guard !isStopped, count > 0 else { return }
+                    logger.warning(
+                        "Ignored unexpected non-connection event on XPC listener",
+                        metadata: count > 1 ? ["count": "\(count)"] : [:]
+                    )
 
                 case .closed(let detail):
                     guard !isStopped else { return }
@@ -566,6 +622,16 @@
             }
 
             private func terminateListener(throwing error: MCPError?) {
+                let remainingCallbackDrops = callbackPeerQueue.withLock { state -> Int in
+                    let dropped = state.callbackDroppedPeers
+                    state = CallbackPeerQueueState()
+                    return dropped
+                }
+                if remainingCallbackDrops > 0 {
+                    recordBacklogDrop(count: remainingCallbackDrops)
+                }
+                resetBacklogDropHysteresisIfNeeded(force: true)
+
                 isStopped = true
                 connection.cancel()
 
@@ -577,7 +643,6 @@
                 if !peerWaiters.isEmpty {
                     let waiters = peerWaiters
                     peerWaiters.removeAll()
-                    callbackPeerQueue.withLock { $0.activeWaiters = 0 }
                     for waiter in waiters {
                         if let error {
                             waiter.resume(throwing: error)
@@ -636,6 +701,15 @@
                     handler: @escaping @Sendable (XPCTransport) async -> Void
                 ) -> Never {
                     precondition(maximumMessageLength > 0, "maximumMessageLength must be positive")
+                    if let peerRequirement {
+                        do {
+                            _ = try LiveXPCConnection.validateAndBuildLWCR(for: peerRequirement)
+                        } catch {
+                            preconditionFailure(
+                                "Invalid peerRequirement passed to runService: \(error)"
+                            )
+                        }
+                    }
                     let configuration = ServiceConfiguration(
                         peerRequirement: peerRequirement,
                         maximumMessageLength: maximumMessageLength,

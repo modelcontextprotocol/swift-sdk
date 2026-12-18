@@ -46,18 +46,10 @@
             set { state.withLock { $0.peerIdentity = newValue } }
         }
 
-        func makeEndpoint() -> XPCTransport.Endpoint? {
-            let active = state.withLock { $0.isActivated && !$0.isCancelled }
-            guard active else { return nil }
-            return Self.makeSyntheticEndpoint()
-        }
-
         static func makeSyntheticEndpoint() -> XPCTransport.Endpoint {
             let anchor = xpc_connection_create(nil, nil)
-            let endpoint = XPCTransport.Endpoint(unchecked: xpc_endpoint_create(anchor))
-            xpc_connection_set_event_handler(anchor) { _ in }
-            xpc_connection_cancel(anchor)
-            xpc_connection_activate(anchor)
+            let endpoint = XPCTransport.Endpoint(xpc_endpoint_create(anchor))!
+            cancelInactiveXPCConnection(anchor)
             return endpoint
         }
 
@@ -153,7 +145,6 @@
         let listener = XPCTransport.Listener(maximumMessageLength: listenerMaximumMessageLength)
         let incoming = try await listener.start()
 
-        let acceptedBox = Locked<XPCTransport?>(nil)
         let acceptReady = Flag()
 
         let acceptTask = Task<XPCTransport?, Swift.Error> {
@@ -162,7 +153,6 @@
                     try await serverTransportSetup(serverTransport)
                 }
                 try await server.start(transport: serverTransport)
-                acceptedBox.withLock { $0 = serverTransport }
                 await acceptReady.set()
                 return serverTransport
             }
@@ -188,9 +178,10 @@
             await listener.stop()
         } catch {
             acceptTask.cancel()
+            await listener.stop()
+            _ = try? await acceptTask.value
             await client.disconnect()
             await server.stop()
-            await listener.stop()
             throw error
         }
     }
@@ -849,6 +840,130 @@
             #expect(termMock.isCancelled)
         }
 
+        @Test("Listener wakes parked waiters on termination and drains buffered peers FIFO before terminalError")
+        func listenerParkedWaiterTerminationAndFIFODrainBeforeError() async throws {
+            // 1. Parked waiter wakes with connectionFailed on XPC_ERROR_CONNECTION_INVALID.
+            for terminalEvent in [XPC_ERROR_CONNECTION_INVALID, XPC_ERROR_CONNECTION_INTERRUPTED] {
+                let mock = MockXPCConnection()
+                let listener = XPCTransport.Listener(connection: mock, endpoint: nil)
+                let stream = try await listener.start()
+                let waiterTask = Task {
+                    var iterator = stream.makeAsyncIterator()
+                    return try await iterator.next()
+                }
+                let parked = await eventually { await listener.peerWaiterCount == 1 }
+                #expect(parked)
+                mock.deliver(terminalEvent)
+                do {
+                    _ = try await waiterTask.value
+                    Issue.record("Expected parked waiter to throw connectionFailed")
+                } catch MCPError.transportError(let error as XPCTransportError) {
+                    #expect(error.reason == .connectionFailed)
+                }
+                #expect(mock.isCancelled)
+            }
+
+            // 2. Parked waiter wakes with nil on XPC_ERROR_TERMINATION_IMMINENT.
+            let termMock = MockXPCConnection()
+            let termListener = XPCTransport.Listener(connection: termMock, endpoint: nil)
+            let termStream = try await termListener.start()
+            let termWaiter = Task {
+                var iterator = termStream.makeAsyncIterator()
+                return try await iterator.next()
+            }
+            let termParked = await eventually { await termListener.peerWaiterCount == 1 }
+            #expect(termParked)
+            termMock.deliver(XPC_ERROR_TERMINATION_IMMINENT)
+            let result = try await termWaiter.value
+            #expect(result == nil)
+            #expect(termMock.isCancelled)
+
+            // 3. Buffered peer drains FIFO before terminalError is thrown.
+            let fifoMock = MockXPCConnection()
+            let fifoListener = XPCTransport.Listener(connection: fifoMock, endpoint: nil)
+            let fifoStream = try await fifoListener.start()
+            fifoMock.deliver(xpc_connection_create(nil, nil))
+            let buffered = await eventually { await fifoListener.pendingPeerCount == 1 }
+            #expect(buffered)
+            fifoMock.deliver(XPC_ERROR_CONNECTION_INVALID)
+            let cancelled = await eventually { fifoMock.isCancelled }
+            #expect(cancelled)
+
+            var fifoIterator = fifoStream.makeAsyncIterator()
+            let drainedPeer = try #require(try await fifoIterator.next())
+            await drainedPeer.disconnect()
+            do {
+                _ = try await fifoIterator.next()
+                Issue.record("Expected terminalError after draining buffered peer")
+            } catch MCPError.transportError(let error as XPCTransportError) {
+                #expect(error.reason == .connectionFailed)
+            }
+        }
+
+        @Test("Listener termination flushes pending and suppressed backlog drops and coalesces rejection/unexpected floods")
+        func listenerTerminateFlushesDropsAndCoalescesWarnings() async throws {
+            // 1. terminateListener(throwing:) flushes queued callback drops and suppressed counts
+            //    on both XPC_ERROR_TERMINATION_IMMINENT and XPC_ERROR_CONNECTION_INVALID.
+            for event in [XPC_ERROR_TERMINATION_IMMINENT, XPC_ERROR_CONNECTION_INVALID] {
+                let collector = XPCLogCollector()
+                let logger = Logger(label: "mcp.test.xpc.term-flush") { _ in collector }
+                let mock = MockXPCConnection()
+                let listener = XPCTransport.Listener(
+                    connection: mock, endpoint: nil, maximumPendingPeers: 1, logger: logger
+                )
+                _ = try await listener.start()
+                await listener.recordPendingCallbackDropsForTesting(count: 3)
+                mock.deliver(event)
+                let cancelled = await eventually { mock.isCancelled }
+                #expect(cancelled)
+                // Subsequent stop() must be idempotent and not double-log.
+                await listener.stop()
+
+                let dropWarnings = collector.entries().filter {
+                    $0.level == .warning && $0.message.contains("pending peer backlog limit reached")
+                }
+                let recoveryWarnings = collector.entries().filter {
+                    $0.level == .warning && $0.message.contains("backlog recovered")
+                }
+                #expect(dropWarnings.count == 1)
+                #expect(recoveryWarnings.count == 1)
+                #expect(recoveryWarnings.first?.metadata["suppressedDrops"] == "2")
+            }
+
+            // 2. Coalesced peerRejected and unexpectedEventType events account for all deliveries
+            //    without tearing down the listener.
+            let floodCollector = XPCLogCollector()
+            let floodLogger = Logger(label: "mcp.test.xpc.coalesce") { _ in floodCollector }
+            let floodMock = MockXPCConnection()
+            let floodListener = XPCTransport.Listener(
+                connection: floodMock, endpoint: nil, logger: floodLogger
+            )
+            let floodStream = try await floodListener.start()
+
+            for _ in 0..<5 {
+                floodMock.deliver(XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT)
+                floodMock.deliver(xpc_dictionary_create_empty())
+            }
+            floodMock.deliver(xpc_connection_create(nil, nil))
+
+            let coalescedLogged = await eventually {
+                let entries = floodCollector.entries()
+                let rejectedTotal = entries
+                    .filter { $0.message.contains("Rejected incoming XPC peer") }
+                    .reduce(0) { $0 + (Int($1.metadata["count"]?.description ?? "1") ?? 0) }
+                let unexpectedTotal = entries
+                    .filter { $0.message.contains("Ignored unexpected non-connection event") }
+                    .reduce(0) { $0 + (Int($1.metadata["count"]?.description ?? "1") ?? 0) }
+                return rejectedTotal == 5 && unexpectedTotal == 5
+            }
+            #expect(coalescedLogged)
+
+            var iterator = floodStream.makeAsyncIterator()
+            let peerAfterFlood = try #require(try await iterator.next())
+            await peerAfterFlood.disconnect()
+            await floodListener.stop()
+        }
+
         @Test("Listener propagates peerRequirement to accepted peer connections")
         func listenerPropagatesPeerRequirementToAcceptedPeers() async throws {
             let mock = MockXPCConnection()
@@ -1363,39 +1478,122 @@
             #expect(base != full)
         }
 
-        @Test("Listener.endpoint is nil before start() for deferred listeners and cached after start()")
-        func listenerDeferredEndpointGuardedByActiveState() async throws {
+        @Test("Listener without initial endpoint keeps endpoint nil before and after start()")
+        func listenerWithoutInitialEndpointKeepsEndpointNilAcrossStart() async throws {
             let mock = MockXPCConnection()
             let listener = XPCTransport.Listener(connection: mock, endpoint: nil)
             #expect(listener.endpoint == nil)
 
             _ = try await listener.start()
-            let first = try #require(listener.endpoint)
-            let second = try #require(listener.endpoint)
-            #expect(first.rawValue === second.rawValue)
+            #expect(listener.endpoint == nil)
 
             await listener.stop()
         }
 
-        @Test("LiveXPCConnection.makeEndpoint() returns nil while inactive or cancelled and an endpoint while active")
-        func liveXPCConnectionMakeEndpointLifecycleGuard() throws {
-            let queue = DispatchQueue(label: "mcp.test.xpc.live-endpoint")
-            let raw = xpc_connection_create(nil, queue)
-            let live = LiveXPCConnection(connection: raw, queue: queue)
+        @Test("XPCTransport.accepted(connection:) and Endpoint.init?(_:) accept non-sending handles under Swift 6")
+        func swift6NonSendingConnectionAndEndpointWrapping() async throws {
+            // 1. Wrapping a non-sending xpc_connection_t parameter (matching xpc_main / custom
+            //    listener callbacks) via XPCTransport.accepted(connection:) compiles under Swift 6.
+            func wrapIncomingPeer(_ peer: xpc_connection_t) -> XPCTransport {
+                XPCTransport.accepted(connection: peer)
+            }
+            let eventHandlerShape: @Sendable (xpc_object_t) -> XPCTransport? = { event in
+                guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return nil }
+                return XPCTransport.accepted(connection: event)
+            }
+            let rawPeer = xpc_connection_create(nil, nil)
+            let wrappedPeer = wrapIncomingPeer(rawPeer)
+            await wrappedPeer.disconnect()
 
-            // Inactive -> nil (never calls xpc_endpoint_create on an inactive connection).
-            #expect(live.makeEndpoint() == nil)
+            let rawEventPeer = xpc_connection_create(nil, nil)
+            let wrappedEventPeer = try #require(eventHandlerShape(rawEventPeer))
+            await wrappedEventPeer.disconnect()
 
-            live.setEventHandler { _ in }
-            live.activate()
+            // 2. Wrapping a freshly created xpc_endpoint_t leaves the listener usable afterward,
+            //    and wrapping a brokered endpoint extracted from an xpc_dictionary_t compiles.
+            let rawListener = xpc_connection_create(nil, nil)
+            let createdEndpoint = try #require(
+                XPCTransport.Endpoint(xpc_endpoint_create(rawListener))
+            )
+            cancelInactiveXPCConnection(rawListener)
 
-            // Active -> valid XPC_TYPE_ENDPOINT.
-            let activeEndpoint = try #require(live.makeEndpoint())
-            #expect(xpc_get_type(activeEndpoint.rawValue) == XPC_TYPE_ENDPOINT)
+            let brokered = xpc_dictionary_create_empty()
+            xpc_dictionary_set_value(brokered, "endpoint", createdEndpoint.rawValue)
+            let extracted: (@Sendable (xpc_object_t) -> XPCTransport.Endpoint?) = { event in
+                guard let value = xpc_dictionary_get_value(event, "endpoint") else { return nil }
+                return XPCTransport.Endpoint(value)
+            }
+            let extractedEndpoint = try #require(extracted(brokered))
+            #expect(xpc_get_type(extractedEndpoint.rawValue) == XPC_TYPE_ENDPOINT)
+        }
 
-            // Cancelled -> nil.
-            live.cancel()
-            #expect(live.makeEndpoint() == nil)
+        @Test("LiveXPCConnection.setPeerRequirement validates NUL bytes, non-nil signingIdentifier, and activation state")
+        func liveXPCConnectionPeerRequirementValidation() throws {
+            // 1. Embedded NUL bytes are rejected across every non-LWCR PeerRequirement factory.
+            var nulCases: [XPCTransport.PeerRequirement] = [
+                .sameTeam(signingIdentifier: "com.example\0bad"),
+                .platformCode(signingIdentifier: "com.apple\0bad"),
+                .hasEntitlement("com.example\0entitlement"),
+                .entitlement("com.example\0bool", matches: true),
+                .entitlement("com.example\0str", matches: "ok"),
+                .entitlement("com.example.str", matches: "bad\0value"),
+                .entitlement("com.example\0int", matches: 7),
+            ]
+            #if os(macOS) || targetEnvironment(macCatalyst)
+                nulCases.append(.codeSigningRequirement("anchor apple\0generic"))
+            #endif
+
+            for requirement in nulCases {
+                let queue = DispatchQueue(label: "mcp.test.xpc.nul")
+                let live = LiveXPCConnection(
+                    connection: xpc_connection_create(nil, queue), queue: queue
+                )
+                defer { live.cancel() }
+                do {
+                    try live.setPeerRequirement(requirement)
+                    Issue.record("Expected NUL byte in \(requirement) to fail validation")
+                } catch XPCTransportError.Reason.invalidPeerRequirement {
+                    // Expected
+                }
+            }
+
+            // 2. Non-nil signingIdentifier on .sameTeam and .platformCode configures cleanly
+            //    (or returns ENOTSUP on simulator runtimes without AMFI/LWCR).
+            for requirement: XPCTransport.PeerRequirement in [
+                .sameTeam(signingIdentifier: "com.example.mcp.client"),
+                .platformCode(signingIdentifier: "com.apple.mcp.tool"),
+            ] {
+                let queue = DispatchQueue(label: "mcp.test.xpc.signing-id")
+                let live = LiveXPCConnection(
+                    connection: xpc_connection_create(nil, queue), queue: queue
+                )
+                defer { live.cancel() }
+                #if targetEnvironment(simulator)
+                    do {
+                        try live.setPeerRequirement(requirement)
+                    } catch MCPError.transportError(let error as XPCTransportError) {
+                        #expect(error.reason == .invalidPeerRequirement)
+                        #expect(error.status == ENOTSUP)
+                    }
+                #else
+                    try live.setPeerRequirement(requirement)
+                #endif
+            }
+
+            // 3. Post-activation setPeerRequirement fails with invalidPeerRequirement.
+            let activeQueue = DispatchQueue(label: "mcp.test.xpc.post-activate")
+            let activeLive = LiveXPCConnection(
+                connection: xpc_connection_create(nil, activeQueue), queue: activeQueue
+            )
+            defer { activeLive.cancel() }
+            activeLive.setEventHandler { _ in }
+            activeLive.activate()
+            do {
+                try activeLive.setPeerRequirement(.sameTeam())
+                Issue.record("Expected post-activation setPeerRequirement to throw")
+            } catch XPCTransportError.Reason.invalidPeerRequirement {
+                // Expected
+            }
         }
 
         @Test("Endpoint.init?(_:) accepts XPC_TYPE_ENDPOINT and rejects non-endpoint objects")
@@ -1469,13 +1667,18 @@
                 let requirement = XPCTransport.PeerRequirement.sameTeam(
                     signingIdentifier: "com.example.client"
                 )
+                let connectErrors = Locked<[Swift.Error]>([])
                 let config = XPCTransport.Listener.ServiceConfiguration(
                     peerRequirement: requirement,
                     maximumMessageLength: 4096,
                     logger: nil
                 ) { transport in
                     #expect(await transport.maximumMessageLength == 4096)
-                    try? await transport.connect()
+                    do {
+                        try await transport.connect()
+                    } catch {
+                        connectErrors.withLock { $0.append(error) }
+                    }
                     // Transaction cleanup must NOT have fired while the async peer handler is active.
                     #expect(!finished.withLock { $0 })
                     await handled.set()
@@ -1492,6 +1695,7 @@
                 )
                 await task.value
 
+                #expect(connectErrors.withLock { $0 }.isEmpty)
                 #expect(await handled.isSet)
                 #expect(finished.withLock { $0 })
                 #expect(mock.configuredRequirements == [requirement])
@@ -1501,13 +1705,18 @@
                 // Even if handler returns without disconnecting the transport, dispatchServiceConnection
                 // disconnects it before invoking onFinish (which ends the macOS XPC transaction).
                 let unclosedMock = MockXPCConnection()
+                let unclosedConnectErrors = Locked<[Swift.Error]>([])
                 let cancelledBeforeOnFinish = Locked(false)
                 let unclosedConfig = XPCTransport.Listener.ServiceConfiguration(
                     peerRequirement: nil,
                     maximumMessageLength: 4096,
                     logger: nil
                 ) { transport in
-                    try? await transport.connect()
+                    do {
+                        try await transport.connect()
+                    } catch {
+                        unclosedConnectErrors.withLock { $0.append(error) }
+                    }
                 }
                 let unclosedTask = XPCTransport.Listener.dispatchServiceConnection(
                     unclosedMock,
@@ -1517,6 +1726,8 @@
                     }
                 )
                 await unclosedTask.value
+                #expect(unclosedConnectErrors.withLock { $0 }.isEmpty)
+                #expect(unclosedMock.isActivated)
                 #expect(cancelledBeforeOnFinish.withLock { $0 })
                 #expect(unclosedMock.isCancelled)
             }
@@ -1800,35 +2011,45 @@
 
             let clientCount = 5
             let endpoint = try #require(listener.endpoint)
-            let results = try await withThrowingTaskGroup(of: (Int, String).self) { group in
-                for index in 1...clientCount {
-                    group.addTask {
-                        let client = Client(name: "client-\(index)", version: "1.0.0")
-                        let transport = XPCTransport(endpoint: endpoint)
-                        _ = try await client.connect(transport: transport)
-                        let result = try await client.callTool(
-                            name: "square", arguments: ["n": .int(index)]
-                        )
-                        let text = result.content.compactMap(\.textValue).joined()
-                        await client.disconnect()
-                        return (index, text)
+            do {
+                let results = try await withThrowingTaskGroup(of: (Int, String).self) { group in
+                    for index in 1...clientCount {
+                        group.addTask {
+                            let client = Client(name: "client-\(index)", version: "1.0.0")
+                            let transport = XPCTransport(endpoint: endpoint)
+                            _ = try await client.connect(transport: transport)
+                            let result = try await client.callTool(
+                                name: "square", arguments: ["n": .int(index)]
+                            )
+                            let text = result.content.compactMap(\.textValue).joined()
+                            await client.disconnect()
+                            return (index, text)
+                        }
                     }
+                    var collected: [Int: String] = [:]
+                    for try await (index, text) in group {
+                        collected[index] = text
+                    }
+                    return collected
                 }
-                var collected: [Int: String] = [:]
-                for try await (index, text) in group {
-                    collected[index] = text
+
+                for index in 1...clientCount {
+                    #expect(results[index] == "\(index * index)")
                 }
-                return collected
-            }
 
-            for index in 1...clientCount {
-                #expect(results[index] == "\(index * index)")
+                // Every per-connection Server should observe peer close and finish cleanly.
+                let allStopped = await eventually { await stoppedCount.value == clientCount }
+                #expect(allStopped)
+                #expect(serverErrors.withLock { $0 }.isEmpty)
+            } catch {
+                acceptTask.cancel()
+                await listener.stop()
+                _ = try? await acceptTask.value
+                for server in acceptedServers.withLock({ $0 }) {
+                    await server.stop()
+                }
+                throw error
             }
-
-            // Every per-connection Server should observe peer close and finish cleanly.
-            let allStopped = await eventually { await stoppedCount.value == clientCount }
-            #expect(allStopped)
-            #expect(serverErrors.withLock { $0 }.isEmpty)
 
             await listener.stop()
             try await acceptTask.value
@@ -1965,30 +2186,41 @@
             }
 
             let client = Client(name: "identity-client", version: "1.0.0")
-            let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
-            #expect(await clientTransport.peerIdentity == nil)
-            _ = try await client.connect(transport: clientTransport)
+            do {
+                let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
+                #expect(await clientTransport.peerIdentity == nil)
+                _ = try await client.connect(transport: clientTransport)
 
-            let result = try await client.callTool(name: "whoami")
-            #expect(result.content == [.text("uid:\(expectedEUID)")])
+                let result = try await client.callTool(name: "whoami")
+                #expect(result.content == [.text("uid:\(expectedEUID)")])
 
-            let identity = try #require(observedIdentity.withLock { $0 })
-            #expect(identity.effectiveUserIdentifier == expectedEUID)
-            #expect(identity.effectiveGroupIdentifier == expectedEGID)
-            #if os(macOS)
-                let expectedASID = try #require(currentProcessAuditSessionIdentifier())
-                #expect(identity.processIdentifier == expectedPID)
-                #expect(identity.auditSessionIdentifier == expectedASID)
-                #expect(expectedASID > 0)
-            #else
-                #expect(identity.processIdentifier == nil)
-                #expect(identity.auditSessionIdentifier == nil)
-            #endif
-            #expect(resolvedPrincipal.withLock { $0 } == "uid:\(expectedEUID)")
+                let identity = try #require(observedIdentity.withLock { $0 })
+                #expect(identity.effectiveUserIdentifier == expectedEUID)
+                #expect(identity.effectiveGroupIdentifier == expectedEGID)
+                #if os(macOS)
+                    let expectedASID = try #require(currentProcessAuditSessionIdentifier())
+                    #expect(identity.processIdentifier == expectedPID)
+                    #expect(identity.auditSessionIdentifier == expectedASID)
+                    #expect(expectedASID > 0)
+                #else
+                    #expect(identity.processIdentifier == nil)
+                    #expect(identity.auditSessionIdentifier == nil)
+                #endif
+                #expect(resolvedPrincipal.withLock { $0 } == "uid:\(expectedEUID)")
 
-            // After disconnect, peerIdentity becomes nil.
-            await client.disconnect()
-            #expect(await clientTransport.peerIdentity == nil)
+                // After disconnect, peerIdentity becomes nil.
+                await client.disconnect()
+                #expect(await clientTransport.peerIdentity == nil)
+            } catch {
+                acceptTask.cancel()
+                await client.disconnect()
+                await listener.stop()
+                _ = try? await acceptTask.value
+                if let server = serverBox.withLock({ $0 }) {
+                    await server.stop()
+                }
+                throw error
+            }
 
             await listener.stop()
             try await acceptTask.value
@@ -2102,12 +2334,23 @@
                 version: "1.0.0",
                 configuration: Client.Configuration(protocolMode: .stateless(version: Version.v2026_07_28))
             )
-            let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
             do {
-                _ = try await client.connect(transport: clientTransport)
-                Issue.record("Expected admissionCheck rejection")
-            } catch let error as MCPError {
-                #expect(error == .invalidRequest("Caller EUID not allowed"))
+                let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
+                do {
+                    _ = try await client.connect(transport: clientTransport)
+                    Issue.record("Expected admissionCheck rejection")
+                } catch let error as MCPError {
+                    #expect(error == .invalidRequest("Caller EUID not allowed"))
+                }
+            } catch {
+                acceptTask.cancel()
+                await client.disconnect()
+                await listener.stop()
+                _ = try? await acceptTask.value
+                if let server = serverBox.withLock({ $0 }) {
+                    await server.stop()
+                }
+                throw error
             }
 
             await client.disconnect()
@@ -2215,19 +2458,126 @@
             }
 
             do {
-                let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
-                try await clientTransport.connect()
-                try await clientTransport.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
-                // Drop clientTransport without calling disconnect().
-            }
+                do {
+                    let clientTransport = XPCTransport(endpoint: try #require(listener.endpoint))
+                    try await clientTransport.connect()
+                    try await clientTransport.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
+                    // Drop clientTransport without calling disconnect().
+                }
 
-            let closed = await eventually { await serverSawClose.isSet }
-            #expect(closed)
-            if !closed {
+                let closed = await eventually { await serverSawClose.isSet }
+                #expect(closed)
+                if !closed {
+                    serverTask.cancel()
+                }
+            } catch {
                 serverTask.cancel()
+                await listener.stop()
+                _ = try? await serverTask.value
+                throw error
             }
             await listener.stop()
             try await serverTask.value
+        }
+
+        @Test("XPCTransport(connection:) exchanges messages and populates peerIdentity over real XPC")
+        func rawConnectionInitializerExchangesMessagesAndPopulatesPeerIdentity() async throws {
+            let listener = XPCTransport.Listener()
+            let incoming = try await listener.start()
+            let clientDone = Flag()
+
+            let acceptTask = Task {
+                for try await serverTransport in incoming {
+                    let serverStream = await serverTransport.receive()
+                    try await serverTransport.connect()
+                    for try await data in serverStream {
+                        try await serverTransport.send(data)
+                        _ = await eventually { await clientDone.isSet }
+                        break
+                    }
+                    await serverTransport.disconnect()
+                    break
+                }
+            }
+
+            let rawClient: xpc_connection_t
+            do {
+                let endpoint = try #require(listener.endpoint)
+                rawClient = xpc_connection_create_from_endpoint(endpoint.rawValue)
+            } catch {
+                acceptTask.cancel()
+                await listener.stop()
+                _ = try? await acceptTask.value
+                throw error
+            }
+
+            let clientTransport = XPCTransport(connection: rawClient)
+            let clientStream = await clientTransport.receive()
+            do {
+                try await clientTransport.connect()
+                let payload = Data(#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#.utf8)
+                try await clientTransport.send(payload)
+
+                var iterator = clientStream.makeAsyncIterator()
+                let echoed = try #require(try await iterator.next())
+                #expect(echoed == payload)
+
+                let identity = try #require(await clientTransport.peerIdentity)
+                #expect(identity.effectiveUserIdentifier == geteuid())
+                #expect(identity.effectiveGroupIdentifier == getegid())
+                #if os(macOS)
+                    let expectedASID = try #require(currentProcessAuditSessionIdentifier())
+                    #expect(identity.processIdentifier == getpid())
+                    #expect(identity.auditSessionIdentifier == expectedASID)
+                #else
+                    #expect(identity.processIdentifier == nil)
+                    #expect(identity.auditSessionIdentifier == nil)
+                #endif
+            } catch {
+                await clientDone.set()
+                acceptTask.cancel()
+                await clientTransport.disconnect()
+                await listener.stop()
+                _ = try? await acceptTask.value
+                throw error
+            }
+
+            await clientDone.set()
+            await clientTransport.disconnect()
+            await listener.stop()
+            try await acceptTask.value
+
+            // Also verify XPCTransport.accepted(connection:) from a raw listener event handler
+            // populates peerIdentity immediately after connect() across all Apple platforms.
+            let rawQueue = DispatchQueue(label: "mcp.test.xpc.raw-listener")
+            let rawListener = xpc_connection_create(nil, rawQueue)
+            let rawEndpoint = try #require(XPCTransport.Endpoint(xpc_endpoint_create(rawListener)))
+            let acceptedPeerBox = Locked<XPCTransport?>(nil)
+            xpc_connection_set_event_handler(rawListener) { event in
+                guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
+                let wrapped = XPCTransport.accepted(connection: event)
+                acceptedPeerBox.withLock { current in
+                    if current == nil {
+                        current = wrapped
+                    }
+                }
+            }
+            xpc_connection_activate(rawListener)
+            defer { xpc_connection_cancel(rawListener) }
+
+            let probeClient = XPCTransport(endpoint: rawEndpoint)
+            try await probeClient.connect()
+            try await probeClient.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
+            let gotPeer = await eventually { acceptedPeerBox.withLock { $0 != nil } }
+            #expect(gotPeer)
+            if let acceptedPeer = acceptedPeerBox.withLock({ $0 }) {
+                try await acceptedPeer.connect()
+                let peerID = try #require(await acceptedPeer.peerIdentity)
+                #expect(peerID.effectiveUserIdentifier == geteuid())
+                #expect(peerID.effectiveGroupIdentifier == getegid())
+                await acceptedPeer.disconnect()
+            }
+            await probeClient.disconnect()
         }
 
         @Test("Real PeerRequirement factories apply cleanly and reject unentitled peers in kernel")
@@ -2265,8 +2615,8 @@
                     _ = stream
                 }
 
-                // Real kernel rejection: require a nonexistent entitlement on the listener; an unentitled
-                // client's messages are rejected by libxpc before reaching Server.
+                // 1. Listener-side kernel rejection: strict listener drops an unentitled client
+                //    during check-in before any connection reaches Server.
                 let strictListener = XPCTransport.Listener(
                     peerRequirement: .hasEntitlement("com.example.mcp.nonexistent.entitlement.9f8e7d")
                 )
@@ -2279,39 +2629,179 @@
                     }
                 }
 
-                let clientTransport = XPCTransport(
-                    endpoint: try #require(strictListener.endpoint),
-                    peerRequirement: .hasEntitlement("com.example.mcp.nonexistent.entitlement.9f8e7d")
-                )
-                let receiveStream = await clientTransport.receive()
-                try await clientTransport.connect()
-                _ = try? await clientTransport.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
-
-                var caughtError: Swift.Error?
+                let clientTransport: XPCTransport
                 do {
-                    for try await _ in receiveStream {}
+                    clientTransport = XPCTransport(endpoint: try #require(strictListener.endpoint))
                 } catch {
-                    caughtError = error
+                    acceptTask.cancel()
+                    await strictListener.stop()
+                    _ = try? await acceptTask.value
+                    throw error
                 }
-                let error = try #require(caughtError)
-                let isExpectedRejection: Bool =
-                    if case MCPError.connectionClosed = error {
-                        true
-                    } else if XPCTransportError.Reason.peerRequirementRejected ~= error {
-                        true
-                    } else {
-                        false
+
+                do {
+                    let receiveStream = await clientTransport.receive()
+                    try await clientTransport.connect()
+                    _ = try? await clientTransport.send(Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8))
+
+                    var caughtError: Swift.Error?
+                    do {
+                        for try await _ in receiveStream {}
+                    } catch {
+                        caughtError = error
                     }
-                #expect(isExpectedRejection, "Unexpected error: \(error)")
+                    let error = try #require(caughtError)
+                    let isExpectedRejection: Bool =
+                        if case MCPError.connectionClosed = error {
+                            true
+                        } else if XPCTransportError.Reason.peerRequirementRejected ~= error {
+                            true
+                        } else {
+                            false
+                        }
+                    #expect(isExpectedRejection, "Unexpected error: \(error)")
+                } catch {
+                    acceptTask.cancel()
+                    await clientTransport.disconnect()
+                    await strictListener.stop()
+                    _ = try? await acceptTask.value
+                    throw error
+                }
 
                 await clientTransport.disconnect()
                 await strictListener.stop()
                 try await acceptTask.value
                 #expect(!(await acceptedAny.isSet))
+
+                // 2. Outbound client-side kernel rejection: unrestricted listener replies, so
+                //    libxpc evaluates the client's PeerRequirement on the incoming reply and
+                //    delivers XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT (peerRequirementRejected).
+                let openListener = XPCTransport.Listener()
+                let openStream = try await openListener.start()
+                let replyTask = Task {
+                    for try await serverTransport in openStream {
+                        let serverStream = await serverTransport.receive()
+                        try await serverTransport.connect()
+                        for try await data in serverStream {
+                            _ = try? await serverTransport.send(data)
+                            break
+                        }
+                        await serverTransport.disconnect()
+                        break
+                    }
+                }
+
+                let strictClient: XPCTransport
+                do {
+                    strictClient = XPCTransport(
+                        endpoint: try #require(openListener.endpoint),
+                        peerRequirement: .hasEntitlement("com.example.mcp.nonexistent.entitlement.9f8e7d")
+                    )
+                } catch {
+                    replyTask.cancel()
+                    await openListener.stop()
+                    _ = try? await replyTask.value
+                    throw error
+                }
+
+                do {
+                    let strictReceive = await strictClient.receive()
+                    try await strictClient.connect()
+                    _ = try? await strictClient.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+
+                    var clientError: Swift.Error?
+                    do {
+                        for try await _ in strictReceive {}
+                    } catch {
+                        clientError = error
+                    }
+                    let error = try #require(clientError)
+                    #expect(
+                        XPCTransportError.Reason.peerRequirementRejected ~= error,
+                        "Expected peerRequirementRejected on outbound reply, got: \(error)"
+                    )
+                } catch {
+                    replyTask.cancel()
+                    await strictClient.disconnect()
+                    await openListener.stop()
+                    _ = try? await replyTask.value
+                    throw error
+                }
+
+                await strictClient.disconnect()
+                await openListener.stop()
+                try await replyTask.value
             #endif
         }
 
         #if os(macOS) || targetEnvironment(macCatalyst)
+            @Test("Unregistered Mach listener keeps endpoint nil and fails stream cleanly, and nonexistent serviceName/machServiceName clients fail closed")
+            func unregisteredMachListenerAndNonexistentNamedClientsFailCleanly() async throws {
+                // 1. Mach listener for an unregistered name must NOT crash in start() (F1) and
+                //    must keep endpoint == nil while failing the stream with connectionFailed.
+                let missingMachName = "com.example.mcp.nonexistent.listener.\(UUID().uuidString)"
+                let machListener = XPCTransport.Listener(
+                    machServiceName: missingMachName,
+                    peerRequirement: nil
+                )
+                #expect(machListener.endpoint == nil)
+                let machStream = try await machListener.start()
+                #expect(machListener.endpoint == nil)
+
+                let listenerOutcome = Locked<Result<Void, Swift.Error>?>(nil)
+                let drainTask = Task {
+                    do {
+                        for try await transport in machStream {
+                            await transport.disconnect()
+                        }
+                        listenerOutcome.withLock { $0 = .success(()) }
+                    } catch {
+                        listenerOutcome.withLock { $0 = .failure(error) }
+                    }
+                }
+                defer { drainTask.cancel() }
+                let listenerFinished = await eventually { listenerOutcome.withLock { $0 != nil } }
+                #expect(listenerFinished)
+                if case .failure(let error) = listenerOutcome.withLock({ $0 }) {
+                    #expect(XPCTransportError.Reason.connectionFailed ~= error)
+                } else {
+                    Issue.record("Expected unregistered Mach listener stream to throw connectionFailed")
+                }
+                await machListener.stop()
+
+                // 2. Nonexistent bundled serviceName and Mach serviceName execute their deferred
+                //    .factory closures on connect() and fail closed with connectionClosed (F8).
+                let clients: [XPCTransport] = [
+                    XPCTransport(serviceName: "com.example.mcp.nonexistent.xpc.\(UUID().uuidString)"),
+                    XPCTransport(
+                        machServiceName: "com.example.mcp.nonexistent.mach.\(UUID().uuidString)",
+                        peerRequirement: nil
+                    ),
+                ]
+                for client in clients {
+                    let stream = await client.receive()
+                    try await client.connect()
+                    _ = try? await client.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                    let outcome = Locked<Result<Void, Swift.Error>?>(nil)
+                    let readTask = Task {
+                        do {
+                            for try await _ in stream {}
+                            outcome.withLock { $0 = .success(()) }
+                        } catch {
+                            outcome.withLock { $0 = .failure(error) }
+                        }
+                    }
+                    defer { readTask.cancel() }
+                    let closed = await eventually { outcome.withLock { $0 != nil } }
+                    #expect(closed)
+                    if case .failure(let error) = outcome.withLock({ $0 }) {
+                        #expect(error as? MCPError == .connectionClosed)
+                    } else {
+                        Issue.record("Expected nonexistent XPC service transport to fail with connectionClosed")
+                    }
+                    await client.disconnect()
+                }
+            }
             @Test("Invalid macOS code-signing requirement throws invalidPeerRequirement with status")
             func invalidCodeSigningRequirementThrows() async throws {
                 let invalidRequirement = XPCTransport.PeerRequirement.codeSigningRequirement(
