@@ -834,18 +834,28 @@ struct ToolTests {
             #expect(viaPendingValue == expected)
         }
 
-        // ttlMs at Int.max vs Int64.max + 1 (9223372036854775808 -> nil).
+        // ttlMs at Int.max, Int64.max (saturates to Int.max on 32-bit), and Int64.max + 1 (9223372036854775808 -> nil).
         let maxTTLData = Data(#"{"tools":[{"name":"max-ttl","inputSchema":{}}],"ttlMs":\#(Int.max)}"#.utf8)
         let maxTTLResult: ListTools.Result = try decodeResponseResult(fromResultData: maxTTLData)
         #expect(maxTTLResult.timeToLive == Duration(wireMilliseconds: Int.max))
 
+        let int64MaxTTLData = Data(#"{"tools":[{"name":"i64max-ttl","inputSchema":{}}],"ttlMs":9223372036854775807}"#.utf8)
+        let int64MaxResult: ListTools.Result = try decodeResponseResult(fromResultData: int64MaxTTLData)
+        let int64MaxExpected = try decoder.decode(ListTools.Result.self, from: int64MaxTTLData)
+        #expect(int64MaxResult.timeToLive == Duration(wireMilliseconds: Int.max))
+        #expect(int64MaxResult == int64MaxExpected)
+
         let overflowTTLData = Data(#"{"tools":[{"name":"overflow-ttl","inputSchema":{}}],"ttlMs":9223372036854775808}"#.utf8)
         let overflowValue = try #require(MCPJSON.parseValue(overflowTTLData))
         #expect(overflowValue == (try decoder.decode(Value.self, from: overflowTTLData)))
-        let overflowFast = try #require(ListTools.Result(value: overflowValue))
         let overflowExpected = try decoder.decode(ListTools.Result.self, from: overflowTTLData)
-        #expect(overflowFast.timeToLive == nil)
-        #expect(overflowFast == overflowExpected)
+        #if _pointerBitWidth(_64)
+            let overflowFast = try #require(ListTools.Result(value: overflowValue))
+            #expect(overflowFast.timeToLive == nil)
+            #expect(overflowFast == overflowExpected)
+        #else
+            #expect(ListTools.Result(value: overflowValue) == nil)
+        #endif
         let overflowViaPending: ListTools.Result = try decodeResponseResult(fromResultData: overflowTTLData)
         #expect(overflowViaPending == overflowExpected)
 
