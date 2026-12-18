@@ -328,9 +328,10 @@ expiry—potentially leaving orphaned clients against a misbehaving server—ove
 timestamp as non-expiring and reusing an expired secret.
 
 Transient failures, non-2xx errors, 2xx decode failures, and empty `client_id` responses reset the
-attempt so the next flow retries. `clientIDMetadataDocumentNotSupported` and
-`registrationInformationRequired` also clear cached AS metadata so the next flow re-reads fresh AS
-metadata (and unpinned PRM). A decoded 2xx response that returned a non-empty `client_id` but an
+attempt so the next flow retries. Metadata-driven refusals (`clientIDMetadataDocumentNotSupported`,
+`registrationInformationRequired`, and `registration_endpoint` URL-validation failures:
+`privateIPAddressBlocked`, `insecureAuthorizationServerEndpoint`, `invalidResourceURI`) also clear
+cached AS metadata so the next flow re-reads fresh AS metadata (and unpinned PRM). A decoded 2xx response that returned a non-empty `client_id` but an
 unsupported `token_endpoint_auth_method` or missing `client_secret` returns `.rejectedClient`
 (`registrationResponseInvalid`): the error is cached per issuer for a monotonic cooldown (default
 60s) so repeated challenges do not create orphaned clients; once the cooldown elapses,

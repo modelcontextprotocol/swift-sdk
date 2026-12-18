@@ -2178,6 +2178,56 @@ struct OAuthAuthorizerTests {
             #expect(discovery.fetchProtectedResourceMetadataCallCount == 3)
             #expect(tokenClient.capturedAuthentication == authB)
         }
+
+        // Case 4: registration_endpoint URL-validation refusals clear AS metadata so both AS
+        // metadata updates and unpinned PRM server switches can recover.
+        let urlRefusals: [OAuthAuthorizationError] = [
+            .makePrivateIPAddressBlocked(context: "Client registration endpoint", url: "https://10.0.0.1/register"),
+            .makeInsecureAuthorizationServerEndpoint(
+                context: "Client registration endpoint", url: "http://auth-a.example.com/register"),
+            .makeInvalidResourceURI("Invalid Client registration endpoint: https://auth-a.example.com/register"),
+        ]
+        for refusal in urlRefusals {
+            let discovery = MockDiscoveryClient(authorizationServer: authServerA)
+            let tokenClient = MockTokenClient()
+            let registrar = MockClientRegistrar()
+            registrar.registrationError = refusal
+
+            let authorizer = OAuthAuthorizer(
+                configuration: .clientCredentials(authentication: .dynamicRegistration),
+                tokenStorage: InMemoryOAuthTokenStorage(),
+                urlValidator: MockURLValidator(),
+                discoveryClient: discovery,
+                tokenEndpointClient: tokenClient,
+                clientRegistrar: registrar,
+                authCodeFlow: MockAuthCodeFlow()
+            )
+
+            let thrown = await #expect(throws: OAuthAuthorizationError.self) {
+                _ = try await authorizer.handleChallenge(
+                    statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+            }
+            #expect(thrown?.code == refusal.code)
+            #expect(discovery.fetchProtectedResourceMetadataCallCount == 1)
+            #expect(discovery.fetchAuthorizationServerMetadataCallCount == 1)
+
+            // Next 401 refreshes unpinned PRM and refetches AS metadata, recovering cleanly.
+            registrar.registrationError = nil
+            let recoveredAuth = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
+                clientID: "id-recovered", clientSecret: "secret-recovered")
+            registrar.registrationResult = (
+                response: OAuthClientRegistrationResponse(
+                    clientID: "id-recovered", clientSecret: "secret-recovered",
+                    tokenEndpointAuthMethod: "client_secret_basic", clientSecretExpiresAt: 0),
+                updatedAuthentication: recoveredAuth
+            )
+            let handled = try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+            #expect(handled == true)
+            #expect(discovery.fetchProtectedResourceMetadataCallCount == 2)
+            #expect(discovery.fetchAuthorizationServerMetadataCallCount == 2)
+            #expect(tokenClient.capturedAuthentication == recoveredAuth)
+        }
     }
 
     @Test("403 insufficient_scope refreshes unpinned PRM after rejectedClient and recovers on server switch")

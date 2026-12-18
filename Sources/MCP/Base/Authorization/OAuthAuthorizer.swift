@@ -1901,11 +1901,17 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             state.withLock { state in
                 state.clientRegistrationAttempted = false
                 state.registrationAttemptIssuer = nil
-                if let oauthError = error as? OAuthAuthorizationError,
-                    oauthError.code == .registrationInformationRequired
-                        || oauthError.code == .clientIDMetadataDocumentNotSupported
-                {
-                    state.authorizationServerMetadata = nil
+                if let oauthError = error as? OAuthAuthorizationError {
+                    switch oauthError.code {
+                    case .registrationInformationRequired,
+                        .clientIDMetadataDocumentNotSupported,
+                        .privateIPAddressBlocked,
+                        .insecureAuthorizationServerEndpoint,
+                        .invalidResourceURI:
+                        state.authorizationServerMetadata = nil
+                    default:
+                        break
+                    }
                 }
             }
             throw error
