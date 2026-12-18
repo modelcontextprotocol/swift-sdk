@@ -438,12 +438,15 @@ public actor Server {
     var logger: Logger? { connection?.logger }
 
     private let encoder = MCPJSON.makeSortedEncoder()
-    private let decoder = JSONDecoder()
+    private let decoder = MCPJSON.makeDecoder()
 
     /// The server's implementation information.
     public nonisolated let info: Implementation
     /// Pre-encoded `Value` for immutable `info`, reused across stateless response annotations.
     private nonisolated let encodedServerInfoValue: Value?
+    /// Pre-built single-entry `Metadata` containing `info`, avoiding per-response dictionary
+    /// allocation when handlers return results without custom `_meta`.
+    private nonisolated let encodedServerInfoMeta: Metadata?
     /// Replaced by ``info``.
     @available(*, unavailable, message: "Use info.name")
     public nonisolated var name: String { fatalError() }
@@ -900,7 +903,9 @@ public actor Server {
         admissionCheck: AdmissionCheck? = nil
     ) {
         self.info = info
-        self.encodedServerInfoValue = try? Value(encoding: info)
+        let serverInfoValue = try? Value(encoding: info)
+        self.encodedServerInfoValue = serverInfoValue
+        self.encodedServerInfoMeta = serverInfoValue.map { Metadata(fields: [MetaKey.serverInfo: $0]) }
         self.capabilities = capabilities ?? Capabilities()
         self.derivesCapabilities = capabilities == nil
         self.explicitlyDeclaredDirectoryRead = capabilities?.skills?.directoryRead == true
@@ -2921,14 +2926,16 @@ public actor Server {
             let sliceEnd = data.startIndex + range.upperBound
             // Account for the 2 enclosing containers (`root`, `params`) so sliced `_meta`
             // enforces the exact same nesting depth bound as full-message `Request` decoding.
-            guard
-                let decoded = try? Value.withDecodingDepthOffset(2, operation: {
-                    try decoder.decode(Metadata.self, from: data[sliceStart..<sliceEnd])
-                })
-            else {
+            let slice = data[sliceStart..<sliceEnd]
+            if case .object(let fields) = MCPJSON.parseValue(slice, enclosingDepth: 2) {
+                meta = Metadata(fields: fields)
+            } else if let decoded = try? Value.withDecodingDepthOffset(2, operation: {
+                try decoder.decode(Metadata.self, from: slice)
+            }) {
+                meta = decoded
+            } else {
                 return nil
             }
-            meta = decoded
         } else {
             meta = nil
         }
@@ -4633,6 +4640,10 @@ public actor Server {
                     .methodNotFound(
                         "\(request.method) is not available at protocol version \(info.protocolVersion)"))
             }
+            if !sendResponse && request.method == OpenSubscriptionStream.name {
+                return try await reject(
+                    .invalidRequest("\(OpenSubscriptionStream.name) cannot be sent in a batch"))
+            }
             if !StatelessRequests.isDeclared(request.method, in: capabilities) {
                 if generation == connectionGeneration, let warning = undeclaredCapabilityWarning(request.method) {
                     logger?.warning("\(warning)", metadata: ["method": "\(request.method)"])
@@ -4759,6 +4770,7 @@ public actor Server {
             ? StatelessResponseAnnotation(
                 serverInfo: info,
                 serverInfoValue: serverInfoValue,
+                serverInfoMeta: encodedServerInfoMeta,
                 method: request.method,
                 cacheHint: cacheHint,
                 isCacheable: StatelessRequests.cacheableMethods.contains(request.method))

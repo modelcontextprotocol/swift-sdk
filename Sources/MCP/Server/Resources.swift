@@ -470,20 +470,14 @@ public enum ReadResource: Method {
     }
 }
 
-extension ReadResource.Parameters: MetaMergingParameters {
-    private enum MergedCodingKeys: String, CodingKey {
-        case uri, inputResponses, requestState
-        case meta = "_meta"
-    }
+extension ListResources.Parameters: PlainObjectMetaParameters {}
+extension ListResources.Result: CacheableStatelessResult {}
+extension ListResourceTemplates.Parameters: PlainObjectMetaParameters {}
+extension ListResourceTemplates.Result: CacheableStatelessResult {}
+extension SubscribeToResource.Result: SimpleStatelessResult {}
+extension UnsubscribeFromResource.Result: SimpleStatelessResult {}
 
-    func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws {
-        var container = encoder.container(keyedBy: MergedCodingKeys.self)
-        try container.encode(uri, forKey: .uri)
-        try container.encodeIfPresent(inputResponses, forKey: .inputResponses)
-        try container.encodeIfPresent(requestState, forKey: .requestState)
-        try container.encode(meta, forKey: .meta)
-    }
-}
+extension ReadResource.Parameters: PlainObjectMetaParameters {}
 
 extension ReadResource.Result: StatelessDirectEncodable {
     private enum StatelessAnnotationKeys: String, CodingKey {
@@ -493,16 +487,11 @@ extension ReadResource.Result: StatelessDirectEncodable {
     func encodeWithStatelessAnnotation(
         to encoder: any Encoder,
         serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
         cacheHint: CacheHint?
     ) throws {
         var copy = self
-        if let serverInfoValue {
-            var fields = copy.meta?.fields ?? [:]
-            if fields[MetaKey.serverInfo] == nil {
-                fields[MetaKey.serverInfo] = serverInfoValue
-                copy.meta = Metadata(fields: fields)
-            }
-        }
+        applyStatelessServerInfo(value: serverInfoValue, cachedMeta: serverInfoMeta, to: &copy.meta)
         let isComplete = copy.resultType != .inputRequired
         if isComplete, let cacheHint {
             if copy.timeToLive == nil {

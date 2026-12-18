@@ -809,6 +809,26 @@ public actor Client {
     var abandonedToolCallIDs: [ID] { abandonedToolCalls }
     /// Number of abandoned tool call responses that triggered `tasks/cancel` (for deterministic tests).
     private(set) var abandonedToolTaskCancelCount = 0
+    /// Number of abandoned tool call responses whose payload finished inspection (for deterministic tests).
+    private(set) var abandonedToolTaskInspectionCount = 0
+    /// Number of off-actor abandoned task extractions that reached `finishAbandonedTaskExtraction`
+    /// (incremented before the generation guard, for deterministic tests).
+    private(set) var abandonedToolTaskFinishCount = 0
+    /// Number of large abandoned tool call responses processed via the saturated inline backpressure
+    /// branch (`abandonedTaskExtractions.count >= maxConcurrentAbandonedTaskExtractions`, for tests).
+    private(set) var abandonedToolTaskSaturatedCount = 0
+    /// Bounded pool of in-flight off-actor tasks extracting `taskId` from large abandoned tool responses.
+    private static let maxConcurrentAbandonedTaskExtractions = 4
+    private var abandonedTaskExtractions: [UInt64: Task<Void, Never>] = [:]
+    private var nextAbandonedTaskExtractionToken: UInt64 = 0
+    /// Optional test hook invoked after off-actor abandoned `taskId` extraction completes and
+    /// before resuming on the `Client` actor (for deterministic generation-guard tests).
+    private var afterAbandonedTaskExtraction: (@Sendable () async -> Void)?
+
+    /// Installs a hook awaited after off-actor abandoned `taskId` extraction (for tests).
+    func setAfterAbandonedTaskExtraction(_ hook: (@Sendable () async -> Void)?) {
+        self.afterAbandonedTaskExtraction = hook
+    }
     /// Tasks notified while no poller waited, oldest first, at most
     /// ``maxNotifiedTasks``: the next wait for one ends at once.
     private var notifiedTasks: [ExactString] = []
@@ -1021,12 +1041,17 @@ public actor Client {
     ]
     // Add reusable JSON encoder/decoder
     private let encoder = MCPJSON.makeEncoder()
-    private let decoder = JSONDecoder()
+    private let decoder = MCPJSON.makeDecoder()
+    /// Whether the active transport consumes SEP-2243 HTTP headers in `TransportSendOptions.headers`.
+    private var transportUsesHTTPHeaders = true
     /// Pre-encoded `Value` for immutable `info`, reused across stateless requests.
     private let encodedInfoValue: Value?
     /// Cached `Value` for `capabilities` (and whether the tasks extension was injected),
     /// avoiding repeated `Value(encoding:)` round-trips on stateless requests.
     private var cachedCapabilitiesValue: (capabilities: Capabilities, tasksExtension: Bool, value: Value)?
+    /// Cached immutable base `_meta` envelope for stateless requests when callers pass no custom `_meta`.
+    private var cachedBaseRequestMeta:
+        (version: String, capabilities: Capabilities, tasksExtension: Bool, logLevel: LogLevel?, meta: Metadata)?
 
     /// Creates a client with its name, version, capabilities, and configuration.
     ///
@@ -1198,6 +1223,7 @@ public actor Client {
         serverInfo = nil
         instructions = nil
         self.connection = transport
+        self.transportUsesHTTPHeaders = transport.consumesHTTPHeaders
         toolHeaderParameters = [:]
         logLevel = configuration.logLevel
         toolNameWarnings = ToolNameWarnings()
@@ -1465,7 +1491,8 @@ public actor Client {
         // cannot be clobbered when teardown resumes.
         let wasStateless = isStateless
         let usesStandardHeaders =
-            negotiatedProtocolVersion.map { Version.profile(for: $0).usesStandardHeaders } ?? false
+            transportUsesHTTPHeaders
+            && (negotiatedProtocolVersion.map { Version.profile(for: $0).usesStandardHeaders } ?? false)
         let activeStream = notificationStream
         let streamCancelTimeout = disconnectStreamCancelTimeout
         let closed = detachConnection(sparingCaller: true)
@@ -1688,10 +1715,15 @@ public actor Client {
         self.instructions = nil
         self.task = nil
         self.connection = nil
+        self.transportUsesHTTPHeaders = true
         self.pendingRequests = [:]
         handshakeSubscriptions = []
         pendingToolCalls = []
         abandonedToolCalls = []
+        for extraction in abandonedTaskExtractions.values {
+            extraction.cancel()
+        }
+        abandonedTaskExtractions = [:]
         roundTripCancellers = [:]
         roundTrips = [:]
         roundTripRequestDispatches = [:]
@@ -2055,7 +2087,9 @@ public actor Client {
         }
 
         let notificationData = try encoder.encode(notification)
-        if let version = negotiatedProtocolVersion, Version.profile(for: version).usesStandardHeaders {
+        if transportUsesHTTPHeaders, let version = negotiatedProtocolVersion,
+            Version.profile(for: version).usesStandardHeaders
+        {
             try await connection.send(
                 notificationData,
                 options: TransportSendOptions(headers: [HTTPHeaderName.mcpMethod: notification.method]))
@@ -2942,7 +2976,7 @@ public actor Client {
         }
         let effectiveVersion = request.meta?.protocolVersion ?? negotiatedProtocolVersion
         let usesStandardHeaders = effectiveVersion.map { Version.profile(for: $0).usesStandardHeaders } ?? false
-        if usesStandardHeaders {
+        if usesStandardHeaders && transportUsesHTTPHeaders {
             headers[HTTPHeaderName.mcpMethod] = request.method
             if let name = Self.headerNameValue(for: request) {
                 headers[HTTPHeaderName.mcpName] = MCPRequestHeaders.encode(name)
@@ -3998,7 +4032,7 @@ public actor Client {
             }
             let params: Params?
         }
-        return (try? JSONDecoder().decode(Probe.self, from: data))?.params?._meta?.progressToken
+        return (try? MCPJSON.makeDecoder().decode(Probe.self, from: data))?.params?._meta?.progressToken
     }
 
     /// Lightweight probe that extracts the non-null `id` of a JSON-RPC answer
@@ -4022,7 +4056,7 @@ public actor Client {
 
     private static func decode<T: Decodable>(_ value: Value, as type: T.Type) -> T? {
         guard let data = try? MCPJSON.makeEncoder().encode(value) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        return try? MCPJSON.makeDecoder().decode(T.self, from: data)
     }
 
     /// The client's own handling of `notifications/cancelled` and
@@ -4534,37 +4568,51 @@ public actor Client {
 
     /// The `_meta` envelope of a stateless request; keys already in `existing` win.
     private func requestMeta(version: String, merging existing: Metadata?) -> Metadata {
-        var fields: [String: Value] = [:]
-        fields.reserveCapacity(4 + (existing?.fields.count ?? 0))
-        fields[MetaKey.protocolVersion] = .string(version)
         let tasksExtension = configuration.tasks != nil && Version.profile(for: version).usesTasksExtension
-        if let cached = cachedCapabilitiesValue,
+        let baseMeta: Metadata
+        if let cached = cachedBaseRequestMeta,
+            cached.version == version,
             cached.capabilities == capabilities,
-            cached.tasksExtension == tasksExtension
+            cached.tasksExtension == tasksExtension,
+            cached.logLevel == logLevel
         {
-            fields[MetaKey.clientCapabilities] = cached.value
+            baseMeta = cached.meta
         } else {
-            var declared = capabilities
-            if tasksExtension {
-                var extensions = declared.extensions ?? [:]
-                if extensions[ExtensionID.tasks] == nil { extensions[ExtensionID.tasks] = [:] }
-                declared.extensions = extensions
+            var fields: [String: Value] = [:]
+            fields.reserveCapacity(4)
+            fields[MetaKey.protocolVersion] = .string(version)
+            if let cached = cachedCapabilitiesValue,
+                cached.capabilities == capabilities,
+                cached.tasksExtension == tasksExtension
+            {
+                fields[MetaKey.clientCapabilities] = cached.value
+            } else {
+                var declared = capabilities
+                if tasksExtension {
+                    var extensions = declared.extensions ?? [:]
+                    if extensions[ExtensionID.tasks] == nil { extensions[ExtensionID.tasks] = [:] }
+                    declared.extensions = extensions
+                }
+                if let encoded = try? Value(encoding: declared) {
+                    cachedCapabilitiesValue = (capabilities, tasksExtension, encoded)
+                    fields[MetaKey.clientCapabilities] = encoded
+                }
             }
-            if let encoded = try? Value(encoding: declared) {
-                cachedCapabilitiesValue = (capabilities, tasksExtension, encoded)
-                fields[MetaKey.clientCapabilities] = encoded
+            if let encodedInfoValue {
+                fields[MetaKey.clientInfo] = encodedInfoValue
             }
+            if let logLevel {
+                fields[MetaKey.logLevel] = .string(logLevel.rawValue)
+            }
+            baseMeta = Metadata(fields: fields)
+            cachedBaseRequestMeta = (version, capabilities, tasksExtension, logLevel, baseMeta)
         }
-        if let encodedInfoValue {
-            fields[MetaKey.clientInfo] = encodedInfoValue
+        guard let existing, !existing.fields.isEmpty else {
+            return baseMeta
         }
-        if let logLevel {
-            fields[MetaKey.logLevel] = .string(logLevel.rawValue)
-        }
-        if let existing {
-            fields.merge(existing.fields) { _, own in own }
-        }
-        return Metadata(fields: fields)
+        var merged = baseMeta.fields
+        merged.merge(existing.fields) { _, own in own }
+        return Metadata(fields: merged)
     }
 
     /// Opens a stateless connection with `server/discover` (SEP-2575).
@@ -5399,16 +5447,86 @@ public actor Client {
         }
 
         // The call was cancelled after the server created a task for it.
-        if abandoned,
-            let value = try? decoder.decode(Value.self, from: resultData),
-            let taskID = value.objectValue?["taskId"]?.stringValue
-                ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
-        {
-            abandonedToolTaskCancelCount += 1
+        if abandoned {
             let generation = connectionGeneration
-            Task { [weak self] in
-                await self?.cancelAbandonedTask(id: taskID, generation: generation)
+            if resultData.count < AnyPendingRequest.offActorDecodeThreshold {
+                let taskID = Self.extractAbandonedTaskID(from: resultData, using: decoder)
+                abandonedToolTaskInspectionCount += 1
+                if let taskID {
+                    abandonedToolTaskCancelCount += 1
+                    Task { [weak self] in
+                        await self?.cancelAbandonedTask(id: taskID, generation: generation)
+                    }
+                }
+            } else if abandonedTaskExtractions.count >= Self.maxConcurrentAbandonedTaskExtractions {
+                // Pool is saturated: await off-actor extraction inline so the receive loop applies
+                // backpressure instead of retaining unbounded large buffers, then dispatch
+                // `cancelTask` off the receive loop so it cannot self-deadlock awaiting its reply.
+                abandonedToolTaskSaturatedCount += 1
+                let hook = afterAbandonedTaskExtraction
+                let taskID = await Self.extractAbandonedTaskIDOffActor(from: resultData, afterExtract: hook)
+                guard connectionGeneration == generation else { return }
+                abandonedToolTaskInspectionCount += 1
+                if let taskID {
+                    abandonedToolTaskCancelCount += 1
+                    Task { [weak self] in
+                        await self?.cancelAbandonedTask(id: taskID, generation: generation)
+                    }
+                }
+            } else {
+                // Keep scanning/decoding of large abandoned payloads off the Client actor in a
+                // bounded, disconnect-cancellable pool.
+                let token = nextAbandonedTaskExtractionToken
+                nextAbandonedTaskExtractionToken &+= 1
+                let hook = afterAbandonedTaskExtraction
+                let task = Task { [weak self] in
+                    let taskID = await Self.extractAbandonedTaskIDOffActor(from: resultData, afterExtract: hook)
+                    guard let self else { return }
+                    await self.finishAbandonedTaskExtraction(token: token, taskID: taskID, generation: generation)
+                }
+                abandonedTaskExtractions[token] = task
             }
+        }
+    }
+
+    nonisolated static func extractAbandonedTaskID(
+        from resultData: Data, using decoder: JSONDecoder = MCPJSON.makeDecoder()
+    ) -> String? {
+        if let scanned = MCPJSON.extractTaskID(from: resultData) {
+            return scanned
+        }
+        guard
+            let value = MCPJSON.parseValue(resultData, enclosingDepth: 1)
+                ?? (try? Value.withDecodingDepthOffset(1) {
+                    try decoder.decode(Value.self, from: resultData)
+                })
+        else { return nil }
+        return value.objectValue?["taskId"]?.stringValue
+            ?? value.objectValue?["task"]?.objectValue?["taskId"]?.stringValue
+    }
+
+    @concurrent
+    private nonisolated static func extractAbandonedTaskIDOffActor(
+        from resultData: Data, afterExtract: (@Sendable () async -> Void)? = nil
+    ) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let taskID = extractAbandonedTaskID(from: resultData)
+        if let afterExtract {
+            await afterExtract()
+        }
+        return taskID
+    }
+
+    private func finishAbandonedTaskExtraction(
+        token: UInt64, taskID: String?, generation: Int
+    ) async {
+        abandonedToolTaskFinishCount += 1
+        abandonedTaskExtractions.removeValue(forKey: token)
+        guard connectionGeneration == generation else { return }
+        abandonedToolTaskInspectionCount += 1
+        if let taskID {
+            abandonedToolTaskCancelCount += 1
+            _ = try? await cancelTask(id: taskID)
         }
     }
 

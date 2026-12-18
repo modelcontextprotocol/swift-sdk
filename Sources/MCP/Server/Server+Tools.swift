@@ -436,12 +436,12 @@ extension Server {
         let payload = Value.object(arguments ?? [:])
         let data: Data
         do {
-            data = try JSONEncoder().encode(payload)
+            data = try MCPJSON.makeEncoder().encode(payload)
         } catch {
             return .failure(.error("Invalid arguments for tool '\(safeName)': arguments could not be encoded as JSON."))
         }
         do {
-            return .success(try JSONDecoder().decode(type, from: data))
+            return .success(try MCPJSON.makeDecoder().decode(type, from: data))
         } catch let error as MCPError {
             throw error
         } catch let error as CancellationError {
@@ -494,10 +494,9 @@ extension Server {
     private static func encodeStructuredToolOutput<Output: Encodable>(
         _ output: Output
     ) throws -> CallTool.Result {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let encoder = MCPJSON.makeSortedEncoder()
         let data = try encoder.encode(output)
-        let value = try JSONDecoder().decode(Value.self, from: data)
+        let value = try MCPJSON.parseValue(data) ?? MCPJSON.makeDecoder().decode(Value.self, from: data)
         switch value {
         case .object:
             let jsonText = String(decoding: try encoder.encode(value), as: UTF8.self)

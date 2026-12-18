@@ -74,7 +74,7 @@ extension Metadata {
         guard let value = fields[key], case .object = value,
             let data = try? MCPJSON.makeEncoder().encode(value)
         else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        return try? MCPJSON.makeDecoder().decode(T.self, from: data)
     }
 
     private mutating func encodeField<T: Codable>(_ value: T?, _ key: String) {

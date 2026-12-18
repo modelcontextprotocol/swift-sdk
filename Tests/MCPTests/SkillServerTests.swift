@@ -318,6 +318,103 @@ struct InMemorySkillCatalogTests {
         #expect(alphaDir.resources.map(\.name) == ["SKILL.md", "new.md"])
     }
 
+    @Test("InMemorySkillCatalog.readResource O(1) index preserves percent-encoding, sub-delims, Unicode, and root-prefix rules")
+    func indexedReadResourcePercentEncodingParity() async throws {
+        let catalog = InMemorySkillCatalog([
+            try package("alpha", [
+                "notes/hello world.md": data("spaced"),
+                "notes/v1+beta(1)@host.md": data("subdelims"),
+                "notes/caf\u{00E9}.md": data("nfc-cafe"),
+                "sub/a.md": data("plain-a"),
+            ]),
+        ])
+
+        // Canonical percent-encoded URI hits the O(1) index directly.
+        let canonical = try #require(
+            await catalog.readResource(uri: "skill://alpha/notes/hello%20world.md", context: readContext))
+        #expect(canonical.contents.first?.body == .text("spaced"))
+        #expect(canonical.contents.first?.uri == "skill://alpha/notes/hello%20world.md")
+
+        // Unencoded space, RFC 3986 sub-delims, and raw UTF-8 resolve identically to SkillPackage.file(at:).
+        let unencodedSpace = try #require(
+            await catalog.readResource(uri: "skill://alpha/notes/hello world.md", context: readContext))
+        #expect(unencodedSpace.contents.first?.body == .text("spaced"))
+        let unencodedSubdelims = try #require(
+            await catalog.readResource(uri: "skill://alpha/notes/v1+beta(1)@host.md", context: readContext))
+        #expect(unencodedSubdelims.contents.first?.body == .text("subdelims"))
+        let rawUTF8 = try #require(
+            await catalog.readResource(uri: "skill://alpha/notes/caf\u{00E9}.md", context: readContext))
+        #expect(rawUTF8.contents.first?.body == .text("nfc-cafe"))
+        // NFD percent-encoded URI matches NFC filename via Unicode canonical equivalence.
+        let nfdEncoded = try #require(
+            await catalog.readResource(uri: "skill://alpha/notes/cafe%CC%81.md", context: readContext))
+        #expect(nfdEncoded.contents.first?.body == .text("nfc-cafe"))
+
+        // Alternate percent-encoding of a relative segment (e.g. `%61` for `a`) resolves and preserves requested URI.
+        let alternate = try #require(
+            await catalog.readResource(uri: "skill://alpha/sub/%61.md", context: readContext))
+        #expect(alternate.contents.first?.body == .text("plain-a"))
+        #expect(alternate.contents.first?.uri == "skill://alpha/sub/%61.md")
+
+        // Percent-encoded root segment, encoded slash, malformed escape, or non-skill scheme must NOT match.
+        #expect(await catalog.readResource(uri: "skill://%61lpha/sub/a.md", context: readContext) == nil)
+        #expect(await catalog.readResource(uri: "skill://alpha/sub%2Fa.md", context: readContext) == nil)
+        #expect(await catalog.readResource(uri: "skill://alpha/sub/%ZZ.md", context: readContext) == nil)
+        #expect(await catalog.readResource(uri: "https://example.com/hello%20world.md", context: readContext) == nil)
+
+        // Removing the skill clears its indexed resources immediately.
+        #expect(await catalog.remove(uri: "skill://alpha/SKILL.md") == true)
+        #expect(await catalog.readResource(uri: "skill://alpha/sub/a.md", context: readContext) == nil)
+        #expect(await catalog.readResource(uri: "skill://alpha/sub/%61.md", context: readContext) == nil)
+
+        // Overlapping nested skill paths: first-package-wins on canonical URI, and rootPrefix
+        // mismatch falls back past the nested package (`alpha/beta`) to the outer package (`alpha`).
+        let nestedFirst = InMemorySkillCatalog([
+            try package("alpha/beta", ["doc.md": data("from-nested")]),
+            try package("alpha", ["beta/doc.md": data("from-outer")]),
+        ])
+        let nestedCanonical = try #require(
+            await nestedFirst.readResource(uri: "skill://alpha/beta/doc.md", context: readContext))
+        #expect(nestedCanonical.contents.first?.body == .text("from-nested"))
+        let outerViaEncodedBeta = try #require(
+            await nestedFirst.readResource(uri: "skill://alpha/%62eta/doc.md", context: readContext))
+        #expect(outerViaEncodedBeta.contents.first?.body == .text("from-outer"))
+
+        let outerFirst = InMemorySkillCatalog([
+            try package("alpha", ["beta/doc.md": data("from-outer")]),
+            try package("alpha/beta", ["doc.md": data("from-nested")]),
+        ])
+        let outerCanonical = try #require(
+            await outerFirst.readResource(uri: "skill://alpha/beta/doc.md", context: readContext))
+        #expect(outerCanonical.contents.first?.body == .text("from-outer"))
+
+        // Overlapping NFC vs NFD paths: first package wins even when requested via the second
+        // package's alternate percent-encoded byte sequence.
+        let unicodePrecedence = InMemorySkillCatalog([
+            try package("alpha/beta", ["caf\u{00E9}.md": data("first-nfc")]),
+            try package("alpha", ["beta/cafe\u{0301}.md": data("second-nfd")]),
+        ])
+        let nfdRequest = try #require(
+            await unicodePrecedence.readResource(uri: "skill://alpha/beta/cafe%CC%81.md", context: readContext))
+        #expect(nfdRequest.contents.first?.body == .text("first-nfc"))
+
+        // Cross-ASCII / non-ASCII Unicode canonical equivalence (U+212A KELVIN SIGN <-> ASCII K)
+        // works in both directions.
+        let kelvinIndexed = InMemorySkillCatalog([
+            try package("alpha", ["\u{212A}.md": data("kelvin-file")]),
+        ])
+        let asciiQueryForKelvin = try #require(
+            await kelvinIndexed.readResource(uri: "skill://alpha/K.md", context: readContext))
+        #expect(asciiQueryForKelvin.contents.first?.body == .text("kelvin-file"))
+
+        let asciiIndexed = InMemorySkillCatalog([
+            try package("alpha", ["K.md": data("ascii-k-file")]),
+        ])
+        let kelvinQueryForASCII = try #require(
+            await asciiIndexed.readResource(uri: "skill://alpha/%E2%84%AA.md", context: readContext))
+        #expect(kelvinQueryForASCII.contents.first?.body == .text("ascii-k-file"))
+    }
+
     @Test("Incremental remove returns whether removed and prunes orphaned directories")
     func incrementalRemove() async throws {
         let catalog = InMemorySkillCatalog([

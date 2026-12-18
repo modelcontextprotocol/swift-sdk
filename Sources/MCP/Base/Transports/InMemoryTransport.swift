@@ -222,3 +222,5 @@ public actor InMemoryTransport: Transport {
         messageStream
     }
 }
+
+extension InMemoryTransport: HeaderlessTransport {}

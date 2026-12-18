@@ -79,3 +79,5 @@ public enum DiscoverServer: Method {
         public var serverInfo: Implementation? { meta?.serverInfo }
     }
 }
+
+extension DiscoverServer.Result: CacheableStatelessResult {}

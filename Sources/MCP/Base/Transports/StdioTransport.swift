@@ -1500,4 +1500,6 @@ import Synchronization
             }
         }
     }
+
+    extension StdioTransport: HeaderlessTransport {}
 #endif
