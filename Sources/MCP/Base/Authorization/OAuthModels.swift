@@ -72,6 +72,36 @@ public struct OAuthChallenge: Hashable, Sendable {
     }
 }
 
+extension OAuthChallenge: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description listing sorted parameter names without raw `WWW-Authenticate` values.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var description: String {
+        "OAuthChallenge(parameters: \(sortedParameterNames))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var debugDescription: String { description }
+
+    fileprivate var sortedParameterNames: [String] {
+        LogRedaction.sortedHeaderNames(of: parameters)
+    }
+}
+
+extension OAuthChallenge: CustomReflectable {
+    /// A mirror listing sorted sanitized parameter names without raw values, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: ["parameters": sortedParameterNames],
+            displayStyle: .struct)
+    }
+}
+
 /// Renamed to ``OAuthChallenge``.
 @available(*, unavailable, renamed: "OAuthChallenge")
 public typealias OAuthBearerChallenge = OAuthChallenge
@@ -385,17 +415,18 @@ extension OAuthAccessToken: CustomStringConvertible, CustomDebugStringConvertibl
         keyThumbprint.map { LogRedaction.peerText($0) }
     }
 
-    /// Formats a `Date?` without trapping on Linux when `timeIntervalSinceReferenceDate` is non-finite.
+    /// Formats a `Date?` without trapping on Linux or Windows when `timeIntervalSinceReferenceDate`
+    /// is non-finite or outside `Date.distantPast...Date.distantFuture`.
     fileprivate static func safeDateDescription(_ date: Date?) -> String {
         guard let date else { return "nil" }
-        return date.timeIntervalSinceReferenceDate.isFinite
+        return (Date.distantPast...Date.distantFuture).contains(date)
             ? "\(date)"
             : "\(date.timeIntervalSinceReferenceDate)"
     }
 
     fileprivate var safeExpiresAtForMirror: Any {
         guard let expiresAt else { return Optional<Date>.none as Any }
-        return expiresAt.timeIntervalSinceReferenceDate.isFinite
+        return (Date.distantPast...Date.distantFuture).contains(expiresAt)
             ? (expiresAt as Any)
             : ("\(expiresAt.timeIntervalSinceReferenceDate)" as Any)
     }

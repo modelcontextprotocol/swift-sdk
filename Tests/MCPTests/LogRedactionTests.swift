@@ -1,5 +1,5 @@
 import Crypto
-@preconcurrency import Foundation
+import Foundation
 import Logging
 import Synchronization
 import Testing
@@ -172,20 +172,41 @@ struct LogRedactionTests {
         #expect(token.value == "access-token-secret-xyz")
         #expect(token.refreshToken == "refresh-token-secret-xyz")
 
-        // Optional nil fields and non-finite dates format cleanly without trapping.
-        let minimal = OAuthAccessToken(
-            value: "minimal-secret",
-            expiresAt: Date(timeIntervalSinceReferenceDate: .nan),
-            authorizationServer: nil,
-            refreshToken: nil,
-            clientID: "plain-client"
-        )
-        for text in allRepresentationChannels(of: minimal) {
-            #expect(!text.contains("minimal-secret"), "\(text)")
-            #expect(text.contains("plain-client"), "\(text)")
+        // Optional nil fields, non-finite dates, and out-of-range finite dates format cleanly without trapping.
+        for extremeInterval in [TimeInterval.nan, .infinity, -.infinity, 1e21, 1e300, -1e300, TimeInterval(Int.max)] {
+            let extremeToken = OAuthAccessToken(
+                value: "minimal-secret",
+                expiresAt: Date(timeIntervalSinceReferenceDate: extremeInterval),
+                authorizationServer: nil,
+                refreshToken: nil,
+                clientID: "plain-client"
+            )
+            for text in allRepresentationChannels(of: extremeToken) {
+                #expect(!text.contains("minimal-secret"), "\(text)")
+                #expect(text.contains("plain-client"), "\(text)")
+                #expect(!text.contains("expiresAt: ,"), "\(text)")
+            }
+            #expect(extremeToken.description.contains("refreshToken: nil"))
+            #expect(extremeToken.description.contains("authorizationServer: nil"))
         }
-        #expect(minimal.description.contains("refreshToken: nil"))
-        #expect(minimal.description.contains("authorizationServer: nil"))
+
+        // OAuthChallenge redacts raw WWW-Authenticate parameter values and sanitizes parameter names.
+        let oauthChallenge = OAuthChallenge(parameters: [
+            "resource_metadata": "https://u:rm-pass@auth.example/meta?k=rm-q#rm-frag",
+            "error_description": "raw-peer-desc\r\nINJECTED",
+            "X-Bad\r\nParam": "raw-param-secret",
+        ])
+        for text in allRepresentationChannels(of: oauthChallenge) {
+            #expect(!text.contains("rm-pass"), "\(text)")
+            #expect(!text.contains("rm-q"), "\(text)")
+            #expect(!text.contains("rm-frag"), "\(text)")
+            #expect(!text.contains("raw-peer-desc"), "\(text)")
+            #expect(!text.contains("raw-param-secret"), "\(text)")
+            #expect(!text.contains("\r"), "\(text)")
+            #expect(text.contains("resource_metadata"), "\(text)")
+            #expect(text.contains("error_description"), "\(text)")
+            #expect(text.contains("X-Bad??Param"), "\(text)")
+        }
 
         // Peer-controlled scopes, tokenType, and keyThumbprint strip controls and redact URL-shaped scopes.
         let injectedToken = OAuthAccessToken(
@@ -367,6 +388,38 @@ struct LogRedactionTests {
             #expect(text.contains("Bearer??FAKE"), "\(text)")
             #expect(text.contains("read??FAKE"), "\(text)")
         }
+
+        // EnterpriseIdentityProvider and Endpoint redact endpoint URL secrets and omit allowsLoopbackHTTP.
+        let tokenEndpoint = OAuthConfiguration.EnterpriseIdentityProvider.Endpoint.tokenEndpoint(
+            URL(string: "https://u:idp-tok-pass@idp.example.com/token?k=idp-tok-q#idp-tok-f")!
+        )
+        let issuerEndpoint = OAuthConfiguration.EnterpriseIdentityProvider.Endpoint.issuer(
+            URL(string: "https://u:idp-iss-pass@idp.example.com/issuer?k=idp-iss-q#idp-iss-f")!
+        )
+        for ep in [tokenEndpoint, issuerEndpoint] {
+            for text in allRepresentationChannels(of: ep) {
+                #expect(!text.contains("idp-tok-pass"), "\(text)")
+                #expect(!text.contains("idp-tok-q"), "\(text)")
+                #expect(!text.contains("idp-tok-f"), "\(text)")
+                #expect(!text.contains("idp-iss-pass"), "\(text)")
+                #expect(!text.contains("idp-iss-q"), "\(text)")
+                #expect(!text.contains("idp-iss-f"), "\(text)")
+                #expect(text.contains("https://idp.example.com/"), "\(text)")
+            }
+        }
+        var idp = OAuthConfiguration.EnterpriseIdentityProvider(
+            endpoint: tokenEndpoint,
+            authentication: .clientSecretPost(clientID: "ent-client", clientSecret: "ent-secret-val")
+        )
+        idp.allowsLoopbackHTTP = true
+        for text in allRepresentationChannels(of: idp) {
+            #expect(!text.contains("idp-tok-pass"), "\(text)")
+            #expect(!text.contains("idp-tok-q"), "\(text)")
+            #expect(!text.contains("ent-secret-val"), "\(text)")
+            #expect(!text.contains("allowsLoopbackHTTP"), "\(text)")
+            #expect(text.contains("https://idp.example.com/token"), "\(text)")
+            #expect(text.contains("ent-client"), "\(text)")
+        }
     }
 
     @Test("HTTPRequest and HTTPResponse redact header values, cookies, and raw bodies")
@@ -514,6 +567,23 @@ struct LogRedactionTests {
             #expect(text.contains("tools/call??forged"), "\(text)")
             #expect(text.contains("X-Bad??Header"), "\(text)")
         }
+
+        // HTTPValidationContext masks sessionID and sanitizes method and supportedProtocolVersions.
+        let valCtx = HTTPValidationContext(
+            method: "POST\r\nFAKE",
+            sessionID: "live-session-secret-xyz",
+            isInitializeRequest: false,
+            supportedProtocolVersions: ["2025-11-25", "2026-07-28\r\nFAKE"]
+        )
+        for text in allRepresentationChannels(of: valCtx) {
+            #expect(!text.contains("live-session-secret-xyz"), "\(text)")
+            #expect(!text.contains("\r"), "\(text)")
+            #expect(text.contains("<redacted>"), "\(text)")
+            #expect(text.contains("POST??FAKE"), "\(text)")
+            #expect(text.contains("2026-07-28??FAKE"), "\(text)")
+        }
+        let nilSessionCtx = HTTPValidationContext(method: "GET", sessionID: nil)
+        #expect(nilSessionCtx.description.contains("sessionID: nil"))
     }
 
     @Test("ResultDecodingError omits rawResult across all description and reflection channels")
@@ -1150,6 +1220,28 @@ struct LogRedactionTests {
         #expect(unicodeOAuth.localizedDescription.contains("L’URI est invalide"))
         #expect(!unicodeOAuth.localizedDescription.contains("\r"))
         #expect(!unicodeOAuth.localizedDescription.contains("\u{202E}"))
+
+        // Duplicate `iss` query parameters are stored and redacted independently so a second `iss` with credentials cannot hide inside the first URL's path.
+        let dupIssCallback = URL(
+            string: "https://app.example/cb?code=c&state=s&iss=https://as.example/v1&iss=https://user:dup-iss-pass@evil.example/cb?tok=dup-iss-q"
+        )!
+        let dupIssErr = #expect(throws: OAuthAuthorizationError.self) {
+            _ = try flow.extractCode(
+                from: dupIssCallback,
+                expectedRedirectURI: URL(string: "https://app.example/cb")!,
+                expectedState: "s",
+                expectedIssuer: .init(issuer: "https://as.example/v1", isRequired: true)
+            )
+        }
+        if let dupIssErr {
+            #expect(dupIssErr.code == OAuthAuthorizationError.Code.authorizationResponseIssuerMismatch)
+            for text in allRepresentationChannels(of: dupIssErr) + [dupIssErr.localizedDescription] {
+                #expect(!text.contains("dup-iss-pass"), "\(text)")
+                #expect(!text.contains("dup-iss-q"), "\(text)")
+                #expect(text.contains("https://as.example/v1"), "\(text)")
+                #expect(text.contains("https://evil.example/cb"), "\(text)")
+            }
+        }
     }
 
     @Test("OAuthAuthorizer does not echo invalid protected resource URI strings in errors")
@@ -1783,10 +1875,10 @@ struct LogRedactionTests {
 
         let titleMismatch = ServerCard.Mismatch(
             field: .title,
-            cardValue: "C# Tools",
-            serverValue: "F# Tools"
+            cardValue: "C# Tools — Café",
+            serverValue: "天気サーバー\r\n\u{202E}"
         )
-        #expect(titleMismatch.description == "title: the card says C# Tools, the server says F# Tools")
+        #expect(titleMismatch.description == "title: the card says C# Tools — Café, the server says 天気サーバー???")
 
         let badSchemeRemote = ServerCard.Remote(
             type: .streamableHTTP,

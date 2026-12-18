@@ -766,7 +766,7 @@ extension ServerCard {
 
         public var description: String {
             func format(_ value: String) -> String {
-                field == .title ? LogRedaction.peerText(value, limit: 256) : LogRedaction.urlIfPresent(value)
+                field == .title ? LogRedaction.displayText(value, limit: 256) : LogRedaction.urlIfPresent(value)
             }
             return "\(LogRedaction.peerText(field.rawValue)): the card says \(format(cardValue)), the server says \(serverValue.map(format) ?? "nothing")"
         }
