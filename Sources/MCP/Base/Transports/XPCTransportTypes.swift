@@ -705,6 +705,19 @@
             }
         }
 
+        /// Validates `requirement` end-to-end against both Swift input checks (C-string NUL bytes,
+        /// LWCR dictionary encoding/depth) and `libxpc` itself (code-signing requirement syntax and
+        /// LWCR schema) using a throwaway inactive anonymous connection.
+        static func validatePeerRequirement(_ requirement: XPCTransport.PeerRequirement) throws {
+            let probeQueue = DispatchQueue(label: "mcp.transport.xpc.probe")
+            let probeConnection = xpc_connection_create(nil, probeQueue)
+            let probe = LiveXPCConnection(
+                connection: probeConnection, queue: probeQueue, hasInitialPeerCredentials: false
+            )
+            defer { probe.cancel() }
+            try probe.setPeerRequirement(requirement)
+        }
+
         func setPeerRequirement(_ requirement: XPCTransport.PeerRequirement) throws {
             let lwcrObject = try Self.validateAndBuildLWCR(for: requirement)
 

@@ -251,13 +251,14 @@
         /// directly after passing it to this initializer.
         ///
         /// On platforms where `xpc_connection_get_pid` is unavailable (iOS, iPadOS, Mac Catalyst,
-        /// and visionOS), `XPCTransport(connection:)` defers ``peerIdentity`` until the first
-        /// incoming message arrives (preventing unpopulated outbound tokens from reporting
-        /// `euid == 0`). When wrapping an incoming peer connection received from a non-`sending`
-        /// callback such as `xpc_main` or `xpc_connection_set_event_handler`, use
-        /// ``accepted(connection:peerRequirement:maximumMessageLength:logger:)`` instead—it is
-        /// `nonisolated` for Swift 6 strict concurrency and reports ``peerIdentity`` immediately
-        /// after ``connect()``.
+        /// and visionOS), `XPCTransport(connection:)` treats `connection` as outbound or of unknown
+        /// origin and defers ``peerIdentity`` until the first incoming message arrives (preventing
+        /// unpopulated outbound tokens from reporting `euid == 0`). Both this initializer and
+        /// ``accepted(connection:peerRequirement:maximumMessageLength:logger:)`` accept a
+        /// non-`sending` `xpc_connection_t` directly in Swift 6; when wrapping an incoming peer
+        /// connection received from `xpc_main` or `xpc_connection_set_event_handler`, prefer
+        /// ``accepted(connection:peerRequirement:maximumMessageLength:logger:)`` so ``peerIdentity``
+        /// is reported immediately after ``connect()`` on all Apple platforms.
         ///
         /// - Parameters:
         ///   - connection: An unactivated `xpc_connection_t` handle transferred to this actor.
@@ -294,12 +295,13 @@
         /// Wraps an unactivated incoming peer `xpc_connection_t` accepted by `xpc_main` or a custom
         /// XPC listener's event handler.
         ///
-        /// Unlike ``init(connection:peerRequirement:maximumMessageLength:logger:)``, this factory is
-        /// `nonisolated`, so Swift 6 callers can pass a non-`sending` `xpc_connection_t` parameter
-        /// received from `xpc_main` or `xpc_connection_set_event_handler` directly without a
-        /// region-isolation error. Because the connection was accepted by a listener, `libxpc` has
-        /// already populated its peer credentials and ``peerIdentity`` is available immediately
-        /// after ``connect()`` on all Apple platforms.
+        /// Both ``init(connection:peerRequirement:maximumMessageLength:logger:)`` and this factory
+        /// accept a non-`sending` `xpc_connection_t` directly in Swift 6; the difference is initial
+        /// peer-credential availability. Because `connection` was accepted by a listener, `libxpc`
+        /// has already populated its peer credentials, so this factory marks them available and
+        /// reports ``peerIdentity`` immediately after ``connect()`` on all Apple platforms (whereas
+        /// ``init(connection:peerRequirement:maximumMessageLength:logger:)`` defers ``peerIdentity``
+        /// until the first incoming message on platforms without `xpc_connection_get_pid`).
         ///
         /// The returned transport takes exclusive ownership of `connection`, assigns it a dedicated
         /// serial dispatch queue, and safely cancels and activates it if disconnected or

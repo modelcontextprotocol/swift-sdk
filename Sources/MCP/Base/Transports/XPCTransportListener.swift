@@ -658,11 +658,75 @@
             // MARK: - Bundled XPC Service (`xpc_main`)
 
             #if os(macOS) || targetEnvironment(macCatalyst)
+                final class ServicePeerLimiter: Sendable {
+                    struct State: Sendable {
+                        var active = 0
+                        var droppedSinceFull = 0
+                    }
+
+                    let limit: Int
+                    private let state = Mutex(State())
+
+                    init(limit: Int) {
+                        precondition(limit > 0, "maximumConcurrentPeers must be positive")
+                        self.limit = limit
+                    }
+
+                    /// Attempts to claim a peer slot. Returns `(true, 0)` on success, or
+                    /// `(false, droppedSinceFull)` when at capacity so callers can log on `1`
+                    /// and coalesce repeated rejections during a burst.
+                    func tryAcquire() -> (acquired: Bool, dropCount: Int) {
+                        state.withLock { state in
+                            guard state.active < limit else {
+                                state.droppedSinceFull += 1
+                                return (false, state.droppedSinceFull)
+                            }
+                            state.active += 1
+                            return (true, 0)
+                        }
+                    }
+
+                    /// Releases a claimed peer slot and returns the total number of peers dropped
+                    /// while full since the previous release (`> 1` indicates `dropped - 1`
+                    /// suppressed drops after the initial warning).
+                    func release() -> Int {
+                        state.withLock { state in
+                            precondition(
+                                state.active > 0,
+                                "ServicePeerLimiter released without matching acquire"
+                            )
+                            state.active -= 1
+                            let dropped = state.droppedSinceFull
+                            state.droppedSinceFull = 0
+                            return dropped
+                        }
+                    }
+
+                    var activeCount: Int {
+                        state.withLock { $0.active }
+                    }
+                }
+
                 struct ServiceConfiguration: Sendable {
                     let peerRequirement: PeerRequirement?
                     let maximumMessageLength: Int
+                    let peerLimiter: ServicePeerLimiter
                     let logger: Logger?
                     let handler: @Sendable (XPCTransport) async -> Void
+
+                    init(
+                        peerRequirement: PeerRequirement?,
+                        maximumMessageLength: Int,
+                        maximumConcurrentPeers: Int = 64,
+                        logger: Logger?,
+                        handler: @escaping @Sendable (XPCTransport) async -> Void
+                    ) {
+                        self.peerRequirement = peerRequirement
+                        self.maximumMessageLength = maximumMessageLength
+                        self.peerLimiter = ServicePeerLimiter(limit: maximumConcurrentPeers)
+                        self.logger = logger
+                        self.handler = handler
+                    }
                 }
 
                 private static let serviceState = Mutex<ServiceConfiguration?>(nil)
@@ -677,6 +741,15 @@
                 /// wrapping each incoming peer in an ``XPCTransport`` and running `handler` in a
                 /// task. Call once from the XPC service's entry point; `xpc_main` never returns.
                 ///
+                /// Before entering `xpc_main`, `runService` validates `peerRequirement` against
+                /// `libxpc` (trapping immediately via `preconditionFailure` on malformed syntax,
+                /// invalid LWCR dictionaries, or embedded NUL bytes rather than failing on every
+                /// incoming peer's ``XPCTransport/connect()``).
+                ///
+                /// At most `maximumConcurrentPeers` peer handlers run concurrently; excess incoming
+                /// connections are cancelled immediately before allocating a per-peer queue or
+                /// claiming an XPC transaction.
+                ///
                 /// On macOS, `runService` holds an XPC transaction (`xpc_transaction_begin` /
                 /// `xpc_transaction_end`) for the lifetime of `handler` so `launchd` does not
                 /// idle-exit the service mid-session. Because the transaction ends as soon as
@@ -686,10 +759,13 @@
                 ///
                 /// - Parameters:
                 ///   - peerRequirement: An optional kernel-enforced code-signing or entitlement
-                ///     requirement applied to each accepted peer connection on
-                ///     ``XPCTransport/connect()``.
+                ///     requirement validated at startup and applied to each accepted peer
+                ///     connection on ``XPCTransport/connect()``.
                 ///   - maximumMessageLength: The maximum byte length accepted for a single received
                 ///     payload on each accepted ``XPCTransport``. Defaults to 16 MiB; must be positive.
+                ///   - maximumConcurrentPeers: Maximum number of concurrent peer tasks permitted at
+                ///     once. Excess incoming connections are cancelled immediately. Defaults to `64`;
+                ///     must be positive.
                 ///   - logger: An optional logger passed to each accepted ``XPCTransport``.
                 ///   - handler: An async closure invoked once per incoming peer connection with an
                 ///     unactivated ``XPCTransport``. Must remain running for the lifetime of the
@@ -697,13 +773,18 @@
                 public static func runService(
                     peerRequirement: PeerRequirement? = nil,
                     maximumMessageLength: Int = 16 << 20,
+                    maximumConcurrentPeers: Int = 64,
                     logger: Logger? = nil,
                     handler: @escaping @Sendable (XPCTransport) async -> Void
                 ) -> Never {
                     precondition(maximumMessageLength > 0, "maximumMessageLength must be positive")
+                    precondition(
+                        maximumConcurrentPeers > 0,
+                        "maximumConcurrentPeers must be positive"
+                    )
                     if let peerRequirement {
                         do {
-                            _ = try LiveXPCConnection.validateAndBuildLWCR(for: peerRequirement)
+                            try LiveXPCConnection.validatePeerRequirement(peerRequirement)
                         } catch {
                             preconditionFailure(
                                 "Invalid peerRequirement passed to runService: \(error)"
@@ -713,6 +794,7 @@
                     let configuration = ServiceConfiguration(
                         peerRequirement: peerRequirement,
                         maximumMessageLength: maximumMessageLength,
+                        maximumConcurrentPeers: maximumConcurrentPeers,
                         logger: logger,
                         handler: handler
                     )
@@ -723,17 +805,40 @@
                     }
                     precondition(
                         installed,
-                        "XPCTransport.Listener.runService(peerRequirement:maximumMessageLength:logger:handler:) may only be called once per process"
+                        "XPCTransport.Listener.runService(peerRequirement:maximumMessageLength:maximumConcurrentPeers:logger:handler:) may only be called once per process"
                     )
                     xpc_main(xpcMainTrampoline)
                 }
 
                 @discardableResult
                 static func dispatchServiceConnection(
-                    _ connection: any XPCConnectionProtocol,
+                    _ acceptConnection: () -> (any XPCConnectionProtocol)?,
+                    onReject: () -> Void,
                     configuration: ServiceConfiguration,
+                    onAcquire: (() -> Void)? = nil,
                     onFinish: (@Sendable () -> Void)? = nil
-                ) -> Task<Void, Never> {
+                ) -> Task<Void, Never>? {
+                    let (acquired, dropCount) = configuration.peerLimiter.tryAcquire()
+                    guard acquired else {
+                        onReject()
+                        if dropCount == 1 {
+                            configuration.logger?.warning(
+                                "XPC service rejected incoming peer: maximumConcurrentPeers (\(configuration.peerLimiter.limit)) reached"
+                            )
+                        }
+                        return nil
+                    }
+                    guard let connection = acceptConnection() else {
+                        let dropped = configuration.peerLimiter.release()
+                        if dropped > 1 {
+                            configuration.logger?.warning(
+                                "XPC service rejected \(dropped - 1) additional incoming peer(s) while at maximumConcurrentPeers (\(configuration.peerLimiter.limit))"
+                            )
+                        }
+                        onReject()
+                        return nil
+                    }
+                    onAcquire?()
                     let transport = XPCTransport(
                         liveConnection: connection,
                         peerRequirement: configuration.peerRequirement,
@@ -741,7 +846,15 @@
                         logger: configuration.logger
                     )
                     return Task {
-                        defer { onFinish?() }
+                        defer {
+                            let dropped = configuration.peerLimiter.release()
+                            if dropped > 1 {
+                                configuration.logger?.warning(
+                                    "XPC service rejected \(dropped - 1) additional incoming peer(s) while at maximumConcurrentPeers (\(configuration.peerLimiter.limit))"
+                                )
+                            }
+                            onFinish?()
+                        }
                         await configuration.handler(transport)
                         await transport.disconnect()
                     }
@@ -796,24 +909,29 @@
     #if os(macOS) || targetEnvironment(macCatalyst)
         private func xpcMainTrampoline(_ peer: xpc_connection_t) {
             let pending = PendingPeerConnection(peer)
-            guard let configuration = XPCTransport.Listener.currentServiceConfiguration(),
-                let connection = pending.accept()
-            else {
+            guard let configuration = XPCTransport.Listener.currentServiceConfiguration() else {
                 pending.cancelIfUnclaimed()
                 return
             }
             #if os(macOS)
-                // Hold an XPC transaction across the full asynchronous peer lifecycle so launchd
-                // does not idle-exit the bundled .xpc service after one-way message decoding.
-                xpc_transaction_begin()
+                let onAcquire: (() -> Void)? = {
+                    // Hold an XPC transaction across the full asynchronous peer lifecycle so launchd
+                    // does not idle-exit the bundled .xpc service after one-way message decoding.
+                    xpc_transaction_begin()
+                }
                 let onFinish: (@Sendable () -> Void)? = {
                     xpc_transaction_end()
                 }
             #else
+                let onAcquire: (() -> Void)? = nil
                 let onFinish: (@Sendable () -> Void)? = nil
             #endif
             XPCTransport.Listener.dispatchServiceConnection(
-                connection, configuration: configuration, onFinish: onFinish
+                { pending.accept() },
+                onReject: { pending.cancelIfUnclaimed() },
+                configuration: configuration,
+                onAcquire: onAcquire,
+                onFinish: onFinish
             )
         }
     #endif
