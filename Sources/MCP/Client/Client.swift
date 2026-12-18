@@ -936,14 +936,57 @@ public actor Client {
     /// Number of responses ignored because the request ID was still in `unsentRequests` (for tests).
     private(set) var ignoredUnsentResponseCount = 0
 
+    /// The most notifications buffered on each client notification queue (`inboundQueue`
+    /// and `progressInboundQueue`) while handlers drain slowly, before newer notifications
+    /// are dropped with a rate-limited warning.
+    static let notificationQueueCapacity = 1024
+
+    /// The most wire bytes buffered on each client notification queue while handlers
+    /// drain slowly (an empty queue always accepts at least one notification).
+    static let notificationQueueByteCapacity = 16 << 20
+
+    private var liveNotificationQueueByteCapacity = Client.notificationQueueByteCapacity
+
+    func setNotificationQueueByteCapacity(_ limit: Int) {
+        liveNotificationQueueByteCapacity = max(1, limit)
+    }
+
+    private struct QueuedNotification: Sendable {
+        enum Payload: Sendable {
+            /// Used when the queue was empty on arrival so normal non-backed-up
+            /// traffic never decodes twice.
+            case decoded(Message<AnyNotification>)
+            /// Used while notifications back up in the queue so retained memory
+            /// stays proportional to `byteCount` (wire bytes) instead of holding
+            /// up to 1,024 expanded `Value` trees simultaneously.
+            case raw(Data)
+        }
+
+        let payload: Payload
+        let byteCount: Int
+        let progressToken: ProgressToken?
+    }
+
     /// Notifications in arrival order. Their handlers run one at a time.
-    private var inboundQueue: AsyncStream<Message<AnyNotification>>.Continuation?
+    private var inboundQueue: AsyncStream<QueuedNotification>.Continuation?
     private var inboundTask: Task<Void, Never>?
     /// `notifications/progress` messages in arrival order, dispatched on a
     /// dedicated serial queue so slow unrelated notification handlers cannot
     /// head-of-line block progress delivery or parked RPC responses.
-    private var progressInboundQueue: AsyncStream<Message<AnyNotification>>.Continuation?
+    private var progressInboundQueue: AsyncStream<QueuedNotification>.Continuation?
     private var progressInboundTask: Task<Void, Never>?
+    /// Total wire bytes currently queued in `inboundQueue`.
+    private var queuedGeneralNotificationBytes = 0
+    /// Total wire bytes currently queued in `progressInboundQueue`.
+    private var queuedProgressNotificationBytes = 0
+    /// Consecutive notifications dropped from `inboundQueue` in the current overflow burst.
+    private var droppedGeneralNotificationsInBurst = 0
+    /// Consecutive progress notifications dropped from `progressInboundQueue` in the current overflow burst.
+    private var droppedProgressNotificationsInBurst = 0
+    /// Total notifications dropped from `inboundQueue` (for deterministic tests).
+    private(set) var droppedInboundNotificationCount = 0
+    /// Total progress notifications dropped from `progressInboundQueue` (for deterministic tests).
+    private(set) var droppedProgressNotificationCount = 0
     /// Number of stale `progressHandled` calls ignored because the connection
     /// generation changed (for deterministic tests).
     private(set) var staleProgressHandledCount = 0
@@ -1248,37 +1291,48 @@ public actor Client {
         // unrelated notification handlers cannot block progress delivery or
         // responses parked behind queued progress.
         let clientID = ObjectIdentifier(self)
-        let (inbound, queue) = AsyncStream<Message<AnyNotification>>.makeStream()
+        queuedGeneralNotificationBytes = 0
+        queuedProgressNotificationBytes = 0
+        droppedGeneralNotificationsInBurst = 0
+        droppedProgressNotificationsInBurst = 0
+        let (inbound, queue) = AsyncStream<QueuedNotification>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.notificationQueueCapacity)
+        )
         inboundQueue = queue
         inboundTask = Task {
             await Client.$handlingNotificationQueue.withValue(nil) {
                 await Client.$incomingHandlerToken.withValue(nil) {
-                    for await message in inbound {
+                    for await item in inbound {
                         // A handler that reconnected is not cancelled; the
                         // notifications queued behind it belong to the old connection.
                         if connectionGeneration != generation { break }
                         await Client.$handlingNotificationQueue.withValue(
                             NotificationQueueContext(clientID: clientID, kind: .general, generation: generation)
                         ) {
-                            await self.handleMessage(message)
+                            await self.handleQueuedNotification(item, kind: .general, generation: generation)
                         }
                     }
                 }
             }
         }
-        let (progressInbound, progressQueue) = AsyncStream<Message<AnyNotification>>.makeStream()
+        // `.bufferingOldest` is required for `progressInboundQueue`: when full, only the
+        // incoming notification is dropped rather than evicting an already-queued message
+        // whose `queuedProgress[token]` count was already incremented.
+        let (progressInbound, progressQueue) = AsyncStream<QueuedNotification>.makeStream(
+            bufferingPolicy: .bufferingOldest(Self.notificationQueueCapacity)
+        )
         progressInboundQueue = progressQueue
         progressInboundTask = Task {
             await Client.$handlingNotificationQueue.withValue(nil) {
                 await Client.$incomingHandlerToken.withValue(nil) {
-                    for await message in progressInbound {
+                    for await item in progressInbound {
                         if connectionGeneration != generation { break }
                         await Client.$handlingNotificationQueue.withValue(
                             NotificationQueueContext(clientID: clientID, kind: .progress, generation: generation)
                         ) {
-                            await self.handleMessage(message)
+                            await self.handleQueuedNotification(item, kind: .progress, generation: generation)
                         }
-                        if let token = Self.progressToken(of: message) {
+                        if let token = item.progressToken {
                             await self.progressHandled(token, generation: generation)
                         }
                     }
@@ -1357,12 +1411,9 @@ public actor Client {
                                     }
                                     if notificationHandlers[ExactString(message.method)]?.isEmpty == false {
                                         if message.method == ProgressNotification.name {
-                                            if let token = Self.progressToken(of: message) {
-                                                queuedProgress[token, default: 0] += 1
-                                            }
-                                            progressInboundQueue?.yield(message)
+                                            enqueueProgressNotification(message, rawData: data)
                                         } else {
-                                            inboundQueue?.yield(message)
+                                            enqueueGeneralNotification(message, rawData: data)
                                         }
                                     }
                                 } else {
@@ -1744,6 +1795,11 @@ public actor Client {
         for continuation in streamsToFinish {
             continuation.finish()
         }
+        let transportLogger = transport?.logger
+        flushDroppedNotificationSummary(for: .general, logger: transportLogger)
+        flushDroppedNotificationSummary(for: .progress, logger: transportLogger)
+        queuedGeneralNotificationBytes = 0
+        queuedProgressNotificationBytes = 0
         inboundQueue?.finish()
         inboundQueue = nil
         let clientID = ObjectIdentifier(self)
@@ -1913,12 +1969,18 @@ public actor Client {
     /// Notification handlers run one at a time, in arrival order; progress
     /// notifications (`notifications/progress`) run on their own serial queue so
     /// slow unrelated notification handlers do not block progress delivery or
-    /// responses waiting on queued progress. A request with a progress token is
-    /// answered only after its progress notifications that arrived first were
-    /// handled, so a progress handler must not await a request with a progress
-    /// token sent outside a progress notification handler: when its progress is queued
-    /// behind the handler, its response waits for it and the handler waits
-    /// forever. Start a `Task` for that wait instead.
+    /// responses waiting on queued progress. Each queue buffers up to 1,024
+    /// notifications and 16 MiB of wire payloads (always accepting at least one
+    /// notification on an empty queue); if a slow handler lets a queue fill,
+    /// newer notifications are dropped with a rate-limited warning while built-in
+    /// protocol handling (cancellation, `RequestHandle.progress`, progress
+    /// timeouts, task wakeups, and subscription acknowledgements) continues inline. A request with a
+    /// progress token is answered only after its queued progress notifications
+    /// that arrived first were handled, so a progress handler must not await a
+    /// request with a progress token sent outside a progress notification
+    /// handler: when its progress is queued behind the handler, its response
+    /// waits for it and the handler waits forever. Start a `Task` for that wait
+    /// instead.
     ///
     /// At 2026-07-28, adding or removing a list-changed handler updates the
     /// background `subscriptions/listen` stream.
@@ -3953,6 +4015,173 @@ public actor Client {
             return
         }
         await handleIncomingResponse(incoming)
+    }
+
+    private func handleQueuedNotification(
+        _ item: QueuedNotification,
+        kind: NotificationQueueKind,
+        generation: Int
+    ) async {
+        guard connectionGeneration == generation else { return }
+        switch kind {
+        case .general:
+            queuedGeneralNotificationBytes = max(0, queuedGeneralNotificationBytes - item.byteCount)
+        case .progress:
+            queuedProgressNotificationBytes = max(0, queuedProgressNotificationBytes - item.byteCount)
+        }
+        // Backed-up notifications are stored as compact wire bytes (`Data`) rather than
+        // decoded `Value` trees so the 16 MiB per-queue cap reflects actual retained
+        // memory; normal (empty-queue) arrivals store `.decoded` to avoid a second decode.
+        let message: Message<AnyNotification>?
+        switch item.payload {
+        case .decoded(let decoded):
+            message = decoded
+        case .raw(let rawData):
+            do {
+                message = try decoder.decode(AnyMessage.self, from: rawData)
+            } catch {
+                logger?.debug(
+                    "Failed to decode queued notification",
+                    metadata: [
+                        "queue": kind == .general ? "general" : "progress",
+                        "error": "\(error)",
+                    ]
+                )
+                message = nil
+            }
+        }
+        if let message {
+            await handleMessage(message)
+        }
+        guard connectionGeneration == generation else { return }
+        switch kind {
+        case .general where queuedGeneralNotificationBytes == 0:
+            flushDroppedNotificationSummary(for: .general, logger: logger)
+        case .progress where queuedProgressNotificationBytes == 0:
+            flushDroppedNotificationSummary(for: .progress, logger: logger)
+        default:
+            break
+        }
+    }
+
+    private func enqueueGeneralNotification(_ message: Message<AnyNotification>, rawData: Data) {
+        guard let queue = inboundQueue else { return }
+        let byteCount = rawData.count
+        let wasEmpty = queuedGeneralNotificationBytes == 0
+        let withinByteCap =
+            wasEmpty
+            || byteCount <= liveNotificationQueueByteCapacity - queuedGeneralNotificationBytes
+        guard withinByteCap else {
+            recordDroppedNotification(message, kind: .general)
+            return
+        }
+        let item = QueuedNotification(
+            payload: wasEmpty ? .decoded(message) : .raw(rawData),
+            byteCount: byteCount,
+            progressToken: nil
+        )
+        switch queue.yield(item) {
+        case .enqueued:
+            queuedGeneralNotificationBytes += byteCount
+        case .dropped:
+            recordDroppedNotification(message, kind: .general)
+        case .terminated:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func enqueueProgressNotification(_ message: Message<AnyNotification>, rawData: Data) {
+        guard let queue = progressInboundQueue else { return }
+        let byteCount = rawData.count
+        let wasEmpty = queuedProgressNotificationBytes == 0
+        let withinByteCap =
+            wasEmpty
+            || byteCount <= liveNotificationQueueByteCapacity - queuedProgressNotificationBytes
+        guard withinByteCap else {
+            recordDroppedNotification(message, kind: .progress)
+            return
+        }
+        let token = Self.progressToken(of: message)
+        let item = QueuedNotification(
+            payload: wasEmpty ? .decoded(message) : .raw(rawData),
+            byteCount: byteCount,
+            progressToken: token
+        )
+        switch queue.yield(item) {
+        case .enqueued:
+            // CRITICAL INVARIANT: increment `queuedProgress` and queued bytes only on
+            // `.enqueued` and synchronously on `Client` (no `await` between `yield` and
+            // these increments), so every increment has a matching dequeue/progressHandled
+            // decrement and `parkedResponses` never strands.
+            queuedProgressNotificationBytes += byteCount
+            if let token {
+                queuedProgress[token, default: 0] += 1
+            }
+        case .dropped:
+            recordDroppedNotification(message, kind: .progress)
+        case .terminated:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    private func recordDroppedNotification(_ message: Message<AnyNotification>, kind: NotificationQueueKind) {
+        switch kind {
+        case .general:
+            droppedGeneralNotificationsInBurst += 1
+            droppedInboundNotificationCount += 1
+            if droppedGeneralNotificationsInBurst == 1 {
+                logger?.warning(
+                    "Dropped incoming notification because client notification queue is full",
+                    metadata: [
+                        "queue": "general",
+                        "method": "\(message.method)",
+                        "capacity": "\(Self.notificationQueueCapacity)",
+                        "byteCapacity": "\(liveNotificationQueueByteCapacity)",
+                    ]
+                )
+            }
+        case .progress:
+            droppedProgressNotificationsInBurst += 1
+            droppedProgressNotificationCount += 1
+            if droppedProgressNotificationsInBurst == 1 {
+                logger?.warning(
+                    "Dropped incoming progress notification because client progress queue is full",
+                    metadata: [
+                        "queue": "progress",
+                        "method": "\(message.method)",
+                        "capacity": "\(Self.notificationQueueCapacity)",
+                        "byteCapacity": "\(liveNotificationQueueByteCapacity)",
+                    ]
+                )
+            }
+        }
+    }
+
+    private func flushDroppedNotificationSummary(for kind: NotificationQueueKind, logger: Logger?) {
+        let count: Int
+        switch kind {
+        case .general:
+            count = droppedGeneralNotificationsInBurst
+            droppedGeneralNotificationsInBurst = 0
+        case .progress:
+            count = droppedProgressNotificationsInBurst
+            droppedProgressNotificationsInBurst = 0
+        }
+        guard count > 1 else { return }
+        let queueName = kind == .general ? "general" : "progress"
+        logger?.warning(
+            "Dropped incoming notifications while client notification queue was full",
+            metadata: [
+                "queue": "\(queueName)",
+                "droppedCount": "\(count)",
+                "capacity": "\(Self.notificationQueueCapacity)",
+                "byteCapacity": "\(liveNotificationQueueByteCapacity)",
+            ]
+        )
     }
 
     private func progressHandled(_ token: ProgressToken, generation: Int) async {

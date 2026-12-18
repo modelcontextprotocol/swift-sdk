@@ -544,6 +544,9 @@ struct ChunkedServerSentEvents: AsyncSequence {
                         pending.append(event)
                     }
                 } catch {
+                    // Stop downloading immediately on oversized/malformed SSE frames so
+                    // platforms without `URLSessionDataTask.suspend()` do not buffer the rest.
+                    base.owner.cancel()
                     if pendingIndex < pending.count {
                         pendingError = error
                     } else {
