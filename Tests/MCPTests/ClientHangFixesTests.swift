@@ -4332,10 +4332,12 @@ struct ClientHangFixesTests {
             private var entered = false
             private var exited = false
             private var released = false
+            private var cancelled = false
             private var waiter: CheckedContinuation<Void, Never>?
 
             var isEntered: Bool { entered }
             var isExited: Bool { exited }
+            var sawCancelled: Bool { cancelled }
 
             func pause() async {
                 entered = true
@@ -4344,6 +4346,7 @@ struct ClientHangFixesTests {
                         waiter = continuation
                     }
                 }
+                cancelled = Task.isCancelled
                 exited = true
             }
 
@@ -4404,9 +4407,11 @@ struct ClientHangFixesTests {
         _ = try await connectTask.value
 
         // Release the stale extraction after reconnect and wait until `finishAbandonedTaskExtraction`
-        // actually runs on the Client actor before asserting the generation guard rejected it.
+        // actually runs on the Client actor before asserting both task cancellation and the
+        // generation guard rejected it.
         await gate.release()
         #expect(await eventually { await gate.isExited })
+        #expect(await gate.sawCancelled)
         #expect(await eventually { await client.abandonedToolTaskFinishCount == 1 })
 
         // Issue a normal call on transport2 and verify no stale `tasks/cancel` was ever sent there.
@@ -4536,5 +4541,122 @@ struct ClientHangFixesTests {
         )
         let followUpResult = try await followUpCall.value
         #expect(followUpResult.content == [.text("alive")])
+    }
+
+    @Test("B3a: reconnect while receive loop is paused in saturated abandoned taskId branch cancels stale extraction")
+    func abandonedLargeToolCallSaturatedDisconnectCancelsStaleExtraction() async throws {
+        // Holds all 5 concurrent extractions (4 pooled + 1 saturated inline on the receive loop)
+        // until the client reconnects on transport2, then records whether each task observed cancellation.
+        actor HoldAllGate {
+            private var entered = 0
+            private var exited = 0
+            private var cancelled = 0
+            private var released = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            var enteredCount: Int { entered }
+            var exitedCount: Int { exited }
+            var cancelledCount: Int { cancelled }
+
+            func pause() async {
+                entered += 1
+                if !released {
+                    await withCheckedContinuation { continuation in
+                        waiters.append(continuation)
+                    }
+                }
+                if Task.isCancelled {
+                    cancelled += 1
+                }
+                exited += 1
+            }
+
+            func releaseAll() {
+                released = true
+                let pending = waiters
+                waiters.removeAll()
+                for c in pending { c.resume() }
+            }
+        }
+
+        let gate = HoldAllGate()
+        let transport1 = ScriptedClientTransport()
+        let client = try await connectStateless(transport1)
+        await client.setAfterAbandonedTaskExtraction { await gate.pause() }
+        defer {
+            Task {
+                await gate.releaseAll()
+                await client.setAfterAbandonedTaskExtraction(nil)
+                await client.disconnect()
+            }
+        }
+
+        let totalAbandoned = 5
+        var abandonedIDs: [Value] = []
+        abandonedIDs.reserveCapacity(totalAbandoned)
+        for i in 0..<totalAbandoned {
+            let toolName = "sat_disc_job_\(i)"
+            let callTask = Task { try await client.callTool(name: toolName) }
+            #expect(await eventually {
+                await transport1.sent.contains {
+                    $0["method"]?.stringValue == CallTool.name
+                        && $0["params"]?.objectValue?["name"]?.stringValue == toolName
+                }
+            })
+            let req = try #require(await transport1.sent.last {
+                $0["method"]?.stringValue == CallTool.name
+                    && $0["params"]?.objectValue?["name"]?.stringValue == toolName
+            })
+            abandonedIDs.append(try #require(req["id"]))
+            callTask.cancel()
+            _ = await callTask.result
+        }
+        #expect(await eventually { await client.abandonedToolCallIDs.count == totalAbandoned })
+
+        // Deliver 5 large responses: 4 fill the pool and pause; the 5th enters the saturated
+        // inline branch on the receive loop and pauses at the gate.
+        let largePadding = String(repeating: "w", count: 128 * 1024)
+        for (i, reqID) in abandonedIDs.enumerated() {
+            let idJSON = String(decoding: try MCPJSON.makeEncoder().encode(reqID), as: UTF8.self)
+            await transport1.deliver(
+                #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"padding":"\#(largePadding)","taskId":"sat-stale-\#(i)","status":"working"}}"#
+            )
+        }
+        #expect(await eventually { await gate.enteredCount == totalAbandoned })
+        #expect(await client.abandonedToolTaskSaturatedCount == 1)
+
+        // Reconnect on transport2 (calls releaseConnection(), cancelling both the receive loop
+        // paused in the saturated branch and all 4 pooled extraction tasks, and advancing
+        // connectionGeneration).
+        let transport2 = ScriptedClientTransport()
+        let connectTask = Task { try await client.connect(transport: transport2) }
+        let discoverReq = try await transport2.message(1)
+        let discoverID = try #require(discoverReq["id"])
+        let discoverIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(discoverID), as: UTF8.self)
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","id":\#(discoverIDJSON),"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}"#
+        )
+        _ = try await connectTask.value
+
+        // Release all 5 paused extractions and verify every one observed cancellation and hit its
+        // generation guard without sending any stale `tasks/cancel` on transport2.
+        await gate.releaseAll()
+        #expect(await eventually { await gate.exitedCount == totalAbandoned })
+        #expect(await gate.cancelledCount == totalAbandoned)
+        #expect(await eventually { await client.abandonedToolTaskFinishCount == totalAbandoned })
+
+        let freshCall = Task { try await client.callTool(name: "fresh_after_saturated_reconnect") }
+        let freshReq = try await transport2.message(2)
+        let freshID = try #require(freshReq["id"])
+        let freshIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(freshID), as: UTF8.self)
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","id":\#(freshIDJSON),"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}"#
+        )
+        _ = try await freshCall.value
+
+        #expect(await client.abandonedToolTaskInspectionCount == 0)
+        #expect(await client.abandonedToolTaskCancelCount == 0)
+        let sentOnNew = await transport2.sent
+        #expect(!sentOnNew.contains { $0["method"]?.stringValue == CancelTask.name })
     }
 }

@@ -856,6 +856,7 @@ struct MCPJSONTests {
             "9223372036854775296.0", // whole-number decimal near Int.max -> fallback
             "9223372036854775807.0", // Int.max.0 -> fallback
             "-9223372036854775808.0", // Int.min.0 -> fallback
+            "-9223372036854775809.0", // overflowed negative whole decimal rounding to -2^63 -> fallback
             "9007199254740991.5", // rounds to 2^53 in Double -> fallback to Foundation (.double)
             "-9007199254740991.5", // rounds to -2^53 in Double -> fallback to Foundation (.double)
             "9007199254740992.4", // fractional in [2^53, 2^63] -> fallback to Foundation (.double)
@@ -863,6 +864,8 @@ struct MCPJSONTests {
             "-9223372036854775809.5", // rounds to Int.min in Double -> fallback to Foundation (.double)
             #"{"k":1,"k":2,"k":"last"}"#, // duplicate keys -> fallback to Foundation
             #"{"a":1} trailing"#,
+            "\"", // trailing quote at EOF (empty remainder before memchr)
+            "{\"", // trailing quote at EOF inside object key (empty remainder before memchr)
             #""unterminated"#,
             #""a\""#,
             #""\x20""#,
@@ -885,7 +888,8 @@ struct MCPJSONTests {
         // Verify fallback numbers in [2^53, 2^63] still match Foundation identically through MCPJSON.makeDecoder().
         let precisionFallbackCases = [
             "1e18", "1.00000000000001e17", "9.22337203685e18", "1000000000001e6",
-            "9007199254740993.0", "9223372036854775296.0", "9223372036854775807.0", "-9223372036854775808.0",
+            "9007199254740993.0", "9223372036854775296.0", "9223372036854775807.0",
+            "-9223372036854775808.0", "-9223372036854775809.0",
             "9007199254740991.5", "-9007199254740991.5", "9007199254740992.4",
             "9007199254740993.5", "-9223372036854775809.5",
         ]
@@ -1222,11 +1226,11 @@ struct MCPJSONTests {
         #expect(MCPJSON.extractTaskID(from: Data(#"{"taskId":"t-v2"} trailing"#.utf8)) == nil)
         #expect(MCPJSON.extractTaskID(from: Data("not json".utf8)) == nil)
 
-        // Depth boundaries at 511, 512, and 513 total containers (root object + nested arrays).
+        // Explicit maximumDepth = 512 verifies iterative zero-heap bounds at 511, 512, and 513.
         for (totalDepth, expectScanned) in [(511, true), (512, true), (513, false)] {
             let inner = String(repeating: "[", count: totalDepth - 1) + String(repeating: "]", count: totalDepth - 1)
             let payload = Data(#"{"skip":\#(inner),"taskId":"t-deep"}"#.utf8)
-            let extracted = MCPJSON.extractTaskID(from: payload)
+            let extracted = MCPJSON.extractTaskID(from: payload, maximumDepth: 512)
             if expectScanned {
                 #expect(extracted == .some("t-deep"), "Expected extractTaskID fast path at total depth \(totalDepth)")
             } else {
@@ -1234,17 +1238,28 @@ struct MCPJSONTests {
             }
         }
 
-        // Client.extractAbandonedTaskID fallback path (triggered by escaped key) enforces
-        // Value.maximumCodingDepth with enclosingDepth = 1, matching full-envelope JSONDecoder.
+        // Default Value.maximumCodingDepth (80) with enclosingDepth = 1: both the unescaped fast
+        // path and the escaped-key fallback in Client.extractAbandonedTaskID enforce identical
+        // depth bounds matching full-envelope JSONDecoder.
         let maxDepth = Value.maximumCodingDepth
         let atLimitInner = String(repeating: "[", count: maxDepth - 2) + String(repeating: "]", count: maxDepth - 2)
         let overLimitInner = String(repeating: "[", count: maxDepth - 1) + String(repeating: "]", count: maxDepth - 1)
+
+        // Unescaped key path: succeeds at limit, returns nil at limit+1 (matching fallback).
+        let unescapedAtLimit = Data(#"{"taskId":"t-limit","deep":\#(atLimitInner)}"#.utf8)
+        let unescapedOverLimit = Data(#"{"taskId":"t-over","deep":\#(overLimitInner)}"#.utf8)
+        #expect(MCPJSON.extractTaskID(from: unescapedAtLimit, enclosingDepth: 1) == .some("t-limit"))
+        #expect(Client.extractAbandonedTaskID(from: unescapedAtLimit) == "t-limit")
+        #expect(MCPJSON.extractTaskID(from: unescapedOverLimit, enclosingDepth: 1) == nil)
+        #expect(Client.extractAbandonedTaskID(from: unescapedOverLimit) == nil)
+
+        // Escaped key path (falls back to parseValue / JSONDecoder): identical limit & limit+1 behavior.
         let atLimitResult = Data(#"{"\u0074askId":"t-limit","deep":\#(atLimitInner)}"#.utf8)
         let overLimitResult = Data(#"{"\u0074askId":"t-over","deep":\#(overLimitInner)}"#.utf8)
         let atLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":{"\u0074askId":"t-limit","deep":\#(atLimitInner)}}"#.utf8)
         let overLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":{"\u0074askId":"t-over","deep":\#(overLimitInner)}}"#.utf8)
 
-        #expect(MCPJSON.extractTaskID(from: atLimitResult) == nil)
+        #expect(MCPJSON.extractTaskID(from: atLimitResult, enclosingDepth: 1) == nil)
         #expect(Client.extractAbandonedTaskID(from: atLimitResult) == "t-limit")
         let decodedEnvelope = try JSONDecoder().decode(Response<AnyMethod>.self, from: atLimitEnvelope)
         if case .success(let value) = decodedEnvelope.result {
@@ -1253,7 +1268,7 @@ struct MCPJSONTests {
             Issue.record("Expected success response at extractAbandonedTaskID depth limit")
         }
 
-        #expect(MCPJSON.extractTaskID(from: overLimitResult) == nil)
+        #expect(MCPJSON.extractTaskID(from: overLimitResult, enclosingDepth: 1) == nil)
         #expect(Client.extractAbandonedTaskID(from: overLimitResult) == nil)
         for dec in [JSONDecoder(), MCPJSON.makeDecoder()] {
             expectDataCorrupted { _ = try dec.decode(Response<AnyMethod>.self, from: overLimitEnvelope) }
