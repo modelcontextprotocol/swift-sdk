@@ -18,6 +18,8 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
             case maximumSubscriptionStreams(Int)
             case maximumSubscriptionStreamsPerPrincipal(Int)
             case maximumSubscriptionsPerStream(Int)
+            case maximumConcurrentRequests(Int?)
+            case maximumQueuedRequests(Int)
         }
 
         fileprivate let storage: Storage
@@ -64,6 +66,22 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
         /// - Returns: A configuration option setting ``Server/Configuration/defaultCacheHint``.
         public static func defaultCacheHint(_ hint: CacheHint) -> Option {
             Option(.defaultCacheHint(hint))
+        }
+
+        /// Sets the maximum number of concurrent application requests, or `nil` for unlimited.
+        ///
+        /// - Parameter limit: See ``Server/Configuration/maximumConcurrentRequests``.
+        /// - Returns: A configuration option setting ``Server/Configuration/maximumConcurrentRequests``.
+        public static func maximumConcurrentRequests(_ limit: Int?) -> Option {
+            Option(.maximumConcurrentRequests(limit))
+        }
+
+        /// Sets the maximum number of application requests waiting in FIFO order.
+        ///
+        /// - Parameter limit: See ``Server/Configuration/maximumQueuedRequests``.
+        /// - Returns: A configuration option setting ``Server/Configuration/maximumQueuedRequests``.
+        public static func maximumQueuedRequests(_ limit: Int) -> Option {
+            Option(.maximumQueuedRequests(limit))
         }
 
         /// Sets the maximum number of open `subscriptions/listen` streams.
@@ -121,6 +139,10 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
                 maximumSubscriptionStreamsPerPrincipal = limit
             case .maximumSubscriptionsPerStream(let limit):
                 maximumSubscriptionsPerStream = limit
+            case .maximumConcurrentRequests(let limit):
+                maximumConcurrentRequests = limit
+            case .maximumQueuedRequests(let limit):
+                maximumQueuedRequests = limit
             }
         }
     }

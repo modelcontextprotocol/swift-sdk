@@ -57,3 +57,15 @@ func makeAdmittedServer() -> Server {
     )
 }
 // endsnippet
+
+// snippet: request-admission
+/// Limits application work while leaving responses, cancellation, and ping responsive.
+func makeBoundedServer() -> Server {
+    Server(
+        name: "bounded", version: "1.0.0",
+        configuration: [
+            .maximumConcurrentRequests(4),
+            .maximumQueuedRequests(8),
+        ])
+}
+// endsnippet

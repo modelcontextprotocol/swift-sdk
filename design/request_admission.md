@@ -1,0 +1,49 @@
+# Server request admission
+
+Issue [#319](https://github.com/modelcontextprotocol/swift-sdk/issues/319) adds opt-in
+resource management in `Server`, independently of the transport. It builds on the
+[value-queue prototype](https://github.com/RouteObjects/swift-sdk/tree/routeobjects/pilot)
+from Craig Munro / RouteObjects, adapted to the current connection-generation and
+request-lifetime architecture. No new wire error code or retry contract is introduced.
+
+## Configuration
+
+`maximumConcurrentRequests: Int? = nil` preserves unlimited default admission. A non-nil
+value clamps to at least one; JSON rejects values below one. `maximumQueuedRequests: Int = 0`
+clamps to zero or above; JSON rejects negative values. Missing saved keys use their defaults.
+Both fields have `Server.Configuration.Option` equivalents. Configuration is immutable for
+a `Server` instance.
+
+## Ownership and execution
+
+The receive loop reserves the request ID and execution capacity synchronously, before any
+HTTP context lookup. A bounded FIFO holds decoded request values without allocating tasks.
+Only admitted work creates a dispatch task and the existing cancellable handler task.
+Cancelled running work retains its execution token until the real handler exits, even when
+ID correlation is released for cancellation. Tokens and connection generations prevent an
+old completion from freeing a replacement request's slot.
+
+A configured limit applies globally to ordinary requests and batch items. Completed batch
+items accumulate their replies without occupying execution slots. The final item retains
+its slot while delivering the aggregate, so stalled output cannot grow unlimited completed
+batches. If cancellation finishes a batch whose other replies are ready, final delivery
+reuses the freed queue position. Batch response ownership lasts until delivery completes.
+Batch item and response-byte budgets remain deferred; these controls do not bound arbitrary
+application allocations, transport receive buffers, or notifications. Non-cooperative handlers
+can outlive a stopped connection; the next connection starts fresh accounting.
+
+## Control traffic and streams
+
+Overload uses `MCPError.internalError("Server overloaded")`, the standard -32603 code on
+both supported protocol eras. Refusals use the existing `ErrorReplyQueue`, including its
+1,024-item and 4-MiB bounds and warning/drop behavior when full. Refusal IDs remain reserved
+through delivery. Ping has a separate four-slot pool while admission is enabled, including
+custom handlers and response delivery; it still passes through normal protocol classification
+and admission checks. Invalid stateless ping remains -32601. Receiving responses and
+cancellation never waits for an application or ping slot.
+
+`subscriptions/listen` occupies an application slot during setup, then releases it once the
+listener is registered. Its long-lived task and ID remain governed by subscription limits.
+Shutdown discards the FIFO and cancels active work while allowing existing subscription
+teardown. A new connection receives fresh accounting; old tasks cannot mutate it. This does
+not force non-cooperative application code to exit or impose a process shutdown deadline.
