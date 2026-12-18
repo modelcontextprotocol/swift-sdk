@@ -5,6 +5,168 @@ import Synchronization
     import FoundationNetworking
 #endif
 
+/// Value-type watermark hysteresis and transition-serialization state machine
+/// used by ``DarwinStreamingTaskDelegate`` to bound in-flight buffered bytes
+/// between `URLSessionDataDelegate` callbacks and ``ResponseBody/AsyncIterator``.
+///
+/// On Apple platforms, ``DarwinStreamingTaskDelegate`` embeds `BackpressureState`
+/// inside its single `Mutex<State>` and drives `URLSessionDataTask.suspend()` /
+/// `resume()` through the shared ``Mutex`` backpressure helpers
+/// (`backpressureDidBuffer`, `backpressureDidConsume`, `backpressureReconcile`,
+/// `backpressureCancel`). At most one `suspend()` is outstanding at a time,
+/// resumed once drained strictly below ``lowWaterMark`` (or cleared without
+/// resuming on ``markCompleted()`` / ``cancel()``). While suspended,
+/// `URLSession`'s own inactivity timeout is paused; caller-side Swift task
+/// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
+/// `onTermination` -> `recordReaderCancellationAndCancel` -> `task.cancel()`.
+///
+/// On Linux (`swift-corelibs-foundation`, verified on `swift:6.2-rhel-ubi9` / libcurl 7.76
+/// and `swift:6.2-noble` / libcurl 8.5), `URLSessionDataTask.suspend()` tears down the
+/// active libcurl transfer (`ECONNRESET`) and `resume()` re-sends the entire HTTP request
+/// (including non-idempotent POSTs) from byte 0 on a new connection while concatenating
+/// the second response body onto the first. Linux therefore uses
+/// ``StreamingSessionDelegate`` and ``ResponseBody/Completion`` without
+/// `BackpressureState`, relying on `StreamingSessionDelegate`'s `maximumBytes` /
+/// `maximumBytesForResponse` caps, immediate `cancel()` in ``ResponseBody/collect(limit:)``,
+/// and immediate task cancellation in ``ChunkedServerSentEvents`` when an SSE frame
+/// exceeds its limit.
+///
+/// Concurrency invariant: the enclosing `Mutex` lock is never held across any
+/// `URLSessionDataTask` call (`suspend`, `resume`, `cancel`), preventing
+/// same-thread reentrancy deadlocks (for example `task.cancel()` ->
+/// `URLProtocol.stopLoading()` -> `didCompleteWithError` -> `markCompleted()`)
+/// and A-B/B-A lock-order inversions with `URLSession`. `suspend()` and
+/// `resume()` are strictly serialized outside the lock via the
+/// `applyingTransition` flag and `backpressureReconcile` loop so an out-of-order
+/// `suspend()` cannot execute after a subsequent `resume()` and leave the task
+/// permanently stalled.
+struct BackpressureState {
+    static let highWaterMark = 256 << 10
+    static let lowWaterMark = 128 << 10
+
+    var bufferedBytes = 0
+    /// Desired suspended state based on the hysteresis watermarks.
+    var wantSuspended = false
+    /// Last suspended state actually applied to the underlying task.
+    var appliedSuspended = false
+    /// True while one thread is actively reconciling `appliedSuspended` toward
+    /// `wantSuspended` outside the lock.
+    var applyingTransition = false
+    var completed = false
+    var cancelled = false
+    var suspendCount = 0
+    var resumeCount = 0
+
+    var stats: (suspends: Int, resumes: Int) {
+        (suspendCount, resumeCount)
+    }
+
+    mutating func didBuffer(_ byteCount: Int) -> Bool {
+        guard byteCount > 0, !completed else { return false }
+        bufferedBytes += byteCount
+        guard !wantSuspended, bufferedBytes >= Self.highWaterMark else {
+            return false
+        }
+        wantSuspended = true
+        guard !applyingTransition else { return false }
+        applyingTransition = true
+        return true
+    }
+
+    mutating func didConsume(_ byteCount: Int) -> Bool {
+        guard byteCount > 0 else { return false }
+        bufferedBytes = Swift.max(0, bufferedBytes - byteCount)
+        guard !completed, wantSuspended, bufferedBytes < Self.lowWaterMark else {
+            return false
+        }
+        wantSuspended = false
+        guard !applyingTransition else { return false }
+        applyingTransition = true
+        return true
+    }
+
+    mutating func nextTransition() -> Bool? {
+        guard !completed else {
+            applyingTransition = false
+            return nil
+        }
+        if wantSuspended == appliedSuspended {
+            applyingTransition = false
+            return nil
+        }
+        appliedSuspended = wantSuspended
+        if appliedSuspended {
+            suspendCount += 1
+        } else {
+            resumeCount += 1
+        }
+        return appliedSuspended
+    }
+
+    mutating func markCompleted() {
+        completed = true
+        wantSuspended = false
+    }
+
+    mutating func cancel() -> Bool {
+        let alreadyDone = completed || cancelled
+        completed = true
+        wantSuspended = false
+        cancelled = true
+        return !alreadyDone
+    }
+}
+
+/// A mutex-protected state struct that embeds a ``BackpressureState`` so
+/// production delegates and unit tests share one reconcile driver with zero
+/// extra allocations or locks.
+protocol BackpressureHosting {
+    var backpressure: BackpressureState { get set }
+}
+
+extension Mutex where Value: BackpressureHosting {
+    func backpressureDidBuffer(
+        _ byteCount: Int,
+        onSuspend: () -> Void,
+        onResume: () -> Void
+    ) {
+        guard byteCount > 0 else { return }
+        if withLock({ $0.backpressure.didBuffer(byteCount) }) {
+            backpressureReconcile(onSuspend: onSuspend, onResume: onResume)
+        }
+    }
+
+    func backpressureDidConsume(
+        _ byteCount: Int,
+        onSuspend: () -> Void,
+        onResume: () -> Void
+    ) {
+        guard byteCount > 0 else { return }
+        if withLock({ $0.backpressure.didConsume(byteCount) }) {
+            backpressureReconcile(onSuspend: onSuspend, onResume: onResume)
+        }
+    }
+
+    func backpressureReconcile(
+        onSuspend: () -> Void,
+        onResume: () -> Void
+    ) {
+        while let shouldSuspend = withLock({ $0.backpressure.nextTransition() }) {
+            if shouldSuspend {
+                onSuspend()
+            } else {
+                onResume()
+            }
+        }
+    }
+
+    func backpressureCancel(onCancel: () -> Void) {
+        if withLock({ $0.backpressure.cancel() }) {
+            onCancel()
+        }
+    }
+}
+
 /// The body of an HTTP response, read as it arrives in `Data` chunks.
 ///
 /// On Apple platforms a per-task ``DarwinStreamingTaskDelegate`` delivers `URLSessionDataTask`
@@ -18,22 +180,37 @@ struct ResponseBody: AsyncSequence, Sendable {
     var redirectChain = HTTPRedirectChain()
 
     let chunks: AsyncThrowingStream<Data, Swift.Error>
-    let cancellation: Cancellation
-    let backpressure: Backpressure?
     let owner: Owner
+
+    /// Whether the underlying `URLSessionDataTask` has already finished or been cancelled.
+    var isCompleted: Bool { owner.isCompleted }
+
+    /// Backpressure suspend/resume counts, or `nil` when backpressure is not active.
+    var backpressureStats: (suspends: Int, resumes: Int)? { owner.backpressureStats }
 
     init(
         chunks: AsyncThrowingStream<Data, Swift.Error>,
         task: URLSessionDataTask,
         cancellation: Cancellation,
-        backpressure: Backpressure?,
         completion: Completion = Completion()
     ) {
         self.chunks = chunks
-        self.cancellation = cancellation
-        self.backpressure = backpressure
-        self.owner = Owner(task: task, backpressure: backpressure, completion: completion)
+        self.owner = Owner(
+            task: task,
+            cancellation: cancellation,
+            completion: completion)
     }
+
+    #if !canImport(FoundationNetworking)
+        init(
+            chunks: AsyncThrowingStream<Data, Swift.Error>,
+            task: URLSessionDataTask,
+            delegate: DarwinStreamingTaskDelegate
+        ) {
+            self.chunks = chunks
+            self.owner = Owner(task: task, control: .darwin(delegate))
+        }
+    #endif
 
     /// Tracks whether the underlying `URLSessionDataTask` has already finished
     /// or been cancelled, so redundant `task.cancel()` calls (which can trigger
@@ -41,6 +218,8 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// are suppressed.
     final class Completion: Sendable {
         private let finished = Mutex(false)
+
+        var isCompleted: Bool { finished.withLock { $0 } }
 
         /// Claims cancellation rights once. Returns `true` only on the first
         /// call before ``markCompleted()``, ensuring `task.cancel()` runs at most once.
@@ -63,25 +242,90 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// `URLSession.AsyncBytes` lifetime so unconsumed or truncated responses
     /// cannot strand a suspended task or HTTP connection slot.
     final class Owner: Sendable {
-        let task: URLSessionDataTask
-        let backpressure: Backpressure?
-        let completion: Completion
+        enum Control: Sendable {
+            #if !canImport(FoundationNetworking)
+                case darwin(DarwinStreamingTaskDelegate)
+            #endif
+            case completion(
+                cancellation: Cancellation,
+                completion: Completion
+            )
+        }
 
-        init(
+        let task: URLSessionDataTask
+        let control: Control
+
+        init(task: URLSessionDataTask, control: Control) {
+            self.task = task
+            self.control = control
+        }
+
+        convenience init(
             task: URLSessionDataTask,
-            backpressure: Backpressure?,
+            cancellation: Cancellation = Cancellation(),
             completion: Completion = Completion()
         ) {
-            self.task = task
-            self.backpressure = backpressure
-            self.completion = completion
+            self.init(
+                task: task,
+                control: .completion(
+                    cancellation: cancellation,
+                    completion: completion))
+        }
+
+        var isCompleted: Bool {
+            switch control {
+            #if !canImport(FoundationNetworking)
+                case .darwin(let delegate):
+                    delegate.isCompleted
+            #endif
+            case .completion(_, let completion):
+                completion.isCompleted
+            }
+        }
+
+        var isReaderCancelled: Bool {
+            switch control {
+            #if !canImport(FoundationNetworking)
+                case .darwin(let delegate):
+                    delegate.isReaderCancelled
+            #endif
+            case .completion(let cancellation, _):
+                cancellation.isCancelled
+            }
+        }
+
+        var backpressureStats: (suspends: Int, resumes: Int)? {
+            switch control {
+            #if !canImport(FoundationNetworking)
+                case .darwin(let delegate):
+                    delegate.backpressureStats
+            #endif
+            case .completion:
+                nil
+            }
+        }
+
+        func didConsume(_ byteCount: Int) {
+            switch control {
+            #if !canImport(FoundationNetworking)
+                case .darwin(let delegate):
+                    delegate.didConsume(byteCount, task: task)
+            #endif
+            case .completion:
+                break
+            }
         }
 
         func cancel() {
-            if let backpressure {
-                backpressure.cancel()
-            } else if completion.claim() {
-                task.cancel()
+            switch control {
+            #if !canImport(FoundationNetworking)
+                case .darwin(let delegate):
+                    delegate.cancelTask(task)
+            #endif
+            case .completion(_, let completion):
+                if completion.claim() {
+                    task.cancel()
+                }
             }
         }
 
@@ -102,167 +346,8 @@ struct ResponseBody: AsyncSequence, Sendable {
         func record() { cancelled.withLock { $0 = true } }
     }
 
-    /// Bounds in-flight buffered bytes between `URLSessionDataDelegate` callbacks and
-    /// `ResponseBody.AsyncIterator` by suspending the task above `highWaterMark` and
-    /// resuming it once drained below `lowWaterMark`.
-    ///
-    /// On Apple platforms, `URLSessionDataTask.suspend()`/`resume()` applies TCP flow
-    /// control mid-body without restarting a POST request. At most one `suspend()` is
-    /// outstanding at a time under `state`, resumed once drained below `lowWaterMark`
-    /// (or cleared without resuming on `markCompleted()`/`cancel()`). While suspended,
-    /// `URLSession`'s own inactivity timeout is paused; caller-side Swift task
-    /// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
-    /// `onTermination` -> `cancel()` -> `task.cancel()`.
-    ///
-    /// On Linux (`swift-corelibs-foundation`, verified on `swift:6.2-rhel-ubi9` / libcurl 7.76
-    /// and `swift:6.2-noble` / libcurl 8.5), `URLSessionDataTask.suspend()` tears down the
-    /// active libcurl transfer (`ECONNRESET`) and `resume()` re-sends the entire HTTP request
-    /// (including non-idempotent POSTs) from byte 0 on a new connection while concatenating
-    /// the second response body onto the first. Linux therefore leaves `backpressure` as `nil`
-    /// and relies on `StreamingSessionDelegate`'s `maximumBytes` cap, immediate `cancel()` in
-    /// ``ResponseBody/collect(limit:)``, and immediate task cancellation in
-    /// ``ChunkedServerSentEvents`` when an SSE frame exceeds its limit.
-    ///
-    /// Concurrency invariant: `state` is never held across any `URLSessionDataTask`
-    /// call (`suspend`, `resume`, `cancel`), preventing same-thread reentrancy deadlocks
-    /// (for example `task.cancel()` -> `URLProtocol.stopLoading()` -> `didCompleteWithError`
-    /// -> `markCompleted()`) and A-B/B-A lock-order inversions with `URLSession`.
-    /// `suspend()` and `resume()` are strictly serialized outside the lock via the
-    /// `applyingTransition` flag and `reconcile()` loop so an out-of-order `suspend()`
-    /// cannot execute after a subsequent `resume()` and leave the task permanently stalled.
-    final class Backpressure: Sendable {
-        static let highWaterMark = 256 << 10
-        static let lowWaterMark = 128 << 10
-
-        private struct State {
-            var bufferedBytes = 0
-            /// Desired suspended state based on the hysteresis watermarks.
-            var wantSuspended = false
-            /// Last suspended state actually applied via `onSuspend`/`onResume`.
-            var appliedSuspended = false
-            /// True while one thread is actively reconciling `appliedSuspended` toward
-            /// `wantSuspended` outside the lock.
-            var applyingTransition = false
-            var completed = false
-            var cancelled = false
-            var suspendCount = 0
-            var resumeCount = 0
-        }
-
-        private let state = Mutex(State())
-        private let onSuspend: @Sendable () -> Void
-        private let onResume: @Sendable () -> Void
-        private let onCancel: @Sendable () -> Void
-
-        var stats: (suspends: Int, resumes: Int) {
-            state.withLock { ($0.suspendCount, $0.resumeCount) }
-        }
-
-        convenience init(task: URLSessionDataTask) {
-            self.init(
-                onSuspend: { task.suspend() },
-                onResume: { task.resume() },
-                onCancel: { task.cancel() })
-        }
-
-        init(
-            onSuspend: @escaping @Sendable () -> Void,
-            onResume: @escaping @Sendable () -> Void,
-            onCancel: @escaping @Sendable () -> Void
-        ) {
-            self.onSuspend = onSuspend
-            self.onResume = onResume
-            self.onCancel = onCancel
-        }
-
-        func didBuffer(_ byteCount: Int) {
-            guard byteCount > 0 else { return }
-            let shouldReconcile = state.withLock { state -> Bool in
-                guard !state.completed else { return false }
-                state.bufferedBytes += byteCount
-                guard !state.wantSuspended, state.bufferedBytes >= Self.highWaterMark else {
-                    return false
-                }
-                state.wantSuspended = true
-                guard !state.applyingTransition else { return false }
-                state.applyingTransition = true
-                return true
-            }
-            if shouldReconcile {
-                reconcile()
-            }
-        }
-
-        func didConsume(_ byteCount: Int) {
-            guard byteCount > 0 else { return }
-            let shouldReconcile = state.withLock { state -> Bool in
-                state.bufferedBytes = Swift.max(0, state.bufferedBytes - byteCount)
-                guard !state.completed, state.wantSuspended, state.bufferedBytes < Self.lowWaterMark else {
-                    return false
-                }
-                state.wantSuspended = false
-                guard !state.applyingTransition else { return false }
-                state.applyingTransition = true
-                return true
-            }
-            if shouldReconcile {
-                reconcile()
-            }
-        }
-
-        private func reconcile() {
-            while true {
-                let nextSuspended: Bool? = state.withLock { state in
-                    guard !state.completed else {
-                        state.applyingTransition = false
-                        return nil
-                    }
-                    if state.wantSuspended == state.appliedSuspended {
-                        state.applyingTransition = false
-                        return nil
-                    }
-                    state.appliedSuspended = state.wantSuspended
-                    if state.appliedSuspended {
-                        state.suspendCount += 1
-                    } else {
-                        state.resumeCount += 1
-                    }
-                    return state.appliedSuspended
-                }
-                guard let shouldSuspend = nextSuspended else { return }
-                if shouldSuspend {
-                    onSuspend()
-                } else {
-                    onResume()
-                }
-            }
-        }
-
-        func markCompleted() {
-            state.withLock { state in
-                state.completed = true
-                state.wantSuspended = false
-            }
-        }
-
-        func cancel() {
-            let shouldCancel = state.withLock { state -> Bool in
-                let alreadyDone = state.completed || state.cancelled
-                state.completed = true
-                state.wantSuspended = false
-                state.cancelled = true
-                return !alreadyDone
-            }
-            if shouldCancel {
-                onCancel()
-            }
-        }
-    }
-
     struct AsyncIterator: AsyncIteratorProtocol {
         var chunks: AsyncThrowingStream<Data, Swift.Error>.AsyncIterator
-        let cancellation: Cancellation
-        let backpressure: Backpressure?
         let owner: Owner
         var chunk = Data()
         var index = 0
@@ -296,7 +381,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                 let next: Data?
                 do {
                     next = try await chunks.next()
-                } catch _ where cancellation.isCancelled {
+                } catch _ where owner.isReaderCancelled {
                     // A cancelled stream runs `onTermination` before it
                     // finishes, and the data task that handler cancels
                     // can finish the stream first with its own error.
@@ -305,10 +390,10 @@ struct ResponseBody: AsyncSequence, Sendable {
                 guard let next else {
                     // A cut body must not pass for a whole one; this
                     // throws where `URLSession.AsyncBytes` would.
-                    if cancellation.isCancelled { throw CancellationError() }
+                    if owner.isReaderCancelled { throw CancellationError() }
                     return false
                 }
-                backpressure?.didConsume(next.count)
+                owner.didConsume(next.count)
                 chunk = next
                 index = chunk.startIndex
             }
@@ -317,11 +402,7 @@ struct ResponseBody: AsyncSequence, Sendable {
     }
 
     func makeAsyncIterator() -> AsyncIterator {
-        AsyncIterator(
-            chunks: chunks.makeAsyncIterator(),
-            cancellation: cancellation,
-            backpressure: backpressure,
-            owner: owner)
+        AsyncIterator(chunks: chunks.makeAsyncIterator(), owner: owner)
     }
 
     /// Stops reading: cancels the data task.
@@ -641,28 +722,27 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// Per-task delegate on Apple platforms that streams `URLSessionDataTask` chunks directly
     /// with bounded backpressure and per-request redirect policy handling.
     final class DarwinStreamingTaskDelegate: NSObject, URLSessionDataDelegate, Sendable {
-        private struct State {
+        private struct State: BackpressureHosting {
             var response: CheckedContinuation<URLResponse, Swift.Error>?
             var responded = false
             var completed = false
+            var readerCancelled = false
             var earlyError: Swift.Error?
             var chain = HTTPRedirectChain()
             var redirectDecision: Task<(URLRequest?, HTTPRedirectChain), Never>?
             var redirectEnded = false
+            var backpressure = BackpressureState()
         }
 
         private let body: AsyncThrowingStream<Data, Swift.Error>.Continuation
-        private let backpressure: ResponseBody.Backpressure
         private let policy: (any HTTPRedirectDeciding)?
         private let state = Mutex(State())
 
         init(
             body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
-            backpressure: ResponseBody.Backpressure,
             policy: (any HTTPRedirectDeciding)?
         ) {
             self.body = body
-            self.backpressure = backpressure
             self.policy = policy
             super.init()
         }
@@ -671,25 +751,64 @@ struct ResponseBody: AsyncSequence, Sendable {
             state.withLock { $0.chain }
         }
 
+        var isCompleted: Bool {
+            state.withLock { $0.completed || $0.backpressure.completed }
+        }
+
+        var isReaderCancelled: Bool {
+            state.withLock { $0.readerCancelled }
+        }
+
+        var backpressureStats: (suspends: Int, resumes: Int) {
+            state.withLock { $0.backpressure.stats }
+        }
+
+        func didConsume(_ byteCount: Int, task: URLSessionDataTask) {
+            state.backpressureDidConsume(
+                byteCount,
+                onSuspend: { task.suspend() },
+                onResume: { task.resume() })
+        }
+
+        func cancelTask(_ task: URLSessionDataTask) {
+            state.backpressureCancel { task.cancel() }
+        }
+
+        func recordReaderCancellationAndCancel(_ task: URLSessionDataTask) {
+            let shouldCancel = state.withLock { state -> Bool in
+                state.readerCancelled = true
+                return state.backpressure.cancel()
+            }
+            if shouldCancel {
+                task.cancel()
+            }
+        }
+
+        func markBackpressureCompleted() {
+            state.withLock { $0.backpressure.markCompleted() }
+        }
+
         func start(_ task: URLSessionDataTask, resumed: () -> Void) async throws -> URLResponse {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
-                    let early: (completed: Bool, error: Swift.Error?) = state.withLock { state in
+                    let early: (completed: Bool, shouldCancelTask: Bool, error: Swift.Error?) = state.withLock { state in
                         if state.completed {
-                            return (true, state.earlyError)
+                            return (true, false, state.earlyError)
                         }
                         if Task.isCancelled {
                             state.completed = true
                             state.redirectEnded = true
-                            return (true, CancellationError())
+                            return (true, state.backpressure.cancel(), CancellationError())
                         }
                         state.response = continuation
-                        return (false, nil)
+                        return (false, false, nil)
                     }
                     defer { resumed() }
                     if early.completed {
                         let err = early.error ?? URLError(.badServerResponse)
-                        task.cancel()
+                        if early.shouldCancelTask {
+                            task.cancel()
+                        }
                         continuation.resume(throwing: err)
                         body.finish(throwing: err)
                         return
@@ -698,8 +817,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                 }
             } onCancel: {
                 self.cancelRedirect()
-                self.backpressure.markCompleted()
-                task.cancel()
+                self.cancelTask(task)
             }
         }
 
@@ -758,6 +876,7 @@ struct ResponseBody: AsyncSequence, Sendable {
                         if !state.responded && !state.completed {
                             state.responded = true
                             state.completed = true
+                            state.backpressure.markCompleted()
                             let waiter = state.response
                             state.response = nil
                             return (nil, waiter)
@@ -769,7 +888,6 @@ struct ResponseBody: AsyncSequence, Sendable {
                     return
                 }
                 if let waiter = outcome.declinedWaiter {
-                    self.backpressure.markCompleted()
                     self.body.finish()
                     task.cancel()
                     completionHandler(nil)
@@ -791,11 +909,13 @@ struct ResponseBody: AsyncSequence, Sendable {
                 let already = state.responded
                 state.response = nil
                 state.responded = true
+                if already {
+                    state.backpressure.markCompleted()
+                }
                 return (waiter, already)
             }
             if alreadyResponded {
                 completionHandler(.cancel)
-                backpressure.markCompleted()
                 body.finish(throwing: URLError(.badServerResponse))
                 return
             }
@@ -805,13 +925,16 @@ struct ResponseBody: AsyncSequence, Sendable {
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             guard !data.isEmpty else { return }
-            backpressure.didBuffer(data.count)
+            state.backpressureDidBuffer(
+                data.count,
+                onSuspend: { dataTask.suspend() },
+                onResume: { dataTask.resume() })
             body.yield(data)
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Swift.Error?) {
-            backpressure.markCompleted()
             let (waiter, decision) = state.withLock { state -> (CheckedContinuation<URLResponse, Swift.Error>?, Task<(URLRequest?, HTTPRedirectChain), Never>?) in
+                state.backpressure.markCompleted()
                 state.completed = true
                 state.earlyError = error
                 state.redirectEnded = true
@@ -844,9 +967,9 @@ extension URLSession {
     /// When `maximumBytes` (or the cap returned by `maximumBytesForResponse`) is
     /// non-nil, the Linux streaming delegate stops buffering and cancels the
     /// underlying task once that many body bytes have been received. Apple
-    /// platforms ignore both because ``ResponseBody/Backpressure`` bounds
-    /// buffering; callers must still enforce body size limits when reading (for
-    /// example via ``ResponseBody/collect(limit:)``).
+    /// platforms ignore both because ``DarwinStreamingTaskDelegate`` embeds
+    /// ``BackpressureState`` to bound buffering; callers must still enforce body
+    /// size limits when reading (for example via ``ResponseBody/collect(limit:)``).
     ///
     /// When `onResumed` is provided, it runs synchronously right after the
     /// initial request's underlying `URLSessionDataTask` is resumed (or fails
@@ -903,20 +1026,16 @@ extension URLSession {
             }
             let task = self.dataTask(with: request)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-            let cancellation = ResponseBody.Cancellation()
-            let backpressure = ResponseBody.Backpressure(task: task)
-            let delegate = DarwinStreamingTaskDelegate(
-                body: continuation, backpressure: backpressure, policy: streaming.redirects)
+            let delegate = DarwinStreamingTaskDelegate(body: continuation, policy: streaming.redirects)
             task.delegate = delegate
             continuation.onTermination = { termination in
                 switch termination {
                 case .cancelled:
-                    cancellation.record()
-                    backpressure.cancel()
+                    delegate.recordReaderCancellationAndCancel(task)
                 case .finished:
-                    backpressure.markCompleted()
+                    delegate.markBackpressureCompleted()
                 @unknown default:
-                    backpressure.cancel()
+                    delegate.cancelTask(task)
                 }
             }
             let response: URLResponse
@@ -929,8 +1048,7 @@ extension URLSession {
                 delegate.cancelRedirect()
                 throw error
             }
-            var body = ResponseBody(
-                chunks: chunks, task: task, cancellation: cancellation, backpressure: backpressure)
+            var body = ResponseBody(chunks: chunks, task: task, delegate: delegate)
             if Task.isCancelled {
                 body.cancel()
                 throw CancellationError()
@@ -980,10 +1098,12 @@ extension URLSession {
                     }
                 }
             }
-            // Note: `backpressure` stays `nil` on swift-corelibs-foundation because
-            // `URLSessionDataTask.suspend()`/`resume()` tears down the libcurl transfer
-            // and replays the full HTTP request (including POSTs) from byte 0 on a new
-            // connection (verified on swift:6.2-rhel-ubi9 and swift:6.2-noble).
+            // Note: swift-corelibs-foundation does not use `BackpressureState`
+            // (`suspend()`/`resume()`) because `URLSessionDataTask.suspend()`/`resume()`
+            // tears down the libcurl transfer and replays the full HTTP request
+            // (including POSTs) from byte 0 on a new connection (verified on
+            // swift:6.2-rhel-ubi9 and swift:6.2-noble). Linux uses `ResponseBody.Completion`
+            // and per-response byte caps instead.
             let response = try await streaming.delegate.start(
                 task, body: continuation, completion: completion,
                 maximumBytes: maximumBytes,
@@ -995,7 +1115,7 @@ extension URLSession {
             return (
                 ResponseBody(
                     chunks: chunks, task: task, cancellation: cancellation,
-                    backpressure: nil, completion: completion),
+                    completion: completion),
                 response)
         }
     #endif
@@ -1026,6 +1146,12 @@ struct StreamingSession: Sendable {
         private let state = Mutex(State())
 
         var isInvalidated: Bool { state.withLock { $0.invalidated } }
+
+        /// Marks the lifetime invalidated so off-actor tasks immediately observe
+        /// disconnection before ``invalidate(_:)`` cancels underlying `URLSession`s.
+        func markInvalidated() {
+            state.withLock { $0.invalidated = true }
+        }
 
         /// Whether a task may be created; when it may, ``end()`` follows
         /// once it exists and is resumed.
