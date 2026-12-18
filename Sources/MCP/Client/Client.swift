@@ -2548,8 +2548,8 @@ public actor Client {
                     logger?.debug(
                         "Client request timed out",
                         metadata: [
-                            "method": "\(method)",
-                            "requestID": "\(id)",
+                            "method": "\(LogRedaction.peerText(method))",
+                            "requestID": "\(LogRedaction.peerID(id))",
                             "timeout": "\(timeout)",
                         ]
                     )
@@ -2570,8 +2570,8 @@ public actor Client {
                 logger?.debug(
                     "Client request timed out",
                     metadata: [
-                        "method": "\(method)",
-                        "requestID": "\(id)",
+                        "method": "\(LogRedaction.peerText(method))",
+                        "requestID": "\(LogRedaction.peerID(id))",
                         "timeout": "\(timeout)",
                     ]
                 )
@@ -2599,8 +2599,8 @@ public actor Client {
                 logger?.debug(
                     "Client request timed out",
                     metadata: [
-                        "method": "\(method)",
-                        "requestID": "\(id)",
+                        "method": "\(LogRedaction.peerText(method))",
+                        "requestID": "\(LogRedaction.peerID(id))",
                         "timeout": "\(timeout)",
                     ]
                 )
@@ -2613,8 +2613,8 @@ public actor Client {
             logger?.debug(
                 "Client request timed out",
                 metadata: [
-                    "method": "\(method)",
-                    "requestID": "\(id)",
+                    "method": "\(LogRedaction.peerText(method))",
+                    "requestID": "\(LogRedaction.peerID(id))",
                     "timeout": "\(timeout)",
                 ]
             )

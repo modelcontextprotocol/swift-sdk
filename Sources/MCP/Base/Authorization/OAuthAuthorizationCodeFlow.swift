@@ -282,7 +282,7 @@ struct AuthorizationCodeFlow: Sendable {
             if !issValues.isEmpty {
                 guard issValues == [expectedIssuer.issuer] else {
                     throw OAuthAuthorizationError.makeAuthorizationResponseIssuerMismatch(
-                        expected: expectedIssuer.issuer, actual: issValues.joined(separator: ", "))
+                        expected: expectedIssuer.issuer, actual: issValues)
                 }
             } else if expectedIssuer.isRequired {
                 throw OAuthAuthorizationError.authorizationResponseMissingIssuer

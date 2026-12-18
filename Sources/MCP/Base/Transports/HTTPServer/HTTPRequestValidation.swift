@@ -112,6 +112,47 @@ public struct HTTPValidationContext: Sendable {
     }
 }
 
+extension HTTPValidationContext: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description that masks ``sessionID`` and sanitizes ``method`` and ``supportedProtocolVersions``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``supportedProtocolVersions``.
+    public var description: String {
+        let session = sessionID != nil ? "<redacted>" : "nil"
+        return "HTTPValidationContext(method: \(sanitizedMethod), sessionID: \(session), "
+            + "isInitializeRequest: \(isInitializeRequest), supportedProtocolVersions: \(sanitizedSupportedProtocolVersions))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``supportedProtocolVersions``.
+    public var debugDescription: String { description }
+
+    fileprivate var sanitizedMethod: String {
+        LogRedaction.peerText(method)
+    }
+
+    fileprivate var sanitizedSupportedProtocolVersions: [String] {
+        supportedProtocolVersions.map { LogRedaction.peerText($0) }.sorted()
+    }
+}
+
+extension HTTPValidationContext: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``supportedProtocolVersions``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "method": sanitizedMethod,
+                "sessionID": (sessionID != nil ? "<redacted>" : nil) as Any,
+                "isInitializeRequest": isInitializeRequest,
+                "supportedProtocolVersions": sanitizedSupportedProtocolVersions,
+            ],
+            displayStyle: .struct)
+    }
+}
+
 // MARK: - Accept Header Validator
 
 /// Validates the `Accept` header based on the HTTP method and transport response mode.

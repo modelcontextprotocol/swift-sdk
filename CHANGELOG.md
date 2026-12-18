@@ -537,10 +537,13 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
   `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
   `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
   `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,
-  and `CustomReflectable` conformances to `OAuthAccessToken`, `OAuthConfiguration`,
-  `OAuthConfiguration.EndpointOverrides`, `OAuthConfiguration.TokenEndpointAuthentication`,
-  `OAuthConfiguration.DPoP`, `OAuthTokenExchange.Request`, `OAuthTokenExchange.Response`,
-  `HTTPRequest`, and `HTTPResponse`; formatted `MCPError.transportError` through redacted error
+  and `CustomReflectable` conformances to `OAuthAccessToken`, `OAuthChallenge`,
+  `OAuthConfiguration`, `OAuthConfiguration.EndpointOverrides`,
+  `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthConfiguration.DPoP`,
+  `OAuthConfiguration.EnterpriseIdentityProvider`,
+  `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `OAuthTokenExchange.Request`,
+  `OAuthTokenExchange.Response`, `HTTPRequest`, `HTTPResponse`, and `HTTPValidationContext`;
+  formatted `MCPError.transportError` through redacted error
   summaries (omitting `URLError` URLs on the JSON-RPC wire) and redacted
   `MCPError.resourceNotFound` URIs in descriptions and mirrors (keeping JSON-RPC wire encoding
   unchanged); omitted raw session IDs, SSE event IDs, null-ID response payloads, and malformed frame

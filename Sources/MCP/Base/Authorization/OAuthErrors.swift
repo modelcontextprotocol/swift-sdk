@@ -716,8 +716,8 @@ extension OAuthAuthorizationError {
         Self(code: .authorizationServerIssuerMismatch, expected: [expected], actual: [actual])
     }
 
-    static func makeAuthorizationResponseIssuerMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationResponseIssuerMismatch, expected: [expected], actual: [actual])
+    static func makeAuthorizationResponseIssuerMismatch(expected: String, actual: [String]) -> Self {
+        Self(code: .authorizationResponseIssuerMismatch, expected: [expected], actual: actual)
     }
 
     static func makeIssuedTokenTypeMismatch(expected: String, actual: String?) -> Self {

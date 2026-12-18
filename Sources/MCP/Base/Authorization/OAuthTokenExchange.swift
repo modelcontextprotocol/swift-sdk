@@ -569,3 +569,53 @@ extension OAuthTokenExchange.Response: CustomReflectable {
             displayStyle: .struct)
     }
 }
+
+extension OAuthConfiguration.EnterpriseIdentityProvider.Endpoint: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description stripping userinfo, query, and fragment from the endpoint URL.
+    public var description: String {
+        switch self {
+        case .tokenEndpoint(let url):
+            return "tokenEndpoint(\(LogRedaction.url(url)))"
+        case .issuer(let url):
+            return "issuer(\(LogRedaction.url(url)))"
+        }
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider.Endpoint: CustomReflectable {
+    /// A mirror with the same URL redaction as ``description``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        switch self {
+        case .tokenEndpoint(let url):
+            return Mirror(self, children: ["tokenEndpoint": LogRedaction.url(url)], displayStyle: .enum)
+        case .issuer(let url):
+            return Mirror(self, children: ["issuer": LogRedaction.url(url)], displayStyle: .enum)
+        }
+    }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description of the enterprise identity provider with redacted endpoint URL and authentication.
+    public var description: String {
+        "EnterpriseIdentityProvider(endpoint: \(endpoint), authentication: \(authentication))"
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider: CustomReflectable {
+    /// A mirror exposing the redacted ``endpoint`` and ``authentication``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "endpoint": endpoint,
+                "authentication": authentication,
+            ],
+            displayStyle: .struct)
+    }
+}
