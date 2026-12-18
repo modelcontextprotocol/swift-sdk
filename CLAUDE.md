@@ -60,8 +60,14 @@ scripts/ci-linux.sh fuzz
     transports or `Server`, update `TopLevelJSONScanner` and `Tests/MCPTests/MCPJSONTests.swift`
     (which runs differential parity checks against Foundation).
   - Coupled fast paths to keep in lockstep with their reference implementations:
-    `StatelessDirectEncodable` (`Tools.swift`, `Resources.swift`, `Prompts.swift`) with
-    `StatelessRequests.annotate`; `MetaMergingParameters` with `mergingMeta` (`Messages.swift`);
+    `StatelessDirectEncodable` (`Tools.swift`, `Resources.swift`, `Prompts.swift`, shared helpers in
+    `Messages.swift`) with `StatelessRequests.annotate`; `MetaMergingParameters` with `mergingMeta`
+    (`Messages.swift`); `MCPJSON.parseValue(_:enclosingDepth:maximumDepth:)` (`MCPJSON.swift`) with
+    `Value.init(from:)` and `Value.maximumCodingDepth` (`Value.swift`); `ListTools.Result(value:)` /
+    `Tool(value:)` / `Tool.Annotations(value:)` / `Icon(value:)` (`Tools.swift`, `Icon.swift`) with
+    their `Codable` initializers, `CodingKeys`, and `Duration.decodeWireMilliseconds`/`decodeCacheScope`;
+    `Server.handleListToolsDirectly` / `ToolRegistry.ListCacheKey` (`Server.swift`,
+    `Server+Tools.swift`) sharing `Server.postProcessListedTools` with `Server.handleRequest`;
     and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`, `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
   expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).

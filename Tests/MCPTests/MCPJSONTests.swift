@@ -1260,6 +1260,271 @@ struct MCPJSONTests {
         }
     }
 
+    private static func valuesMatchBitForBit(_ lhs: Value, _ rhs: Value) -> Bool {
+        switch (lhs, rhs) {
+        case (.null, .null):
+            return true
+        case (.bool(let a), .bool(let b)):
+            return a == b
+        case (.int(let a), .int(let b)):
+            return a == b
+        case (.double(let a), .double(let b)):
+            return a.bitPattern == b.bitPattern
+        case (.string(let a), .string(let b)):
+            return a == b
+        case (.array(let a), .array(let b)):
+            return a.count == b.count && zip(a, b).allSatisfy(valuesMatchBitForBit)
+        case (.object(let a), .object(let b)):
+            guard a.count == b.count else { return false }
+            for (k, v) in a {
+                guard let bv = b[k], valuesMatchBitForBit(v, bv) else { return false }
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    @Test("Seeded differential test: MCPJSON.parseValue matches JSONDecoder across randomized JSON shapes and boundary depths")
+    func parseValueSeededDifferentialParity() throws {
+        struct SplitMix64 {
+            private var state: UInt64
+            init(seed: UInt64) { self.state = seed }
+            mutating func next() -> UInt64 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return z ^ (z >> 31)
+            }
+            mutating func int(in range: ClosedRange<Int>) -> Int {
+                let span = UInt64(range.upperBound - range.lowerBound + 1)
+                return range.lowerBound + Int(next() % span)
+            }
+        }
+
+        let sixtyFourBitFastLiterals = [
+            "2147483648.0", "-2147483649.0",
+            "9007199254740991.0", "-9007199254740991.0",
+        ]
+        var fastPathNumberLiterals: [String] = [
+            "0", "-0", "1", "-1", "42", "-99999",
+            "\(Int.max)", "\(Int.min)",
+            "0.0", "-0.0", "1.0", "-1.0", "17.000", "1e2", "-1e2", "1.25e+2", "10e-1",
+            "2147483647.0", "-2147483648.0",
+            "0.5", "-0.25", "1.5", "3.141592653589793", "1e-5", "-2.5e-3", "1.25e+1",
+        ]
+        #if _pointerBitWidth(_64)
+            fastPathNumberLiterals += sixtyFourBitFastLiterals
+        #endif
+        var mixedNumberLiterals: [String] = fastPathNumberLiterals + [
+            "9007199254740992.0", "-9007199254740992.0", "9007199254740993.0",
+            "1e18", "1e20", "9223372036854775808", "-9223372036854775809",
+        ]
+        #if !_pointerBitWidth(_64)
+            mixedNumberLiterals += sixtyFourBitFastLiterals
+        #endif
+        let stringLiterals: [String] = [
+            #""""#,
+            #""plain""#,
+            #""with/slashes/and:colons""#,
+            #""esc\n\t\r\b\f\"\\\/""#,
+            #""bmp-\u0041\u00e9\u2603""#,
+            #""surrogates-\uD83D\uDE00\uD834\uDD1E""#,
+            #""utf8-café-日本語-🚀""#,
+            #""nul-\u0000-end""#,
+        ]
+        let keyLiterals: [String] = [
+            "a", "b", "c", "k\\n1", "u\\u0041", "s\\uD83D\\uDE00", "slash\\/k", "café",
+        ]
+        let whitespaces = ["", " ", "\t", "\n ", "\r\n"]
+
+        func randomJSON(
+            rng: inout SplitMix64,
+            depth: Int,
+            maxDepth: Int,
+            numbers: [String]
+        ) -> String {
+            let ws = whitespaces[rng.int(in: 0...(whitespaces.count - 1))]
+            let kind = depth >= maxDepth ? rng.int(in: 0...4) : rng.int(in: 0...7)
+            switch kind {
+            case 0:
+                return ws + "null"
+            case 1:
+                return ws + "true"
+            case 2:
+                return ws + "false"
+            case 3:
+                return ws + numbers[rng.int(in: 0...(numbers.count - 1))]
+            case 4:
+                return ws + stringLiterals[rng.int(in: 0...(stringLiterals.count - 1))]
+            case 5:
+                let count = rng.int(in: 0...4)
+                var parts: [String] = []
+                parts.reserveCapacity(count)
+                for _ in 0..<count {
+                    parts.append(randomJSON(rng: &rng, depth: depth + 1, maxDepth: maxDepth, numbers: numbers))
+                }
+                return ws + "[" + parts.joined(separator: ",") + "]"
+            default:
+                let count = rng.int(in: 0...4)
+                var parts: [String] = []
+                parts.reserveCapacity(count)
+                for i in 0..<count {
+                    let baseKey = keyLiterals[rng.int(in: 0...(keyLiterals.count - 1))]
+                    // Suffix with unique index so generated objects have unique keys.
+                    let key = "\"\(baseKey)_\(i)\""
+                    let val = randomJSON(rng: &rng, depth: depth + 1, maxDepth: maxDepth, numbers: numbers)
+                    parts.append("\(key):\(val)")
+                }
+                return ws + "{" + parts.joined(separator: ",") + "}"
+            }
+        }
+
+        let decoder = JSONDecoder()
+        var rng = SplitMix64(seed: 0x5EED_CAFE_BEEF_1234)
+
+        // 1. Fast-path-only corpus: every generated document must stay on the fast path
+        //    and match JSONDecoder bit-for-bit.
+        for _ in 0..<200 {
+            let json = randomJSON(rng: &rng, depth: 0, maxDepth: 5, numbers: fastPathNumberLiterals)
+            let data = Data(json.utf8)
+            let fast = try #require(MCPJSON.parseValue(data), "Expected fast path for: \(json)")
+            let expected = try decoder.decode(Value.self, from: data)
+            #expect(Self.valuesMatchBitForBit(fast, expected), "Mismatch for: \(json)")
+        }
+
+        // 2. Mixed corpus including >=2^53 whole floats and Int overflows: whenever parseValue
+        //    returns non-nil it must match JSONDecoder bit-for-bit.
+        var mixedFastHits = 0
+        var mixedFallbacks = 0
+        for _ in 0..<100 {
+            let json = randomJSON(rng: &rng, depth: 0, maxDepth: 5, numbers: mixedNumberLiterals)
+            let data = Data(json.utf8)
+            let expected = try decoder.decode(Value.self, from: data)
+            if let fast = MCPJSON.parseValue(data) {
+                mixedFastHits += 1
+                #expect(Self.valuesMatchBitForBit(fast, expected), "Mismatch for: \(json)")
+            } else {
+                mixedFallbacks += 1
+            }
+        }
+        #expect(mixedFastHits > 0)
+        #expect(mixedFallbacks > 0)
+
+        // 3. Randomized nesting around Value.maximumCodingDepth (max-2...max+2).
+        let limit = Value.maximumCodingDepth
+        for targetDepth in (limit - 2)...(limit + 2) {
+            for _ in 0..<6 {
+                var open = ""
+                var close = ""
+                for _ in 0..<targetDepth {
+                    if rng.int(in: 0...1) == 0 {
+                        open.append(#"{"k":"#)
+                        close.append("}")
+                    } else {
+                        open.append("[")
+                        close.append("]")
+                    }
+                }
+                let leaf = fastPathNumberLiterals[rng.int(in: 0...(fastPathNumberLiterals.count - 1))]
+                let data = Data((open + leaf + String(close.reversed())).utf8)
+                if targetDepth <= limit {
+                    let fast = try #require(MCPJSON.parseValue(data))
+                    let expected = try decoder.decode(Value.self, from: data)
+                    #expect(Self.valuesMatchBitForBit(fast, expected))
+                } else {
+                    #expect(MCPJSON.parseValue(data) == nil)
+                    #expect(throws: DecodingError.self) {
+                        _ = try decoder.decode(Value.self, from: data)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test("MCPJSON.parseValue matches JSONDecoder on large arrays and objects")
+    func parseValueLargeCollectionParity() throws {
+        let decoder = JSONDecoder()
+
+        let arrayElements = (0..<2_000).map { i in
+            #"{"i":\#(i),"label":"item-\#(i)","ok":\#(i.isMultiple(of: 2) ? "true" : "false")}"#
+        }
+        let largeArrayData = Data(("[" + arrayElements.joined(separator: ",") + "]").utf8)
+        let fastArray = try #require(MCPJSON.parseValue(largeArrayData))
+        let expectedArray = try decoder.decode(Value.self, from: largeArrayData)
+        #expect(fastArray == expectedArray)
+
+        let objectEntries = (0..<1_000).map { i in
+            #""k\#(i)":{"v":\#(i),"s":"val-\#(i)"}"#
+        }
+        let largeObjectData = Data(("{" + objectEntries.joined(separator: ",") + "}").utf8)
+        let fastObject = try #require(MCPJSON.parseValue(largeObjectData))
+        let expectedObject = try decoder.decode(Value.self, from: largeObjectData)
+        #expect(fastObject == expectedObject)
+    }
+
+    @Test("Value(encoding:) matches JSONDecoder across fast-path, fallback, and maximumCodingDepth boundary")
+    func valueInitEncodingParity() throws {
+        struct FastPayload: Encodable {
+            let name: String
+            let count: Int
+            let ratio: Double
+            let whole: Double
+            let negZero: Double
+            let nested: [String: String]
+        }
+        struct FallbackPayload: Encodable {
+            let largeExp: Double
+            let huge: Double
+        }
+        indirect enum NestedEncodable: Encodable {
+            case leaf(Int)
+            case wrap(NestedEncodable)
+
+            func encode(to encoder: any Encoder) throws {
+                switch self {
+                case .leaf(let n):
+                    var c = encoder.singleValueContainer()
+                    try c.encode(n)
+                case .wrap(let inner):
+                    var c = encoder.unkeyedContainer()
+                    try c.encode(inner)
+                }
+            }
+
+            static func depth(_ n: Int) -> NestedEncodable {
+                var node: NestedEncodable = .leaf(1)
+                for _ in 0..<n { node = .wrap(node) }
+                return node
+            }
+        }
+
+        let fastSample = FastPayload(
+            name: "a\"b\\c\nd/e",
+            count: 42,
+            ratio: 0.25,
+            whole: 1.0,
+            negZero: -0.0,
+            nested: ["k": "v"])
+        let fastEncoded = try MCPJSON.makeEncoder().encode(fastSample)
+        #expect(MCPJSON.parseValue(fastEncoded) != nil)
+        #expect(Self.valuesMatchBitForBit(try Value(encoding: fastSample), try JSONDecoder().decode(Value.self, from: fastEncoded)))
+
+        let fallbackSample = FallbackPayload(largeExp: 1e18, huge: 1e200)
+        let fallbackEncoded = try MCPJSON.makeEncoder().encode(fallbackSample)
+        #expect(MCPJSON.parseValue(fallbackEncoded) == nil)
+        #expect(Self.valuesMatchBitForBit(try Value(encoding: fallbackSample), try JSONDecoder().decode(Value.self, from: fallbackEncoded)))
+
+        // Nesting depth parity: Value(encoding:) accepts Value.maximumCodingDepth (and can re-encode it)
+        // and rejects Value.maximumCodingDepth + 1 with DecodingError.dataCorrupted.
+        let atLimit = try Value(encoding: NestedEncodable.depth(Value.maximumCodingDepth))
+        _ = try MCPJSON.makeEncoder().encode(atLimit)
+        #expect(throws: DecodingError.self) {
+            _ = try Value(encoding: NestedEncodable.depth(Value.maximumCodingDepth + 1))
+        }
+    }
+
     private func expectDataCorrupted(
         _ block: () throws -> Void, sourceLocation: SourceLocation = #_sourceLocation
     ) {

@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 
 @testable import MCP
@@ -752,5 +753,770 @@ struct ToolTests {
                 try decoder.decode(CallTool.Result.self, from: Data(bad.utf8))
             }
         }
+    }
+
+    // MARK: - ListTools direct-encode, ToolRegistry cache, and Value fast decode
+
+    @Test("ListTools.Result StatelessDirectEncodable matches StatelessRequests.annotate byte-for-byte")
+    func testListToolsStatelessDirectEncodableParity() throws {
+        let serverInfo = Implementation(name: "srv", version: "1.2.3")
+        let serverInfoValue = try Value(encoding: serverInfo)
+        let defaultHint = CacheHint(timeToLive: .seconds(30), scope: .public)
+        let tool = Tool(
+            name: "alpha",
+            description: "First tool",
+            inputSchema: ["type": "object", "properties": ["q": ["type": "string"]]],
+            annotations: [.readOnly])
+
+        let cases: [ListTools.Result] = [
+            ListTools.Result(tools: [tool]),
+            ListTools.Result(
+                tools: [tool],
+                nextCursor: "next-1",
+                meta: Metadata(fields: ["vendor.example/k": .string("v")])),
+            ListTools.Result(
+                tools: [tool],
+                meta: Metadata(fields: [MetaKey.serverInfo: .object(["name": "custom", "version": "9"])]),
+                timeToLive: .seconds(5),
+                cacheScope: .private),
+        ]
+
+        let sortedEncoder = MCPJSON.makeSortedEncoder()
+        for result in cases {
+            let directData = try sortedEncoder.encode(
+                DirectAnnotatedResponse(
+                    id: .number(7),
+                    result: result,
+                    serverInfoValue: serverInfoValue,
+                    serverInfoMeta: nil,
+                    cacheHint: defaultHint))
+
+            let referenceAnnotated = StatelessRequests.annotate(
+                try Value(encoding: result),
+                method: ListTools.name,
+                serverInfo: serverInfo,
+                serverInfoValue: serverInfoValue,
+                cacheHint: defaultHint)
+            let referenceData = try sortedEncoder.encode(
+                Response<AnyMethod>(id: .number(7), result: .success(referenceAnnotated)))
+
+            #expect(directData == referenceData)
+        }
+    }
+
+    @Test("ListTools.Result(value:) and Tool(value:) match JSONDecoder across valid, lenient, and fallback payloads")
+    func testListToolsResultValueInitParity() throws {
+        let decoder = JSONDecoder()
+
+        let fastPathPayloads: [String] = [
+            #"{"tools":[]}"#,
+            #"{"tools":[{"name":"bare","inputSchema":{"type":"object"}}]}"#,
+            #"{"tools":[{"name":"full","title":"Full Tool","description":"Does work\nfast","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}},"outputSchema":{"type":"object"},"annotations":{"title":"Hint","readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"_meta":{"vendor.example/a":1},"execution":{"taskSupport":"optional"},"icons":null}],"nextCursor":"p2","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"s","version":"1"}},"ttlMs":5000,"cacheScope":"public","resultType":"complete"}"#,
+            #"{"tools":[{"name":"exec-empty","inputSchema":{},"execution":{}},{"name":"exec-unknown","inputSchema":{},"execution":{"taskSupport":"future"}},{"name":"exec-null","inputSchema":{},"execution":{"taskSupport":null}},{"name":"exec-bad-type","inputSchema":{},"execution":"invalid"},{"name":"exec-bad-field","inputSchema":{},"execution":{"taskSupport":123}}],"ttlMs":0.4,"cacheScope":"custom-scope"}"#,
+            #"{"tools":[{"name":"lenient-cache","inputSchema":{},"annotations":null,"title":null,"description":null,"outputSchema":null,"_meta":null}],"nextCursor":null,"_meta":null,"ttlMs":-5,"cacheScope":123}"#,
+            #"{"tools":[{"name":"frac-ttl","inputSchema":{}}],"ttlMs":12.9,"cacheScope":null}"#,
+            #"{"tools":[{"name":"max-ttl","inputSchema":{}}],"ttlMs":\#(Int.max)}"#,
+            #"{"tools":[{"name":"extra-ann","inputSchema":{},"annotations":{"title":"Hint","readOnlyHint":true,"unknownHint":"ignored","extraNum":42}}]}"#,
+            #"{"tools":[{"name":"iconed","inputSchema":{"type":"object"},"icons":[{"src":"https://example.com/i.png","mimeType":"image/png","sizes":["48x48","any"],"theme":"dark"},{"src":"https://example.com/custom.svg","mimeType":null,"sizes":null,"theme":"high-contrast"}]}]}"#,
+            #"{"tools":[{"name":"empty-icons","inputSchema":{"type":"object"},"icons":[]}]}"#,
+        ]
+
+        for json in fastPathPayloads {
+            let data = Data(json.utf8)
+            let value = try #require(MCPJSON.parseValue(data))
+            let fast = try #require(ListTools.Result(value: value), "Expected fast path for: \(json)")
+            let expected = try decoder.decode(ListTools.Result.self, from: data)
+            #expect(fast == expected, "Mismatch for: \(json)")
+
+            let viaPending: ListTools.Result = try decodeResponseResult(fromResultData: data)
+            #expect(viaPending == expected)
+            let viaPendingValue: ListTools.Result = try decodeResponseResult(value)
+            #expect(viaPendingValue == expected)
+        }
+
+        // ttlMs at Int.max, Int64.max (saturates to Int.max on 32-bit), and Int64.max + 1 (9223372036854775808 -> nil).
+        let maxTTLData = Data(#"{"tools":[{"name":"max-ttl","inputSchema":{}}],"ttlMs":\#(Int.max)}"#.utf8)
+        let maxTTLResult: ListTools.Result = try decodeResponseResult(fromResultData: maxTTLData)
+        #expect(maxTTLResult.timeToLive == Duration(wireMilliseconds: Int.max))
+
+        let int64MaxTTLData = Data(#"{"tools":[{"name":"i64max-ttl","inputSchema":{}}],"ttlMs":9223372036854775807}"#.utf8)
+        let int64MaxResult: ListTools.Result = try decodeResponseResult(fromResultData: int64MaxTTLData)
+        let int64MaxExpected = try decoder.decode(ListTools.Result.self, from: int64MaxTTLData)
+        #expect(int64MaxResult.timeToLive == Duration(wireMilliseconds: Int.max))
+        #expect(int64MaxResult == int64MaxExpected)
+
+        let overflowTTLData = Data(#"{"tools":[{"name":"overflow-ttl","inputSchema":{}}],"ttlMs":9223372036854775808}"#.utf8)
+        let overflowValue = try #require(MCPJSON.parseValue(overflowTTLData))
+        #expect(overflowValue == (try decoder.decode(Value.self, from: overflowTTLData)))
+        let overflowExpected = try decoder.decode(ListTools.Result.self, from: overflowTTLData)
+        #if _pointerBitWidth(_64)
+            let overflowFast = try #require(ListTools.Result(value: overflowValue))
+            #expect(overflowFast.timeToLive == nil)
+            #expect(overflowFast == overflowExpected)
+        #else
+            #expect(ListTools.Result(value: overflowValue) == nil)
+        #endif
+        let overflowViaPending: ListTools.Result = try decodeResponseResult(fromResultData: overflowTTLData)
+        #expect(overflowViaPending == overflowExpected)
+
+        // Direct Value ttlMs .double edge cases (whole, negative, non-finite).
+        let doubleTTLCases: [(Double, Duration?)] = [
+            (1.0, .milliseconds(1)),
+            (-0.5, nil),
+            (.nan, nil),
+            (.infinity, nil),
+        ]
+        for (rawTTL, expectedTTL) in doubleTTLCases {
+            let val: Value = .object([
+                "tools": .array([.object(["name": .string("t"), "inputSchema": .object([:])])]),
+                "ttlMs": .double(rawTTL),
+            ])
+            let decoded: ListTools.Result = try decodeResponseResult(val)
+            #expect(decoded.timeToLive == expectedTTL)
+        }
+
+        // `inputSchema: null` decodes as `.null` directly on the fast path, matching JSONDecoder.
+        let nullSchemaJSON = #"{"tools":[{"name":"null-schema","inputSchema":null}]}"#
+        let nullSchemaData = Data(nullSchemaJSON.utf8)
+        let nullSchemaValue = try #require(MCPJSON.parseValue(nullSchemaData))
+        let nullSchemaFast = try #require(ListTools.Result(value: nullSchemaValue))
+        let nullSchemaExpected = try decoder.decode(ListTools.Result.self, from: nullSchemaData)
+        #expect(nullSchemaFast == nullSchemaExpected)
+        #expect(nullSchemaFast.tools.first?.inputSchema == .null)
+        let nullSchemaViaData: ListTools.Result = try decodeResponseResult(fromResultData: nullSchemaData)
+        let nullSchemaViaValue: ListTools.Result = try decodeResponseResult(nullSchemaValue)
+        #expect(nullSchemaViaData == nullSchemaExpected)
+        #expect(nullSchemaViaValue == nullSchemaExpected)
+
+        // PendingRequest `Value.self` fast path (including whole-number floats below 2^53) and fallback path.
+        let fastValData = Data(#"{"ok":true,"n":7,"whole":1.0,"negZero":-0.0}"#.utf8)
+        #expect(MCPJSON.parseValue(fastValData) != nil)
+        let decodedFastVal: Value = try decodeResponseResult(fromResultData: fastValData)
+        #expect(decodedFastVal == .object(["ok": .bool(true), "n": .int(7), "whole": .int(1), "negZero": .int(0)]))
+
+        let fallbackValData = Data(#"{"n":9007199254740992.0}"#.utf8)
+        #expect(MCPJSON.parseValue(fallbackValData) == nil)
+        let decodedFallbackVal: Value = try decodeResponseResult(fromResultData: fallbackValData)
+        #expect(decodedFallbackVal == (try decoder.decode(Value.self, from: fallbackValData)))
+
+        // ListTools.Result nesting depth parity with offset 1 (response root + result + tools + tool = 4 containers).
+        let maxSchemaDepth = Value.maximumCodingDepth - 4
+        let atLimitSchema =
+            String(repeating: #"{"a":"#, count: maxSchemaDepth) + "1"
+            + String(repeating: "}", count: maxSchemaDepth)
+        let overLimitSchema =
+            String(repeating: #"{"a":"#, count: maxSchemaDepth + 1) + "1"
+            + String(repeating: "}", count: maxSchemaDepth + 1)
+        let atLimitListData = Data(#"{"tools":[{"name":"deep","inputSchema":\#(atLimitSchema)}]}"#.utf8)
+        let overLimitListData = Data(#"{"tools":[{"name":"deep","inputSchema":\#(overLimitSchema)}]}"#.utf8)
+        let decodedAtLimitList: ListTools.Result = try decodeResponseResult(fromResultData: atLimitListData)
+        let fullAtLimitList = try decoder.decode(
+            Response<ListTools>.self,
+            from: Data(#"{"jsonrpc":"2.0","id":1,"result":"#.utf8) + atLimitListData + Data("}".utf8))
+        #expect(decodedAtLimitList == (try fullAtLimitList.result.get()))
+
+        do {
+            let _: ListTools.Result = try decodeResponseResult(fromResultData: overLimitListData)
+            Issue.record("Expected ResultDecodingError for over-limit ListTools.Result")
+        } catch let error as ResultDecodingError {
+            guard case DecodingError.dataCorrupted = error.underlyingError else {
+                Issue.record("Expected underlying DecodingError.dataCorrupted, got \(error.underlyingError)")
+                return
+            }
+            #expect(error.rawResult == .null)
+        }
+
+        // Invalid shapes return nil from ListTools.Result(value:) and throw ResultDecodingError with exact rawResult.
+        let malformedPayloads: [String] = [
+            #"{"tools":"not-an-array"}"#,
+            #"{"tools":[{"name":123,"inputSchema":{}}]}"#,
+            #"{"tools":[{"name":"missing-schema"}]}"#,
+            #"{"tools":[{"name":"bad-ann","inputSchema":{},"annotations":"nope"}]}"#,
+            #"{"tools":[{"name":"bad-ann-hint","inputSchema":{},"annotations":{"readOnlyHint":"yes"}}]}"#,
+            #"{"tools":[{"name":"bad-icons","inputSchema":{},"icons":"not-array"}]}"#,
+            #"{"tools":[{"name":"bad-icon-src","inputSchema":{},"icons":[{"src":123}]}]}"#,
+            #"{"tools":[{"name":"bad-icon-sizes","inputSchema":{},"icons":[{"src":"https://e/i.png","sizes":[1]}]}]}"#,
+            #"{"tools":[],"nextCursor":99}"#,
+            #"{"tools":[],"_meta":"not-an-object"}"#,
+        ]
+        for json in malformedPayloads {
+            let data = Data(json.utf8)
+            let value = try #require(MCPJSON.parseValue(data))
+            #expect(ListTools.Result(value: value) == nil, "Expected nil for malformed: \(json)")
+            do {
+                let _: ListTools.Result = try decodeResponseResult(fromResultData: data)
+                Issue.record("Expected ResultDecodingError for malformed: \(json)")
+            } catch let error as ResultDecodingError {
+                #expect(error.rawResult == value)
+                #expect(error.expectedTypeName == String(reflecting: ListTools.Result.self))
+            }
+            do {
+                let _: ListTools.Result = try decodeResponseResult(value)
+                Issue.record("Expected ResultDecodingError from Value for malformed: \(json)")
+            } catch let error as ResultDecodingError {
+                #expect(error.rawResult == value)
+                #expect(error.expectedTypeName == String(reflecting: ListTools.Result.self))
+            }
+        }
+
+        // Malformed payload where MCPJSON.parseValue returns nil (due to >= 2^53 float) still populates rawResult via JSONDecoder.
+        let fallbackMalformedData = Data(#"{"tools":"bad","n":9007199254740992.0}"#.utf8)
+        #expect(MCPJSON.parseValue(fallbackMalformedData) == nil)
+        let fallbackMalformedValue = try decoder.decode(Value.self, from: fallbackMalformedData)
+        do {
+            let _: ListTools.Result = try decodeResponseResult(fromResultData: fallbackMalformedData)
+            Issue.record("Expected ResultDecodingError for fallback malformed payload")
+        } catch let error as ResultDecodingError {
+            #expect(error.rawResult == fallbackMalformedValue)
+            #expect(error.expectedTypeName == String(reflecting: ListTools.Result.self))
+        }
+    }
+
+    @Test("ToolRegistry pre-encoded tools/list cache serves exact wire bytes and invalidates on add/remove", .timeLimit(.minutes(2)))
+    func testToolRegistryListCacheAndInvalidation() async throws {
+        let serverInfo = Implementation(name: "cache-srv", version: "1.0")
+        let cacheHint = CacheHint(timeToLive: .seconds(60), scope: .public)
+        let server = Server(
+            info: serverInfo,
+            configuration: .init(cacheHints: [ListTools.name: cacheHint]))
+
+        let toolA = Tool(
+            name: "alpha",
+            description: "Alpha tool",
+            inputSchema: ["type": "object"],
+            execution: .taskOptional)
+        let regA = await server.addTool(toolA) { _, _ in .text("a") }
+
+        // Test stateless (2026-07-28): execution stripped, stateless annotations present, cache hit with distinct IDs.
+        let mockStateless = MockTransport()
+        try await server.start(transport: mockStateless)
+
+        let statelessMeta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+        let deadline0 = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 1 && ContinuousClock.now < deadline0 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":"req/2","method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+
+        let deadline1 = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 2 && ContinuousClock.now < deadline1 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let sent1 = await mockStateless.sentData
+        #expect(sent1.count == 2)
+
+        var strippedA = toolA
+        strippedA.execution = nil
+        let expectedStateless1 = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .number(1),
+                result: ListTools.Result(tools: [strippedA]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        let expectedStateless2 = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .string("req/2"),
+                result: ListTools.Result(tools: [strippedA]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        #expect(sent1[0] == expectedStateless1)
+        #expect(sent1[1] == expectedStateless2)
+
+        // Add a second tool -> cache invalidates.
+        let toolB = Tool(name: "beta", description: "Beta tool", inputSchema: ["type": "object"])
+        await server.addTool(toolB) { _, _ in .text("b") }
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+        let deadline2 = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 3 && ContinuousClock.now < deadline2 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let res3 = try JSONDecoder().decode(Response<ListTools>.self, from: await mockStateless.sentData[2])
+        #expect(try res3.result.get().tools.map(\.name) == ["alpha", "beta"])
+
+        // Replace toolA in place with the same name -> cache invalidates and wire bytes update while preserving order.
+        let toolAUpdated = Tool(
+            name: "alpha",
+            description: "Updated alpha tool",
+            inputSchema: ["type": "object", "properties": ["q": ["type": "string"]]],
+            execution: .taskOptional)
+        let regAUpdated = await server.addTool(toolAUpdated) { _, _ in .text("a2") }
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+        let deadlineReplace = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 4 && ContinuousClock.now < deadlineReplace {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        var strippedAUpdated = toolAUpdated
+        strippedAUpdated.execution = nil
+        let expectedAfterReplace = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .number(4),
+                result: ListTools.Result(tools: [strippedAUpdated, toolB]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        #expect(await mockStateless.sentData[3] == expectedAfterReplace)
+
+        // Removing stale regA must have no effect on toolAUpdated or the cache.
+        await regA.remove()
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":40,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+        let deadlineStale = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 5 && ContinuousClock.now < deadlineStale {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let expectedAfterStaleRemove = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .number(40),
+                result: ListTools.Result(tools: [strippedAUpdated, toolB]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        #expect(await mockStateless.sentData[4] == expectedAfterStaleRemove)
+
+        // Remove replaced toolA -> cache invalidates again.
+        await regAUpdated.remove()
+        await mockStateless.queue(
+            data: Data(#"{"jsonrpc":"2.0","id":5,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+        let deadline3 = ContinuousClock.now + .seconds(30)
+        while await mockStateless.sentData.count < 6 && ContinuousClock.now < deadline3 {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let res5 = try JSONDecoder().decode(Response<ListTools>.self, from: await mockStateless.sentData[5])
+        #expect(try res5.result.get().tools.map(\.name) == ["beta"])
+        await server.stop()
+
+        // Test live ListCacheKey isolation across 2026-07-28, 2025-11-25 (miss + hit), and
+        // 2025-06-18 (miss + hit) on the same running Server without stop() or tool mutations.
+        await server.addTool(toolA) { _, _ in .text("a") }
+        let sessionlessTransport = StatelessHTTPServerTransport(validators: [])
+        try await server.start(transport: sessionlessTransport)
+
+        func sendListTools(id: Int, protocolVersion: String, stateless: Bool) async -> Data? {
+            let body: Data
+            var headers = [
+                HTTPHeaderName.accept: ContentType.json,
+                HTTPHeaderName.contentType: ContentType.json,
+                HTTPHeaderName.protocolVersion: protocolVersion,
+            ]
+            if stateless {
+                headers[HTTPHeaderName.mcpMethod] = ListTools.name
+                body = Data(
+                    #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8)
+            } else {
+                body = Data(#"{"jsonrpc":"2.0","id":\#(id),"method":"tools/list"}"#.utf8)
+            }
+            let req = HTTPRequest(method: "POST", headers: headers, body: body)
+            let response = await sessionlessTransport.handleRequest(req)
+            #expect(response.statusCode == 200)
+            return response.bodyData
+        }
+
+        let liveStateless1 = try #require(await sendListTools(id: 101, protocolVersion: "2026-07-28", stateless: true))
+        let live20251125Miss = try #require(await sendListTools(id: 102, protocolVersion: "2025-11-25", stateless: false))
+        let live20251125Hit = try #require(await sendListTools(id: 103, protocolVersion: "2025-11-25", stateless: false))
+        let live20250618Miss = try #require(await sendListTools(id: 104, protocolVersion: "2025-06-18", stateless: false))
+        let live20250618Hit = try #require(await sendListTools(id: 105, protocolVersion: "2025-06-18", stateless: false))
+        let liveStateless2 = try #require(await sendListTools(id: 106, protocolVersion: "2026-07-28", stateless: true))
+
+        let expectedLiveStateless1 = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .number(101),
+                result: ListTools.Result(tools: [toolB, strippedA]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        let expectedLiveStateless2 = try MCPJSON.makeSortedEncoder().encode(
+            DirectAnnotatedResponse(
+                id: .number(106),
+                result: ListTools.Result(tools: [toolB, strippedA]),
+                serverInfoValue: try Value(encoding: serverInfo),
+                serverInfoMeta: nil,
+                cacheHint: cacheHint))
+        let expectedLive20251125Miss = try MCPJSON.makeSortedEncoder().encode(
+            Response<ListTools>(id: .number(102), result: .success(ListTools.Result(tools: [toolB, toolA]))))
+        let expectedLive20251125Hit = try MCPJSON.makeSortedEncoder().encode(
+            Response<ListTools>(id: .number(103), result: .success(ListTools.Result(tools: [toolB, toolA]))))
+        let expectedLive20250618Miss = try MCPJSON.makeSortedEncoder().encode(
+            Response<ListTools>(id: .number(104), result: .success(ListTools.Result(tools: [toolB, strippedA]))))
+        let expectedLive20250618Hit = try MCPJSON.makeSortedEncoder().encode(
+            Response<ListTools>(id: .number(105), result: .success(ListTools.Result(tools: [toolB, strippedA]))))
+
+        #expect(liveStateless1 == expectedLiveStateless1)
+        #expect(live20251125Miss == expectedLive20251125Miss)
+        #expect(live20251125Hit == expectedLive20251125Hit)
+        #expect(live20250618Miss == expectedLive20250618Miss)
+        #expect(live20250618Hit == expectedLive20250618Hit)
+        #expect(liveStateless2 == expectedLiveStateless2)
+        await server.stop()
+    }
+
+    @Test("JSON-RPC batch containing tools/list exercises sendResponse == false path", .timeLimit(.minutes(2)))
+    func testBatchContainingListTools() async throws {
+        let server = Server(info: .init(name: "batch-srv", version: "1.0"))
+        let toolA = Tool(
+            name: "alpha",
+            description: "Alpha tool",
+            inputSchema: ["type": "object"],
+            execution: .taskOptional)
+        let badHeaderTool = Tool(
+            name: "bad_header",
+            inputSchema: [
+                "type": "object",
+                "properties": ["x": ["type": "string", "x-mcp-header": "not valid!"]],
+            ])
+        await server.addTool(toolA) { _, _ in .text("a") }
+        await server.addTool(badHeaderTool) { _, _ in .text("b") }
+
+        let mock = MockTransport()
+        try await server.start(transport: mock)
+
+        let statelessMeta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        let batch = """
+            [
+              {"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":\(statelessMeta)}},
+              {"jsonrpc":"2.0","id":2,"method":"server/discover","params":{"_meta":\(statelessMeta)}}
+            ]
+            """
+        await mock.queue(data: Data(batch.utf8))
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await mock.sentData.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let batchData = try #require(await mock.sentData.first)
+        let replies = try JSONDecoder().decode([Response<AnyMethod>].self, from: batchData)
+        #expect(replies.count == 2)
+        #expect(replies[0].id == .number(1))
+        #expect(replies[1].id == .number(2))
+
+        let listValue = try replies[0].result.get()
+        #expect(listValue.objectValue?["resultType"] == .string("complete"))
+        let decodedList: ListTools.Result = try decodeResponseResult(listValue)
+        #expect(decodedList.tools.map(\.name) == ["alpha"])
+        #expect(decodedList.tools[0].execution == nil)
+        await server.stop()
+    }
+
+    @Test("ToolRegistry filters invalid x-mcp-header tools on stateless and warns SEP-986 once per generation", .timeLimit(.minutes(2)))
+    func testToolRegistryInvalidHeadersAndGenerationWarnings() async throws {
+        let log = CapturingLogHandler()
+        let logger = Logger(label: "test.tool-registry") { _ in log }
+        let server = Server(info: .init(name: "s", version: "1"))
+
+        let validHeaderTool = Tool(
+            name: "valid_header",
+            inputSchema: [
+                "type": "object",
+                "properties": ["tenant": ["type": "string", "x-mcp-header": "Tenant"]],
+            ])
+        let invalidHeaderTool = Tool(
+            name: "invalid_header",
+            inputSchema: [
+                "type": "object",
+                "properties": ["bad": ["type": "string", "x-mcp-header": "bad header name!"]],
+            ])
+        let badNameTool = Tool(name: "bad tool", inputSchema: ["type": "object"])
+
+        await server.addTool(validHeaderTool) { _, _ in .text("ok") }
+        await server.addTool(invalidHeaderTool) { _, _ in .text("bad") }
+        await server.addTool(badNameTool) { _, _ in .text("name") }
+
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(logger: logger)
+        try await server.start(transport: serverEnd)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        try await client.connect(transport: clientEnd)
+
+        let first = try await client.listTools()
+        let second = try await client.listTools()
+        #expect(first.tools.map(\.name) == ["valid_header", "bad tool"])
+        #expect(second.tools.map(\.name) == ["valid_header", "bad tool"])
+
+        let sep986CountAfterTwo = log.messages.count(where: {
+            $0.hasPrefix("Tool name does not follow the specification (SEP-986)")
+        })
+        let headerWarningCount = log.messages.count(where: {
+            $0 == "Tool not listed: invalid x-mcp-header annotation"
+        })
+        #expect(sep986CountAfterTwo == 1)
+        #expect(headerWarningCount == 1)
+
+        // Adding another invalid-name tool advances registry generation -> warns for the new tool.
+        await server.addTool(Tool(name: "second bad", inputSchema: ["type": "object"])) { _, _ in .text("x") }
+        let third = try await client.listTools()
+        #expect(third.tools.map(\.name) == ["valid_header", "bad tool", "second bad"])
+        let sep986CountAfterAdd = log.messages.count(where: {
+            $0.hasPrefix("Tool name does not follow the specification (SEP-986)")
+        })
+        #expect(sep986CountAfterAdd == 2)
+
+        await client.disconnect()
+        await server.stop()
+
+        // Restarting the server resets generation warnings and re-warns on the new connection.
+        let (clientEnd2, serverEnd2) = InMemoryTransport.makePair(logger: logger)
+        try await server.start(transport: serverEnd2)
+        try await client.connect(transport: clientEnd2)
+        _ = try await client.listTools()
+        let sep986CountAfterRestart = log.messages.count(where: {
+            $0.hasPrefix("Tool name does not follow the specification (SEP-986)")
+        })
+        #expect(sep986CountAfterRestart == 4)
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Custom ListTools handler direct-encode supports cursors, stateless filtering, execution stripping, and invalid params", .timeLimit(.minutes(2)))
+    func testCustomListToolsHandlerDirectEncode() async throws {
+        let server = Server(info: .init(name: "custom", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: ListTools.self) { params, _ in
+            if params.cursor == "page-2" {
+                return ListTools.Result(
+                    tools: [Tool(name: "page2_tool", inputSchema: ["type": "object"])],
+                    timeToLive: .seconds(10),
+                    cacheScope: .private)
+            }
+            return ListTools.Result(
+                tools: [
+                    Tool(
+                        name: "good_tool",
+                        inputSchema: ["type": "object"],
+                        execution: .taskRequired),
+                    Tool(
+                        name: "bad_header_tool",
+                        inputSchema: [
+                            "type": "object",
+                            "properties": ["x": ["type": "string", "x-mcp-header": "not valid!"]],
+                        ]),
+                ],
+                nextCursor: "page-2")
+        }
+
+        // Stateless (2026-07-28): drops bad_header_tool, strips execution, preserves cursor and custom cache hints.
+        let (c1, s1) = InMemoryTransport.makePair()
+        try await server.start(transport: s1)
+        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        try await statelessClient.connect(transport: c1)
+        let p1 = try await statelessClient.listTools()
+        #expect(p1.tools.map(\.name) == ["good_tool"])
+        #expect(p1.tools[0].execution == nil)
+        #expect(p1.nextCursor == "page-2")
+        let p2 = try await statelessClient.listTools(cursor: "page-2")
+        #expect(p2.tools.map(\.name) == ["page2_tool"])
+        #expect(p2.timeToLive == .seconds(10))
+        #expect(p2.cacheScope == .private)
+        await statelessClient.disconnect()
+        await server.stop()
+
+        // Handshake (2025-11-25): keeps both tools and preserves execution.
+        let (c2, s2) = InMemoryTransport.makePair()
+        try await server.start(transport: s2)
+        let handshakeClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await handshakeClient.connect(transport: c2)
+        let hp1 = try await handshakeClient.listTools()
+        #expect(hp1.tools.map(\.name) == ["good_tool", "bad_header_tool"])
+        #expect(hp1.tools[0].execution == .taskRequired)
+        await handshakeClient.disconnect()
+        await server.stop()
+
+        // Invalid params (`cursor: 123`) returns -32602 invalidParams.
+        let mock = MockTransport()
+        try await server.start(transport: mock)
+        await mock.queue(data: Data(#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{"cursor":123}}"#.utf8))
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await mock.sentData.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let errResp = try JSONDecoder().decode(Response<AnyMethod>.self, from: try #require(await mock.sentData.first))
+        if case .failure(let error) = errResp.result {
+            #expect(error.code == MCPError.Code.invalidParams)
+        } else {
+            Issue.record("Expected invalidParams error for non-string cursor")
+        }
+        await server.stop()
+    }
+
+    @Test("Overriding addTool with a custom non-ListTools Method falls back to Value post-processing", .timeLimit(.minutes(2)))
+    func testCustomRawResultMethodOverridesToolRegistry() async throws {
+        let server = Server(info: .init(name: "raw-override", version: "1"))
+        await server.addTool(Tool(name: "registry_tool", inputSchema: ["type": "object"])) { _, _ in .text("r") }
+
+        await server.setHandler(for: RawResult<ListTools>.self) { _, _ in
+            .object([
+                "tools": .array([
+                    .object([
+                        "name": .string("custom_good"),
+                        "inputSchema": .object(["type": .string("object")]),
+                        "execution": .object(["taskSupport": .string("optional")]),
+                    ]),
+                    .object([
+                        "name": .string("custom_bad_header"),
+                        "inputSchema": .object([
+                            "type": .string("object"),
+                            "properties": .object([
+                                "x": .object([
+                                    "type": .string("string"),
+                                    "x-mcp-header": .string("bad header!"),
+                                ])
+                            ]),
+                        ]),
+                    ]),
+                ])
+            ])
+        }
+
+        // Stateless (2026-07-28): runs custom RawResult handler (not registry), drops invalid header tool, strips execution.
+        let (c1, s1) = InMemoryTransport.makePair()
+        try await server.start(transport: s1)
+        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        try await statelessClient.connect(transport: c1)
+        let statelessList = try await statelessClient.listTools()
+        #expect(statelessList.tools.map(\.name) == ["custom_good"])
+        #expect(statelessList.tools[0].execution == nil)
+        await statelessClient.disconnect()
+        await server.stop()
+
+        // Handshake (2025-11-25): keeps both custom tools and preserves execution.
+        let (c2, s2) = InMemoryTransport.makePair()
+        try await server.start(transport: s2)
+        let handshakeClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await handshakeClient.connect(transport: c2)
+        let handshakeList = try await handshakeClient.listTools()
+        #expect(handshakeList.tools.map(\.name) == ["custom_good", "custom_bad_header"])
+        #expect(handshakeList.tools[0].execution == .taskOptional)
+        await handshakeClient.disconnect()
+        await server.stop()
+    }
+
+    @Test("Literal wire goldens: tools/list at 2025-11-25 preserves execution and omits 2026-07-28 annotations", .timeLimit(.minutes(2)))
+    func testListToolsWireGolden20251125() async throws {
+        let server = Server(info: .init(name: "wire-srv", version: "1.0"))
+        await server.addTool(
+            Tool(
+                name: "search",
+                description: "Search docs",
+                inputSchema: [
+                    "type": "object",
+                    "properties": ["q": ["type": "string"]],
+                    "required": ["q"],
+                ],
+                title: "Search",
+                annotations: [.readOnly, .idempotent],
+                icons: [Icon(src: "https://example.com/s.png", mimeType: "image/png", sizes: ["48x48"], theme: .light)],
+                execution: .taskOptional)
+        ) { _, _ in .text("ok") }
+
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        _ = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        await wire.transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        // Send twice to verify both cache miss and cache hit against literal wire JSON.
+        let miss = try await wire.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        let hit = try await wire.send(#"{"jsonrpc":"2.0","id":"req/3","method":"tools/list"}"#)
+
+        expectWire(
+            miss[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","title":"Search","description":"Search docs","inputSchema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]},"annotations":{"readOnlyHint":true,"idempotentHint":true},"icons":[{"src":"https://example.com/s.png","mimeType":"image/png","sizes":["48x48"],"theme":"light"}],"execution":{"taskSupport":"optional"}}]}}"#
+            ))
+        expectWire(
+            hit[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":"req/3","result":{"tools":[{"name":"search","title":"Search","description":"Search docs","inputSchema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]},"annotations":{"readOnlyHint":true,"idempotentHint":true},"icons":[{"src":"https://example.com/s.png","mimeType":"image/png","sizes":["48x48"],"theme":"light"}],"execution":{"taskSupport":"optional"}}]}}"#
+            ))
+        let missResult = try #require(miss[0].objectValue?["result"])
+        let hitResult = try #require(hit[0].objectValue?["result"])
+        expectWireLacks(missResult, "resultType", "ttlMs", "cacheScope", "_meta")
+        expectWireLacks(hitResult, "resultType", "ttlMs", "cacheScope", "_meta")
+    }
+
+    @Test("Literal wire goldens: tools/list at 2025-06-18 strips execution and omits 2026-07-28 annotations", .timeLimit(.minutes(2)))
+    func testListToolsWireGolden20250618() async throws {
+        let server = Server(info: .init(name: "wire-srv", version: "1.0"))
+        await server.addTool(
+            Tool(
+                name: "search",
+                description: "Search docs",
+                inputSchema: [
+                    "type": "object",
+                    "properties": ["q": ["type": "string"]],
+                    "required": ["q"],
+                ],
+                title: "Search",
+                annotations: [.readOnly],
+                execution: .taskOptional)
+        ) { _, _ in .text("ok") }
+
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        _ = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        await wire.transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+        // Send twice to verify both cache miss and cache hit against literal wire JSON.
+        let miss = try await wire.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        let hit = try await wire.send(#"{"jsonrpc":"2.0","id":"req/3","method":"tools/list"}"#)
+
+        expectWire(
+            miss[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"search","title":"Search","description":"Search docs","inputSchema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]},"annotations":{"readOnlyHint":true}}]}}"#
+            ))
+        expectWire(
+            hit[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":"req/3","result":{"tools":[{"name":"search","title":"Search","description":"Search docs","inputSchema":{"type":"object","properties":{"q":{"type":"string"}},"required":["q"]},"annotations":{"readOnlyHint":true}}]}}"#
+            ))
+
+        for reply in [miss[0], hit[0]] {
+            let result = try #require(reply.objectValue?["result"])
+            expectWireLacks(result, "resultType", "ttlMs", "cacheScope", "_meta")
+            let tool = try #require(result.objectValue?["tools"]?.arrayValue?.first)
+            expectWireLacks(tool, "execution")
+        }
+    }
+
+    @Test("Tool.Annotations and Tool.Execution explicit CodingKeys cover every stored property on the wire")
+    func testAnnotationsAndExecutionCodingKeysCompleteness() throws {
+        let annotations = Tool.Annotations(
+            title: "All Hints",
+            readOnlyHint: true,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false)
+        let encodedAnnotations = try MCPJSON.makeSortedEncoder().encode(annotations)
+        let decodedAnnotationsObj = try #require(
+            try JSONDecoder().decode(Value.self, from: encodedAnnotations).objectValue)
+        let expectedAnnotationKeys: Set<String> = [
+            "title", "destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint",
+        ]
+        #expect(Set(decodedAnnotationsObj.keys) == expectedAnnotationKeys)
+        #expect(Set(Tool.Annotations.CodingKeys.allCases.map(\.rawValue)) == expectedAnnotationKeys)
+        #expect(Mirror(reflecting: annotations).children.count == Tool.Annotations.CodingKeys.allCases.count)
+
+        let execution = Tool.Execution(taskSupport: .optional)
+        let encodedExecution = try MCPJSON.makeSortedEncoder().encode(execution)
+        let decodedExecutionObj = try #require(
+            try JSONDecoder().decode(Value.self, from: encodedExecution).objectValue)
+        let expectedExecutionKeys: Set<String> = ["taskSupport"]
+        #expect(Set(decodedExecutionObj.keys) == expectedExecutionKeys)
+        #expect(Set(Tool.Execution.CodingKeys.allCases.map(\.rawValue)) == expectedExecutionKeys)
+        #expect(Mirror(reflecting: execution).children.count == Tool.Execution.CodingKeys.allCases.count)
     }
 }

@@ -371,6 +371,10 @@ struct StatelessResponseAnnotation: Sendable {
         self.cacheHint = cacheHint
         self.isCacheable = isCacheable
     }
+
+    var effectiveCacheHint: CacheHint? {
+        isCacheable ? cacheHint : nil
+    }
 }
 
 /// Outcome of invoking a `RequestHandlerBox` via its direct-encoding fast path.
@@ -381,7 +385,7 @@ enum EncodedHandlerResponse: Sendable {
     case any(AnyResponse)
 }
 
-private struct StatelessAnnotatedResultBox: Encodable {
+struct StatelessAnnotatedResultBox: Encodable {
     let result: any StatelessDirectEncodable
     let serverInfoValue: Value?
     let serverInfoMeta: Metadata?
@@ -396,7 +400,7 @@ private struct StatelessAnnotatedResultBox: Encodable {
     }
 }
 
-private struct DirectAnnotatedResponse: Encodable {
+struct DirectAnnotatedResponse: Encodable {
     let jsonrpc = "2.0"
     let id: ID
     let result: any StatelessDirectEncodable
@@ -574,23 +578,8 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
         _ handler: @escaping @Sendable (Request<M>, Context) async throws -> Response<M>
     ) {
         self._call = { request, context in
-            let encoder = MCPJSON.makeEncoder()
-
-            // Create a concrete request from the type-erased one.
-            let data = try encoder.encode(request)
-            let typedRequest: Request<M>
-            do {
-                if let fastMethod = M.self as? any RawJSONRequestDecodable.Type,
-                    let fastDecoded = decodeRawJSONRequest(fastMethod, from: data, as: Request<M>.self)
-                {
-                    typedRequest = fastDecoded
-                } else {
-                    let decoder = MCPJSON.makeDecoder()
-                    typedRequest = try decoder.decode(Request<M>.self, from: data)
-                }
-            } catch {
-                throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
-            }
+            let typedRequest = try Self.decodeTypedRequest(
+                M.self, rawData: nil, request: request, using: MCPJSON.makeDecoder())
 
             // Handle with concrete type
             let response = try await handler(typedRequest, context)
@@ -605,28 +594,8 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
         }
 
         self._callEncoded = { rawData, request, context, annotation in
-            let requestData: Data
-            if let rawData {
-                requestData = rawData
-            } else if let request {
-                requestData = try MCPJSON.makeEncoder().encode(request)
-            } else {
-                throw MCPError.internalError("Missing request data")
-            }
-
-            let typedRequest: Request<M>
-            if let fastMethod = M.self as? any RawJSONRequestDecodable.Type,
-                let fastDecoded = decodeRawJSONRequest(fastMethod, from: requestData, as: Request<M>.self)
-            {
-                typedRequest = fastDecoded
-            } else {
-                let decoder = MCPJSON.makeDecoder()
-                do {
-                    typedRequest = try decoder.decode(Request<M>.self, from: requestData)
-                } catch {
-                    throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
-                }
-            }
+            let typedRequest = try Self.decodeTypedRequest(
+                M.self, rawData: rawData, request: request, using: MCPJSON.makeDecoder())
 
             let response = try await handler(typedRequest, context)
 
@@ -644,7 +613,7 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
                         result: direct,
                         serverInfoValue: annotation.serverInfoValue,
                         serverInfoMeta: annotation.serverInfoMeta,
-                        cacheHint: annotation.isCacheable ? annotation.cacheHint : nil)
+                        cacheHint: annotation.effectiveCacheHint)
                     return .encoded(try sortedEncoder.encode(envelope))
                 }
                 let annotated = StatelessRequests.annotate(
@@ -655,6 +624,37 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
                     cacheHint: annotation.cacheHint)
                 return .any(Response(id: response.id, result: .success(annotated)))
             }
+        }
+    }
+
+    /// Decodes a typed `Request<M>` from raw wire bytes (or an already-decoded `AnyRequest`),
+    /// using `RawJSONRequestDecodable` when available and mapping decoding failures to
+    /// `MCPError.invalidParams` with consistent diagnostics.
+    static func decodeTypedRequest<M: Method>(
+        _ method: M.Type = M.self,
+        rawData: Data?,
+        request: AnyRequest?,
+        using decoder: @autoclosure () -> JSONDecoder
+    ) throws -> Request<M> {
+        let requestData: Data
+        if let rawData {
+            requestData = rawData
+        } else if let request {
+            requestData = try MCPJSON.makeEncoder().encode(request)
+        } else {
+            throw MCPError.internalError("Missing request data")
+        }
+
+        if let fastMethod = M.self as? any RawJSONRequestDecodable.Type,
+            let fastDecoded = decodeRawJSONRequest(fastMethod, from: requestData, as: Request<M>.self)
+        {
+            return fastDecoded
+        }
+
+        do {
+            return try decoder().decode(Request<M>.self, from: requestData)
+        } catch {
+            throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
         }
     }
 
