@@ -99,6 +99,25 @@ struct OAuthAuthorizationErrorTests {
         #expect(
             invalidRegistration.errorDescription
                 == "Client registration response is invalid: unsupported token_endpoint_auth_method 'tls_client_auth'")
+        #expect(OAuthAuthorizationError.registrationResponseInvalid ~= invalidRegistration)
+        #expect(OAuthAuthorizationError.registrationResponseInvalid != invalidRegistration)
+        let emptyDetail = OAuthAuthorizationError(code: .registrationResponseInvalid, detail: "")
+        #expect(OAuthAuthorizationError.registrationResponseInvalid ~= emptyDetail)
+        #expect(OAuthAuthorizationError.registrationResponseInvalid != emptyDetail)
+        #expect(emptyDetail.errorDescription == "Client registration response is invalid")
+        #expect(
+            OAuthAuthorizationError.registrationInformationRequired.errorDescription
+                == "No supported client registration mechanism was available; provide pre-registered client credentials")
+        let unsupportedAuthMethods = OAuthAuthorizationError.makeRegistrationInformationRequired(
+            "authorization server advertises no supported token_endpoint_auth_method for grant 'authorization_code': [private_key_jwt]")
+        #expect(OAuthAuthorizationError.registrationInformationRequired ~= unsupportedAuthMethods)
+        #expect(OAuthAuthorizationError.registrationInformationRequired != unsupportedAuthMethods)
+        #expect(unsupportedAuthMethods.errorDescription?.contains("private_key_jwt") == true)
+        let emptyRegInfoDetail = OAuthAuthorizationError(code: .registrationInformationRequired, detail: "")
+        #expect(OAuthAuthorizationError.registrationInformationRequired ~= emptyRegInfoDetail)
+        #expect(
+            emptyRegInfoDetail.errorDescription
+                == "No supported client registration mechanism was available; provide pre-registered client credentials")
         #expect(
             OAuthAuthorizationError.authorizationEndpointMissing.errorDescription
                 == "Authorization server metadata is missing authorization_endpoint")
