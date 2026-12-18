@@ -26,6 +26,34 @@ extension Duration {
         // `Int` is 32 bits on watchOS (arm64_32).
         return Int(clamping: total)
     }
+
+    /// Converts a lenient wire millisecond integer to `T`, returning `nil` for
+    /// negative values and clamping values past `T.max`.
+    static func wireMilliseconds<T: FixedWidthInteger>(fromInt64 value: Int64, as _: T.Type) -> T? {
+        value >= 0 ? T(clamping: value) : nil
+    }
+
+    /// Converts a lenient wire millisecond floating-point value to `T`, rounding
+    /// down and returning `nil` for negative, non-finite, or `>= Int64.max` values.
+    static func wireMilliseconds<T: FixedWidthInteger>(fromDouble value: Double, as _: T.Type) -> T? {
+        // `Double(Int64.max)` is 2^63, so a smaller value converts.
+        guard value.isFinite, value >= 0, value < Double(Int64.max) else { return nil }
+        return T(clamping: Int64(value))
+    }
+
+    /// Decodes a lenient wire millisecond `Value` using the exact same rules as
+    /// `KeyedDecodingContainer.decodeDuration(forKey:)`.
+    static func decodeWireMilliseconds(from value: Value?) -> Duration? {
+        let milliseconds: Int? = switch value {
+        case .int(let n):
+            wireMilliseconds(fromInt64: Int64(n), as: Int.self)
+        case .double(let d):
+            wireMilliseconds(fromDouble: d, as: Int.self)
+        default:
+            nil
+        }
+        return milliseconds.map(Duration.init(wireMilliseconds:))
+    }
 }
 
 extension KeyedDecodingContainer {
@@ -91,13 +119,10 @@ extension KeyedDecodingContainer {
     /// 64-bit platform what `Int` gives on watchOS (arm64_32).
     func decodeMilliseconds<T: FixedWidthInteger>(_ type: T.Type, forKey key: Key) -> T? {
         if let value = try? decodeIfPresent(Int64.self, forKey: key) {
-            return value >= 0 ? T(clamping: value) : nil
+            return Duration.wireMilliseconds(fromInt64: value, as: type)
         }
-        // `Double(Int64.max)` is 2^63, so a smaller value converts.
-        guard let value = try? decodeIfPresent(Double.self, forKey: key),
-            value.isFinite, value >= 0, value < Double(Int64.max)
-        else { return nil }
-        return T(clamping: Int64(value))
+        guard let value = try? decodeIfPresent(Double.self, forKey: key) else { return nil }
+        return Duration.wireMilliseconds(fromDouble: value, as: type)
     }
 
     /// The milliseconds at `key` as a duration; `nil` as

@@ -57,6 +57,10 @@ public struct Tool: Hashable, Codable, Sendable {
         public static let taskOptional = Execution(taskSupport: .optional)
         /// The tool runs only as a task (``TaskSupport/required``).
         public static let taskRequired = Execution(taskSupport: .required)
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case taskSupport
+        }
     }
 
     /// Annotations that provide display-facing and operational information for a Tool.
@@ -239,6 +243,14 @@ public struct Tool: Hashable, Codable, Sendable {
         public init(arrayLiteral elements: Hint...) {
             self.init(elements)
         }
+
+        enum CodingKeys: String, CodingKey, CaseIterable {
+            case title
+            case destructiveHint
+            case idempotentHint
+            case openWorldHint
+            case readOnlyHint
+        }
     }
 
     /// Annotations that provide display-facing and operational information
@@ -294,7 +306,7 @@ public struct Tool: Hashable, Codable, Sendable {
     /// Content types that can be returned by a tool.
     public typealias Content = ContentBlock
 
-    private enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey {
         case name
         case title
         case description
@@ -517,7 +529,7 @@ public enum ListTools: Method {
             self.cacheScope = cacheScope
         }
 
-        private enum CodingKeys: String, CodingKey, CaseIterable {
+        enum CodingKeys: String, CodingKey, CaseIterable {
             case tools, nextCursor
             case meta = "_meta"
             case timeToLive = "ttlMs"
@@ -541,6 +553,132 @@ public enum ListTools: Method {
             timeToLive = container.decodeDuration(forKey: .timeToLive)
             cacheScope = container.decodeCacheScope(forKey: .cacheScope)
         }
+    }
+}
+
+private func optionalStringField(_ fields: [String: Value], _ key: String) -> String?? {
+    guard let value = fields[key], value != .null else { return .some(nil) }
+    guard let string = value.stringValue else { return nil }
+    return .some(string)
+}
+
+private func optionalBoolField(_ fields: [String: Value], _ key: String) -> Bool?? {
+    guard let value = fields[key], value != .null else { return .some(nil) }
+    guard let flag = value.boolValue else { return nil }
+    return .some(flag)
+}
+
+private func optionalMetadataField(_ fields: [String: Value], _ key: String) -> Metadata?? {
+    guard let value = fields[key], value != .null else { return .some(nil) }
+    guard case .object(let dict) = value else { return nil }
+    return .some(Metadata(fields: dict))
+}
+
+extension Tool.Annotations {
+    init?(value: Value) {
+        guard case .object(let fields) = value,
+            let title = optionalStringField(fields, CodingKeys.title.rawValue),
+            let readOnlyHint = optionalBoolField(fields, CodingKeys.readOnlyHint.rawValue),
+            let destructiveHint = optionalBoolField(fields, CodingKeys.destructiveHint.rawValue),
+            let idempotentHint = optionalBoolField(fields, CodingKeys.idempotentHint.rawValue),
+            let openWorldHint = optionalBoolField(fields, CodingKeys.openWorldHint.rawValue)
+        else { return nil }
+        self.init(
+            title: title,
+            readOnlyHint: readOnlyHint,
+            destructiveHint: destructiveHint,
+            idempotentHint: idempotentHint,
+            openWorldHint: openWorldHint)
+    }
+}
+
+extension Tool {
+    /// Fast-path construction from a `Value` tree matching `init(from:)`.
+    /// Returns `nil` when a required field is missing or any field (including an element of
+    /// `icons`) has an unexpected type so callers fall back to `JSONDecoder`.
+    init?(value: Value) {
+        guard case .object(let fields) = value,
+            let name = fields[CodingKeys.name.rawValue]?.stringValue,
+            let title = optionalStringField(fields, CodingKeys.title.rawValue),
+            let description = optionalStringField(fields, CodingKeys.description.rawValue),
+            let inputSchema = fields[CodingKeys.inputSchema.rawValue],
+            let meta = optionalMetadataField(fields, CodingKeys.meta.rawValue)
+        else { return nil }
+        let icons: [Icon]?
+        if let rawIcons = fields[CodingKeys.icons.rawValue], rawIcons != .null {
+            guard case .array(let items) = rawIcons else { return nil }
+            var parsed: [Icon] = []
+            parsed.reserveCapacity(items.count)
+            for item in items {
+                guard let icon = Icon(value: item) else { return nil }
+                parsed.append(icon)
+            }
+            icons = parsed
+        } else {
+            icons = nil
+        }
+        let outputSchema: Value?
+        if let rawOutput = fields[CodingKeys.outputSchema.rawValue], rawOutput != .null {
+            outputSchema = rawOutput
+        } else {
+            outputSchema = nil
+        }
+        let annotations: Tool.Annotations
+        if let rawAnnotations = fields[CodingKeys.annotations.rawValue], rawAnnotations != .null {
+            guard let parsed = Tool.Annotations(value: rawAnnotations) else { return nil }
+            annotations = parsed
+        } else {
+            annotations = .init()
+        }
+        // Lenient, matching `try? container.decodeIfPresent(Execution.self, forKey: .execution)`.
+        let execution: Tool.Execution?
+        if case .object(let execFields)? = fields[CodingKeys.execution.rawValue] {
+            if let rawSupport = execFields[Execution.CodingKeys.taskSupport.rawValue], rawSupport != .null {
+                execution = rawSupport.stringValue.map { Execution(taskSupport: TaskSupport(rawValue: $0)) }
+            } else {
+                execution = Execution(taskSupport: nil)
+            }
+        } else {
+            execution = nil
+        }
+        self.init(
+            name: name,
+            description: description,
+            inputSchema: inputSchema,
+            title: title,
+            annotations: annotations,
+            outputSchema: outputSchema,
+            icons: icons,
+            execution: execution,
+            meta: meta)
+    }
+}
+
+extension ListTools.Result {
+    /// Fast-path construction from a `Value` tree matching `init(from:)`.
+    /// Returns `nil` when any tool requires `JSONDecoder` or any typed field has an unexpected shape.
+    init?(value: Value) {
+        guard case .object(let fields) = value,
+            case .array(let rawTools)? = fields[CodingKeys.tools.rawValue],
+            let nextCursor = optionalStringField(fields, CodingKeys.nextCursor.rawValue),
+            let meta = optionalMetadataField(fields, CodingKeys.meta.rawValue)
+        else { return nil }
+        var tools: [Tool] = []
+        tools.reserveCapacity(rawTools.count)
+        for rawTool in rawTools {
+            guard let tool = Tool(value: rawTool) else { return nil }
+            tools.append(tool)
+        }
+        // Lenient duration & cacheScope matching `decodeDuration` and `decodeCacheScope`.
+        let timeToLive = Duration.decodeWireMilliseconds(from: fields[CodingKeys.timeToLive.rawValue])
+        let cacheScope =
+            fields[CodingKeys.cacheScope.rawValue]?.stringValue.map(CacheScope.init(rawValue:))
+        self.init(
+            tools: tools,
+            nextCursor: nextCursor,
+            meta: meta,
+            timeToLive: timeToLive,
+            cacheScope: cacheScope)
     }
 }
 
