@@ -235,6 +235,10 @@ public struct OAuthConfiguration: Sendable {
         }
 
         /// The `token_endpoint_auth_method` (RFC 7591), for example `client_secret_basic`.
+        ///
+        /// For ``dynamicRegistration``, returns `"none"` before registration; the actual method is
+        /// negotiated from the server's `token_endpoint_auth_methods_supported` during dynamic
+        /// client registration.
         public var methodName: String {
             switch method {
             case .clientSecretBasic: return OAuthTokenEndpointAuthMethod.clientSecretBasic
@@ -242,6 +246,16 @@ public struct OAuthConfiguration: Sendable {
             case .publicClient, .dynamicRegistration, .unauthenticated, .clientIDMetadataDocument:
                 return OAuthTokenEndpointAuthMethod.none
             case .privateKeyJWT: return OAuthTokenEndpointAuthMethod.privateKeyJWT
+            }
+        }
+
+        /// Whether this authentication method authenticates with a `client_secret`.
+        var usesClientSecret: Bool {
+            switch method {
+            case .clientSecretBasic, .clientSecretPost:
+                return true
+            case .publicClient, .dynamicRegistration, .unauthenticated, .clientIDMetadataDocument, .privateKeyJWT:
+                return false
             }
         }
 
@@ -300,8 +314,9 @@ public struct OAuthConfiguration: Sendable {
                     }
                     return .clientSecretPost(clientID: clientID, clientSecret: secret)
                 case let unsupported?:
+                    let sanitized = MCPRequestHeaders.sanitized(unsupported, limit: 64)
                     throw OAuthAuthorizationError.makeRegistrationResponseInvalid(
-                        "unsupported token_endpoint_auth_method '\(unsupported)'"
+                        "unsupported token_endpoint_auth_method '\(sanitized)'"
                     )
                 }
             case .unauthenticated:

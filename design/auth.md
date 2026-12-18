@@ -202,11 +202,12 @@ cancelled. A cancelled challenge is not counted.
 1. If the stored token has a refresh token, the challenge names no other PRM URL, the token is
    not the one the last refresh returned, and AS metadata is cached: refresh at that AS.
    Success → retry.
-2. Re-read the PRM (`refresh: true` when a token is stored). A failed re-read keeps the cached
-   PRM; a PRM that no longer lists the selected AS resets the selection and clears the token.
-   When the PRM changes the storage key, load the token under the new key; a usable one that
-   the request didn't send, from an AS the PRM lists → retry, and clear the token under the old
-   key (see [Token storage](#token-storage)).
+2. Re-read the PRM (`refresh: true` when a token is stored, or when the AS is not pinned by
+   `endpointOverrides.authorizationServer` and either a rejected registration is cached or PRM is
+   cached while AS metadata is absent). A failed re-read keeps the cached PRM; a PRM that no longer
+   lists the selected AS resets the selection and clears the token. When the PRM changes the storage
+   key, load the token under the new key; a usable one that the request didn't send, from an AS the
+   PRM lists → retry, and clear the token under the old key (see [Token storage](#token-storage)).
 3. If a token is still stored (the PRM still lists its AS) and its refresh was not tried in step
    1, refresh at the selected AS, also when it is the token the last refresh returned; after a
    key change, the new key's token, or the old key's when the new key's has no refresh token.
@@ -218,16 +219,23 @@ cancelled. A cancelled challenge is not counted.
 6. Resolve AS metadata, register if needed, run the grant, store the token with its AS.
 
 `refreshAccessToken` refreshes only when the token's AS equals the selected AS; a token without
-an AS only when an AS or token endpoint override is configured.
+an AS only when an AS or token endpoint override is configured. After a relaunch, when dynamically
+registered credentials are not in memory (`.dynamicRegistration`, empty `.publicClient`, or
+`.clientIDMetadataDocument` after DCR fallback), it refreshes as `.publicClient(clientID:)` using
+the token's stored `clientID` unless the AS metadata's `token_endpoint_auth_methods_supported` is
+non-empty and excludes `none` (an empty `[]` does not exclude `none`), falling back to
+re-registration when skipped or refused with 4xx.
 
-403 is handled only with `error="insufficient_scope"`. When another challenge stored an unexpired
-token with the required scopes while this one waited, the request retries with it. Otherwise the
-requested scopes are the union of the token's scopes and the challenge's. Attempts are counted
-per resource, operation (the JSON-RPC method) and scope set, up to `maximumScopeUpgradeAttempts`.
-A 403 can run the first discovery and change the storage key too: as on the 401 path, a token
-under the new key counts only when an AS the PRM lists issued it, the old key's token gives its
-scopes to the union, and it is cleared (best effort) once the step-up obtains a token (so a failed
-or cancelled elevation keeps the narrower token, and a retry recovers it via `pendingSuperseded`).
+403 is handled only with `error="insufficient_scope"` (refreshing unpinned PRM under the same
+registration-state rule as 401 so step-up recovers from an AS switch after a rejected registration).
+When another challenge stored an unexpired token with the required scopes while this one waited, the
+request retries with it. Otherwise the requested scopes are the union of the token's scopes and the
+challenge's. Attempts are counted per resource, operation (the JSON-RPC method) and scope set, up to
+`maximumScopeUpgradeAttempts`. A 403 can run the first discovery and change the storage key too: as
+on the 401 path, a token under the new key counts only when an AS the PRM lists issued it, the old
+key's token gives its scopes to the union, and it is cleared (best effort) once the step-up obtains
+a token (so a failed or cancelled elevation keeps the narrower token, and a retry recovers it via
+`pendingSuperseded`).
 
 `OAuthAuthorizer.prepare` checks the endpoint again with its URL validator (its error fails the
 request), then refreshes a token that
@@ -287,24 +295,48 @@ Metadata URLs per candidate:
 
 ### Registration: DCR and CIMD
 
-Registration runs only for `.dynamicRegistration` or `.clientIDMetadataDocument(_:)`, once per AS:
+Registration runs only for `.dynamicRegistration`, `.publicClient(clientID: "")`, or
+`.clientIDMetadataDocument(_:)`, once per AS:
 
 | Condition | Action |
 |---|---|
 | `.clientIDMetadataDocument(url)` is not `https` with a path | `invalidClientIDMetadataURL` |
 | `.clientIDMetadataDocument(url)` is `https` with a path and AS supports CIMD | no registration; the URL is the client id |
-| `.publicClient(clientID:)` | no registration; a pre-registered public client |
+| `.publicClient(clientID:)` with non-empty `clientID` | no registration; a pre-registered public client |
 | no `registration_endpoint`, `.clientIDMetadataDocument(_:)` | `clientIDMetadataDocumentNotSupported` |
-| no `registration_endpoint`, `.dynamicRegistration` | `registrationInformationRequired` |
-| `registration_endpoint` present (`.dynamicRegistration`, or `.clientIDMetadataDocument(_:)` when AS does not support CIMD) | DCR |
+| no `registration_endpoint`, `.dynamicRegistration` or `.publicClient(clientID: "")` | `registrationInformationRequired` |
+| `registration_endpoint` present (`.dynamicRegistration`, `.publicClient(clientID: "")`, or `.clientIDMetadataDocument(_:)` when AS does not support CIMD) | DCR |
 
-The DCR body has `client_name`, `application_type`, `grant_types`, `token_endpoint_auth_method`,
-and for the authorization code grant `response_types: ["code"]` and `redirect_uris`. The returned
-`client_id` replaces the configured one. A `client_secret_expires_at` in the past triggers a new
-registration with an empty client ID. A registration that throws resets the attempt, so the next flow
-registers again. That includes `clientIDMetadataDocumentNotSupported` and `registrationInformationRequired`, which are
-thrown without a request: the next flow checks the metadata again. A server without a registration
-endpoint whose client needs none is not asked again.
+The DCR body has `client_name`, `application_type`, `grant_types`, `token_endpoint_auth_method`
+(negotiated from `token_endpoint_auth_methods_supported` and the grant: `none` then
+`client_secret_basic` then `client_secret_post` for authorization code; `client_secret_basic` then
+`client_secret_post` and never `none` for client credentials), and for the authorization code grant
+`response_types: ["code"]` and `redirect_uris`. When `token_endpoint_auth_methods_supported` is
+non-empty and contains no method eligible for the grant (including on CIMD fallback), registration
+fails early without a request, throwing `registrationInformationRequired` with a detail naming the
+grant and advertised methods. An empty `[]` omits `token_endpoint_auth_method`.
+
+The returned `client_id`, `token_endpoint_auth_method`, and `client_secret` replace the configured
+authentication. `client_secret_expires_at` is tracked only for secret-bearing methods
+(`client_secret_basic` / `client_secret_post`) and ignored for `.publicClient` (`none`): `0` means
+non-expiring, negative values fail closed as already expired, and an expired secret blocks
+`refreshAccessToken` and triggers re-registration from the configured authentication (preserving the
+refresh guard until re-registration returns `.registered` or `.notNeeded`, such as when a CIMD
+client's server starts supporting CIMD). Failing closed on a negative or already-past timestamp
+intentionally trades re-registering (and re-signing in for `authorization_code`) on each token
+expiry—potentially leaving orphaned clients against a misbehaving server—over treating an invalid
+timestamp as non-expiring and reusing an expired secret.
+
+Transient failures, non-2xx errors, 2xx decode failures, and empty `client_id` responses reset the
+attempt so the next flow retries. `clientIDMetadataDocumentNotSupported` and
+`registrationInformationRequired` also clear cached AS metadata so the next flow re-reads fresh AS
+metadata (and unpinned PRM). A decoded 2xx response that returned a non-empty `client_id` but an
+unsupported `token_endpoint_auth_method` or missing `client_secret` returns `.rejectedClient`
+(`registrationResponseInvalid`): the error is cached per issuer for a monotonic cooldown (default
+60s) so repeated challenges do not create orphaned clients; once the cooldown elapses,
+`resolveAuthorizationServerMetadata` clears both the cached rejection and AS metadata so the retry
+observes updated server metadata. A server without a registration endpoint whose client needs none
+is not asked again.
 
 `application_type` (SEP-837): `OAuthConfiguration.applicationType` when set. Otherwise `web` for
 the authorization code grant with an `https` redirect URI on a non-loopback host, and `native` in
