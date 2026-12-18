@@ -277,7 +277,7 @@ struct OAuthURLPolicy: Sendable {
 
     /// Parses a canonical or non-canonical numeric IPv4 literal (including
     /// octal, hex, shorthand like `127.1`, single integer, or trailing dot)
-    /// into 4 octets in network byte order via `inet_aton`.
+    /// into 4 octets in network byte order via ``numericIPv4Address(_:)``.
     private static func parseLooseIPv4(_ host: String) -> [UInt8]? {
         let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
         guard !trimmed.isEmpty, trimmed.first?.isNumber == true,
@@ -375,7 +375,7 @@ struct OAuthURLPolicy: Sendable {
             || bytes.prefix(6).elementsEqual([0, 0x64, 0xff, 0x9b, 0, 1])  // 64:ff9b:1::/48
     }
 
-    /// Whether resolvers read `host` as an IPv4 address (`inet_aton`).
+    /// Whether resolvers read `host` as an IPv4 address (``numericIPv4Address(_:)``).
     private static func isNumericIPv4(_ host: String) -> Bool {
         // Resolvers drop a trailing root label: `10.0.0.1.` is 10.0.0.1.
         let host = host.hasSuffix(".") ? String(host.dropLast()) : host
