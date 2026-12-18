@@ -209,3 +209,15 @@ jobs:
           # Pinned commit of swiftlang/github-workflows (main on 2026-10-24).
           curl -sf --retry 3 https://raw.githubusercontent.com/swiftlang/github-workflows/87329d126a6992483ba89aabefa1eaef1e5b0aad/.github/workflows/scripts/install-and-build-with-sdk.sh | \
           bash -s -- --static --flags="$BUILD_FLAGS" ${{ matrix.swift-version }}
+
+  # The MCP target on Windows, built but not tested: the test target uses StdioTransport,
+  # which Windows doesn't have yet. 6.2 is the package's tools floor, 6.4 the current
+  # release. Pinned commit of swiftlang/github-workflows (main on 2026-10-24).
+  windows-build:
+    name: Windows Build
+    uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@87329d126a6992483ba89aabefa1eaef1e5b0aad
+    with:
+      enable_linux_checks: false
+      enable_windows_checks: true
+      windows_swift_versions: '["6.2", "6.4"]'
+      windows_build_command: Invoke-Program swift build --target MCP
