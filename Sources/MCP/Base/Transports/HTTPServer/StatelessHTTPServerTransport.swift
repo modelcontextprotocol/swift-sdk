@@ -772,8 +772,10 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// - Parameters:
     ///   - data: The encoded message.
     ///   - options: The request the message belongs to. Headers are ignored.
-    /// - Throws: ``MCPError/notConnected`` before ``connect()``, or
-    ///   ``MCPError/connectionClosed`` after ``disconnect()``.
+    /// - Throws: ``MCPError/notConnected`` before ``connect()``,
+    ///   ``MCPError/connectionClosed`` after ``disconnect()``, or
+    ///   ``MCPError/internalError(_:)`` when pending server-to-client requests
+    ///   saturate the exchange's SSE output buffer.
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !terminated else {
             throw MCPError.connectionClosed

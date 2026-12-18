@@ -1850,11 +1850,14 @@ public actor HTTPClientTransport: Transport {
             if isCandidateInitializeReply, pendingInitializeSessionID != nil {
                 logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
             }
-            if httpResponse.statusCode == 202, let rawContentType, !rawContentType.isEmpty {
-                logger.warning(
-                    "Unexpected HTTP 202 Accepted for JSON-RPC request",
-                    metadata: ["contentType": "\(MCPRequestHeaders.sanitized(rawContentType))"]
-                )
+            if httpResponse.statusCode == 202 {
+                let metadata: Logger.Metadata? =
+                    if let rawContentType, !rawContentType.isEmpty {
+                        ["contentType": "\(MCPRequestHeaders.sanitized(rawContentType))"]
+                    } else {
+                        nil
+                    }
+                logger.warning("Unexpected HTTP 202 Accepted for JSON-RPC request", metadata: metadata)
             } else {
                 logger.warning("Unexpected content type: \(MCPRequestHeaders.sanitized(rawContentType ?? ""))")
             }

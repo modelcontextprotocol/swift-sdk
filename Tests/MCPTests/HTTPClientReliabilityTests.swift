@@ -957,7 +957,11 @@ struct HTTPClientConnectionLimitTests {
             #expect(handler.messages == ["Unexpected content type: text/plain"])
             // A request is owed JSON or SSE: its 202 logs a warning and fast-fails with -32603.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"p1","method":"ping"}"#.utf8))
-            #expect(handler.messages == ["Unexpected content type: text/plain", "Unexpected content type: "])
+            #expect(
+                handler.messages == [
+                    "Unexpected content type: text/plain",
+                    "Unexpected HTTP 202 Accepted for JSON-RPC request",
+                ])
             let fastFail = try #require(try await firstMessage(transport))
             #expect(fastFail.contains(#""id":"p1""#) && fastFail.contains("-32603"))
             await transport.disconnect()
