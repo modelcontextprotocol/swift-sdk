@@ -70,6 +70,12 @@ let examples: [Target] =
             dependencies: ["MCP"],
             path: "Examples/resources"
         ),
+        .executableTarget(
+            name: "XPCExample",
+            dependencies: ["MCP"],
+            path: "Examples/xpc",
+            exclude: ["README.md"]
+        ),
     ]
 
 let package = Package(

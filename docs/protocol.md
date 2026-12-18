@@ -227,6 +227,7 @@ A transport moves JSON-RPC messages between a client and a server. In the SDK a 
 | `StatelessHTTPServerTransport` | server | 2026-07-28 (and sessionless handshake use) | One instance for all requests. |
 | `InMemoryTransport` | both | both | Same process; tests and embedding. |
 | `NetworkTransport` | both | both | Network.framework `NWConnection`; Apple platforms only. A peer on the local network needs Local Network access (`NSLocalNetworkUsageDescription`); on watchOS, use `HTTPClientTransport`. |
+| `XPCTransport` | both | both | Native Apple XPC (`xpc_connection_t`) with `XPCTransport.Listener`, kernel-enforced `PeerRequirement`, and `PeerIdentity`. Apple platforms only (`#if canImport(XPC)`). |
 
 The HTTP server transports (`StatefulHTTPServerTransport` and `StatelessHTTPServerTransport`, both conforming to `HTTPServerTransport`) do not open sockets. They take a framework-neutral `HTTPRequest` and return an `HTTPResponse` (`statusCode`, `headers`, and a `body` of `.empty`, `.data`, or `.stream`); an adapter for your HTTP framework converts between the two. [`Examples/http-server/main.swift`](../Examples/http-server/main.swift) is a complete adapter for SwiftNIO that serves both eras.
 
@@ -582,6 +583,166 @@ let client = Client(name: "example-client", version: "1.0.0")
 try await server.start(transport: serverTransport)
 try await client.connect(transport: clientTransport)
 ```
+
+### XPC
+
+On Apple platforms whose SDK ships `XPC` (`#if canImport(XPC)`: macOS 15+, Mac Catalyst 18+, and iOS 18+ including iPadOS), `XPCTransport` and `XPCTransport.Listener` carry JSON-RPC messages over native C `xpc_connection_t` IPC—eliminating localhost attack surface, enabling App Sandbox process isolation, and using Mach out-of-line memory for large payloads. Each message travels inside a versioned XPC dictionary (`"version": 1`, `"payload": Data`), bounded by `maximumMessageLength` (16 MiB by default) before copying bytes into Swift `Data`. On Linux and Apple platforms whose public SDK does not ship `XPC` (such as tvOS, watchOS, and visionOS), `XPCTransport` compiles out cleanly.
+
+`XPCTransport` fails closed (`MCPError.connectionClosed`) on `XPC_ERROR_CONNECTION_INTERRUPTED`, `XPC_ERROR_CONNECTION_INVALID`, and `XPC_ERROR_TERMINATION_IMMINENT` so handshake session state never silently diverges if a remote XPC service restarts. Create a new transport and client to reconnect.
+
+Anonymous listeners (`XPCTransport.Listener()`) and endpoints (`XPCTransport(endpoint:)`) work on macOS, Mac Catalyst, and iOS without `.xpc` bundles or `launchd.plist` files:
+
+```swift
+let listener = XPCTransport.Listener()
+let incoming = try await listener.start()
+guard let endpoint = listener.endpoint else {
+    await listener.stop()
+    throw MCPError.connectionClosed
+}
+
+let acceptTask = Task {
+    try await withThrowingDiscardingTaskGroup { group in
+        for try await serverTransport in incoming {
+            group.addTask {
+                let server = Server(name: "xpc-example", version: "1.0.0", capabilities: [.tools])
+                await server.addTool(
+                    Tool(
+                        name: "greet",
+                        description: "Greets a caller over XPC",
+                        inputSchema: [
+                            "type": "object",
+                            "properties": ["name": ["type": "string"]],
+                            "required": ["name"],
+                        ]
+                    )
+                ) { arguments, _ in
+                    .text("Hello, \(arguments["name"]?.stringValue ?? "World")!")
+                }
+                do {
+                    try await server.start(transport: serverTransport)
+                    try await withTaskCancellationHandler {
+                        try await server.waitUntilFinished()
+                    } onCancel: {
+                        Task { await server.stop() }
+                    }
+                } catch {
+                    serverTransport.logger.error("Peer server failed: \(error)")
+                }
+                await server.stop()
+            }
+        }
+    }
+}
+
+let clientTransport = XPCTransport(endpoint: endpoint)
+let client = Client(
+    name: "xpc-client",
+    version: "1.0.0",
+    configuration: Client.Configuration(protocolMode: protocolMode)
+)
+let result: CallTool.Result
+do {
+    _ = try await client.connect(transport: clientTransport)
+    result = try await client.callTool(name: "greet", arguments: ["name": "XPC"])
+} catch {
+    await client.disconnect()
+    await listener.stop()
+    _ = try? await acceptTask.value
+    throw error
+}
+
+await client.disconnect()
+await listener.stop()
+try await acceptTask.value
+```
+
+On macOS and Mac Catalyst, connect to a bundled `.xpc` service (`serviceName:`) or a `launchd` Mach service (`machServiceName:isPrivileged:`), enforcing kernel-verified code-signing or entitlement checks with `XPCTransport.PeerRequirement`:
+
+```swift
+let transport: XPCTransport
+if useMachService {
+    transport = XPCTransport(
+        machServiceName: "com.example.mcp.agent",
+        peerRequirement: .sameTeam()
+    )
+} else {
+    transport = XPCTransport(
+        serviceName: "com.example.app.mcp-tools",
+        peerRequirement: .sameTeam()
+    )
+}
+let client = Client(name: "host-app", version: "1.0.0")
+_ = try await client.connect(transport: transport)
+```
+
+Host a `launchd` Mach service with `XPCTransport.Listener(machServiceName:peerRequirement:)`, starting one `Server` per accepted transport and inspecting `transport.peerIdentity` inside `Server.AdmissionCheck` and `PrincipalResolver`:
+
+```swift
+let listener = XPCTransport.Listener(
+    machServiceName: name,
+    peerRequirement: .sameTeam()
+)
+try await withThrowingDiscardingTaskGroup { group in
+    for try await transport in try await listener.start() {
+        group.addTask {
+            let principal = PrincipalResolver { _ in
+                guard let identity = await transport.peerIdentity else { return nil }
+                return "uid:\(identity.effectiveUserIdentifier)"
+            }
+            let server = Server(
+                name: "mach-mcp-server",
+                version: "1.0.0",
+                capabilities: [.tools],
+                admissionCheck: { _ in
+                    guard let identity = await transport.peerIdentity,
+                        identity.effectiveUserIdentifier == allowedEUID
+                    else {
+                        throw MCPError.invalidRequest("Unauthorized XPC peer")
+                    }
+                }
+            )
+            await server.setSubscriptionPrincipal(principal)
+            do {
+                try await server.start(transport: transport)
+                try await withTaskCancellationHandler {
+                    try await server.waitUntilFinished()
+                } onCancel: {
+                    Task { await server.stop() }
+                }
+            } catch {
+                transport.logger.error("Peer server failed: \(error)")
+            }
+            await server.stop()
+        }
+    }
+}
+```
+
+Inside a bundled macOS `.xpc` service (`Contents/XPCServices/`), call `XPCTransport.Listener.runService` from the service's entry point to bridge `xpc_main` into Swift Concurrency:
+
+```swift
+XPCTransport.Listener.runService(peerRequirement: .sameTeam()) { transport in
+    let server = Server(name: "bundled-tools", version: "1.0.0", capabilities: [.tools])
+    await server.addTool(
+        Tool(
+            name: "ping_tool",
+            description: "Responds with pong",
+            inputSchema: ["type": "object"]
+        )
+    ) { _, _ in .text("pong") }
+    do {
+        try await server.start(transport: transport)
+        try await server.waitUntilFinished()
+    } catch {
+        transport.logger.error("Bundled XPC server failed: \(error)")
+    }
+    await server.stop()
+}
+```
+
+Bundled `.xpc` services are scoped by `launchd` to their host app's bootstrap namespace, and App Sandbox restricts App Group–prefixed Mach service names (`<app-group-id>.<service>`) to members of that group. Both `XPCTransport.Listener(machServiceName:peerRequirement:)` and `XPCTransport(machServiceName:peerRequirement:)` require an explicit `peerRequirement:` argument (pass a requirement such as `.sameTeam()`, or `nil` to intentionally skip peer verification); anonymous listeners and `runService` default `peerRequirement` to `nil`. Pass `.sameTeam()`, `.platformCode()`, `.hasEntitlement(_:)`, `.entitlement(_:matches:)` (scalar `Bool`/`String`/`Int64`), `.codeSigningRequirement(_:)` (macOS / Mac Catalyst), or `.lightweightCodeRequirement(_:)` (LWCR) to enforce kernel-verified caller checks. To require an array entitlement such as App Groups (`com.apple.security.application-groups`), use `.lightweightCodeRequirement(_:)` with an `$in` constraint on `"entitlements"`. Note that iOS Simulator lacks the embedded AMFI/LWCR subsystem and returns `ENOTSUP` (`invalidPeerRequirement`) when applying a `PeerRequirement`; real Apple devices and macOS enforce requirements in the kernel.
+
+See [`Examples/xpc/`](../Examples/xpc/README.md) (`swift run XPCExample`) and [design/xpc.md](../design/xpc.md) for a runnable walkthrough, sample `launchd.plist`, and architecture details.
 
 ### Custom transports
 

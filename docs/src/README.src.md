@@ -10,7 +10,7 @@ New to the SDK: start with the [quick start](quick_start.md).
 ## Base protocol
 
 - [Lifecycle](protocol.md#lifecycle): the `initialize` handshake, `server/discover`, per-request `_meta`.
-- [Transports](protocol.md#transports): stdio, HTTP client, stateful and stateless HTTP servers, request headers, custom transports, concurrency.
+- [Transports](protocol.md#transports): stdio, HTTP client, stateful and stateless HTTP servers, XPC, request headers, custom transports, concurrency.
 - [Notification streams](protocol.md#notification-streams): `subscriptions/listen`.
 - [Authorization](protocol.md#authorization): OAuth for clients, protected resource metadata and bearer tokens for servers.
 - [Security](protocol.md#security): what the SDK does against confused deputies, token passthrough, SSRF, session hijacking, issuer mix-up and state tampering.
