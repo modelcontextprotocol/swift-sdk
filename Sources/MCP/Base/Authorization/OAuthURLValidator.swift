@@ -279,11 +279,7 @@ struct OAuthURLPolicy: Sendable {
     /// octal, hex, shorthand like `127.1`, single integer, or trailing dot)
     /// into 4 octets in network byte order via ``numericIPv4Address(_:)``.
     private static func parseLooseIPv4(_ host: String) -> [UInt8]? {
-        let trimmed = host.hasSuffix(".") ? String(host.dropLast()) : host
-        guard !trimmed.isEmpty, trimmed.first?.isNumber == true,
-            trimmed.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
-        else { return nil }
-        guard let value = numericIPv4Address(trimmed) else { return nil }
+        guard let value = numericIPv4Address(host) else { return nil }
         return [
             UInt8((value >> 24) & 0xff),
             UInt8((value >> 16) & 0xff),
@@ -377,18 +373,19 @@ struct OAuthURLPolicy: Sendable {
 
     /// Whether resolvers read `host` as an IPv4 address (``numericIPv4Address(_:)``).
     private static func isNumericIPv4(_ host: String) -> Bool {
-        // Resolvers drop a trailing root label: `10.0.0.1.` is 10.0.0.1.
-        let host = host.hasSuffix(".") ? String(host.dropLast()) : host
-        guard !host.isEmpty, host.first?.isNumber == true,
-            host.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
-        else { return false }
-        return numericIPv4Address(host) != nil
+        numericIPv4Address(host) != nil
     }
 
-    /// The address, in host byte order, that `text` names in the numbers-and-dots notation
+    /// The address, in host byte order, that `host` names in the numbers-and-dots notation
     /// the platform's resolver reads: `inet_aton`, or on Windows, which has no `inet_aton`,
     /// ``parseNumbersAndDots(_:)``.
-    private static func numericIPv4Address(_ text: String) -> UInt32? {
+    private static func numericIPv4Address(_ host: String) -> UInt32? {
+        // Resolvers drop a trailing root label: `10.0.0.1.` is 10.0.0.1.
+        let text = host.hasSuffix(".") ? String(host.dropLast()) : host
+        // Only digits, dots and `x`: inet_aton ignores what follows a space.
+        guard !text.isEmpty, text.first?.isNumber == true,
+            text.allSatisfy({ $0.isHexDigit || $0 == "." || $0 == "x" })
+        else { return nil }
         #if canImport(WinSDK)
             return parseNumbersAndDots(text)
         #else
