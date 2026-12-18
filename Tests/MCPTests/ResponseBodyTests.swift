@@ -5,6 +5,9 @@ import Testing
 
 @testable import MCP
 
+#if !canImport(FoundationNetworking) && canImport(Darwin)
+    import Darwin
+#endif
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
@@ -447,6 +450,8 @@ struct ResponseBodyTests {
     private final class CancelProbeURLProtocol: URLProtocol {
         struct Probe: Sendable {
             var completeImmediately = false
+            var statusCode = 200
+            var contentType: String? = "text/event-stream"
             var chunks: [Data] = []
             var failAtEnd = false
             var onStart: (@Sendable () -> Void)? = nil
@@ -475,9 +480,15 @@ struct ResponseBodyTests {
             let key = url.lastPathComponent
             activeKey.withLock { $0 = key }
             let probe = Self.probes.withLock { $0[key] }
+            let headerFields: [String: String] =
+                if let probe {
+                    probe.contentType.map { ["Content-Type": $0] } ?? [:]
+                } else {
+                    ["Content-Type": "text/event-stream"]
+                }
             let response = HTTPURLResponse(
-                url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                headerFields: ["Content-Type": "text/event-stream"])!
+                url: url, statusCode: probe?.statusCode ?? 200, httpVersion: "HTTP/1.1",
+                headerFields: headerFields)!
             stop.ifLoading(self) { [self] in
                 client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 probe?.onStart?()
@@ -1287,6 +1298,97 @@ struct ResponseBodyTests {
             #expect(collected == Data("0123456789ab".utf8))
             #expect(stopCount.withLock { $0 } == 1)
         }
+
+        @Test("StreamingSessionDelegate resolves response-header-driven maximumBytesForResponse on Linux", .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateMaximumBytesForResponse() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.urlCache = nil
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let session = URLSession(configuration: config)
+            let streaming = StreamingSession(configuration: config)
+            defer { streaming.invalidate(along: session) }
+
+            let resolver: @Sendable (URLResponse) -> Int? = { response in
+                guard let http = response as? HTTPURLResponse else { return nil }
+                if http.statusCode != 200 { return 8 }
+                let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+                return contentType.contains("text/event-stream") ? nil : 12
+            }
+
+            // 1. JSON 200 response: resolver caps at 12 bytes and cancels on delegate queue before read.
+            do {
+                let stopCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        statusCode: 200,
+                        contentType: "application/json",
+                        chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)],
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url),
+                    streaming: streaming,
+                    maximumBytesForResponse: resolver
+                )
+                defer { body.cancel() }
+
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                let collected = try await body.collect()
+                #expect(collected == Data("0123456789ab".utf8))
+            }
+
+            // 2. Non-200 error response: resolver caps at 8 bytes even if Content-Type is text/event-stream.
+            do {
+                let stopCount = Mutex(0)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: false,
+                        statusCode: 500,
+                        contentType: "text/event-stream",
+                        chunks: [Data("error-payload-too-large".utf8)],
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url),
+                    streaming: streaming,
+                    maximumBytesForResponse: resolver
+                )
+                defer { body.cancel() }
+
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                let collected = try await body.collect()
+                #expect(collected == Data("error-pa".utf8))
+            }
+
+            // 3. SSE 200 response: resolver returns nil so streaming stays uncapped.
+            do {
+                let (url, key) = CancelProbeURLProtocol.url(
+                    .init(
+                        completeImmediately: true,
+                        statusCode: 200,
+                        contentType: "text/event-stream",
+                        chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)]
+                    ))
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url),
+                    streaming: streaming,
+                    maximumBytesForResponse: resolver
+                )
+                defer { body.cancel() }
+
+                let collected = try await body.collect()
+                #expect(collected == Data("0123456789abcdefghij".utf8))
+            }
+
+            #expect(streaming.delegate.completedEarlyCount == 0)
+        }
     #endif
 
     @Test("streamByteCap adds sentinel byte without overflowing Int.max, and oauthData accepts maximumResponseBytes: .max", .timeLimit(.minutes(2)))
@@ -1426,5 +1528,505 @@ struct ResponseBodyTests {
             }
             #expect(resumedCount.withLock { $0 } == 1)
         }
+    }
+
+    @Test("HTTPClientTransport Linux response byte-limit helpers classify status codes and RFC 9110 media types accurately")
+    func testHTTPClientTransportResponseByteLimitHelpers() {
+        let url = URL(string: "https://mcp.example.com/mcp")!
+        let maxMsg = 16 << 20
+        let smallMax = 4096
+
+        func httpResponse(status: Int, contentType: String?) -> HTTPURLResponse {
+            let headers = contentType.map { ["Content-Type": $0] } ?? [:]
+            return HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+        }
+
+        let nonHTTP = URLResponse(url: url, mimeType: "application/json", expectedContentLength: 10, textEncodingName: nil)
+        #expect(HTTPClientTransport.postResponseByteLimit(for: nonHTTP, maximumMessageLength: maxMsg) == 0)
+        #expect(HTTPClientTransport.eventStreamResponseByteLimit(for: nonHTTP) == 0)
+
+        // POST response byte limits:
+        let postCases: [(status: Int, contentType: String?, maxLength: Int, expected: Int?)] = [
+            // 200 SSE (plain, parameterized, mixed-case) -> uncapped (nil)
+            (200, "text/event-stream", maxMsg, nil),
+            (200, "TEXT/EVENT-STREAM; charset=utf-8", maxMsg, nil),
+            (200, "  text/event-stream ; boundary=1", maxMsg, nil),
+            // 200 JSON (plain, parameterized, mixed-case, Int.max) -> streamByteCap(maxLength)
+            (200, "application/json", maxMsg, maxMsg + 1),
+            (200, "Application/JSON; charset=utf-8", maxMsg, maxMsg + 1),
+            (200, "application/json", .max, nil),
+            // Parameter spoofing attacks must NOT bypass media-type classification!
+            (200, "application/json; x=TEXT/EVENT-STREAM", maxMsg, maxMsg + 1),
+            (200, "text/plain; x=text/event-stream", maxMsg, 0),
+            (200, "; text/event-stream", maxMsg, 0),
+            (200, "text/plain; x=application/json", maxMsg, 0),
+            (200, nil, maxMsg, 0),
+            // 202 Accepted has no body even if Content-Type is SSE or JSON -> 0
+            (202, "text/event-stream", maxMsg, 0),
+            (202, "application/json", maxMsg, 0),
+            (202, nil, maxMsg, 0),
+            // 3xx redirects -> 0
+            (302, "application/json", maxMsg, 0),
+            (307, "text/event-stream", maxMsg, 0),
+            // 4xx peer-error JSON -> capped at min(maxLength, 1 MiB) + 1
+            (400, "application/json", maxMsg, (1 << 20) + 1),
+            (404, "APPLICATION/JSON; charset=utf-8", maxMsg, (1 << 20) + 1),
+            (422, "application/json", smallMax, smallMax + 1),
+            (400, "text/plain; x=application/json", maxMsg, 0),
+            (400, "text/html", maxMsg, 0),
+            // Non-peer-error 4xx (401, 403, 408, 429) and 5xx -> 0 even for JSON
+            (401, "application/json", maxMsg, 0),
+            (403, "application/json", maxMsg, 0),
+            (408, "application/json", maxMsg, 0),
+            (429, "application/json", maxMsg, 0),
+            (500, "application/json", maxMsg, 0),
+            (503, "application/json", maxMsg, 0),
+        ]
+        for c in postCases {
+            let actual = HTTPClientTransport.postResponseByteLimit(
+                for: httpResponse(status: c.status, contentType: c.contentType),
+                maximumMessageLength: c.maxLength
+            )
+            #expect(
+                actual == c.expected,
+                "POST status=\(c.status) ct=\(String(describing: c.contentType)) max=\(c.maxLength): got \(String(describing: actual)), want \(String(describing: c.expected))"
+            )
+        }
+
+        // GET event-stream response byte limits: HTTP 200 + text/event-stream (or absent/blank Content-Type).
+        let getCases: [(status: Int, contentType: String?, expected: Int?)] = [
+            (200, "text/event-stream", nil),
+            (200, "TEXT/EVENT-STREAM; charset=utf-8", nil),
+            (200, nil, nil),
+            (200, "", nil),
+            (200, " \t ", nil),
+            (200, "application/json", 0),
+            (200, "text/plain; x=text/event-stream", 0),
+            (200, "; text/event-stream", 0),
+            (201, "text/event-stream", 0),
+            (202, "text/event-stream", 0),
+            (204, "text/event-stream", 0),
+            (206, "text/event-stream", 0),
+            (302, "text/event-stream", 0),
+            (400, "text/event-stream", 0),
+            (405, "text/event-stream", 0),
+            (500, "text/event-stream", 0),
+        ]
+        for c in getCases {
+            let actual = HTTPClientTransport.eventStreamResponseByteLimit(
+                for: httpResponse(status: c.status, contentType: c.contentType)
+            )
+            #expect(
+                actual == c.expected,
+                "GET status=\(c.status) ct=\(String(describing: c.contentType)): got \(String(describing: actual)), want \(String(describing: c.expected))"
+            )
+        }
+    }
+
+    #if canImport(FoundationNetworking)
+        @Test(
+            "Linux responseBody forwards HTTPClientTransport dynamic caps to StreamingSessionDelegate",
+            .timeLimit(.minutes(2)))
+        func testStreamingSessionDelegateDynamicCapWiring() async throws {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [CancelProbeURLProtocol.self]
+            let streaming = StreamingSession(configuration: config)
+            let session = URLSession(configuration: config)
+            defer { streaming.invalidate(along: session) }
+
+            func withFetchedBody(
+                status: Int,
+                contentType: String?,
+                chunks: [Data],
+                completeImmediately: Bool,
+                capResolver: @escaping @Sendable (URLResponse) -> Int?,
+                verify: (ResponseBody, Locked<Bool>) async throws -> Void
+            ) async throws {
+                let stopped = Locked(false)
+                let (url, key) = CancelProbeURLProtocol.url(
+                    CancelProbeURLProtocol.Probe(
+                        completeImmediately: completeImmediately,
+                        statusCode: status,
+                        contentType: contentType,
+                        chunks: chunks,
+                        onStop: { stopped.withLock { $0 = true } }
+                    )
+                )
+                defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+                let (body, _) = try await session.responseBody(
+                    for: URLRequest(url: url),
+                    streaming: streaming,
+                    maximumBytesForResponse: capResolver
+                )
+                try await verify(body, stopped)
+            }
+
+            // 1. Oversized 200 JSON (64 bytes, limit 32 -> delegate cap 33): with the protocol
+            //    kept open (completeImmediately: false), delegate truncation finishes the stream
+            //    at exact 33 bytes and cancels the underlying task (triggering stopLoading).
+            do {
+                let payload = Data(repeating: 0x61, count: 64)
+                try await withFetchedBody(
+                    status: 200,
+                    contentType: "application/json",
+                    chunks: [Data(payload.prefix(20)), Data(payload.dropFirst(20))],
+                    completeImmediately: false,
+                    capResolver: { HTTPClientTransport.postResponseByteLimit(for: $0, maximumMessageLength: 32) }
+                ) { body, stopped in
+                    let collected = try await body.collect(limit: 1024)
+                    #expect(collected.count == 33)
+                    #expect(collected == Data(payload.prefix(33)))
+                    #expect(await eventually { stopped.withLock { $0 } })
+                }
+            }
+
+            // 2. HTTP 202 with a body -> postResponseByteLimit resolves 0 -> 0 bytes buffered + task cancelled.
+            do {
+                let payload = Data(repeating: 0x62, count: 64)
+                try await withFetchedBody(
+                    status: 202,
+                    contentType: "application/json",
+                    chunks: [payload],
+                    completeImmediately: false,
+                    capResolver: { HTTPClientTransport.postResponseByteLimit(for: $0, maximumMessageLength: 32) }
+                ) { body, stopped in
+                    let collected = try await body.collect(limit: 1024)
+                    #expect(collected.isEmpty)
+                    #expect(await eventually { stopped.withLock { $0 } })
+                }
+            }
+
+            // 3. HTTP 200 GET with text/plain -> eventStreamResponseByteLimit resolves 0 -> 0 bytes + cancelled.
+            do {
+                let payload = Data(repeating: 0x63, count: 64)
+                try await withFetchedBody(
+                    status: 200,
+                    contentType: "text/plain",
+                    chunks: [payload],
+                    completeImmediately: false,
+                    capResolver: HTTPClientTransport.eventStreamResponseByteLimit(for:)
+                ) { body, stopped in
+                    let collected = try await body.collect(limit: 1024)
+                    #expect(collected.isEmpty)
+                    #expect(await eventually { stopped.withLock { $0 } })
+                }
+            }
+
+            // 4. HTTP 200 GET with omitted Content-Type -> eventStreamResponseByteLimit resolves nil -> full body.
+            do {
+                let payload = Data(repeating: 0x64, count: 64)
+                try await withFetchedBody(
+                    status: 200,
+                    contentType: nil,
+                    chunks: [payload],
+                    completeImmediately: true,
+                    capResolver: HTTPClientTransport.eventStreamResponseByteLimit(for:)
+                ) { body, _ in
+                    let collected = try await body.collect(limit: 1024)
+                    #expect(collected == payload)
+                }
+            }
+        }
+    #endif
+
+    #if !canImport(FoundationNetworking)
+        /// Minimal POSIX loopback server that keeps `listener` open in an accept loop
+        /// until `stop()` so any replayed/extra HTTP request is genuinely accepted and
+        /// counted in `postCount` (and `stop()` never races port reuse with `wakeListener`).
+        /// Each accepted connection writes `firstPart` of a `totalLength` HTTP/1.1 response,
+        /// then waits for `sendRemainder()` before writing `secondPart`.
+        private final class TwoPhaseLoopbackServer: Sendable {
+            let port: Int
+            var baseURL: String { "http://127.0.0.1:\(port)" }
+            private let listener: Int32
+            private let releaseSecondPart = WorkerGate()
+            private let state = Mutex<(postCount: Int, requestBody: Data, stopped: Bool)>((0, Data(), false))
+
+            var postCount: Int { state.withLock { $0.postCount } }
+            var receivedRequestBody: Data { state.withLock { $0.requestBody } }
+
+            init(firstPart: Data, secondPart: Data) throws {
+                let (socket, assignedPort) = try LoopbackTCP.bindListener()
+                self.listener = socket
+                self.port = assignedPort
+                let totalLength = firstPart.count + secondPart.count
+                let acceptThread = Thread { [self] in
+                    defer { _ = close(listener) }
+                    while !state.withLock({ $0.stopped }) {
+                        let conn = LoopbackTCP.acceptConnection(on: listener)
+                        guard conn >= 0 else { break }
+                        if state.withLock({ $0.stopped }) {
+                            _ = close(conn)
+                            break
+                        }
+                        let worker = Thread { [self] in
+                            defer { _ = close(conn) }
+
+                            // Read request head + Content-Length body.
+                            var data = Data()
+                            var buf = [UInt8](repeating: 0, count: 4096)
+                            let separator = Data("\r\n\r\n".utf8)
+                            while data.range(of: separator) == nil {
+                                let n = LoopbackTCP.readOnce(conn, into: &buf, count: buf.count)
+                                guard n > 0 else { return }
+                                data.append(contentsOf: buf[..<n])
+                            }
+                            let headEnd = data.range(of: separator)!
+                            let headText = String(decoding: data[..<headEnd.lowerBound], as: UTF8.self)
+                            let contentLength = headText
+                                .split(separator: "\r\n")
+                                .compactMap { line -> Int? in
+                                    guard let colon = line.firstIndex(of: ":") else { return nil }
+                                    let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                                    guard name == "content-length" else { return nil }
+                                    return Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                                }
+                                .first ?? 0
+                            var body = Data(data[headEnd.upperBound...])
+                            while body.count < contentLength {
+                                let n = LoopbackTCP.readOnce(
+                                    conn, into: &buf, count: min(buf.count, contentLength - body.count))
+                                guard n > 0 else { break }
+                                body.append(contentsOf: buf[..<n])
+                            }
+                            state.withLock {
+                                $0.postCount += 1
+                                $0.requestBody = body
+                            }
+
+                            let header = Data(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(totalLength)\r\nConnection: close\r\n\r\n"
+                                    .utf8
+                            )
+                            guard LoopbackTCP.writeAll(header, to: conn),
+                                LoopbackTCP.writeAll(firstPart, to: conn)
+                            else { return }
+                            releaseSecondPart.markStartedAndWait()
+                            if !secondPart.isEmpty, !state.withLock({ $0.stopped }) {
+                                _ = LoopbackTCP.writeAll(secondPart, to: conn)
+                            }
+                        }
+                        worker.start()
+                    }
+                }
+                acceptThread.start()
+            }
+
+            func sendRemainder() {
+                releaseSecondPart.release()
+            }
+
+            func stop() {
+                let alreadyStopped = state.withLock { s -> Bool in
+                    if s.stopped { return true }
+                    s.stopped = true
+                    return false
+                }
+                guard !alreadyStopped else { return }
+                releaseSecondPart.release()
+                LoopbackTCP.wakeListener(onPort: port)
+            }
+        }
+
+        // Apple-platform backpressure tests (`swift-corelibs-foundation` tears down
+        // and replays HTTP requests on `suspend()`/`resume()`, so Linux keeps `backpressure == nil`).
+        @Test("Two-phase loopback POST >1 MiB with slow reader exercises Backpressure suspend/resume", .timeLimit(.minutes(2)))
+        func twoPhaseLoopbackPostBackpressureSlowReader() async throws {
+            let firstPartSize = 512 << 10   // 512 KiB (2x Backpressure.highWaterMark)
+            let secondPartSize = 1024 << 10 // 1 MiB
+            let totalBytes = firstPartSize + secondPartSize
+            let expectedBody = Data((0..<totalBytes).map { UInt8(truncatingIfNeeded: $0 % 251) })
+            let requestBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+
+            let server = try TwoPhaseLoopbackServer(
+                firstPart: Data(expectedBody[..<firstPartSize]),
+                secondPart: Data(expectedBody[firstPartSize...])
+            )
+            defer { server.stop() }
+
+            let configuration = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: configuration)
+            let streaming = StreamingSession(configuration: configuration)
+            defer { streaming.invalidate(along: session) }
+
+            var request = URLRequest(url: URL(string: "\(server.baseURL)/mcp")!)
+            request.httpMethod = "POST"
+            request.httpBody = requestBody
+
+            let (body, response) = try await session.responseBody(for: request, streaming: streaming)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            let backpressure = try #require(body.backpressure)
+
+            // Wait until firstPart buffers past highWaterMark and Backpressure suspends the task
+            // while the HTTP response is still open awaiting secondPart.
+            #expect(await eventually { backpressure.stats.suspends >= 1 })
+
+            // Release the second half of the response and drain all bytes through the iterator.
+            server.sendRemainder()
+
+            var received = Data()
+            received.reserveCapacity(totalBytes)
+            var iterator = body.makeAsyncIterator()
+            while let chunk = try await iterator.nextChunk() {
+                received.append(chunk)
+            }
+
+            #expect(backpressure.stats.resumes >= 1)
+            #expect(server.postCount == 1)
+            #expect(server.receivedRequestBody == requestBody)
+            #expect(received == expectedBody)
+        }
+
+        @Test("Loopback cancel while Backpressure-suspended terminates promptly without hanging", .timeLimit(.minutes(2)))
+        func twoPhaseLoopbackCancelWhileSuspended() async throws {
+            let firstPartSize = 512 << 10   // 512 KiB (2x Backpressure.highWaterMark)
+            let secondPartSize = 1024 << 10 // Held open until stopped so the task stays suspended
+            let server = try TwoPhaseLoopbackServer(
+                firstPart: Data(repeating: 0x41, count: firstPartSize),
+                secondPart: Data(repeating: 0x42, count: secondPartSize)
+            )
+            defer { server.stop() }
+
+            let configuration = URLSessionConfiguration.ephemeral
+            let session = URLSession(configuration: configuration)
+            let streaming = StreamingSession(configuration: configuration)
+            defer { streaming.invalidate(along: session) }
+
+            let (body, response) = try await session.responseBody(
+                for: URLRequest(url: URL(string: "\(server.baseURL)/stream")!),
+                streaming: streaming
+            )
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            let backpressure = try #require(body.backpressure)
+
+            // Wait until the underlying URLSessionDataTask is actively suspended by Backpressure
+            // with the HTTP response still open.
+            #expect(await eventually { backpressure.stats.suspends >= 1 })
+
+            // Cancel a reader task while the underlying data task is suspended.
+            let gate = AsyncStream<Void>.makeStream()
+            let readerEntered = Flag()
+            let reader = Task<Void, any Error> {
+                var iterator = body.makeAsyncIterator()
+                await readerEntered.set()
+                for await _ in gate.stream { break }
+                while let _ = try await iterator.nextChunk() {}
+            }
+            #expect(await eventually { await readerEntered.isSet })
+            reader.cancel()
+            gate.continuation.finish()
+
+            let readerOutcome = await outcome(within: .seconds(30)) {
+                try await reader.value
+            }
+            #expect(!readerOutcome.didTimeOut, "Cancelling a Backpressure-suspended ResponseBody hung")
+            #expect(readerOutcome.error is CancellationError)
+            // Cancelling the reader while suspended must tear down the underlying URLSessionDataTask
+            // directly without resuming it or waiting for explicit body.cancel().
+            #expect(await eventually { body.owner.task.state == .completed })
+            #expect(backpressure.stats.resumes == 0)
+
+            // Explicit cancel after reader cancellation is a safe no-op.
+            body.cancel()
+        }
+    #endif
+
+    @Test("ResponseBody.collect(limit:) cancels open streaming task immediately upon reaching limit", .timeLimit(.minutes(2)))
+    func testCollectLimitCancelsUnderlyingTaskImmediately() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.protocolClasses = [CancelProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let streaming = StreamingSession(configuration: config)
+        defer { streaming.invalidate(along: session) }
+
+        let stopCount = Mutex(0)
+        let (url, key) = CancelProbeURLProtocol.url(
+            .init(
+                completeImmediately: false,
+                chunks: [Data("0123456789".utf8), Data("abcdefghij".utf8)],
+                onStop: { stopCount.withLock { $0 += 1 } }
+            ))
+        defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+        let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+        let collected = try await body.collect(limit: 15)
+        #expect(collected == Data("0123456789abcde".utf8))
+        // `body` is still retained in scope; `collect(limit:)` must have cancelled the task itself.
+        #expect(await eventually { stopCount.withLock { $0 } == 1 })
+        withExtendedLifetime(body) {}
+        #if canImport(FoundationNetworking)
+            #expect(streaming.delegate.completedEarlyCount == 0)
+        #endif
+    }
+
+    @Test("ChunkedServerSentEvents cancels open streaming task immediately on LineTooLong and EventTooLong while preserving earlier events", .timeLimit(.minutes(2)))
+    func testChunkedSSEImmediateCancelOnOversizedFrame() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.protocolClasses = [CancelProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let streaming = StreamingSession(configuration: config)
+        defer { streaming.invalidate(along: session) }
+
+        // 1. Oversized single line (`LineTooLong`) cancels immediately while preserving earlier event.
+        do {
+            var combined = Data("id: 1\ndata: {\"ok\":true}\n\n".utf8)
+            combined.append(contentsOf: "data: ".utf8)
+            combined.append(Data(repeating: UInt8(ascii: "a"), count: 128))
+            combined.append(UInt8(ascii: "\n"))
+
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    chunks: [combined],
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+            var iterator = ChunkedServerSentEvents(body: body, maximumMessageLength: 64).makeAsyncIterator()
+            let first = try await iterator.next()
+            #expect(first == ServerSentEvent(id: "1", data: "{\"ok\":true}"))
+            // Underlying task must already be cancelled as soon as the oversized line was parsed,
+            // before the caller even pulls the queued LineTooLong error.
+            #expect(await eventually { stopCount.withLock { $0 } == 1 })
+            await #expect(throws: ServerSentEventParser.LineTooLong.self) {
+                _ = try await iterator.next()
+            }
+            withExtendedLifetime(body) {}
+        }
+
+        // 2. Multi-line event whose combined data exceeds limit (`EventTooLong`) also cancels immediately
+        //    while preserving the earlier event in the same chunk.
+        do {
+            let line = "data: " + String(repeating: "b", count: 30) + "\n"
+            let combined = Data(("id: 1\ndata: {\"ok\":true}\n\n" + line + line + line + "\n").utf8)
+
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    chunks: [combined],
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+            var iterator = ChunkedServerSentEvents(body: body, maximumMessageLength: 64).makeAsyncIterator()
+            let first = try await iterator.next()
+            #expect(first == ServerSentEvent(id: "1", data: "{\"ok\":true}"))
+            #expect(await eventually { stopCount.withLock { $0 } == 1 })
+            await #expect(throws: ServerSentEventParser.EventTooLong.self) {
+                _ = try await iterator.next()
+            }
+            withExtendedLifetime(body) {}
+        }
+
+        #if canImport(FoundationNetworking)
+            #expect(streaming.delegate.completedEarlyCount == 0)
+        #endif
     }
 }

@@ -1,5 +1,6 @@
 import Foundation
 import Logging
+import Synchronization
 
 /// A stateless HTTP server transport: one HTTP exchange per JSON-RPC request.
 ///
@@ -32,8 +33,9 @@ import Logging
 ///   `Authorization` header as exactly one request in flight with that id;
 ///   the cancelled request's HTTP response then ends without a JSON-RPC
 ///   response: 202 Accepted, or the end of its SSE stream.
-/// - At most 1,024 messages are buffered per request for a
-///   slow client; older notifications are dropped first, never the response.
+/// - At most 1,024 messages and 16 MiB of formatted bytes are buffered per
+///   request for a slow client; older notifications are dropped first, never
+///   the response.
 /// - An open SSE stream carries a `: keep-alive` comment every
 ///   `keepAliveInterval` (15 seconds by default), so that idle streams such
 ///   as `subscriptions/listen` are not closed by client or proxy timeouts.
@@ -76,14 +78,511 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
 
     // MARK: - In-flight requests
 
-    /// A message the server sends for a request in flight.
-    private enum Outgoing: Sendable {
-        /// A notification or request related to the request.
-        case message(Data)
-        /// The response, with the client's id, and its error code if any.
-        case response(Data, errorCode: Int?)
-        /// The client cancelled the request; no response follows.
-        case cancelled
+    /// A bounded, single-stage channel carrying a stateless exchange's server-to-client
+    /// messages and terminal outcome.
+    ///
+    /// Buffered messages (notifications and server-to-client requests) are bounded by
+    /// both `capacity` (count) and `byteCapacity` (formatted SSE bytes), allowing a
+    /// single oversized message only when the buffer is empty. Oldest droppable
+    /// notifications are evicted first while never evicting server-to-client requests
+    /// or the terminal response/cancellation. When buffered server-to-client requests
+    /// alone leave no room for an incoming message, droppable notifications are dropped
+    /// immediately without evicting already-buffered notifications, and incoming
+    /// server-to-client requests are rejected (`rejectedBufferFull`) rather than
+    /// growing the buffer past its bounds. Keep-alive comments are synthesized on the
+    /// consumer side only while the SSE stream is open and idle, so they never
+    /// accumulate or evict real messages.
+    private final class OutgoingChannel: CancellableSSEChannel {
+        enum YieldResult: Sendable {
+            /// The message was delivered, buffered, or ignored on a closed channel.
+            /// `firstDrop` is `true` on the first notification drop of this exchange.
+            case accepted(firstDrop: Bool)
+            /// A non-droppable server-to-client request could not be buffered because
+            /// pending non-droppable requests already fill `capacity` or `byteCapacity`.
+            case rejectedBufferFull
+        }
+
+        enum Decision: Sendable {
+            case sse
+            case response(Data, errorCode: Int?)
+            case cancelled
+            case closed
+        }
+
+        private enum Terminal: Sendable {
+            case response(Data, errorCode: Int?)
+            case cancelled
+            case delivered
+        }
+
+        private enum PoppedSSE: Sendable {
+            case chunk(Data)
+            case response(Data)
+            case finished
+            case closedError
+        }
+
+        private enum SSEWaitOutcome: Sendable {
+            case chunk(Data)
+            case response(Data)
+            case keepAlive
+            case finished
+            case closedError
+        }
+
+        private struct BufferedMessage: SSEBufferedEntry {
+            var data: Data
+            /// `true` for notifications (may be evicted under backpressure); `false`
+            /// for server-to-client requests that expect a client answer.
+            var isDroppable: Bool
+            var byteCount: Int { data.count }
+        }
+
+        private struct State: Sendable {
+            var messages = SSEByteRingBuffer<BufferedMessage>()
+            var nonDroppableCount = 0
+            var nonDroppableBytes = 0
+            var terminal: Terminal?
+            var finished = false
+            var cancelled = false
+            var droppedCount = 0
+            var decisionWaiter: CheckedContinuation<Decision, Never>?
+            var sseWaiter = KeepAliveWaiterState<SSEWaitOutcome>()
+            var onCancel: (@Sendable () -> Void)?
+
+            var count: Int { messages.count }
+            var bufferedBytes: Int { messages.bufferedBytes }
+
+            mutating func appendMessage(_ message: BufferedMessage) {
+                messages.append(message)
+                if !message.isDroppable {
+                    nonDroppableCount += 1
+                    nonDroppableBytes += message.byteCount
+                }
+            }
+
+            mutating func popFirstMessage() -> BufferedMessage? {
+                guard let entry = messages.popFirst() else { return nil }
+                if !entry.isDroppable {
+                    nonDroppableCount -= 1
+                    nonDroppableBytes -= entry.byteCount
+                }
+                return entry
+            }
+
+            mutating func clearMessages() -> [BufferedMessage?] {
+                nonDroppableCount = 0
+                nonDroppableBytes = 0
+                return messages.clear()
+            }
+
+            mutating func popNextSSE() -> PoppedSSE? {
+                if let entry = popFirstMessage() {
+                    return .chunk(entry.data)
+                }
+                if let terminal {
+                    switch terminal {
+                    case .response(let data, _):
+                        self.terminal = .delivered
+                        return .response(data)
+                    case .cancelled:
+                        self.terminal = .delivered
+                        return .finished
+                    case .delivered:
+                        return .finished
+                    }
+                }
+                if cancelled {
+                    return .finished
+                }
+                if finished {
+                    return .closedError
+                }
+                return nil
+            }
+
+            mutating func immediateDecision() -> Decision? {
+                if count > 0 {
+                    return .sse
+                }
+                if let terminal {
+                    switch terminal {
+                    case .response(let data, let errorCode):
+                        self.terminal = .delivered
+                        return .response(data, errorCode: errorCode)
+                    case .cancelled, .delivered:
+                        self.terminal = .delivered
+                        return .cancelled
+                    }
+                }
+                if finished || cancelled {
+                    return .closed
+                }
+                return nil
+            }
+        }
+
+        let capacity: Int
+        let byteCapacity: Int
+        private let keepAliveInterval: Duration?
+        private let state = Mutex(State())
+
+        init(capacity: Int, byteCapacity: Int, keepAliveInterval: Duration?) {
+            self.capacity = capacity
+            self.byteCapacity = max(1, byteCapacity)
+            self.keepAliveInterval = keepAliveInterval.map(AsyncSleeper.clamp)
+        }
+
+        func setOnCancel(_ handler: @escaping @Sendable () -> Void) {
+            let callImmediately = state.withLock { state -> Bool in
+                if state.cancelled {
+                    return !state.finished
+                }
+                if state.finished {
+                    return false
+                }
+                state.onCancel = handler
+                return false
+            }
+            if callImmediately {
+                handler()
+            }
+        }
+
+        /// Takes and clears the cumulative dropped notification count for end-of-exchange summary logging.
+        func takeDroppedCount() -> Int {
+            state.withLock { state in
+                let count = state.droppedCount
+                state.droppedCount = 0
+                return count
+            }
+        }
+
+        /// Whether a consumer is currently suspended awaiting the next SSE chunk (for tests).
+        var hasSuspendedSSEWaiter: Bool {
+            state.withLock { $0.sseWaiter.hasWaiter }
+        }
+
+        /// Enqueues a notification or server-to-client request formatted as an SSE event.
+        ///
+        /// Non-droppable server-to-client requests are never evicted. If buffered
+        /// non-droppable requests alone leave no room for `data`, a droppable notification
+        /// is dropped without evicting existing buffered notifications, and a non-droppable
+        /// request returns ``YieldResult/rejectedBufferFull``.
+        func yieldMessage(_ data: Data, isDroppable: Bool = true) -> YieldResult {
+            let chunk = SSEEvent.message(data: data).formatted()
+            enum Action {
+                case none
+                case resumeSSE(CheckedContinuation<SSEWaitOutcome, Never>, Data)
+                case resumeDecision(CheckedContinuation<Decision, Never>, [Data], Bool)
+                case enqueued([Data], Bool)
+                case rejectedBufferFull
+            }
+            let action: Action = state.withLock { state in
+                guard !state.finished, !state.cancelled, state.terminal == nil else {
+                    return .none
+                }
+                if let waiter = state.sseWaiter.takeWaiter() {
+                    return .resumeSSE(waiter, chunk)
+                }
+                // Check before evicting any droppable notifications whether pending
+                // non-droppable requests alone leave no room for `chunk`. This avoids
+                // wasting already-buffered notifications when eviction could never free
+                // enough capacity, and keeps non-droppable requests bounded as well.
+                let blockedByNonDroppable =
+                    state.nonDroppableCount >= capacity
+                    || (state.nonDroppableCount > 0
+                        && (state.nonDroppableBytes > byteCapacity
+                            || chunk.count > byteCapacity - state.nonDroppableBytes))
+                if blockedByNonDroppable {
+                    if isDroppable {
+                        let firstDrop = state.droppedCount == 0
+                        state.droppedCount += 1
+                        return .enqueued([], firstDrop)
+                    } else {
+                        return .rejectedBufferFull
+                    }
+                }
+                var evicted: [Data] = []
+                while state.count >= capacity
+                    || (state.count > 0
+                        && (state.bufferedBytes > byteCapacity || chunk.count > byteCapacity - state.bufferedBytes))
+                {
+                    if let oldest = state.messages.popFirst(where: \.isDroppable) {
+                        evicted.append(oldest.data)
+                    } else {
+                        break
+                    }
+                }
+                let firstDrop = !evicted.isEmpty && state.droppedCount == 0
+                state.droppedCount += evicted.count
+                state.appendMessage(BufferedMessage(data: chunk, isDroppable: isDroppable))
+                if let decisionWaiter = state.decisionWaiter {
+                    state.decisionWaiter = nil
+                    return .resumeDecision(decisionWaiter, evicted, firstDrop)
+                }
+                return .enqueued(evicted, firstDrop)
+            }
+            switch action {
+            case .none:
+                return .accepted(firstDrop: false)
+            case .resumeSSE(let waiter, let chunk):
+                waiter.resume(returning: .chunk(chunk))
+                return .accepted(firstDrop: false)
+            case .resumeDecision(let waiter, let evicted, let firstDrop):
+                _ = evicted
+                waiter.resume(returning: .sse)
+                return .accepted(firstDrop: firstDrop)
+            case .enqueued(let evicted, let firstDrop):
+                _ = evicted
+                return .accepted(firstDrop: firstDrop)
+            case .rejectedBufferFull:
+                return .rejectedBufferFull
+            }
+        }
+
+        /// Delivers the terminal JSON-RPC response and closes the channel.
+        ///
+        /// Buffered notifications are already bounded to `capacity` and `byteCapacity`
+        /// by ``yieldMessage(_:isDroppable:)`` and are preserved ahead of the single
+        /// terminal response.
+        func yieldResponse(_ data: Data, errorCode: Int?) {
+            enum Action {
+                case none
+                case resumeDecision(CheckedContinuation<Decision, Never>, Data, Int?)
+                case resumeSSE(CheckedContinuation<SSEWaitOutcome, Never>, Data)
+            }
+            let action: Action = state.withLock { state in
+                guard !state.finished, !state.cancelled, state.terminal == nil else {
+                    return .none
+                }
+                state.finished = true
+                state.onCancel = nil
+                if let decisionWaiter = state.decisionWaiter {
+                    state.decisionWaiter = nil
+                    state.terminal = .delivered
+                    return .resumeDecision(decisionWaiter, data, errorCode)
+                }
+                if let waiter = state.sseWaiter.takeWaiter() {
+                    state.terminal = .delivered
+                    return .resumeSSE(waiter, data)
+                }
+                state.terminal = .response(data, errorCode: errorCode)
+                return .none
+            }
+            switch action {
+            case .none:
+                break
+            case .resumeDecision(let waiter, let data, let errorCode):
+                waiter.resume(returning: .response(data, errorCode: errorCode))
+            case .resumeSSE(let waiter, let data):
+                waiter.resume(returning: .response(data))
+            }
+        }
+
+        /// Delivers a client-requested cancellation and closes the channel cleanly.
+        func yieldCancelled() {
+            enum Action {
+                case none
+                case resumeDecision(CheckedContinuation<Decision, Never>)
+                case resumeSSE(CheckedContinuation<SSEWaitOutcome, Never>)
+            }
+            let action: Action = state.withLock { state in
+                guard !state.finished, !state.cancelled, state.terminal == nil else {
+                    return .none
+                }
+                state.terminal = .cancelled
+                state.finished = true
+                state.onCancel = nil
+                if let decisionWaiter = state.decisionWaiter {
+                    state.decisionWaiter = nil
+                    state.terminal = .delivered
+                    return .resumeDecision(decisionWaiter)
+                }
+                if let waiter = state.sseWaiter.takeWaiter() {
+                    state.terminal = .delivered
+                    return .resumeSSE(waiter)
+                }
+                return .none
+            }
+            switch action {
+            case .none:
+                break
+            case .resumeDecision(let waiter):
+                waiter.resume(returning: .cancelled)
+            case .resumeSSE(let waiter):
+                waiter.resume(returning: .finished)
+            }
+        }
+
+        /// Ends the channel abnormally (transport disconnect, deinit, or abandoned request).
+        func finish() {
+            enum Action {
+                case none
+                case resumeDecision(CheckedContinuation<Decision, Never>)
+                case resumeSSE(CheckedContinuation<SSEWaitOutcome, Never>, SSEWaitOutcome)
+            }
+            let action: Action = state.withLock { state in
+                guard !state.finished else { return .none }
+                state.finished = true
+                state.onCancel = nil
+                if let decisionWaiter = state.decisionWaiter {
+                    state.decisionWaiter = nil
+                    return .resumeDecision(decisionWaiter)
+                }
+                if let waiter = state.sseWaiter.takeWaiter() {
+                    return .resumeSSE(waiter, state.terminal == nil ? .closedError : .finished)
+                }
+                return .none
+            }
+            switch action {
+            case .none:
+                break
+            case .resumeDecision(let waiter):
+                waiter.resume(returning: .closed)
+            case .resumeSSE(let waiter, let outcome):
+                waiter.resume(returning: outcome)
+            }
+        }
+
+        /// Cancels the channel from the consumer side and invokes `onCancel` if still open.
+        func cancel() {
+            let (decisionWaiter, sseWaiter, onCancel, droppedMessages, droppedTerminal): (
+                CheckedContinuation<Decision, Never>?,
+                CheckedContinuation<SSEWaitOutcome, Never>?,
+                (@Sendable () -> Void)?,
+                [BufferedMessage?],
+                Terminal?
+            ) = state.withLock { state in
+                guard !state.cancelled else { return (nil, nil, nil, [], nil) }
+                state.cancelled = true
+                let dropped = state.clearMessages()
+                let droppedTerm = state.terminal
+                state.terminal = .delivered
+                let existingDecision = state.decisionWaiter
+                state.decisionWaiter = nil
+                let existingSSE = state.sseWaiter.takeWaiter()
+                let callback = state.finished ? nil : state.onCancel
+                state.onCancel = nil
+                return (existingDecision, existingSSE, callback, dropped, droppedTerm)
+            }
+            _ = (droppedMessages, droppedTerminal)
+            decisionWaiter?.resume(returning: .closed)
+            sseWaiter?.resume(returning: .finished)
+            onCancel?()
+        }
+
+        func waitForDecision() async -> Decision {
+            if Task.isCancelled {
+                finish()
+                return .closed
+            }
+            return await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let immediate: Decision? = state.withLock { state in
+                        if let decision = state.immediateDecision() {
+                            return decision
+                        }
+                        if Task.isCancelled {
+                            state.finished = true
+                            state.onCancel = nil
+                            return .closed
+                        }
+                        state.decisionWaiter = continuation
+                        return nil
+                    }
+                    if let immediate {
+                        continuation.resume(returning: immediate)
+                    }
+                }
+            } onCancel: {
+                self.finish()
+            }
+        }
+
+        private func fireKeepAlive(generation: UInt64) {
+            let waiter: CheckedContinuation<SSEWaitOutcome, Never>? = state.withLock { state in
+                guard !state.finished, !state.cancelled else { return nil }
+                return state.sseWaiter.fireKeepAlive(generation: generation)
+            }
+            waiter?.resume(returning: .keepAlive)
+        }
+
+        func nextSSEChunk() async throws -> Data? {
+            if Task.isCancelled {
+                cancel()
+                return nil
+            }
+            enum FastPath {
+                case popped(PoppedSSE)
+                case wait(UInt64)
+            }
+            let fast: FastPath = state.withLock { state in
+                if let popped = state.popNextSSE() {
+                    return .popped(popped)
+                }
+                return .wait(state.sseWaiter.beginWait())
+            }
+            let generation: UInt64
+            switch fast {
+            case .popped(.chunk(let data)):
+                return data
+            case .popped(.response(let data)):
+                return SSEEvent.message(data: data).formatted()
+            case .popped(.finished):
+                return nil
+            case .popped(.closedError):
+                throw MCPError.connectionClosed
+            case .wait(let gen):
+                generation = gen
+            }
+
+            let outcome = await KeepAliveWaiterState<SSEWaitOutcome>.awaitOutcome(
+                channel: self,
+                interval: keepAliveInterval,
+                generation: generation,
+                onFire: { channel, gen in
+                    channel.fireKeepAlive(generation: gen)
+                },
+                installOrImmediate: { continuation in
+                    state.withLock { state in
+                        if let popped = state.popNextSSE() {
+                            state.sseWaiter.cancelPendingWait()
+                            switch popped {
+                            case .chunk(let data): return .chunk(data)
+                            case .response(let data): return .response(data)
+                            case .finished: return .finished
+                            case .closedError: return .closedError
+                            }
+                        }
+                        if Task.isCancelled {
+                            state.sseWaiter.cancelPendingWait()
+                            return .finished
+                        }
+                        if !state.sseWaiter.installWaiter(continuation, for: generation) {
+                            return .keepAlive
+                        }
+                        return nil
+                    }
+                }
+            )
+
+            switch outcome {
+            case .chunk(let data):
+                return data
+            case .response(let data):
+                return SSEEvent.message(data: data).formatted()
+            case .keepAlive:
+                return StatelessHTTPServerTransport.keepAliveComment
+            case .finished:
+                if Task.isCancelled {
+                    cancel()
+                }
+                return nil
+            case .closedError:
+                throw MCPError.connectionClosed
+            }
+        }
     }
 
     /// A request handed to the server and not yet answered.
@@ -95,13 +594,35 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         /// Whether this exchange is a `subscriptions/listen` stream, whose messages may
         /// carry `_meta["io.modelcontextprotocol/subscriptionId"]` set to the internal id.
         let isSubscriptionStream: Bool
+        /// Whether the client accepts `text/event-stream` responses.
+        let acceptsSSE: Bool
         /// Messages the server sends for this request, ending with the response.
-        let outgoing: AsyncStream<Outgoing>.Continuation
+        let outgoing: OutgoingChannel
     }
 
     /// The most messages buffered for one request while its client reads
     /// slowly. The oldest are dropped first; the response is always last.
     static let maximumBufferedMessages = 1024
+
+    /// The most formatted SSE bytes buffered for one request while its client
+    /// reads slowly. Older notifications are dropped first; the response is
+    /// never dropped.
+    static let maximumBufferedBytes = 16 << 20
+
+    /// Per-request byte cap for outgoing SSE notifications; tests may override
+    /// this via ``setOutgoingByteCapacity(_:)`` to exercise byte-cap eviction
+    /// without allocating 16 MiB.
+    private var outgoingByteCapacity: Int = StatelessHTTPServerTransport.maximumBufferedBytes
+
+    /// Overrides the per-request outgoing byte cap (for tests).
+    func setOutgoingByteCapacity(_ limit: Int) {
+        outgoingByteCapacity = max(1, limit)
+    }
+
+    /// Whether any in-flight exchange has a consumer suspended awaiting the next SSE chunk (for tests).
+    var hasSuspendedSSEWaiter: Bool {
+        exchanges.values.contains { $0.outgoing.hasSuspendedSSEWaiter }
+    }
 
     /// In-flight requests keyed by the internal id given to the server,
     /// always a `.string` ID.
@@ -283,8 +804,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                     } else {
                         response = spliced
                     }
-                    exchange.outgoing.yield(.response(response, errorCode: scanned.errorCode))
-                    exchange.outgoing.finish()
+                    deliverResponse(response, errorCode: scanned.errorCode, to: exchange)
                     return
                 } else if scanned.idIsNull && scanned.hasError && !scanned.hasResult {
                     logger.debug("Outgoing response without an id dropped")
@@ -315,7 +835,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 } else {
                     payload = data
                 }
-                exchange.outgoing.yield(.message(payload))
+                try deliverMessage(payload, isDroppable: !scanned.hasID, to: exchange)
                 return
             }
         }
@@ -354,8 +874,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             } else {
                 response = rewritten.data
             }
-            exchange.outgoing.yield(.response(response, errorCode: rewritten.errorCode))
-            exchange.outgoing.finish()
+            deliverResponse(response, errorCode: rewritten.errorCode, to: exchange)
 
         case .notification(let method), .request(_, let method):
             guard let related = options.relatedRequestID, let exchange = exchanges[related]
@@ -381,7 +900,13 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             } else {
                 payload = data
             }
-            exchange.outgoing.yield(.message(payload))
+            let isDroppable: Bool
+            if case .request = kind {
+                isDroppable = false
+            } else {
+                isDroppable = true
+            }
+            try deliverMessage(payload, isDroppable: isDroppable, to: exchange)
 
         case .invalid(let method, _, _):
             logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
@@ -396,8 +921,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         let fallback =
             (try? MCPJSON.makeEncoder().encode(AnyMethod.response(id: exchange.clientID, error: error)))
             ?? Data()
-        exchange.outgoing.yield(.response(fallback, errorCode: error.code.rawValue))
-        exchange.outgoing.finish()
+        deliverResponse(fallback, errorCode: error.code.rawValue, to: exchange)
     }
 
     /// Returns the stream of JSON-RPC messages that clients POST, each request
@@ -760,25 +1284,26 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             rewritten = fallback
         }
 
-        let (outgoing, continuation) = AsyncStream<Outgoing>.makeStream(
-            bufferingPolicy: .bufferingNewest(Self.maximumBufferedMessages))
+        let acceptsSSE = (request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
+        let channel = OutgoingChannel(
+            capacity: Self.maximumBufferedMessages,
+            byteCapacity: outgoingByteCapacity,
+            keepAliveInterval: keepAliveInterval
+        )
         exchanges[internalID] = Exchange(
             clientID: clientID,
             request: request,
             isSubscriptionStream: isSubscriptionStream,
-            outgoing: continuation)
+            acceptsSSE: acceptsSSE,
+            outgoing: channel)
         incomingContinuation.yield(rewritten)
 
-        let acceptsSSE = (request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
-        let logger = self.logger
-        let keepAliveInterval = self.keepAliveInterval
         // The adapter cancels this task when the client goes away before the
         // response is decided: cancel the request, as for a closed SSE stream.
         return await withTaskCancellationHandler {
             await Self.respond(
-                to: outgoing, clientID: clientID,
-                isStateless: isStateless, acceptsSSE: acceptsSSE, keepAliveInterval: keepAliveInterval,
-                logger: logger,
+                using: channel, clientID: clientID,
+                isStateless: isStateless,
                 onAbandon: { [weak self] in
                     Task { await self?.abandon(internalID) }
                 })
@@ -787,86 +1312,90 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         }
     }
 
-    /// Waits for the server's messages for one request and turns them into
-    /// the HTTP response: JSON, or an SSE stream once a notification arrives.
+    private func logInitialDropIfNeeded(_ firstDrop: Bool, for exchange: Exchange) {
+        guard firstDrop else { return }
+        logger.warning(
+            "Dropping oldest buffered SSE notifications for slow stateless client",
+            metadata: [
+                "requestID": "\(MCPRequestHeaders.sanitized("\(exchange.clientID)"))",
+                "capacity": "\(exchange.outgoing.capacity)",
+                "byteCapacity": "\(exchange.outgoing.byteCapacity)",
+            ]
+        )
+    }
+
+    private func flushDropSummary(for exchange: Exchange) {
+        let dropped = exchange.outgoing.takeDroppedCount()
+        guard dropped > 1 else { return }
+        logger.warning(
+            "Dropped buffered SSE notifications for slow stateless client",
+            metadata: [
+                "requestID": "\(MCPRequestHeaders.sanitized("\(exchange.clientID)"))",
+                "droppedCount": "\(dropped)",
+                "capacity": "\(exchange.outgoing.capacity)",
+                "byteCapacity": "\(exchange.outgoing.byteCapacity)",
+            ]
+        )
+    }
+
+    private func deliverMessage(_ payload: Data, isDroppable: Bool, to exchange: Exchange) throws {
+        guard exchange.acceptsSSE else {
+            logger.debug("Notification dropped: client does not accept SSE")
+            return
+        }
+        switch exchange.outgoing.yieldMessage(payload, isDroppable: isDroppable) {
+        case .accepted(let firstDrop):
+            logInitialDropIfNeeded(firstDrop, for: exchange)
+        case .rejectedBufferFull:
+            logger.warning(
+                "Rejected outgoing server-to-client request because stateless SSE buffer is full of pending requests",
+                metadata: [
+                    "requestID": "\(MCPRequestHeaders.sanitized("\(exchange.clientID)"))",
+                    "capacity": "\(exchange.outgoing.capacity)",
+                    "byteCapacity": "\(exchange.outgoing.byteCapacity)",
+                ]
+            )
+            throw MCPError.internalError(
+                "Stateless SSE output buffer is full of pending server-to-client requests")
+        }
+    }
+
+    private func deliverResponse(_ response: Data, errorCode: Int?, to exchange: Exchange) {
+        exchange.outgoing.yieldResponse(response, errorCode: errorCode)
+        flushDropSummary(for: exchange)
+    }
+
+    /// Waits for the server's first message for one request and turns the
+    /// channel into the HTTP response: JSON, 202 Accepted, 503, or an SSE
+    /// stream once a notification arrives.
     ///
-    /// Runs off the transport's actor so SSE forwarding and keep-alive ticks
-    /// do not contend with incoming request handling or retain the transport.
+    /// Runs off the transport's actor so waiting and SSE draining do not
+    /// contend with incoming request handling or retain the transport.
     private nonisolated static func respond(
-        to outgoing: AsyncStream<Outgoing>, clientID: ID,
-        isStateless: Bool, acceptsSSE: Bool, keepAliveInterval: Duration?, logger: Logger,
+        using channel: OutgoingChannel, clientID: ID,
+        isStateless: Bool,
         onAbandon: @escaping @Sendable () -> Void
     ) async -> HTTPResponse {
-        await withCheckedContinuation { (decision: CheckedContinuation<HTTPResponse, Never>) in
-            Task {
-                var stream: AsyncThrowingStream<Data, Swift.Error>.Continuation?
-                var keepAlive: Task<Void, Never>?
-                defer { keepAlive?.cancel() }
-                for await message in outgoing {
-                    switch message {
-                    case .response(let data, let errorCode):
-                        if let stream {
-                            stream.yield(SSEEvent.message(data: data).formatted())
-                            stream.finish()
-                        } else {
-                            decision.resume(
-                                returning: Self.jsonResponse(data, errorCode: errorCode, isStateless: isStateless))
-                        }
-                        return
-                    case .cancelled:
-                        // No response follows a cancelled request.
-                        if let stream {
-                            stream.finish()
-                        } else {
-                            decision.resume(returning: .accepted())
-                        }
-                        return
-                    case .message(let data):
-                        guard acceptsSSE else {
-                            logger.debug("Notification dropped: client does not accept SSE")
-                            continue
-                        }
-                        if stream == nil {
-                            let (sse, sseContinuation) = AsyncThrowingStream<Data, Swift.Error>
-                                .makeStream(bufferingPolicy: .bufferingNewest(Self.maximumBufferedMessages))
-                            let heartbeat = keepAliveInterval.map { interval in
-                                let clampedInterval = AsyncSleeper.clamp(interval)
-                                return Task {
-                                    while (try? await Task.sleep(for: clampedInterval)) != nil {
-                                        sseContinuation.yield(Self.keepAliveComment)
-                                    }
-                                }
-                            }
-                            keepAlive = heartbeat
-                            // The client went away: cancel the request.
-                            sseContinuation.onTermination = { termination in
-                                heartbeat?.cancel()
-                                if case .cancelled = termination {
-                                    onAbandon()
-                                }
-                            }
-                            stream = sseContinuation
-                            decision.resume(
-                                returning: .stream(
-                                    sse,
-                                    headers: [
-                                        HTTPHeaderName.contentType: ContentType.sse,
-                                        HTTPHeaderName.cacheControl: "no-cache, no-transform",
-                                        HTTPHeaderName.connection: "keep-alive",
-                                    ]))
-                        }
-                        stream?.yield(SSEEvent.message(data: data).formatted())
-                    }
-                }
-                // The transport terminated or the request was abandoned
-                // before the server answered.
-                if let stream {
-                    stream.finish(throwing: MCPError.connectionClosed)
-                } else {
-                    decision.resume(
-                        returning: .error(statusCode: 503, .connectionClosed, id: clientID))
-                }
+        switch await channel.waitForDecision() {
+        case .response(let data, let errorCode):
+            return Self.jsonResponse(data, errorCode: errorCode, isStateless: isStateless)
+        case .cancelled:
+            return .accepted()
+        case .closed:
+            return .error(statusCode: 503, .connectionClosed, id: clientID)
+        case .sse:
+            channel.setOnCancel(onAbandon)
+            let consumer = SSEConsumerGuard(channel)
+            let sse = AsyncThrowingStream<Data, Swift.Error> {
+                try await consumer.channel.nextSSEChunk()
             }
+            return .stream(
+                sse,
+                headers: [
+                    HTTPHeaderName.contentType: ContentType.sse,
+                    HTTPHeaderName.cacheControl: "no-cache, no-transform",
+                    HTTPHeaderName.connection: "keep-alive",
+                ])
         }
     }
 
@@ -875,6 +1404,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     private func abandon(_ internalID: ID) {
         guard let exchange = exchanges.removeValue(forKey: internalID) else { return }
         exchange.outgoing.finish()
+        flushDropSummary(for: exchange)
         let cancelled = CancelledNotification.message(
             .init(requestID: internalID, reason: "Client disconnected"))
         if let data = try? MCPJSON.makeEncoder().encode(cancelled) {
@@ -899,8 +1429,8 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         guard matches.count == 1, let internalID = matches.first?.key,
             let exchange = exchanges.removeValue(forKey: internalID)
         else { return nil }
-        exchange.outgoing.yield(.cancelled)
-        exchange.outgoing.finish()
+        exchange.outgoing.yieldCancelled()
+        flushDropSummary(for: exchange)
         let cancelled = CancelledNotification.message(
             .init(requestID: internalID, reason: "Cancelled by the client"))
         return try? MCPJSON.makeEncoder().encode(cancelled)
@@ -948,6 +1478,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
 
         for exchange in exchanges.values {
             exchange.outgoing.finish()
+            flushDropSummary(for: exchange)
         }
         exchanges.removeAll()
 

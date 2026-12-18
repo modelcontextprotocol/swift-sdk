@@ -955,10 +955,320 @@ struct HTTPClientConnectionLimitTests {
             #expect(handler.messages.isEmpty)
             try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/progress","params":{}}"#.utf8))
             #expect(handler.messages == ["Unexpected content type: text/plain"])
-            // A request is owed JSON or SSE: its 202 leaves it waiting.
+            // A request is owed JSON or SSE: its 202 logs a warning and fast-fails with -32603.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"p1","method":"ping"}"#.utf8))
             #expect(handler.messages == ["Unexpected content type: text/plain", "Unexpected content type: "])
+            let fastFail = try #require(try await firstMessage(transport))
+            #expect(fastFail.contains(#""id":"p1""#) && fastFail.contains("-32603"))
             await transport.disconnect()
+        }
+
+        @Test(
+            "POST processResponse and deliverErrorResponse enforce HTTP 202 and RFC 9110 media types end-to-end",
+            .timeLimit(.minutes(2)))
+        func postMediaTypeAndAcceptedHandlingEndToEnd() async throws {
+            let handler = CapturingLogHandler()
+            let (transport, key) = makeTransport(logger: Logger(label: "mcp.test.mediaType") { _ in handler })
+            let jsonOK = #"{"jsonrpc":"2.0","id":"ok","result":{}}"#
+            let sseOK = #"{"jsonrpc":"2.0","id":"upper-sse","result":{}}"#
+            let rpcError = #"{"jsonrpc":"2.0","id":"err-upper","error":{"code":-32600,"message":"bad"}}"#
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let body = request.httpBodyStreamData().map { String(decoding: $0, as: UTF8.self) } ?? ""
+                let make: (Int, String, String) -> (HTTPURLResponse, Data) = { status, ct, payload in
+                    (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: status, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": ct])!,
+                        Data(payload.utf8)
+                    )
+                }
+                if body.contains("notif-202-json") {
+                    return make(202, "application/json", jsonOK)
+                }
+                if body.contains("notif-202-sse") {
+                    return make(202, "text/event-stream", "data: \(sseOK)\n\n")
+                }
+                if body.contains("req-202-json") {
+                    return make(202, "application/json", jsonOK)
+                }
+                if body.contains("req-202-sse") {
+                    return make(202, "text/event-stream", "data: \(sseOK)\n\n")
+                }
+                if body.contains("spoof-json-with-sse-param") {
+                    return make(200, "application/json; x=text/event-stream", jsonOK)
+                }
+                if body.contains("spoof-plain-with-json-param") {
+                    return make(200, "text/plain; x=application/json", jsonOK)
+                }
+                if body.contains("upper-json") {
+                    return make(200, "  APPLICATION/JSON ; charset=utf-8", jsonOK)
+                }
+                if body.contains("upper-sse") {
+                    return make(200, "\tTEXT/EVENT-STREAM ; charset=utf-8", "data: \(sseOK)\n\n")
+                }
+                if body.contains("err-spoof") {
+                    return make(400, "text/plain; x=application/json", rpcError)
+                }
+                if body.contains("err-upper") {
+                    return make(400, "APPLICATION/JSON; charset=utf-8", rpcError)
+                }
+                return make(200, "application/json", jsonOK)
+            }
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            let received = Task<[String], Error> {
+                var items: [String] = []
+                for try await data in stream {
+                    items.append(String(decoding: data, as: UTF8.self))
+                }
+                return items
+            }
+
+            // 1. HTTP 202 notifications with JSON or SSE Content-Type and non-empty bodies
+            //    must be ignored quietly without yielding any message.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notif-202-json"}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notif-202-sse"}"#.utf8))
+            #expect(handler.messages.isEmpty)
+
+            // 2. HTTP 202 reply with Content-Type: application/json or text/event-stream to a
+            //    JSON-RPC request must not yield the 202 body, must log the 202-specific warning,
+            //    and must immediately fail the request with a synthetic -32603 error so callers
+            //    do not hang waiting for requestTimeout.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"req-202-json","method":"ping"}"#.utf8))
+            #expect(handler.messages.last == "Unexpected HTTP 202 Accepted for JSON-RPC request")
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"req-202-sse","method":"ping"}"#.utf8))
+            #expect(handler.messages.last == "Unexpected HTTP 202 Accepted for JSON-RPC request")
+
+            // 3. Parameter-spoofed Content-Type on 200: `application/json; x=text/event-stream`
+            //    parses as JSON (yielded); `text/plain; x=application/json` is rejected (not yielded).
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"spoof-json-with-sse-param","method":"ping"}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"spoof-plain-with-json-param","method":"ping"}"#.utf8))
+            #expect(handler.messages.last == "Unexpected content type: text/plain; x=application/json")
+
+            // 4. Uppercase + OWS-padded Content-Type on 200 JSON and SSE both succeed.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"upper-json","method":"ping"}"#.utf8))
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"upper-sse","method":"ping"}"#.utf8))
+
+            // 5. HTTP 400 error responses: parameter-spoofed text/plain throws HTTP error without
+            //    yielding; uppercase APPLICATION/JSON delivers the JSON-RPC peer error body.
+            await #expect(throws: MCPError.self) {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"err-spoof","method":"ping"}"#.utf8))
+            }
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"err-upper","method":"ping"}"#.utf8))
+
+            await transport.disconnect()
+            let items = try await received.value
+            #expect(items.count == 6)
+            #expect(items[0].contains(#""id":"req-202-json""#) && items[0].contains("-32603"))
+            #expect(items[1].contains(#""id":"req-202-sse""#) && items[1].contains("-32603"))
+            #expect(Array(items[2...]) == [jsonOK, jsonOK, sseOK, rpcError])
+        }
+
+        @Test(
+            "HTTPClientTransport enforces POST exact-fill byte caps and streams 200 GET without Content-Type",
+            .timeLimit(.minutes(2)))
+        func postAndGetByteCapsAndExactFillBoundaries() async throws {
+            let maxBytes = 256
+            let key = UUID().uuidString
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [IsolatedMockURLProtocol.self]
+            config.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            config.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
+            let transport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: config,
+                maximumMessageLength: maxBytes,
+                opensStandaloneStream: true,
+                sessionIDWaitTimeout: .zero,
+                protocolVersion: Version.latestHandshake
+            )
+
+            // Build JSON responses whose UTF-8 byte lengths are exact `maxBytes` and `maxBytes + 1`.
+            let exactPrefix = #"{"jsonrpc":"2.0","id":"exact","result":{"p":""#
+            let exactSuffix = #""}}"#
+            let exactPad = String(repeating: "a", count: maxBytes - exactPrefix.utf8.count - exactSuffix.utf8.count)
+            let exactJSON = exactPrefix + exactPad + exactSuffix
+            #expect(exactJSON.utf8.count == maxBytes)
+
+            let overJSON = exactPrefix + exactPad + "b" + exactSuffix
+            #expect(overJSON.utf8.count == maxBytes + 1)
+
+            let errPrefix = #"{"jsonrpc":"2.0","id":"err-exact","error":{"code":-32600,"message":""#
+            let errSuffix = #""}}"#
+            let errPad = String(repeating: "e", count: maxBytes - errPrefix.utf8.count - errSuffix.utf8.count)
+            let exactErrJSON = errPrefix + errPad + errSuffix
+            #expect(exactErrJSON.utf8.count == maxBytes)
+
+            let overErrJSON = errPrefix + errPad + "x" + errSuffix
+            #expect(overErrJSON.utf8.count == maxBytes + 1)
+
+            let getNotification = #"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#
+            let getCount = Mutex(0)
+
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "GET" {
+                    let attempt = getCount.withLock { count -> Int in
+                        count += 1
+                        return count
+                    }
+                    if attempt == 1 {
+                        // 200 GET with omitted Content-Type must stream events on both macOS and Linux.
+                        return (
+                            HTTPURLResponse(
+                                url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!,
+                            Data("data: \(getNotification)\n\n".utf8)
+                        )
+                    }
+                    // Stop reconnect loop after first stream finishes.
+                    return (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: nil)!,
+                        Data()
+                    )
+                }
+                let body = request.httpBodyStreamData().map { String(decoding: $0, as: UTF8.self) } ?? ""
+                if body.contains(#""id":"exact""#) {
+                    return (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!,
+                        Data(exactJSON.utf8)
+                    )
+                }
+                if body.contains(#""id":"over""#) {
+                    return (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!,
+                        Data(overJSON.utf8)
+                    )
+                }
+                if body.contains(#""id":"err-exact""#) {
+                    return (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: 400, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "application/json"])!,
+                        Data(exactErrJSON.utf8)
+                    )
+                }
+                return (
+                    HTTPURLResponse(
+                        url: endpoint, statusCode: 400, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "application/json"])!,
+                    Data(overErrJSON.utf8)
+                )
+            }
+
+            try await transport.connect()
+            let stream = await transport.receive()
+            let received = Mutex<[String]>([])
+            let reader = Task {
+                for try await data in stream {
+                    received.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
+                }
+            }
+
+            // 1. Standalone 200 GET without Content-Type delivers its SSE notification.
+            #expect(await eventually { received.withLock { $0.contains(getNotification) } })
+
+            // 2. Exact-fill 200 JSON body succeeds; +1 byte fails with size limit error.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"exact","method":"ping"}"#.utf8))
+            await #expect(throws: MCPError.self) {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"over","method":"ping"}"#.utf8))
+            }
+
+            // 3. Exact-fill 400 JSON error body delivers peer error; +1 byte falls back to HTTPStatusError.
+            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"err-exact","method":"ping"}"#.utf8))
+            await #expect(throws: MCPError.self) {
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"err-over","method":"ping"}"#.utf8))
+            }
+
+            #expect(await eventually {
+                received.withLock { $0.contains(exactJSON) && $0.contains(exactErrJSON) }
+            })
+            await transport.disconnect()
+            _ = try? await reader.value
+            let snapshot = received.withLock { $0 }
+            #expect(!snapshot.contains(overJSON))
+            #expect(!snapshot.contains(overErrJSON))
+        }
+
+        @Test(
+            "HTTP 200 GET with non-SSE Content-Type is rejected on both standalone and resumption streams",
+            .timeLimit(.minutes(2)))
+        func getEventStreamRejectsNonSSEContentType() async throws {
+            // 1. Standalone GET: 200 with Content-Type: text/plain is rejected and cancels stream.
+            do {
+                let (transport, _) = makeTransport(opensStandaloneStream: false)
+                try await transport.connect()
+                defer { Task { await transport.disconnect() } }
+
+                let cancelled = Mutex(false)
+                let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+                defer { continuation.finish() }
+                let task = URLSession.shared.dataTask(with: URL(string: "http://localhost/never")!)
+                let bp = ResponseBody.Backpressure(
+                    onSuspend: {},
+                    onResume: {},
+                    onCancel: {
+                        cancelled.withLock { $0 = true }
+                        task.cancel()
+                    })
+                let body = ResponseBody(
+                    chunks: chunks,
+                    task: task,
+                    cancellation: ResponseBody.Cancellation(),
+                    backpressure: bp)
+                let reply = HTTPClientTransport.EventStreamReply(
+                    stream: body,
+                    statusCode: 200,
+                    headers: ["Content-Type": "text/plain"],
+                    sessionID: "should-not-adopt",
+                    sentSessionID: nil)
+                do {
+                    try await transport.acceptStandaloneStream(reply)
+                    Issue.record("Expected acceptStandaloneStream to reject 200 text/plain")
+                } catch let error as MCPError {
+                    guard case .internalError(let message) = error else {
+                        Issue.record("Expected MCPError.internalError, got \(error)")
+                        return
+                    }
+                    #expect(message?.contains("text/plain") == true)
+                }
+                #expect(cancelled.withLock { $0 })
+                #expect(await transport.sessionID == nil)
+            }
+
+            // 2. Resumption GET: 200 with Content-Type: text/plain stops resuming without
+            //    yielding the body and synthesizes a -32603 stream-loss error for the request.
+            do {
+                let (transport, key) = makeTransport(opensStandaloneStream: false)
+                let forged = #"{"jsonrpc":"2.0","id":"r-ct","result":{"forged":true}}"#
+                let getCount = Mutex(0)
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    if request.httpMethod == "GET" {
+                        getCount.withLock { $0 += 1 }
+                        return (
+                            HTTPURLResponse(
+                                url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                                headerFields: ["Content-Type": "text/plain"])!,
+                            Data("data: \(forged)\n\n".utf8)
+                        )
+                    }
+                    // Initial POST returns an SSE stream with a priming event and closes before responding.
+                    return sse("id: ev-1\nretry: 1\ndata: \n\n")
+                }
+
+                try await transport.connect()
+                defer { Task { await transport.disconnect() } }
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"r-ct","method":"ping"}"#.utf8))
+                let message = try #require(try await firstMessage(transport))
+                #expect(getCount.withLock { $0 } == 1)
+                #expect(!message.contains("forged"))
+                #expect(message.contains(#""id":"r-ct""#) && message.contains("-32603"))
+            }
         }
 
         @Test("A 401 on a POST gives the authorizer the Authorization the POST carried", .timeLimit(.minutes(2)))
