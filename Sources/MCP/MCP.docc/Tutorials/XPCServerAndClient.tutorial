@@ -2,7 +2,7 @@
     @Intro(title: "Connect a server and client over XPC") {
         Isolate MCP tool servers into separate, least-privilege processes on Apple platforms using native `libxpc` (`xpc_connection_t`)—with kernel-enforced code-signing checks, caller identity inspection, and zero localhost attack surface.
 
-        This tutorial walks through the runnable `XPCExample` target in `Examples/xpc`. Anonymous XPC listeners run on macOS, Mac Catalyst, and iOS (`macOS 15+`, `Mac Catalyst 18+`, `iOS 18+`), and named XPC / Mach services run on macOS and Mac Catalyst.
+        This tutorial walks through the runnable `XPCExample` target in `Examples/xpc`. Anonymous XPC listeners run wherever the target Apple SDK exports `XPC` (`macOS 15+`, `Mac Catalyst 18+`, `iOS 18+`, and newer visionOS SDKs), and named XPC / Mach services run on macOS and Mac Catalyst.
 
         @Image(source: "chapter-xpc", alt: "Native Apple XPC connecting an MCP Client and Server across kernel-isolated processes.")
     }

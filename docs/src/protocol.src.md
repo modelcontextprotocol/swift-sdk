@@ -372,11 +372,11 @@ On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name`
 
 ### XPC
 
-On Apple platforms whose SDK ships `XPC` (`#if canImport(XPC)`: macOS 15+, Mac Catalyst 18+, and iOS 18+ including iPadOS), `XPCTransport` and `XPCTransport.Listener` carry JSON-RPC messages over native C `xpc_connection_t` IPC—eliminating localhost attack surface, enabling App Sandbox process isolation, and using Mach out-of-line memory for large payloads. Each message travels inside a versioned XPC dictionary (`"version": 1`, `"payload": Data`), bounded by `maximumMessageLength` (16 MiB by default) before copying bytes into Swift `Data`. On Linux and Apple platforms whose public SDK does not ship `XPC` (such as tvOS, watchOS, and visionOS), `XPCTransport` compiles out cleanly.
+On Apple platforms whose SDK exports `XPC` (`#if canImport(XPC)`: guaranteed across all supported toolchains on macOS 15+, Mac Catalyst 18+, and iOS 18+ including iPadOS, and automatically compiled in on any other Apple platform whose SDK ships `XPC`, such as visionOS on newer SDKs), `XPCTransport` and `XPCTransport.Listener` carry JSON-RPC messages over native C `xpc_connection_t` IPC—eliminating localhost attack surface, enabling App Sandbox process isolation, and using Mach out-of-line memory for large payloads. Each message travels inside a versioned XPC dictionary (`"version": 1`, `"payload": Data`), bounded by `maximumMessageLength` (16 MiB by default) before copying bytes into Swift `Data`. On Linux and on Apple SDKs without an `XPC` module, `XPCTransport` compiles out cleanly.
 
 `XPCTransport` fails closed (`MCPError.connectionClosed`) on `XPC_ERROR_CONNECTION_INTERRUPTED`, `XPC_ERROR_CONNECTION_INVALID`, and `XPC_ERROR_TERMINATION_IMMINENT` so handshake session state never silently diverges if a remote XPC service restarts. Create a new transport and client to reconnect.
 
-Anonymous listeners (`XPCTransport.Listener()`) and endpoints (`XPCTransport(endpoint:)`) work on macOS, Mac Catalyst, and iOS without `.xpc` bundles or `launchd.plist` files:
+Anonymous listeners (`XPCTransport.Listener()`) and endpoints (`XPCTransport(endpoint:)`) work wherever `XPC` can be imported (macOS, Mac Catalyst, iOS, and newer visionOS SDKs) without `.xpc` bundles or `launchd.plist` files:
 
 %include Examples/Snippets/Protocol/XPC.swift transport-xpc-anonymous
 

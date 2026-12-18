@@ -171,16 +171,10 @@
             /// example when validating a value extracted from a brokered XPC dictionary.
             ///
             /// - Parameter endpoint: The `xpc_endpoint_t` handle to wrap.
-            public init?(_ endpoint: sending xpc_endpoint_t) {
+            public init?(_ endpoint: xpc_endpoint_t) {
                 guard xpc_get_type(endpoint) == XPC_TYPE_ENDPOINT else {
                     return nil
                 }
-                self.rawValue = endpoint
-            }
-
-            /// Internal helper for wrapping a freshly created `xpc_endpoint_t` inside `MCP`
-            /// where region-based isolation ties the return value to the listener connection.
-            init(unchecked endpoint: xpc_endpoint_t) {
                 self.rawValue = endpoint
             }
         }
@@ -580,7 +574,6 @@
     protocol XPCConnectionProtocol: AnyObject, Sendable {
         var peerIdentity: XPCTransport.PeerIdentity? { get }
 
-        func makeEndpoint() -> XPCTransport.Endpoint?
         func setPeerRequirement(_ requirement: XPCTransport.PeerRequirement) throws
         func setEventHandler(_ handler: @escaping @Sendable (xpc_object_t) -> Void)
         func activate()
@@ -639,13 +632,6 @@
             cancel()
         }
 
-        func makeEndpoint() -> XPCTransport.Endpoint? {
-            state.withLock { current in
-                guard current.lifecycle == .active else { return nil }
-                return XPCTransport.Endpoint(unchecked: xpc_endpoint_create(connection))
-            }
-        }
-
         var peerIdentity: XPCTransport.PeerIdentity? {
             let snapshot = state.withLock { $0 }
             guard snapshot.lifecycle == .active else { return nil }
@@ -673,8 +659,12 @@
             #endif
         }
 
-        func setPeerRequirement(_ requirement: XPCTransport.PeerRequirement) throws {
-            let lwcrObject: xpc_object_t?
+        /// Validates C-string inputs (rejecting embedded NUL bytes) and converts any LWCR
+        /// dictionary up front, before calling into `libxpc`.
+        @discardableResult
+        static func validateAndBuildLWCR(
+            for requirement: XPCTransport.PeerRequirement
+        ) throws -> xpc_object_t? {
             switch requirement.storage {
             case .sameTeam(let signingIdentifier):
                 if let signingIdentifier {
@@ -682,37 +672,41 @@
                         signingIdentifier, context: "signingIdentifier"
                     )
                 }
-                lwcrObject = nil
+                return nil
             case .platformCode(let signingIdentifier):
                 if let signingIdentifier {
                     try XPCTransport.LWCRConverter.validateCString(
                         signingIdentifier, context: "signingIdentifier"
                     )
                 }
-                lwcrObject = nil
+                return nil
             case .hasEntitlement(let name):
                 try XPCTransport.LWCRConverter.validateCString(name, context: "entitlement name")
-                lwcrObject = nil
+                return nil
             case .entitlementBool(let name, _):
                 try XPCTransport.LWCRConverter.validateCString(name, context: "entitlement name")
-                lwcrObject = nil
+                return nil
             case .entitlementString(let name, let value):
                 try XPCTransport.LWCRConverter.validateCString(name, context: "entitlement name")
                 try XPCTransport.LWCRConverter.validateCString(value, context: "entitlement value")
-                lwcrObject = nil
+                return nil
             case .entitlementInt64(let name, _):
                 try XPCTransport.LWCRConverter.validateCString(name, context: "entitlement name")
-                lwcrObject = nil
+                return nil
             case .lightweightCodeRequirement(let constraints):
-                lwcrObject = try XPCTransport.LWCRConverter.makeDictionary(from: constraints)
+                return try XPCTransport.LWCRConverter.makeDictionary(from: constraints)
             #if os(macOS) || targetEnvironment(macCatalyst)
                 case .codeSigningRequirement(let requirementString):
                     try XPCTransport.LWCRConverter.validateCString(
                         requirementString, context: "codeSigningRequirement"
                     )
-                    lwcrObject = nil
+                    return nil
             #endif
             }
+        }
+
+        func setPeerRequirement(_ requirement: XPCTransport.PeerRequirement) throws {
+            let lwcrObject = try Self.validateAndBuildLWCR(for: requirement)
 
             let status: Int32 = try state.withLock { current in
                 guard current.lifecycle == .inactive else {

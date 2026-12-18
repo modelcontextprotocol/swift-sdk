@@ -145,18 +145,45 @@ import MCP
     }
 
     #if os(macOS) || targetEnvironment(macCatalyst)
-        private func runMachServer(name: String) async throws {
+        private actor ActivePeerCounter {
+            private var count = 0
+            private let limit: Int
+
+            init(limit: Int) {
+                self.limit = limit
+            }
+
+            func tryAcquire() -> Bool {
+                guard count < limit else { return false }
+                count += 1
+                return true
+            }
+
+            func release() {
+                count = max(0, count - 1)
+            }
+        }
+
+        private func runMachServer(name: String, maximumConcurrentPeers: Int = 64) async throws {
             let listener = XPCTransport.Listener(
                 machServiceName: name,
                 peerRequirement: .sameTeam()
             )
             let incoming = try await listener.start()
-            print("Listening on Mach service \(name) (same-team peer requirement)...")
+            print(
+                "Listening on Mach service \(name) (same-team peer requirement, max \(maximumConcurrentPeers) concurrent peers)..."
+            )
 
+            let activePeers = ActivePeerCounter(limit: maximumConcurrentPeers)
             try await withThrowingDiscardingTaskGroup { group in
                 for try await serverTransport in incoming {
+                    guard await activePeers.tryAcquire() else {
+                        await serverTransport.disconnect()
+                        continue
+                    }
                     group.addTask {
                         await servePeer(serverTransport)
+                        await activePeers.release()
                     }
                 }
             }
