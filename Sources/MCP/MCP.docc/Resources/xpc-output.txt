@@ -1,0 +1,5 @@
+Connected to xpc-example-server (protocol 2026-07-28)
+Tools: greet, inspect_caller
+greet -> Hello, XPC!
+inspect_caller -> pid=42108 euid=501 egid=20 principal=uid:501
+Disconnected cleanly.

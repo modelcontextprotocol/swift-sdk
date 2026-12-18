@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="XPCTransport.Listener enforcing PeerRequirement in the kernel and vending one Server per accepted peer">
+  <defs>
+    <linearGradient id="sxl-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5E5CE6" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="sxl-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#sxl-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Listener Card -->
+  <rect x="16" y="16" width="208" height="72" rx="22" fill="url(#sxl-card-d)" stroke="#8E8CFF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <text x="120" y="45" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="14" font-weight="700" fill="#F5F5F7">XPCTransport.Listener</text>
+  <rect x="44" y="56" width="152" height="20" rx="10" fill="#5E5CE6" fill-opacity="0.24" stroke="#8E8CFF" stroke-opacity="0.45" stroke-width="1.1"/>
+  <text x="120" y="70" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#D5D4FF">PeerRequirement</text>
+
+  <!-- Kernel Verification Gate -->
+  <line x1="120" y1="88" x2="120" y2="112" stroke="#8E8CFF" stroke-width="3" stroke-linecap="round"/>
+  <rect x="34" y="112" width="172" height="30" rx="15" fill="#232328" stroke="#30D158" stroke-opacity="0.55" stroke-width="1.4"/>
+  <text x="120" y="131" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10.5" font-weight="600" fill="#30D158">PeerIdentity • Admission</text>
+
+  <!-- Fan-out to Per-Peer Servers -->
+  <g fill="none" stroke="#30D158" stroke-width="2.8" stroke-linecap="round">
+    <path d="M90 142 L64 166"/>
+    <path d="M150 142 L176 166"/>
+  </g>
+
+  <rect x="16" y="168" width="96" height="80" rx="20" fill="url(#sxl-card-d)" stroke="#30D158" stroke-opacity="0.42" stroke-width="1.5"/>
+  <text x="64" y="198" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="15" font-weight="700" fill="#F5F5F7">Server 1</text>
+  <text x="64" y="218" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="600" fill="#30D158">XPCTransport</text>
+  <text x="64" y="234" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" fill="#AEAEB2">peer 1</text>
+
+  <rect x="128" y="168" width="96" height="80" rx="20" fill="url(#sxl-card-d)" stroke="#30D158" stroke-opacity="0.42" stroke-width="1.5"/>
+  <text x="176" y="198" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="15" font-weight="700" fill="#F5F5F7">Server 2</text>
+  <text x="176" y="218" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="10" font-weight="600" fill="#30D158">XPCTransport</text>
+  <text x="176" y="234" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="9.5" fill="#AEAEB2">peer 2</text>
+</svg>
