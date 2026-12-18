@@ -104,16 +104,21 @@ enum MCPJSON {
     /// Extracts a top-level `"taskId"` or `"task"."taskId"` string from a tool-call result
     /// JSON object without materializing the rest of the payload.
     ///
-    /// Returns `.some(taskID)` when found, `.some(nil)` when the object is valid JSON with
-    /// no task identifier, or `nil` when the input is ambiguous (escaped/duplicate keys or
+    /// Enforces `maximumDepth` (defaulting to ``Value/maximumCodingDepth``) including
+    /// `enclosingDepth` outer containers so fast scanning and ``parseValue(_:enclosingDepth:maximumDepth:)``
+    /// fallback enforce identical nesting bounds. Returns `.some(taskID)` when found,
+    /// `.some(nil)` when the object is valid JSON with no task identifier, or `nil` when the
+    /// input is ambiguous (escaped/duplicate keys, nesting deeper than `maximumDepth`, or
     /// malformed JSON) so callers can fall back to `JSONDecoder`.
-    static func extractTaskID(from data: Data) -> String?? {
+    static func extractTaskID(
+        from data: Data, enclosingDepth: Int = 0, maximumDepth: Int = Value.maximumCodingDepth
+    ) -> String?? {
         data.withUnsafeBytes { raw -> String?? in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self), raw.count > 0 else {
                 return nil
             }
             var parser = ValueParser(base: base, count: raw.count)
-            return parser.extractTaskID()
+            return parser.extractTaskID(enclosingDepth: enclosingDepth, maximumDepth: maximumDepth)
         }
     }
 
@@ -1235,9 +1240,13 @@ private struct ValueParser {
         }
     }
 
-    mutating func extractTaskID() -> String?? {
+    mutating func extractTaskID(
+        enclosingDepth: Int = 0, maximumDepth: Int = Value.maximumCodingDepth
+    ) -> String?? {
         skipWhitespace()
-        guard index < count, base[index] == 0x7B else { return nil }
+        guard enclosingDepth >= 0, enclosingDepth < maximumDepth,
+            index < count, base[index] == 0x7B
+        else { return nil }
         index += 1
         skipWhitespace()
         if index < count, base[index] == 0x7D {
@@ -1266,19 +1275,21 @@ private struct ValueParser {
                     guard let s = parseString() else { return nil }
                     topLevelTaskID = s
                 } else {
-                    guard skipValue(depth: 1) else { return nil }
+                    guard skipValue(depth: enclosingDepth + 1, maximumDepth: maximumDepth) else { return nil }
                 }
             } else if key == "task" {
                 guard !seenTask else { return nil }
                 seenTask = true
                 if base[index] == 0x7B {
-                    guard let nested = extractNestedTaskID() else { return nil }
+                    guard let nested = extractNestedTaskID(
+                        enclosingDepth: enclosingDepth + 1, maximumDepth: maximumDepth)
+                    else { return nil }
                     nestedTaskID = nested
                 } else {
-                    guard skipValue(depth: 1) else { return nil }
+                    guard skipValue(depth: enclosingDepth + 1, maximumDepth: maximumDepth) else { return nil }
                 }
             } else {
-                guard skipValue(depth: 1) else { return nil }
+                guard skipValue(depth: enclosingDepth + 1, maximumDepth: maximumDepth) else { return nil }
             }
 
             skipWhitespace()
@@ -1297,8 +1308,9 @@ private struct ValueParser {
         }
     }
 
-    private mutating func extractNestedTaskID() -> String?? {
+    private mutating func extractNestedTaskID(enclosingDepth: Int, maximumDepth: Int) -> String?? {
         // Current byte is '{'.
+        guard enclosingDepth < maximumDepth else { return nil }
         index += 1
         skipWhitespace()
         if index < count, base[index] == 0x7D {
@@ -1322,10 +1334,10 @@ private struct ValueParser {
                     guard let s = parseString() else { return nil }
                     found = s
                 } else {
-                    guard skipValue(depth: 2) else { return nil }
+                    guard skipValue(depth: enclosingDepth + 1, maximumDepth: maximumDepth) else { return nil }
                 }
             } else {
-                guard skipValue(depth: 2) else { return nil }
+                guard skipValue(depth: enclosingDepth + 1, maximumDepth: maximumDepth) else { return nil }
             }
 
             skipWhitespace()
@@ -1360,6 +1372,7 @@ private struct ValueParser {
     private mutating func readUnescapedKey() -> String? {
         guard index < count, base[index] == 0x22 else { return nil }
         let start = index + 1
+        guard start < count else { return nil }
         #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
             guard let quotePtr = memchr(base.advanced(by: start), 0x22, count - start) else { return nil }
             let end = base.distance(to: quotePtr.assumingMemoryBound(to: UInt8.self))
@@ -1390,6 +1403,7 @@ private struct ValueParser {
     private mutating func parseString() -> String? {
         guard index < count, base[index] == 0x22 else { return nil }
         index += 1
+        guard index < count else { return nil }
         #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
             guard let quotePtr = memchr(base.advanced(by: index), 0x22, count - index) else {
                 return nil
@@ -1644,6 +1658,9 @@ private struct ValueParser {
                 decoding: UnsafeBufferPointer(start: base.advanced(by: tokenStart), count: tokenLen),
                 as: UTF8.self)
             guard let d = Double(str), d.isFinite else { return nil }
+            if hasFraction && d == -9_223_372_036_854_775_808.0 {
+                return nil
+            }
             return .double(d)
         }
 
@@ -1771,8 +1788,11 @@ private struct ValueParser {
     }
 
     /// Iterative zero-heap RFC 8259 value skipper (O(1) stack usage even at `maxDepth = 512`).
-    private mutating func skipValue(depth initialDepth: Int) -> Bool {
+    private mutating func skipValue(
+        depth initialDepth: Int, maximumDepth: Int = JSONByteValidation.maxDepth
+    ) -> Bool {
         guard initialDepth >= 0, index < count else { return false }
+        let depthLimit = min(maximumDepth, JSONByteValidation.maxDepth)
         // Fast path for scalars avoids initializing the 64-byte ContainerKindStack.
         switch base[index] {
         case 0x22:
@@ -1801,7 +1821,7 @@ private struct ValueParser {
             case 0x22:
                 guard skipString() else { return false }
             case 0x7B:
-                guard initialDepth + openCount < JSONByteValidation.maxDepth,
+                guard initialDepth + openCount < depthLimit,
                     openCount < ContainerKindStack.capacity
                 else { return false }
                 index += 1
@@ -1820,7 +1840,7 @@ private struct ValueParser {
                     continue
                 }
             case 0x5B:
-                guard initialDepth + openCount < JSONByteValidation.maxDepth,
+                guard initialDepth + openCount < depthLimit,
                     openCount < ContainerKindStack.capacity
                 else { return false }
                 index += 1

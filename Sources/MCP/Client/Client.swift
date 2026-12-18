@@ -5694,6 +5694,7 @@ public actor Client {
                 abandonedToolTaskSaturatedCount += 1
                 let hook = afterAbandonedTaskExtraction
                 let taskID = await Self.extractAbandonedTaskIDOffActor(from: resultData, afterExtract: hook)
+                abandonedToolTaskFinishCount += 1
                 guard connectionGeneration == generation else { return }
                 abandonedToolTaskInspectionCount += 1
                 if let taskID {
@@ -5721,7 +5722,7 @@ public actor Client {
     nonisolated static func extractAbandonedTaskID(
         from resultData: Data, using decoder: JSONDecoder = MCPJSON.makeDecoder()
     ) -> String? {
-        if let scanned = MCPJSON.extractTaskID(from: resultData) {
+        if let scanned = MCPJSON.extractTaskID(from: resultData, enclosingDepth: 1) {
             return scanned
         }
         guard

@@ -3,7 +3,7 @@ import Testing
 
 @testable import MCP
 
-@Suite("Performance Optimizations")
+@Suite("Performance Optimizations", .timeLimit(.minutes(2)))
 struct PerformanceOptimizationTests {
     // MARK: - TopLevelJSONScanner & Byte Scan
 
@@ -633,6 +633,7 @@ struct PerformanceOptimizationTests {
     @Test("Every MetaMergingParameters conformance encodes byte-identically to Value-based _meta merging")
     func metaMergingParametersGoldenWireParity() throws {
         let sortedEncoder = MCPJSON.makeSortedEncoder()
+        let unsortedEncoder = MCPJSON.makeEncoder()
         let outerMeta = Metadata(fields: [
             MetaKey.protocolVersion: .string("2026-07-28"),
             "vendor.example/outer": .string("from-outer"),
@@ -649,6 +650,7 @@ struct PerformanceOptimizationTests {
 
         func assertMatchesReference<P: MetaMergingParameters & Encodable>(_ params: P, label: String) throws {
             let fastBytes = try sortedEncoder.encode(FastBox(params: params, meta: outerMeta))
+            let unsortedFastBytes = try unsortedEncoder.encode(FastBox(params: params, meta: outerMeta))
 
             // Reference implementation matching Messages.swift `mergingMeta(_:into:)`.
             var object: [String: Value]
@@ -669,11 +671,17 @@ struct PerformanceOptimizationTests {
                 merged.merge(own) { _, own in own }
             }
             object["_meta"] = .object(merged)
-            let refBytes = try sortedEncoder.encode(Value.object(object))
+            let expectedValue = Value.object(object)
+            let refBytes = try sortedEncoder.encode(expectedValue)
 
             #expect(
                 String(decoding: fastBytes, as: UTF8.self) == String(decoding: refBytes, as: UTF8.self),
                 "Wire mismatch for \(label)")
+            // Also verify unsorted MCPJSON.makeEncoder() (used by Client in production) emits valid,
+            // duplicate-free JSON decoding to the identical Value.
+            #expect(
+                MCPJSON.parseValue(unsortedFastBytes) == expectedValue,
+                "Unsorted wire mismatch for \(label)")
         }
 
         try assertMatchesReference(Empty(), label: "Empty")
@@ -736,6 +744,38 @@ struct PerformanceOptimizationTests {
         try assertMatchesReference(
             UpdateTask.Parameters(taskID: "task-3", inputResponses: sampleInputResponses),
             label: "UpdateTask.Parameters")
+
+        // Verify production Request<M>.encode(to:) via unsorted MCPJSON.makeEncoder() across
+        // PlainObjectMetaParameters (ListTools), MutableMetaParameters (CallTool), and Empty (Ping).
+        let listReqData = try unsortedEncoder.encode(
+            Request<ListTools>(
+                id: .number(1), method: ListTools.name, params: ListTools.Parameters(cursor: "c1"), meta: outerMeta))
+        let listScanned = try #require(TopLevelJSONScanner.scan(listReqData, inspectParams: true))
+        #expect(listScanned.method == ListTools.name)
+        #expect(listScanned.metaProtocolVersion == "2026-07-28")
+        #expect(try JSONDecoder().decode(Request<ListTools>.self, from: listReqData).params.cursor == "c1")
+
+        let callReqData = try unsortedEncoder.encode(
+            Request<CallTool>(
+                id: .number(2),
+                method: CallTool.name,
+                params: CallTool.Parameters(
+                    name: "compute",
+                    arguments: ["x": .int(7)],
+                    meta: Metadata(fields: ["vendor.example/shared": .string("own-wins")])),
+                meta: outerMeta))
+        let callScanned = try #require(TopLevelJSONScanner.scan(callReqData, inspectParams: true))
+        #expect(callScanned.paramsName == "compute")
+        #expect(callScanned.metaProtocolVersion == "2026-07-28")
+        let decodedCall = try #require(MCPJSON.parseCallToolRequest(callReqData))
+        #expect(decodedCall.params.meta?["vendor.example/shared"] == Value.string("own-wins"))
+        #expect(decodedCall.params.meta?["vendor.example/outer"] == Value.string("from-outer"))
+
+        let pingReqData = try unsortedEncoder.encode(
+            Request<Ping>(id: .number(3), method: Ping.name, params: Empty(), meta: outerMeta))
+        let pingScanned = try #require(TopLevelJSONScanner.scan(pingReqData, inspectParams: true))
+        #expect(pingScanned.method == Ping.name)
+        #expect(pingScanned.metaProtocolVersion == "2026-07-28")
     }
 
     @Test("Every StatelessDirectEncodable conformance encodes byte-identically to StatelessRequests.annotate")
@@ -798,6 +838,12 @@ struct PerformanceOptimizationTests {
                 ListTools.Result(tools: [], meta: meta, timeToLive: .seconds(5), cacheScope: .private),
                 method: ListTools.name, label: "ListTools.Result(explicitCache,\(tag))")
             try assertParity(
+                ListTools.Result(tools: [], meta: meta, timeToLive: .seconds(5), cacheScope: nil),
+                method: ListTools.name, label: "ListTools.Result(ttlOnly,\(tag))")
+            try assertParity(
+                ListTools.Result(tools: [], meta: meta, timeToLive: nil, cacheScope: .private),
+                method: ListTools.name, label: "ListTools.Result(scopeOnly,\(tag))")
+            try assertParity(
                 ListResources.Result(resources: [Resource(name: "r", uri: "file:///r")], meta: meta),
                 method: ListResources.name, label: "ListResources.Result(\(tag))")
             try assertParity(
@@ -839,7 +885,7 @@ struct PerformanceOptimizationTests {
             try assertParity(
                 SubscribeToResource.Result(meta: meta),
                 method: SubscribeToResource.name, label: "SubscribeToResource.Result(\(tag))")
-                try assertParity(
+            try assertParity(
                 UnsubscribeFromResource.Result(meta: meta),
                 method: UnsubscribeFromResource.name, label: "UnsubscribeFromResource.Result(\(tag))")
         }

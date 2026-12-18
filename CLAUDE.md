@@ -45,24 +45,34 @@ scripts/ci-linux.sh fuzz
   envelope types.
 - `Value.swift` is the dynamic JSON value type used wherever the spec allows arbitrary JSON
   (tool arguments, resource metadata, etc).
-- `MCPJSON.swift` holds shared internal JSON encoding and byte-scanning utilities:
+- `MCPJSON.swift` holds shared internal JSON encoding, zero-throw parsing, and byte-scanning utilities:
   - `MCPJSON.makeEncoder()` / `makeSortedEncoder()` configure `.withoutEscapingSlashes` so base64,
     URIs, and `_meta` keys avoid `\/` wire bloat and stay on `JSONDecoder`'s fast string path. Use
-    these instead of bare `JSONEncoder()` on internal hot paths.
+    these instead of bare `JSONEncoder()` on internal hot paths. `MCPJSON.makeDecoder()` sets
+    `MCPJSON.strictJSONKey` so `Value.init(from:)` probes `String` then `Bool` before numeric types
+    on strict RFC 8259 JSON without changing lenient decoders such as `Yams.YAMLDecoder`.
   - `Data.firstByteIndex(of:)` provides a `memchr`-backed scan safe for non-zero `startIndex` slices.
-  - `TopLevelJSONScanner` is a single-pass RFC 8259 scanner and `"id"` byte-splicer used by
-    `Client`, `Server`, `HTTPClientTransport`, and `StatelessHTTPServerTransport` to avoid redundant
-    full-payload parses and `Value` round-trips. **Invariant:** `scan(_:inspectParams:)` must never
-    accept JSON that `JSONSerialization`/`JSONDecoder` would reject (it enforces strict RFC 3629
-    UTF-8, surrogate pairs, control bytes, number grammar/overflow, and `maxDepth = 512`, returning
-    `nil` on duplicate/escaped keys or any ambiguity so callers fall back to Foundation). When
-    adding new top-level, `params` (`name`/`uri`/`taskId`/`_meta`), or `error` fields inspected by
-    transports or `Server`, update `TopLevelJSONScanner` and `Tests/MCPTests/MCPJSONTests.swift`
-    (which runs differential parity checks against Foundation).
+  - `TopLevelJSONScanner` and the unified iterative `ValueParser` (`MCPJSON.parseValue`,
+    `parseCallToolResult`, `parseCallToolRequest`, `extractTaskID`) avoid redundant full-payload
+    parses, speculative `DecodingError` throws, and `Value` round-trips across `Client`, `Server`,
+    `HTTPClientTransport`, and `StatelessHTTPServerTransport`. **Invariant:** the fast scanner/parsers
+    must never accept JSON that `JSONSerialization`/`JSONDecoder` would reject (they enforce strict
+    RFC 3629 UTF-8, surrogate pairs, control bytes, number grammar/overflow, `maxDepth = 512` for
+    skipped subtrees, and `Value.maximumCodingDepth = 80` including `enclosingDepth` for decoded
+    `Value` trees, returning `nil` on duplicate known keys, escaped keys, or numeric edge cases so
+    callers fall back to Foundation). When adding new top-level, `params`, `error`, or `CallTool`
+    fields, update `MCPJSON.swift` and `Tests/MCPTests/MCPJSONTests.swift` (differential parity
+    against Foundation).
   - Coupled fast paths to keep in lockstep with their reference implementations:
-    `StatelessDirectEncodable` (`Tools.swift`, `Resources.swift`, `Prompts.swift`) with
-    `StatelessRequests.annotate`; `MetaMergingParameters` with `mergingMeta` (`Messages.swift`);
-    and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`, `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
+    `StatelessDirectEncodable` (`SimpleStatelessResult`, `CacheableStatelessResult`, and `Empty` in
+    `Messages.swift`, `Tools.swift`, `Resources.swift`, `Prompts.swift`, `Completion.swift`,
+    `Discover.swift`, `SkillTypes.swift`, `TaskTypes.swift`) with `StatelessRequests.annotate`;
+    `MetaMergingParameters` (`MutableMetaParameters` and `PlainObjectMetaParameters` — conformers of
+    `PlainObjectMetaParameters` must **never** encode a `_meta` key of their own) with `mergingMeta`
+    (`Messages.swift`); `RawJSONDecodable` (`PendingRequest.swift`, `Tools.swift`) and
+    `RawJSONRequestDecodable` (`Messages.swift`, `Tools.swift`, `Server.swift`) with standard
+    `Codable` decoding; and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`,
+    `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
   expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,
@@ -168,7 +178,7 @@ duplicate id. Cancelling the task that awaits `RequestHandle.value` cancels the 
 delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
 2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
 through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
-`isSessionless`, `httpRequest`), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
+`isSessionless`, `httpRequest`, `consumesHTTPHeaders` / `HeaderlessTransport`), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
 with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be); at
 2026-07-28 it fails at once. `HTTPClientTransport.defaultConfiguration` allows 64
 connections per host: server-to-client replies need a connection while each call holds
