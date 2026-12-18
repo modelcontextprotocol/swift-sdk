@@ -343,6 +343,7 @@ struct OutgoingMessageTests {
     func readsOthers() {
         let response = OutgoingMessage(Data(#"{"jsonrpc":"2.0","id":"a","result":{}}"#.utf8))
         #expect(response.requestID == nil)
+        #expect(response.responseID == .string("a"))
         #expect(response.method == nil)
         let cancelled = OutgoingMessage(
             Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r1"}}"#.utf8))
@@ -360,6 +361,96 @@ struct OutgoingMessageTests {
         #expect(blankTool.operationKey == "tools/call")
         let batch = OutgoingMessage(Data(#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#.utf8))
         #expect(batch.requestID == nil)
+    }
+
+    @Test("Fast-path scanner and JSONSerialization fallback agree across message shapes")
+    func scannerMatchesJSONSerializationFallback() {
+        func reference(_ data: Data) -> (
+            requestID: ID?, responseID: ID?, method: String?, nameValue: String?, protocolVersion: String?,
+            cancelledRequestID: ID?
+        ) {
+            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let method = json?["method"] as? String
+            let params = json?["params"] as? [String: Any]
+            let nameValue = method.flatMap {
+                MCPRequestHeaders.nameValue(
+                    method: $0, name: params?["name"] as? String, uri: params?["uri"] as? String,
+                    taskID: params?["taskId"] as? String)
+            }
+            let requestID = json.flatMap { json in
+                json["method"] is String ? JSONRPCMessageKind.extractID(from: json) : nil
+            }
+            let responseID = json.flatMap { json -> ID? in
+                guard json["method"] == nil, json["result"] != nil || json["error"] != nil else { return nil }
+                return JSONRPCMessageKind.extractID(from: json)
+            }
+            let protocolVersion = (params?["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String
+            let cancelledRequestID =
+                method == CancelledNotification.name && json?["id"] == nil
+                ? JSONRPCMessageKind.extractID(from: ["id": params?["requestId"] as Any]) : nil
+            return (requestID, responseID, method, nameValue, protocolVersion, cancelledRequestID)
+        }
+
+        let largePayload = String(repeating: "QUJDREVGR0hJSktMTU5PUA==", count: 8192)
+        let cases: [String] = [
+            // Large tools/call payload (exercises fast-path string skipping)
+            #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"upload","arguments":{"blob":"\#(largePayload)"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            #"{"jsonrpc":"2.0","id":"req-1","method":"tools/call","params":{"name":"echo","arguments":{"text":"hi"}}}"#,
+            // resources/read, tasks/get, prompts/get
+            #"{"jsonrpc":"2.0","id":10,"method":"resources/read","params":{"uri":"file:///tmp/a.txt","_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#,
+            #"{"jsonrpc":"2.0","id":"t1","method":"tasks/get","params":{"taskId":"task-99"}}"#,
+            #"{"jsonrpc":"2.0","id":11,"method":"prompts/get","params":{"name":"summarize"}}"#,
+            // Empty protocolVersion (unescaped fast path and escaped-key fallback)
+            #"{"jsonrpc":"2.0","id":12,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":""}}}"#,
+            #"{"jsonrpc":"2.0","id":13,"method":"tools/list","params":{"\u005fmeta":{"io.modelcontextprotocol/protocolVersion":""}}}"#,
+            // notifications/cancelled variants (fallback path)
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"r-9"}}"#,
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":true}}"#,
+            #"{"jsonrpc":"2.0","id":5,"method":"notifications/cancelled","params":{"requestId":7}}"#,
+            // Non-request shapes: batch, responses (result/error/edge cases), non-object, malformed
+            #"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#,
+            #"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":"resp-1","result":null}"#,
+            #"{"jsonrpc":"2.0","id":42,"error":{"code":-32601,"message":"not found"}}"#,
+            #"{"jsonrpc":"2.0","id":"err-1","error":{"code":-32600,"message":"bad"}}"#,
+            #"{"jsonrpc":"2.0","id":null,"result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":7,"method":null,"result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":8,"method":123,"result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":9,"method":"ping","result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","\u0069d":"resp-esc","result":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":10,"\u0072esult":{"ok":true}}"#,
+            #"{"jsonrpc":"2.0","id":true,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":1.5,"result":{}}"#,
+            #"{"jsonrpc":"2.0","id":1.0,"result":{}}"#,
+            #"null"#,
+            #"not-json"#,
+            // Escaped keys and duplicate keys (force fallback)
+            #"{"jsonrpc":"2.0","\u0069d":99,"\u006dethod":"tools/call","params":{"\u006eame":"escaped"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/call","params":{"name":"dup"}}"#,
+            // Non-standard IDs (null, boolean, float, scientific notation)
+            #"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":true,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1.0,"method":"ping"}"#,
+            #"{"jsonrpc":"2.0","id":1e2,"method":"ping"}"#,
+        ]
+
+        for json in cases {
+            let data = Data(json.utf8)
+            let sliced = Data([0xFF, 0xFF] + data)[2...]
+            #expect(sliced.startIndex == 2)
+            let expected = reference(data)
+            for input in [data, sliced] {
+                let actual = OutgoingMessage(input)
+                #expect(actual.requestID == expected.requestID, "requestID mismatch for \(json.prefix(80))")
+                #expect(actual.responseID == expected.responseID, "responseID mismatch for \(json.prefix(80))")
+                #expect(actual.method == expected.method, "method mismatch for \(json.prefix(80))")
+                #expect(actual.nameValue == expected.nameValue, "nameValue mismatch for \(json.prefix(80))")
+                #expect(actual.protocolVersion == expected.protocolVersion, "protocolVersion mismatch for \(json.prefix(80))")
+                #expect(actual.cancelledRequestID == expected.cancelledRequestID, "cancelledRequestID mismatch for \(json.prefix(80))")
+            }
+        }
     }
 }
 
