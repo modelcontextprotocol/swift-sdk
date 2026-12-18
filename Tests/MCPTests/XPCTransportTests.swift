@@ -1686,13 +1686,15 @@
                     #expect(!finished.withLock { $0 })
                 }
 
-                let task = XPCTransport.Listener.dispatchServiceConnection(
-                    mock,
+                let dispatchedTask = XPCTransport.Listener.dispatchServiceConnection(
+                    { mock },
+                    onReject: { mock.cancel() },
                     configuration: config,
                     onFinish: {
                         finished.withLock { $0 = true }
                     }
                 )
+                let task = try #require(dispatchedTask)
                 await task.value
 
                 #expect(connectErrors.withLock { $0 }.isEmpty)
@@ -1701,6 +1703,7 @@
                 #expect(mock.configuredRequirements == [requirement])
                 #expect(mock.isActivated)
                 #expect(mock.isCancelled)
+                #expect(config.peerLimiter.activeCount == 0)
 
                 // Even if handler returns without disconnecting the transport, dispatchServiceConnection
                 // disconnects it before invoking onFinish (which ends the macOS XPC transaction).
@@ -1718,18 +1721,167 @@
                         unclosedConnectErrors.withLock { $0.append(error) }
                     }
                 }
-                let unclosedTask = XPCTransport.Listener.dispatchServiceConnection(
-                    unclosedMock,
+                let dispatchedUnclosed = XPCTransport.Listener.dispatchServiceConnection(
+                    { unclosedMock },
+                    onReject: { unclosedMock.cancel() },
                     configuration: unclosedConfig,
                     onFinish: {
                         cancelledBeforeOnFinish.withLock { $0 = unclosedMock.isCancelled }
                     }
                 )
+                let unclosedTask = try #require(dispatchedUnclosed)
                 await unclosedTask.value
                 #expect(unclosedConnectErrors.withLock { $0 }.isEmpty)
                 #expect(unclosedMock.isActivated)
                 #expect(cancelledBeforeOnFinish.withLock { $0 })
                 #expect(unclosedMock.isCancelled)
+                #expect(unclosedConfig.peerLimiter.activeCount == 0)
+            }
+
+            @Test("runService dispatch enforces maximumConcurrentPeers, coalesces rejection logs, and releases slots")
+            func runServiceConcurrencyLimitAndCoalescing() async throws {
+                let collector = XPCLogCollector()
+                let logger = Logger(label: "mcp.test.xpc.runservice-cap") { _ in collector }
+                let releaseHandlers = Flag()
+                let startedCount = Locked(0)
+                let acquiredCount = Locked(0)
+                let finishedCount = Locked(0)
+
+                let config = XPCTransport.Listener.ServiceConfiguration(
+                    peerRequirement: nil,
+                    maximumMessageLength: 4096,
+                    maximumConcurrentPeers: 2,
+                    logger: logger
+                ) { transport in
+                    startedCount.withLock { $0 += 1 }
+                    _ = await eventually { await releaseHandlers.isSet }
+                    await transport.disconnect()
+                }
+
+                let peer1 = MockXPCConnection()
+                let peer2 = MockXPCConnection()
+                let dispatched1 = XPCTransport.Listener.dispatchServiceConnection(
+                    { peer1 },
+                    onReject: { peer1.cancel() },
+                    configuration: config,
+                    onAcquire: { acquiredCount.withLock { $0 += 1 } },
+                    onFinish: { finishedCount.withLock { $0 += 1 } }
+                )
+                let task1 = try #require(dispatched1)
+                let dispatched2 = XPCTransport.Listener.dispatchServiceConnection(
+                    { peer2 },
+                    onReject: { peer2.cancel() },
+                    configuration: config,
+                    onAcquire: { acquiredCount.withLock { $0 += 1 } },
+                    onFinish: { finishedCount.withLock { $0 += 1 } }
+                )
+                let task2 = try #require(dispatched2)
+                #expect(config.peerLimiter.activeCount == 2)
+                #expect(acquiredCount.withLock { $0 } == 2)
+
+                // Peers 3 and 4 arrive while at capacity: neither calls acceptConnection nor onAcquire,
+                // both invoke onReject immediately, and only the first logs a warning.
+                let rejectedAcceptCalls = Locked(0)
+                let rejectedCallbacks = Locked(0)
+                for _ in 0..<2 {
+                    let dropped = XPCTransport.Listener.dispatchServiceConnection(
+                        {
+                            rejectedAcceptCalls.withLock { $0 += 1 }
+                            return MockXPCConnection()
+                        },
+                        onReject: { rejectedCallbacks.withLock { $0 += 1 } },
+                        configuration: config,
+                        onAcquire: { acquiredCount.withLock { $0 += 1 } },
+                        onFinish: { finishedCount.withLock { $0 += 1 } }
+                    )
+                    #expect(dropped == nil)
+                }
+                #expect(rejectedAcceptCalls.withLock { $0 } == 0)
+                #expect(rejectedCallbacks.withLock { $0 } == 2)
+                #expect(acquiredCount.withLock { $0 } == 2)
+                let warningsWhileFull = collector.entries().filter { $0.level == .warning }
+                #expect(warningsWhileFull.count == 1)
+                #expect(warningsWhileFull[0].message.contains("maximumConcurrentPeers (2)"))
+
+                // Release active handlers so slots free up and recovery summary warning is logged.
+                await releaseHandlers.set()
+                await task1.value
+                await task2.value
+                #expect(config.peerLimiter.activeCount == 0)
+                #expect(finishedCount.withLock { $0 } == 2)
+                #expect(startedCount.withLock { $0 } == 2)
+
+                // Recovery warning summarizes the 1 additional suppressed peer rejected while full.
+                let warningsAfterRelease = collector.entries().filter { $0.level == .warning }
+                #expect(warningsAfterRelease.count == 2)
+                #expect(warningsAfterRelease[1].message.contains("1 additional incoming peer"))
+
+                // Nil acceptConnection cleans up cleanly without leaking a slot or firing onAcquire.
+                let nilRejected = Locked(false)
+                let nilTask = XPCTransport.Listener.dispatchServiceConnection(
+                    { nil },
+                    onReject: { nilRejected.withLock { $0 = true } },
+                    configuration: config,
+                    onAcquire: { acquiredCount.withLock { $0 += 1 } },
+                    onFinish: { finishedCount.withLock { $0 += 1 } }
+                )
+                #expect(nilTask == nil)
+                #expect(nilRejected.withLock { $0 })
+                #expect(config.peerLimiter.activeCount == 0)
+                #expect(acquiredCount.withLock { $0 } == 2)
+
+                // A new peer succeeds once slots are freed.
+                let peer5 = MockXPCConnection()
+                let dispatched5 = XPCTransport.Listener.dispatchServiceConnection(
+                    { peer5 },
+                    onReject: { peer5.cancel() },
+                    configuration: config,
+                    onAcquire: { acquiredCount.withLock { $0 += 1 } },
+                    onFinish: { finishedCount.withLock { $0 += 1 } }
+                )
+                let task5 = try #require(dispatched5)
+                await task5.value
+                #expect(config.peerLimiter.activeCount == 0)
+                #expect(acquiredCount.withLock { $0 } == 3)
+                #expect(finishedCount.withLock { $0 } == 3)
+            }
+
+            @Test("LiveXPCConnection.validatePeerRequirement validates Swift inputs and libxpc syntax eagerly")
+            func validatePeerRequirementEndToEnd() throws {
+                let validRequirements: [XPCTransport.PeerRequirement] = [
+                    .sameTeam(),
+                    .platformCode(),
+                    .hasEntitlement("com.example.mcp.test"),
+                    .entitlement("com.example.mcp.bool", matches: true),
+                    .entitlement("com.example.mcp.str", matches: "v1"),
+                    .entitlement("com.example.mcp.int", matches: 42),
+                    .lightweightCodeRequirement(["validation-category": .int(1)]),
+                    .codeSigningRequirement("anchor apple generic"),
+                ]
+                for requirement in validRequirements {
+                    try LiveXPCConnection.validatePeerRequirement(requirement)
+                }
+
+                // Embedded NUL byte is rejected before reaching libxpc.
+                do {
+                    try LiveXPCConnection.validatePeerRequirement(
+                        .hasEntitlement("com.example.mcp\0bad")
+                    )
+                    Issue.record("Expected invalidPeerRequirement for embedded NUL byte")
+                } catch MCPError.transportError(let error as XPCTransportError) {
+                    #expect(error.reason == .invalidPeerRequirement)
+                }
+
+                // Malformed code-signing requirement syntax is rejected by libxpc itself.
+                do {
+                    try LiveXPCConnection.validatePeerRequirement(
+                        .codeSigningRequirement("this is not valid csreq syntax !!!")
+                    )
+                    Issue.record("Expected invalidPeerRequirement for malformed csreq syntax")
+                } catch MCPError.transportError(let error as XPCTransportError) {
+                    #expect(error.reason == .invalidPeerRequirement)
+                    #expect(error.status != nil && error.status != 0)
+                }
             }
         #endif
     }
@@ -2678,15 +2830,25 @@
                 //    delivers XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT (peerRequirementRejected).
                 let openListener = XPCTransport.Listener()
                 let openStream = try await openListener.start()
+                let clientObserved = Flag()
                 let replyTask = Task {
                     for try await serverTransport in openStream {
                         let serverStream = await serverTransport.receive()
                         try await serverTransport.connect()
-                        for try await data in serverStream {
-                            _ = try? await serverTransport.send(data)
-                            break
+                        do {
+                            for try await data in serverStream {
+                                _ = try? await serverTransport.send(data)
+                                break
+                            }
+                            // Wait for strictClient to observe peerRequirementRejected before
+                            // cancelling serverTransport so MACH_NOTIFY_DEAD_NAME cannot race
+                            // ahead of the reply rejection on a loaded runner.
+                            _ = await eventually { await clientObserved.isSet }
+                            await serverTransport.disconnect()
+                        } catch {
+                            await serverTransport.disconnect()
+                            throw error
                         }
-                        await serverTransport.disconnect()
                         break
                     }
                 }
@@ -2698,6 +2860,7 @@
                         peerRequirement: .hasEntitlement("com.example.mcp.nonexistent.entitlement.9f8e7d")
                     )
                 } catch {
+                    await clientObserved.set()
                     replyTask.cancel()
                     await openListener.stop()
                     _ = try? await replyTask.value
@@ -2715,12 +2878,14 @@
                     } catch {
                         clientError = error
                     }
+                    await clientObserved.set()
                     let error = try #require(clientError)
                     #expect(
                         XPCTransportError.Reason.peerRequirementRejected ~= error,
                         "Expected peerRequirementRejected on outbound reply, got: \(error)"
                     )
                 } catch {
+                    await clientObserved.set()
                     replyTask.cancel()
                     await strictClient.disconnect()
                     await openListener.stop()
@@ -2737,7 +2902,7 @@
         #if os(macOS) || targetEnvironment(macCatalyst)
             @Test("Unregistered Mach listener keeps endpoint nil and fails stream cleanly, and nonexistent serviceName/machServiceName clients fail closed")
             func unregisteredMachListenerAndNonexistentNamedClientsFailCleanly() async throws {
-                // 1. Mach listener for an unregistered name must NOT crash in start() (F1) and
+                // 1. Mach listener for an unregistered name must NOT crash in start() and
                 //    must keep endpoint == nil while failing the stream with connectionFailed.
                 let missingMachName = "com.example.mcp.nonexistent.listener.\(UUID().uuidString)"
                 let machListener = XPCTransport.Listener(
@@ -2770,7 +2935,7 @@
                 await machListener.stop()
 
                 // 2. Nonexistent bundled serviceName and Mach serviceName execute their deferred
-                //    .factory closures on connect() and fail closed with connectionClosed (F8).
+                //    .factory closures on connect() and fail closed with connectionClosed.
                 let clients: [XPCTransport] = [
                     XPCTransport(serviceName: "com.example.mcp.nonexistent.xpc.\(UUID().uuidString)"),
                     XPCTransport(
