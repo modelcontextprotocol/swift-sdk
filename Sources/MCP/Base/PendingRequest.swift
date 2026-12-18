@@ -1,6 +1,19 @@
 import Foundation
 import Synchronization
 
+/// Types that can decode themselves directly from a raw UTF-8 JSON value slice without
+/// `JSONDecoder` overhead, returning `nil` to fall back to `JSONDecoder` on unusual or
+/// malformed inputs so `DecodingError` diagnostics stay identical.
+protocol RawJSONDecodable: Decodable {
+    static func decodeFromRawJSON(_ data: Data, using decoder: JSONDecoder) -> Self?
+}
+
+extension Value: RawJSONDecodable {
+    static func decodeFromRawJSON(_ data: Data, using decoder: JSONDecoder) -> Value? {
+        MCPJSON.parseValue(data, enclosingDepth: 1)
+    }
+}
+
 /// Decodes a wire result and retains the raw value when decoding fails.
 func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self) throws -> T {
     do {
@@ -15,19 +28,26 @@ func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self
 /// `Value` tree. Decoding the `result` slice directly keeps `DecodingError.codingPath`
 /// relative to `result`. Only decodes `Value` on failure to populate `ResultDecodingError`.
 func decodeResponseResult<T: Decodable>(
-    fromResultData data: Data, as type: T.Type = T.self, using decoder: JSONDecoder = JSONDecoder()
+    fromResultData data: Data, as type: T.Type = T.self, using decoder: JSONDecoder = MCPJSON.makeDecoder()
 ) throws -> T {
     // Account for the enclosing JSON-RPC response root object so sliced `result`
     // payloads enforce the same nesting limit as full-envelope decoding.
+    if let fastType = T.self as? any RawJSONDecodable.Type,
+        let decoded = fastType.decodeFromRawJSON(data, using: decoder) as? T
+    {
+        return decoded
+    }
     do {
         return try Value.withDecodingDepthOffset(1) {
             try decoder.decode(T.self, from: data)
         }
     } catch {
         let rawResult =
-            (try? Value.withDecodingDepthOffset(1) {
+            MCPJSON.parseValue(data, enclosingDepth: 1)
+            ?? (try? Value.withDecodingDepthOffset(1) {
                 try decoder.decode(Value.self, from: data)
-            }) ?? .null
+            })
+            ?? .null
         throw ResultDecodingError(
             expectedTypeName: String(reflecting: type), rawResult: rawResult, underlyingError: error)
     }
@@ -224,13 +244,13 @@ struct AnyPendingRequest: Sendable {
     /// Delivers a result decoded directly from the `result` JSON value slice.
     ///
     /// For ``ResponseSlot``-backed requests, `decoder` is only used for inline
-    /// decoding below ``offActorDecodeThreshold`` and must have default
-    /// `JSONDecoder` settings; larger slices decode off-actor with a fresh
-    /// default `JSONDecoder`.
+    /// decoding below ``offActorDecodeThreshold`` and should be configured via
+    /// `MCPJSON.makeDecoder()` (default settings plus `MCPJSON.strictJSONKey`);
+    /// larger slices decode off-actor with a fresh `MCPJSON.makeDecoder()`.
     /// - Returns: `false` when the sender already has an outcome, such as a
     ///   cancellation, and this one is dropped.
     @discardableResult
-    func resume(decodingResultData data: Data, using decoder: JSONDecoder = JSONDecoder()) -> Bool {
+    func resume(decodingResultData data: Data, using decoder: JSONDecoder = MCPJSON.makeDecoder()) -> Bool {
         _resumeRaw(data, decoder)
     }
 

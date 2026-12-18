@@ -707,4 +707,569 @@ struct MCPJSONTests {
         #expect(!MCPJSON.nestingDepthExceeds(slice, limit: 2))
         #expect(MCPJSON.nestingDepthExceeds(slice, limit: 1))
     }
+
+    // MARK: - Zero-Throw Value Parser Differential Parity
+
+    @Test("MCPJSON.parseValue matches JSONDecoder across primitives, escapes, numbers, Unicode, and containers")
+    func parseValueDifferentialParity() throws {
+        let validInputs: [String] = [
+            "null",
+            "true",
+            "false",
+            "0",
+            "-0",
+            "0.0",
+            "-0.0",
+            "1.0",
+            "42.000",
+            "-42.00",
+            "1e2",
+            "1.5e2",
+            "-0e0",
+            "1.000000000000000001",
+            "0.25",
+            "-0.125",
+            "3.141592653589793",
+            "1e-1",
+            "1e-5",
+            "1e15",
+            "1e19",
+            "1e-323",
+            "9007199254740991.4",
+            "9223372036854775807", // Int.max
+            "-9223372036854775808", // Int.min
+            "9223372036854775808", // Int.max + 1 -> Double
+            "-9223372036854775809", // Int.min - 1 -> Double
+            "9007199254740991.0", // 2^53 - 1 exact whole decimal
+            "9223372036854775808.0",
+            "12345678901234567890.0",
+            #""""#,
+            #""hello""#,
+            #""path/with/slashes""#,
+            #""a\\""#,
+            #""a\\\"b""#,
+            #""escaped \" \\ \/ \b \f \n \r \t end""#,
+            #""\u0000\u001F\u0041\u00E9\u20AC\uFFFF""#,
+            #""surrogate \uD83D\uDE80 \uD800\uDC00 \uDBFF\uDFFF rocket""#,
+            #""café 日本語 🚀""#,
+            "[]",
+            "{}",
+            "[null,true,false,0,-1,0.5,\"str\",[],{}]",
+            #"{"a":1,"b":"two","c":[true,false,null],"d":{"nested":"ok"}}"#,
+            // Escaped keys in Value objects
+            #"{"\u0061":"x","a\"b\\c":"y","\uD83D\uDE80":"rocket"}"#,
+            " \t\r\n { \n \"x\" : [ 1 , 2 , 3 ] } \r\n ",
+        ]
+
+        let foundationDecoder = JSONDecoder()
+        let strictDecoder = MCPJSON.makeDecoder()
+
+        for json in validInputs {
+            let data = Data(json.utf8)
+            let expected = try foundationDecoder.decode(Value.self, from: data)
+            let parsed = try #require(MCPJSON.parseValue(data), "Expected fast parseValue for: \(json)")
+            #expect(parsed == expected, "Mismatch for: \(json)")
+            // Also verify strictJSONKey Value.init(from:) matches plain JSONDecoder identically.
+            let strictDecoded = try strictDecoder.decode(Value.self, from: data)
+            #expect(strictDecoded == expected, "Strict decoder mismatch for: \(json)")
+
+            // Verify non-zero startIndex Data slices.
+            let padded = Data("XXXX".utf8) + data + Data("YYYY".utf8)
+            let slice = padded[4..<(4 + data.count)]
+            #expect(MCPJSON.parseValue(slice) == expected, "Slice mismatch for: \(json)")
+        }
+    }
+
+    @Test("MCPJSON.parseValue enforces Value.maximumCodingDepth and rejects malformed or fallback inputs")
+    func parseValueRejectsMalformedAndEnforcesDepth() throws {
+        // Default depth bound matches Value.maximumCodingDepth (80): 80 passes and matches
+        // both plain JSONDecoder and strict MCPJSON.makeDecoder(); 81 returns nil on the fast
+        // path and throws DecodingError.dataCorrupted on both decoders.
+        let maxDepth = Value.maximumCodingDepth
+        let plainDecoder = JSONDecoder()
+        let strictContainerDecoder = MCPJSON.makeDecoder()
+
+        let depthMaxArr = Data((String(repeating: "[", count: maxDepth) + String(repeating: "]", count: maxDepth)).utf8)
+        let depthOverArr = Data(
+            (String(repeating: "[", count: maxDepth + 1) + String(repeating: "]", count: maxDepth + 1)).utf8)
+        let expectedMaxArr = try plainDecoder.decode(Value.self, from: depthMaxArr)
+        #expect(MCPJSON.parseValue(depthMaxArr) == expectedMaxArr)
+        #expect((try strictContainerDecoder.decode(Value.self, from: depthMaxArr)) == expectedMaxArr)
+        #expect(MCPJSON.parseValue(depthOverArr) == nil)
+        expectDataCorrupted { _ = try plainDecoder.decode(Value.self, from: depthOverArr) }
+        expectDataCorrupted { _ = try strictContainerDecoder.decode(Value.self, from: depthOverArr) }
+
+        let depthMaxObj = Data(
+            (String(repeating: #"{"a":"#, count: maxDepth) + "1" + String(repeating: "}", count: maxDepth)).utf8)
+        let depthOverObj = Data(
+            (String(repeating: #"{"a":"#, count: maxDepth + 1) + "1" + String(repeating: "}", count: maxDepth + 1)).utf8)
+        let expectedMaxObj = try plainDecoder.decode(Value.self, from: depthMaxObj)
+        #expect(MCPJSON.parseValue(depthMaxObj) == expectedMaxObj)
+        #expect((try strictContainerDecoder.decode(Value.self, from: depthMaxObj)) == expectedMaxObj)
+        #expect(MCPJSON.parseValue(depthOverObj) == nil)
+        expectDataCorrupted { _ = try plainDecoder.decode(Value.self, from: depthOverObj) }
+        expectDataCorrupted { _ = try strictContainerDecoder.decode(Value.self, from: depthOverObj) }
+
+        // Explicit higher maximumDepth (512) also runs iteratively in O(1) OS stack.
+        let depth512 = Data((String(repeating: "[", count: 512) + String(repeating: "]", count: 512)).utf8)
+        let depth513 = Data((String(repeating: "[", count: 513) + String(repeating: "]", count: 513)).utf8)
+        var arrCursor = try #require(MCPJSON.parseValue(depth512, maximumDepth: 512))
+        var arrDepth = 0
+        while case .array(let items) = arrCursor {
+            arrDepth += 1
+            if let first = items.first {
+                arrCursor = first
+            } else {
+                break
+            }
+        }
+        #expect(arrDepth == 512)
+        #expect(MCPJSON.parseValue(depth513, maximumDepth: 512) == nil)
+
+        let rejectedOrFallback: [String] = [
+            "",
+            "   \t\r\n  ",
+            "{",
+            "[1,2,]",
+            #"{"a":1,}"#,
+            "01",
+            "-01",
+            "+1",
+            ".5",
+            "1.",
+            "1e",
+            "1e+",
+            "-",
+            "tru",
+            "fals",
+            "nul",
+            "NaN",
+            "Infinity",
+            "1e309",
+            "1e-324", // subnormal underflow -> fallback
+            "1e18", // exponent in [2^53, 2^63] -> fallback
+            "9007199254740993e0", // >53-bit exponent literal -> fallback
+            "1.00000000000001e17", // <=15 digits in [2^53, 2^63] -> fallback (no Double rounding corruption)
+            "9.22337203685e18", // <=15 digits in [2^53, 2^63] -> fallback
+            "1000000000001e6", // <=15 digits in [2^53, 2^63] -> fallback
+            "9007199254740993.0", // whole-number decimal >= 2^53 -> fallback for cross-Foundation parity
+            "9223372036854775296.0", // whole-number decimal near Int.max -> fallback
+            "9223372036854775807.0", // Int.max.0 -> fallback
+            "-9223372036854775808.0", // Int.min.0 -> fallback
+            "9007199254740991.5", // rounds to 2^53 in Double -> fallback to Foundation (.double)
+            "-9007199254740991.5", // rounds to -2^53 in Double -> fallback to Foundation (.double)
+            "9007199254740992.4", // fractional in [2^53, 2^63] -> fallback to Foundation (.double)
+            "9007199254740993.5", // fractional in [2^53, 2^63] -> fallback to Foundation (.double)
+            "-9223372036854775809.5", // rounds to Int.min in Double -> fallback to Foundation (.double)
+            #"{"k":1,"k":2,"k":"last"}"#, // duplicate keys -> fallback to Foundation
+            #"{"a":1} trailing"#,
+            #""unterminated"#,
+            #""a\""#,
+            #""\x20""#,
+            #""\a""#,
+            #""\u123G""#,
+            #""\u12""#,
+            #""\uD800""#,
+            #""\uDBFF""#,
+            #""\uDC00""#,
+            #""\uDFFF""#,
+            #""\uD800\u0041""#,
+            #""\uD800\uD800""#,
+            #""\uD800\uDC0""#,
+            #""\uD800\n""#,
+        ]
+        for json in rejectedOrFallback {
+            #expect(MCPJSON.parseValue(Data(json.utf8)) == nil, "Expected nil for: \(json)")
+        }
+
+        // Verify fallback numbers in [2^53, 2^63] still match Foundation identically through MCPJSON.makeDecoder().
+        let precisionFallbackCases = [
+            "1e18", "1.00000000000001e17", "9.22337203685e18", "1000000000001e6",
+            "9007199254740993.0", "9223372036854775296.0", "9223372036854775807.0", "-9223372036854775808.0",
+            "9007199254740991.5", "-9007199254740991.5", "9007199254740992.4",
+            "9007199254740993.5", "-9223372036854775809.5",
+        ]
+        let strictDecoder = MCPJSON.makeDecoder()
+        let foundationDecoder = JSONDecoder()
+        for json in precisionFallbackCases {
+            let data = Data(json.utf8)
+            #expect(MCPJSON.parseValue(data) == nil)
+            let expected = try foundationDecoder.decode(Value.self, from: data)
+            let actual = try strictDecoder.decode(Value.self, from: data)
+            #expect(actual == expected, "Fallback mismatch for: \(json)")
+        }
+
+        // UTF-8 BOM falls back cleanly.
+        let bomPayload = Data([0xEF, 0xBB, 0xBF]) + Data(#"{"ok":true}"#.utf8)
+        #expect(MCPJSON.parseValue(bomPayload) == nil)
+
+        // Every unescaped control byte 0x00...0x1F rejected across SWAR offsets (plain and escaped strings).
+        for control in UInt8(0x00)...UInt8(0x1F) {
+            for prefixLen in [0, 3, 7, 8, 15] {
+                var raw = Data("\"".utf8)
+                raw.append(Data(repeating: UInt8(ascii: "a"), count: prefixLen))
+                raw.append(control)
+                raw.append(Data("z\"".utf8))
+                #expect(MCPJSON.parseValue(raw) == nil)
+            }
+            // Control byte before and after an escape in `parseEscapedString`.
+            var beforeEsc = Data("\"".utf8)
+            beforeEsc.append(control)
+            beforeEsc.append(Data("\\n\"".utf8))
+            #expect(MCPJSON.parseValue(beforeEsc) == nil)
+
+            var afterEsc = Data("\"\\n".utf8)
+            afterEsc.append(control)
+            afterEsc.append(Data("z\"".utf8))
+            #expect(MCPJSON.parseValue(afterEsc) == nil)
+        }
+
+        // Invalid UTF-8 byte sequences rejected (plain and inside escaped strings).
+        let invalidUTF8: [[UInt8]] = [
+            [0x22, 0x80, 0x22],
+            [0x22, 0xC0, 0xAF, 0x22],
+            [0x22, 0xC1, 0xBF, 0x22],
+            [0x22, 0xE0, 0x9F, 0x80, 0x22],
+            [0x22, 0xED, 0xA0, 0x80, 0x22],
+            [0x22, 0xF0, 0x8F, 0xBF, 0xBF, 0x22],
+            [0x22, 0xF4, 0x90, 0x80, 0x80, 0x22],
+        ]
+        for bytes in invalidUTF8 {
+            #expect(MCPJSON.parseValue(Data(bytes)) == nil)
+            // Same invalid payload after `\n` inside `parseEscapedString`.
+            var escapedBytes: [UInt8] = [0x22, 0x5C, 0x6E]
+            escapedBytes.append(contentsOf: bytes.dropFirst())
+            #expect(MCPJSON.parseValue(Data(escapedBytes)) == nil)
+        }
+    }
+
+    @Test("MCPJSON.parseCallToolResult and parseCallToolRequest match JSONDecoder across fast and fallback shapes")
+    func parseCallToolFastPathsParity() throws {
+        let decoder = MCPJSON.makeDecoder()
+        let foundationDecoder = JSONDecoder()
+
+        let resultSamples: [String] = [
+            #"{"content":[]}"#,
+            #"{"content":[{"type":"text","text":"hello \"world\"\n"}]}"#,
+            #"{"content":[{"type":"text","text":"ok","annotations":null,"_meta":{"k":"v"}}],"isError":true,"resultType":"complete","_meta":{"io.modelcontextprotocol/serverInfo":{"name":"s","version":"1"}}}"#,
+            // Annotated text blocks in both key orders (`text` before `annotations` and vice versa).
+            #"{"content":[{"type":"text","text":"important","annotations":{"audience":["user"],"priority":0.8,"lastModified":"2026-01-01T00:00:00Z"}}]}"#,
+            #"{"content":[{"annotations":{"audience":["assistant"],"priority":0.5},"text":"ordered","type":"text"}]}"#,
+            #"{"content":[{"type":"text","text":"summary"}],"structuredContent":{"items":[{"id":1,"score":0.25},{"id":2,"score":1.0}],"flag":true},"isError":false}"#,
+            #"{"content":[{"type":"text","text":"x"}],"structuredContent":null,"isError":null,"_meta":null,"resultType":null}"#,
+            #"{"content":[{"type":"image","data":"aGk=","mimeType":"image/png"}],"structuredContent":{"ok":true}}"#,
+            #"{"content":[{"type":"audio","data":"aGk=","mimeType":"audio/wav"}]}"#,
+            #"{"content":[{"type":"resource","resource":{"uri":"file:///a.txt","mimeType":"text/plain","text":"hello"}}]}"#,
+            #"{"content":[{"type":"resource","resource":{"uri":"file:///b.bin","mimeType":"application/octet-stream","blob":"aGk="}}]}"#,
+            #"{"content":[{"type":"resource_link","uri":"file:///c.txt","name":"c.txt"}]}"#,
+            // Mixed array: plain text + sorted-key image (`"data"` before `"type"`) + annotated text.
+            #"{"content":[{"type":"text","text":"before"},{"data":"aGk=","mimeType":"image/png","type":"image"},{"type":"text","text":"after","annotations":{"priority":0.9}}]}"#,
+            // Unknown top-level keys outside CallTool.Result.CodingKeys (before/after content, or duplicated)
+            // are skipped on the fast path without discarding parsed content.
+            #"{"content":[{"type":"text","text":"x"}],"extraUnknown":[1,2,3]}"#,
+            #"{"leadingExtra":{"nested":[true,null]},"content":[{"type":"text","text":"x"}]}"#,
+            #"{"dupExtra":1,"content":[{"type":"text","text":"x"}],"dupExtra":"two"}"#,
+            // Unknown content block type and content blocks carrying extra keys fall back per-element.
+            #"{"content":[{"type":"future_content","payload":{"k":1,"flag":true}}]}"#,
+            #"{"content":[{"type":"text","text":"with-extra","extraKey":42}]}"#,
+            #"{"content":[{"type":"image","data":"aGk=","mimeType":"image/png","extraKey":true}]}"#,
+        ]
+        for json in resultSamples {
+            let data = Data(json.utf8)
+            let expected = try foundationDecoder.decode(CallTool.Result.self, from: data)
+            let parsed = try #require(
+                MCPJSON.parseCallToolResult(data, using: decoder), "Expected fast CallTool.Result for: \(json)")
+            #expect(parsed == expected, "Mismatch for: \(json)")
+
+            let padded = Data("ZZZ".utf8) + data
+            #expect(MCPJSON.parseCallToolResult(padded[3...], using: decoder) == expected)
+        }
+
+        let resultFallbacks: [String] = [
+            #"{}"#, // missing content
+            #"{"content":[{"type":"text","text":"x"}],"resultType":"input_required","inputRequests":{},"requestState":"s"}"#,
+            #"{"resultType":"task","taskId":"t1","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttlMs":null}"#,
+            #"{"task":{"taskId":"t1","status":"working","createdAt":"2026-01-01T00:00:00Z","lastUpdatedAt":"2026-01-01T00:00:00Z","ttl":null}}"#,
+            #"{"content":[],"resultType":"future_type"}"#,
+            #"{"content":[],"content":[]}"#,
+            #"{"\u0063ontent":[]}"#,
+            #"{"content":[],"isError":"yes"}"#,
+            #"{"content":[],"badExtra":[1,]}"#, // malformed unknown value -> fallback
+            #"{"content":[]} trailing"#,
+        ]
+        for json in resultFallbacks {
+            #expect(MCPJSON.parseCallToolResult(Data(json.utf8), using: decoder) == nil, "Expected nil for: \(json)")
+        }
+
+        let requestSamples: [String] = [
+            #"{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":9223372036854775807,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":-9223372036854775808,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":"req-1","method":"tools/call","params":{"name":"echo","arguments":{"msg":"hi","n":42,"f":0.5},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+            #"{"jsonrpc":"2.0","id":-5,"method":"tools/call","params":{"name":"echo","arguments":null,"_meta":null,"requestState":null,"task":null}}"#,
+            // Unknown parameter keys outside CallTool.Parameters.CodingKeys (before/after name, or duplicated)
+            // are skipped on the fast path.
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","extra":[1,2,3]}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"leadingExtra":{"k":"v"},"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"dupExtra":1,"name":"echo","dupExtra":2}}"#,
+        ]
+        for json in requestSamples {
+            let data = Data(json.utf8)
+            let expected = try foundationDecoder.decode(Request<CallTool>.self, from: data)
+            let parsed = try #require(
+                MCPJSON.parseCallToolRequest(data), "Expected fast CallTool request for: \(json)")
+            #expect(parsed == expected, "Mismatch for: \(json)")
+
+            let padded = Data("QQ".utf8) + data
+            #expect(MCPJSON.parseCallToolRequest(padded[2...]) == expected)
+        }
+
+        let requestFallbacks: [String] = [
+            #"{"jsonrpc":"2.0","id":null,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"1.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":01,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":1.0,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":1e2,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":9223372036854775808,"method":"tools/call","params":{"name":"echo"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":[1,2]}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","_meta":"bad"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","badExtra":[1,]}}"#, // malformed unknown value -> fallback
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}} trailing"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","inputResponses":null}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","requestState":"sealed"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","task":{}}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a","name":"b"}}"#,
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"\u006eame":"echo"}}"#,
+        ]
+        for json in requestFallbacks {
+            #expect(MCPJSON.parseCallToolRequest(Data(json.utf8)) == nil, "Expected nil for: \(json)")
+        }
+
+        // Depth boundaries at 511, 512, and 513 for skipValue paths, and at Value.maximumCodingDepth
+        // (80) for every Value-bearing path compared directly against full-envelope JSONDecoder.
+        func nestedArrays(_ depth: Int) -> String {
+            String(repeating: "[", count: depth) + String(repeating: "]", count: depth)
+        }
+
+        // parseCallToolResult: unknown top-level key and content fallback element skipValue bounds.
+        for (totalDepth, expectFast) in [(511, true), (512, true), (513, false)] {
+            let topSkipInner = nestedArrays(totalDepth - 1)
+            let topSkipPayload = Data(#"{"content":[],"extraSkip":\#(topSkipInner)}"#.utf8)
+            #expect(
+                (MCPJSON.parseCallToolResult(topSkipPayload, using: decoder) != nil) == expectFast,
+                "Unexpected parseCallToolResult unknown-key result at total depth \(totalDepth)")
+
+            let blockInner = nestedArrays(totalDepth - 3)
+            let payload = Data(
+                #"{"content":[{"type":"image","data":"aGk=","mimeType":"image/png","skip":\#(blockInner)}]}"#.utf8)
+            #expect(
+                (MCPJSON.parseCallToolResult(payload, using: decoder) != nil) == expectFast,
+                "Unexpected parseCallToolResult image-skip result at total depth \(totalDepth)")
+        }
+
+        // Full-envelope JSON-RPC response helper for verifying exact Value.maximumCodingDepth parity
+        // across `parseCallToolResult(..., enclosingDepth: 1)`, production
+        // `decodeResponseResult(fromResultData:as: CallTool.Result.self)` (which wires
+        // `enclosingDepth: 1` in `Tools.swift`), and full-envelope `JSONDecoder` / `MCPJSON.makeDecoder()`.
+        func verifyCallToolResultDepthBound(
+            label: String,
+            resultJSON: (Int) -> String,
+            limit: Int,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) throws {
+            let atLimitResult = Data(resultJSON(limit).utf8)
+            let overLimitResult = Data(resultJSON(limit + 1).utf8)
+            let atLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":\#(resultJSON(limit))}"#.utf8)
+            let overLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":\#(resultJSON(limit + 1))}"#.utf8)
+
+            let expectedResponse = try foundationDecoder.decode(Response<CallTool>.self, from: atLimitEnvelope)
+            guard case .success(let expectedResult) = expectedResponse.result else {
+                Issue.record("Expected success response for \(label)", sourceLocation: sourceLocation)
+                return
+            }
+            let fastParsed = try #require(
+                MCPJSON.parseCallToolResult(atLimitResult, using: decoder, enclosingDepth: 1),
+                "Expected fast path to accept \(label) at limit \(limit)",
+                sourceLocation: sourceLocation)
+            #expect(fastParsed == expectedResult, "Value mismatch for \(label) at limit \(limit)", sourceLocation: sourceLocation)
+            let productionDecoded = try decodeResponseResult(
+                fromResultData: atLimitResult, as: CallTool.Result.self, using: decoder)
+            #expect(
+                productionDecoded == expectedResult,
+                "Production decodeResponseResult mismatch for \(label) at limit \(limit)",
+                sourceLocation: sourceLocation)
+            let strictResponse = try decoder.decode(Response<CallTool>.self, from: atLimitEnvelope)
+            #expect(strictResponse == expectedResponse, "Strict decoder mismatch for \(label)", sourceLocation: sourceLocation)
+
+            #expect(
+                MCPJSON.parseCallToolResult(overLimitResult, using: decoder, enclosingDepth: 1) == nil,
+                "Expected fast path nil for \(label) at limit+1",
+                sourceLocation: sourceLocation)
+            expectDataCorrupted(
+                {
+                    do {
+                        _ = try decodeResponseResult(
+                            fromResultData: overLimitResult, as: CallTool.Result.self, using: decoder)
+                    } catch let wrapped as ResultDecodingError {
+                        throw wrapped.underlyingError
+                    }
+                },
+                sourceLocation: sourceLocation)
+            expectDataCorrupted(
+                { _ = try foundationDecoder.decode(Response<CallTool>.self, from: overLimitEnvelope) },
+                sourceLocation: sourceLocation)
+            expectDataCorrupted(
+                { _ = try decoder.decode(Response<CallTool>.self, from: overLimitEnvelope) },
+                sourceLocation: sourceLocation)
+        }
+
+        let maxDepth = Value.maximumCodingDepth
+        try verifyCallToolResultDepthBound(
+            label: "structuredContent",
+            resultJSON: { n in #"{"content":[],"structuredContent":\#(nestedArrays(n))}"# },
+            limit: maxDepth - 2)
+        try verifyCallToolResultDepthBound(
+            label: "result._meta",
+            resultJSON: { n in #"{"content":[],"_meta":{"k":\#(nestedArrays(n))}}"# },
+            limit: maxDepth - 3)
+        try verifyCallToolResultDepthBound(
+            label: "text block _meta",
+            resultJSON: { n in #"{"content":[{"type":"text","text":"x","_meta":{"k":\#(nestedArrays(n))}}]}"# },
+            limit: maxDepth - 5)
+        try verifyCallToolResultDepthBound(
+            label: "image block _meta",
+            resultJSON: { n in
+                #"{"content":[{"type":"image","data":"aGk=","mimeType":"image/png","_meta":{"k":\#(nestedArrays(n))}}]}"#
+            },
+            limit: maxDepth - 5)
+        try verifyCallToolResultDepthBound(
+            label: "unknown content block",
+            resultJSON: { n in #"{"content":[{"type":"future_block","nested":\#(nestedArrays(n))}]}"# },
+            limit: maxDepth - 4)
+
+        // parseCallToolRequest: envelope and params unknown-key skipValue bounds.
+        for (totalDepth, expectFast) in [(511, true), (512, true), (513, false)] {
+            let envInner = nestedArrays(totalDepth - 1)
+            let envPayload = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"},"skip":\#(envInner)}"#.utf8)
+            #expect(
+                (MCPJSON.parseCallToolRequest(envPayload) != nil) == expectFast,
+                "Unexpected parseCallToolRequest envelope-skip result at total depth \(totalDepth)")
+
+            let paramInner = nestedArrays(totalDepth - 2)
+            let paramPayload = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","extra":\#(paramInner)}}"#.utf8)
+            #expect(
+                (MCPJSON.parseCallToolRequest(paramPayload) != nil) == expectFast,
+                "Unexpected parseCallToolRequest param-skip result at total depth \(totalDepth)")
+        }
+
+        // parseCallToolRequest: arguments and _meta both enforce Value.maximumCodingDepth
+        // (root + params + arguments/_meta = 3), matching JSONDecoder and MCPJSON.makeDecoder().
+        for (label, makeRequest) in [
+            (
+                "params.arguments",
+                { (n: Int) in
+                    #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","arguments":{"x":\#(nestedArrays(n))}}}"#
+                }
+            ),
+            (
+                "params._meta",
+                { (n: Int) in
+                    #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo","_meta":{"x":\#(nestedArrays(n))}}}"#
+                }
+            ),
+        ] {
+            let atLimit = Data(makeRequest(maxDepth - 3).utf8)
+            let overLimit = Data(makeRequest(maxDepth - 2).utf8)
+            let expected = try foundationDecoder.decode(Request<CallTool>.self, from: atLimit)
+            let parsed = try #require(MCPJSON.parseCallToolRequest(atLimit), "Expected fast \(label) at limit")
+            #expect(parsed == expected, "Mismatch for \(label) at limit")
+            #expect((try decoder.decode(Request<CallTool>.self, from: atLimit)) == expected)
+
+            #expect(MCPJSON.parseCallToolRequest(overLimit) == nil, "Expected nil for \(label) at limit+1")
+            expectDataCorrupted { _ = try foundationDecoder.decode(Request<CallTool>.self, from: overLimit) }
+            expectDataCorrupted { _ = try decoder.decode(Request<CallTool>.self, from: overLimit) }
+        }
+    }
+
+    @Test("MCPJSON.extractTaskID reads v2 and v1 taskIds while skipping large payloads")
+    func extractTaskIDParity() throws {
+        let largePad = String(repeating: "A", count: 16_384)
+        let v2Data = Data(#"{"taskId":"t-v2","status":"working"}"#.utf8)
+        #expect(MCPJSON.extractTaskID(from: v2Data) == .some("t-v2"))
+        let padded = Data("PP".utf8) + v2Data + Data("QQ".utf8)
+        #expect(MCPJSON.extractTaskID(from: padded[2..<(2 + v2Data.count)]) == .some("t-v2"))
+        #expect(
+            MCPJSON.extractTaskID(from: Data(#"{"task":{"taskId":"t-v1","status":"working"}}"#.utf8)) == .some("t-v1"))
+        #expect(
+            MCPJSON.extractTaskID(from: Data(#"{"task":{"taskId":"t-v1"},"taskId":"t-v2"}"#.utf8)) == .some("t-v2"))
+        #expect(
+            MCPJSON.extractTaskID(from: Data(#"{"taskId":null,"task":{"taskId":"t-v1"}}"#.utf8)) == .some("t-v1"))
+        #expect(MCPJSON.extractTaskID(from: Data(#"{}"#.utf8)) == .some(nil))
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"task":{}}"#.utf8)) == .some(nil))
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"task":null}"#.utf8)) == .some(nil))
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"taskId":123}"#.utf8)) == .some(nil))
+        #expect(
+            MCPJSON.extractTaskID(from: Data(#"{"content":[{"type":"text","text":"\#(largePad)"}]}"#.utf8))
+                == .some(nil))
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"\u0074askId":"escaped"}"#.utf8)) == nil)
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"task":{"\u0074askId":"escaped"}}"#.utf8)) == nil)
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"taskId":"a","taskId":"b"}"#.utf8)) == nil)
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"task":{"taskId":"a","taskId":"b"}}"#.utf8)) == nil)
+        #expect(MCPJSON.extractTaskID(from: Data(#"{"taskId":"t-v2"} trailing"#.utf8)) == nil)
+        #expect(MCPJSON.extractTaskID(from: Data("not json".utf8)) == nil)
+
+        // Depth boundaries at 511, 512, and 513 total containers (root object + nested arrays).
+        for (totalDepth, expectScanned) in [(511, true), (512, true), (513, false)] {
+            let inner = String(repeating: "[", count: totalDepth - 1) + String(repeating: "]", count: totalDepth - 1)
+            let payload = Data(#"{"skip":\#(inner),"taskId":"t-deep"}"#.utf8)
+            let extracted = MCPJSON.extractTaskID(from: payload)
+            if expectScanned {
+                #expect(extracted == .some("t-deep"), "Expected extractTaskID fast path at total depth \(totalDepth)")
+            } else {
+                #expect(extracted == nil, "Expected extractTaskID nil at total depth \(totalDepth)")
+            }
+        }
+
+        // Client.extractAbandonedTaskID fallback path (triggered by escaped key) enforces
+        // Value.maximumCodingDepth with enclosingDepth = 1, matching full-envelope JSONDecoder.
+        let maxDepth = Value.maximumCodingDepth
+        let atLimitInner = String(repeating: "[", count: maxDepth - 2) + String(repeating: "]", count: maxDepth - 2)
+        let overLimitInner = String(repeating: "[", count: maxDepth - 1) + String(repeating: "]", count: maxDepth - 1)
+        let atLimitResult = Data(#"{"\u0074askId":"t-limit","deep":\#(atLimitInner)}"#.utf8)
+        let overLimitResult = Data(#"{"\u0074askId":"t-over","deep":\#(overLimitInner)}"#.utf8)
+        let atLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":{"\u0074askId":"t-limit","deep":\#(atLimitInner)}}"#.utf8)
+        let overLimitEnvelope = Data(#"{"jsonrpc":"2.0","id":1,"result":{"\u0074askId":"t-over","deep":\#(overLimitInner)}}"#.utf8)
+
+        #expect(MCPJSON.extractTaskID(from: atLimitResult) == nil)
+        #expect(Client.extractAbandonedTaskID(from: atLimitResult) == "t-limit")
+        let decodedEnvelope = try JSONDecoder().decode(Response<AnyMethod>.self, from: atLimitEnvelope)
+        if case .success(let value) = decodedEnvelope.result {
+            #expect(value.objectValue?["taskId"]?.stringValue == "t-limit")
+        } else {
+            Issue.record("Expected success response at extractAbandonedTaskID depth limit")
+        }
+
+        #expect(MCPJSON.extractTaskID(from: overLimitResult) == nil)
+        #expect(Client.extractAbandonedTaskID(from: overLimitResult) == nil)
+        for dec in [JSONDecoder(), MCPJSON.makeDecoder()] {
+            expectDataCorrupted { _ = try dec.decode(Response<AnyMethod>.self, from: overLimitEnvelope) }
+        }
+    }
+
+    private func expectDataCorrupted(
+        _ block: () throws -> Void, sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        do {
+            try block()
+            Issue.record("Expected DecodingError.dataCorrupted", sourceLocation: sourceLocation)
+        } catch DecodingError.dataCorrupted {
+            // Expected.
+        } catch {
+            Issue.record("Expected DecodingError.dataCorrupted, got \(error)", sourceLocation: sourceLocation)
+        }
+    }
 }

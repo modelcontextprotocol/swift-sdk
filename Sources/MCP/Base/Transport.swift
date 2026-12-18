@@ -247,3 +247,17 @@ public struct TransportSendOptions: Hashable, Sendable {
         self.headers = headers
     }
 }
+
+/// Marker for built-in non-HTTP transports (`InMemoryTransport`, `StdioTransport`,
+/// `NetworkTransport`) that ignore `TransportSendOptions.headers`.
+///
+/// Third-party transports and `TransportWrapper` adapters do not adopt this protocol,
+/// so they continue receiving SEP-2243 request headers unchanged.
+protocol HeaderlessTransport: Transport {}
+
+extension Transport {
+    /// Whether `Client` should populate SEP-2243 HTTP headers in `TransportSendOptions.headers`.
+    nonisolated var consumesHTTPHeaders: Bool {
+        !(self is any HeaderlessTransport)
+    }
+}

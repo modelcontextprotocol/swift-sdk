@@ -5056,4 +5056,319 @@ struct ClientHangFixesTests {
         #expect(await eventually { await c2LogsHandled.value == ["c2-1", "c2-2"] })
         #expect(await eventually { await c2ProgsHandled.value == [1, 2] })
     }
+
+    @Test("B3a: abandoned large tool-call response extracts taskId off-actor and cancels the task")
+    func abandonedLargeToolCallCancelsTaskOffActor() async throws {
+        let transport = ScriptedClientTransport()
+        let client = try await connectStateless(transport)
+        defer { Task { await client.disconnect() } }
+
+        let callTask = Task { try await client.callTool(name: "slow_job") }
+        let callReq = try await transport.message(2)
+        let callID = try #require(callReq["id"])
+
+        // Cancel the call before the response arrives so its ID enters `abandonedToolCalls`.
+        callTask.cancel()
+        _ = await callTask.result
+        #expect(await eventually { await client.abandonedToolCallIDs.contains { id in
+            switch (id, callID) {
+            case (.string(let s), .string(let expected)): s == expected
+            case (.number(let n), .int(let expected)): n == expected
+            default: false
+            }
+        }})
+
+        // Deliver a response larger than `offActorDecodeThreshold` containing a taskId.
+        let padding = String(repeating: "x", count: AnyPendingRequest.offActorDecodeThreshold + 1024)
+        let idJSON = String(decoding: try MCPJSON.makeEncoder().encode(callID), as: UTF8.self)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"padding":"\#(padding)","taskId":"abandoned-task-42","status":"working"}}"#
+        )
+
+        #expect(await eventually { await client.abandonedToolTaskCancelCount == 1 })
+        #expect(await eventually {
+            await transport.sent.contains { msg in
+                msg["method"]?.stringValue == CancelTask.name
+                    && msg["params"]?.objectValue?["taskId"]?.stringValue == "abandoned-task-42"
+            }
+        })
+
+        // Deliver a large abandoned non-task result (no `tasks/cancel`) and a large abandoned
+        // response with an escaped `\u0074askId` key exercising the off-actor fallback decoder.
+        let nonTaskCall = Task { try await client.callTool(name: "slow_non_task") }
+        #expect(await eventually {
+            await transport.sent.contains {
+                $0["method"]?.stringValue == CallTool.name
+                    && $0["params"]?.objectValue?["name"]?.stringValue == "slow_non_task"
+            }
+        })
+        let nonTaskReq = try #require(await transport.sent.last {
+            $0["method"]?.stringValue == CallTool.name
+                && $0["params"]?.objectValue?["name"]?.stringValue == "slow_non_task"
+        })
+        let nonTaskID = try #require(nonTaskReq["id"])
+        nonTaskCall.cancel()
+        _ = await nonTaskCall.result
+        #expect(await eventually { await client.abandonedToolCallIDs.contains { id in
+            switch (id, nonTaskID) {
+            case (.string(let s), .string(let expected)): s == expected
+            case (.number(let n), .int(let expected)): n == expected
+            default: false
+            }
+        }})
+        let nonTaskIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(nonTaskID), as: UTF8.self)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","id":\#(nonTaskIDJSON),"result":{"content":[{"type":"text","text":"\#(padding)"}]}}"#
+        )
+        // Synchronize `nonTaskCall`'s off-actor extraction before delivering `escapedCall`.
+        #expect(await eventually { await client.abandonedToolTaskInspectionCount == 2 })
+        #expect(await client.abandonedToolTaskCancelCount == 1)
+
+        let escapedCall = Task { try await client.callTool(name: "slow_escaped_task") }
+        #expect(await eventually {
+            await transport.sent.contains {
+                $0["method"]?.stringValue == CallTool.name
+                    && $0["params"]?.objectValue?["name"]?.stringValue == "slow_escaped_task"
+            }
+        })
+        let escapedReq = try #require(await transport.sent.last {
+            $0["method"]?.stringValue == CallTool.name
+                && $0["params"]?.objectValue?["name"]?.stringValue == "slow_escaped_task"
+        })
+        let escapedID = try #require(escapedReq["id"])
+        escapedCall.cancel()
+        _ = await escapedCall.result
+        #expect(await eventually { await client.abandonedToolCallIDs.contains { id in
+            switch (id, escapedID) {
+            case (.string(let s), .string(let expected)): s == expected
+            case (.number(let n), .int(let expected)): n == expected
+            default: false
+            }
+        }})
+        let escapedIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(escapedID), as: UTF8.self)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","id":\#(escapedIDJSON),"result":{"padding":"\#(padding)","\u0074askId":"abandoned-escaped-99","status":"working"}}"#
+        )
+
+        #expect(await eventually { await client.abandonedToolTaskInspectionCount == 3 })
+        #expect(await eventually { await client.abandonedToolTaskCancelCount == 2 })
+        #expect(await eventually {
+            await transport.sent.contains { msg in
+                msg["method"]?.stringValue == CancelTask.name
+                    && msg["params"]?.objectValue?["taskId"]?.stringValue == "abandoned-escaped-99"
+            }
+        })
+    }
+
+    @Test("B3a: disconnect and reconnect cancels stale off-actor abandoned taskId extraction")
+    func abandonedLargeToolCallDisconnectCancelsStaleExtraction() async throws {
+        actor ExtractionGate {
+            private var entered = false
+            private var exited = false
+            private var released = false
+            private var waiter: CheckedContinuation<Void, Never>?
+
+            var isEntered: Bool { entered }
+            var isExited: Bool { exited }
+
+            func pause() async {
+                entered = true
+                if !released {
+                    await withCheckedContinuation { continuation in
+                        waiter = continuation
+                    }
+                }
+                exited = true
+            }
+
+            func release() {
+                released = true
+                let c = waiter
+                waiter = nil
+                c?.resume()
+            }
+        }
+
+        let gate = ExtractionGate()
+        let transport1 = ScriptedClientTransport()
+        let client = try await connectStateless(transport1)
+        await client.setAfterAbandonedTaskExtraction { await gate.pause() }
+        defer {
+            Task {
+                await gate.release()
+                await client.setAfterAbandonedTaskExtraction(nil)
+                await client.disconnect()
+            }
+        }
+
+        let callTask = Task { try await client.callTool(name: "stale_job") }
+        let callReq = try await transport1.message(2)
+        let callID = try #require(callReq["id"])
+        callTask.cancel()
+        _ = await callTask.result
+        #expect(await eventually { await client.abandonedToolCallIDs.contains { id in
+            switch (id, callID) {
+            case (.string(let s), .string(let expected)): s == expected
+            case (.number(let n), .int(let expected)): n == expected
+            default: false
+            }
+        }})
+
+        // Deliver a large abandoned task response and wait until the off-actor extraction has
+        // already parsed `"stale-task-77"` and paused at the gate before disconnecting and
+        // reconnecting on transport2. Releasing the gate afterwards guarantees the generation
+        // guard in `finishAbandonedTaskExtraction` rejects the stale taskId.
+        let largePadding = String(repeating: "y", count: 256 * 1024)
+        let idJSON = String(decoding: try MCPJSON.makeEncoder().encode(callID), as: UTF8.self)
+        await transport1.deliver(
+            #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"padding":"\#(largePadding)","taskId":"stale-task-77","status":"working"}}"#
+        )
+        #expect(await eventually { await gate.isEntered })
+        #expect(await client.abandonedToolCallIDs.isEmpty)
+        await client.disconnect()
+
+        let transport2 = ScriptedClientTransport()
+        let connectTask = Task { try await client.connect(transport: transport2) }
+        let discoverReq = try await transport2.message(1)
+        let discoverID = try #require(discoverReq["id"])
+        let discoverIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(discoverID), as: UTF8.self)
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","id":\#(discoverIDJSON),"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}}"#
+        )
+        _ = try await connectTask.value
+
+        // Release the stale extraction after reconnect and wait until `finishAbandonedTaskExtraction`
+        // actually runs on the Client actor before asserting the generation guard rejected it.
+        await gate.release()
+        #expect(await eventually { await gate.isExited })
+        #expect(await eventually { await client.abandonedToolTaskFinishCount == 1 })
+
+        // Issue a normal call on transport2 and verify no stale `tasks/cancel` was ever sent there.
+        let freshCall = Task { try await client.callTool(name: "fresh_ping") }
+        let freshReq = try await transport2.message(2)
+        let freshID = try #require(freshReq["id"])
+        let freshIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(freshID), as: UTF8.self)
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","id":\#(freshIDJSON),"result":{"resultType":"complete","content":[{"type":"text","text":"ok"}]}}"#
+        )
+        _ = try await freshCall.value
+
+        #expect(await client.abandonedToolTaskInspectionCount == 0)
+        #expect(await client.abandonedToolTaskCancelCount == 0)
+        let sentOnNew = await transport2.sent
+        #expect(!sentOnNew.contains { $0["method"]?.stringValue == CancelTask.name })
+    }
+
+    @Test("B3a: saturated off-actor abandoned taskId pool does not deadlock the receive loop")
+    func abandonedLargeToolCallSaturatedPoolDoesNotDeadlockReceiveLoop() async throws {
+        // Holds the first 4 concurrent off-actor extractions until a 5th extraction arrives,
+        // deterministically filling all 4 pool slots so the 5th hits the inline backpressure branch.
+        actor SaturationGate {
+            private let threshold: Int
+            private var entered = 0
+            private var released = false
+            private var waiters: [CheckedContinuation<Void, Never>] = []
+
+            init(threshold: Int) { self.threshold = threshold }
+
+            func enter() async {
+                entered += 1
+                if released || entered >= threshold {
+                    released = true
+                    let pending = waiters
+                    waiters.removeAll()
+                    for c in pending { c.resume() }
+                    return
+                }
+                await withCheckedContinuation { continuation in
+                    waiters.append(continuation)
+                }
+            }
+
+            func releaseAll() {
+                released = true
+                let pending = waiters
+                waiters.removeAll()
+                for c in pending { c.resume() }
+            }
+        }
+
+        let gate = SaturationGate(threshold: 5)
+        let transport = ScriptedClientTransport()
+        let client = try await connectStateless(transport)
+        await client.setAfterAbandonedTaskExtraction { await gate.enter() }
+        defer {
+            Task {
+                await gate.releaseAll()
+                await client.setAfterAbandonedTaskExtraction(nil)
+                await client.disconnect()
+            }
+        }
+
+        let burstCount = 8
+        var abandonedIDs: [Value] = []
+        abandonedIDs.reserveCapacity(burstCount)
+
+        for i in 0..<burstCount {
+            let toolName = "burst_job_\(i)"
+            let callTask = Task { try await client.callTool(name: toolName) }
+            #expect(await eventually {
+                await transport.sent.contains {
+                    $0["method"]?.stringValue == CallTool.name
+                        && $0["params"]?.objectValue?["name"]?.stringValue == toolName
+                }
+            })
+            let req = try #require(await transport.sent.last {
+                $0["method"]?.stringValue == CallTool.name
+                    && $0["params"]?.objectValue?["name"]?.stringValue == toolName
+            })
+            let reqID = try #require(req["id"])
+            abandonedIDs.append(reqID)
+            callTask.cancel()
+            _ = await callTask.result
+        }
+        #expect(await eventually { await client.abandonedToolCallIDs.count == burstCount })
+
+        // Deliver all 8 large abandoned task responses back-to-back (> 4 pool limit) without
+        // answering any `tasks/cancel`: the receive loop must enter the saturated branch and never
+        // suspend waiting on `cancelTask`.
+        let largePadding = String(repeating: "z", count: 128 * 1024)
+        for (i, reqID) in abandonedIDs.enumerated() {
+            let idJSON = String(decoding: try MCPJSON.makeEncoder().encode(reqID), as: UTF8.self)
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","id":\#(idJSON),"result":{"padding":"\#(largePadding)","taskId":"burst-task-\#(i)","status":"working"}}"#
+            )
+        }
+
+        // Verify the saturated inline branch was actually exercised, all 8 `tasks/cancel` requests
+        // are emitted, and a subsequent normal call completes without deadlocking.
+        #expect(await eventually { await client.abandonedToolTaskInspectionCount == burstCount })
+        #expect(await eventually { await client.abandonedToolTaskCancelCount == burstCount })
+        #expect(await client.abandonedToolTaskSaturatedCount >= 1)
+        #expect(await eventually {
+            let cancelledTaskIDs = Set(await transport.sent.compactMap { msg -> String? in
+                guard msg["method"]?.stringValue == CancelTask.name else { return nil }
+                return msg["params"]?.objectValue?["taskId"]?.stringValue
+            })
+            return (0..<burstCount).allSatisfy { cancelledTaskIDs.contains("burst-task-\($0)") }
+        })
+
+        let followUpCall = Task { try await client.callTool(name: "after_burst") }
+        #expect(await eventually {
+            await transport.sent.contains {
+                $0["method"]?.stringValue == CallTool.name
+                    && $0["params"]?.objectValue?["name"]?.stringValue == "after_burst"
+            }
+        })
+        let followUpReq = try #require(await transport.sent.last {
+            $0["method"]?.stringValue == CallTool.name
+                && $0["params"]?.objectValue?["name"]?.stringValue == "after_burst"
+        })
+        let followUpIDJSON = String(decoding: try MCPJSON.makeEncoder().encode(try #require(followUpReq["id"])), as: UTF8.self)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","id":\#(followUpIDJSON),"result":{"resultType":"complete","content":[{"type":"text","text":"alive"}]}}"#
+        )
+        let followUpResult = try await followUpCall.value
+        #expect(followUpResult.content == [.text("alive")])
+    }
 }

@@ -1244,4 +1244,6 @@ import Logging
             return code == .ECONNRESET || code == .ENOTCONN
         }
     }
+
+    extension NetworkTransport: HeaderlessTransport {}
 #endif

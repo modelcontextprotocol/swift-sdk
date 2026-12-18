@@ -560,7 +560,7 @@ private enum UIMetaField {
         guard let value = meta?[key], case .object = value, let data = try? MCPJSON.makeEncoder().encode(value) else {
             return nil
         }
-        return try? JSONDecoder().decode(T.self, from: data)
+        return try? MCPJSON.makeDecoder().decode(T.self, from: data)
     }
 
     static func write<T: Codable>(_ newValue: T?, keys: [String], into meta: inout Metadata?) {
