@@ -1458,7 +1458,7 @@ public actor Client {
                         }
                     } catch {
                         logger?.error(
-                            "Error in message handling loop", metadata: ["error": "\(error)"])
+                            "Error in message handling loop", metadata: ["error": "\(LogRedaction.error(error))"])
                         streamError = error
                     }
                     self.logger?.debug("Client message handling loop task is terminating.")
@@ -1637,7 +1637,7 @@ public actor Client {
             } catch {
                 logger?.debug(
                     "Failed to send cancellation notification on disconnect",
-                    metadata: ["requestId": "\(streamID)", "error": "\(error)"])
+                    metadata: ["requestId": "\(LogRedaction.peerID(streamID))", "error": "\(LogRedaction.error(error))"])
             }
             slot.resolve(.success(()))
         }
@@ -1647,7 +1647,7 @@ public actor Client {
                 if slot.resolve(.success(())) {
                     logger?.debug(
                         "Timed out cancelling notification stream on disconnect",
-                        metadata: ["requestId": "\(streamID)", "timeout": "\(clampedTimeout)"])
+                        metadata: ["requestId": "\(LogRedaction.peerID(streamID))", "timeout": "\(clampedTimeout)"])
                 }
             } catch {
                 // Cancelled before timeout; sendTask or caller cancellation resolves the slot.
@@ -1919,7 +1919,7 @@ public actor Client {
         closed.transport?.logger.warning(
             "Client connection closed by the transport",
             metadata: [
-                "error": "\(failure)",
+                "error": "\(LogRedaction.error(failure))",
                 "failedRequests": "\(closed.pendingRequests.count)",
             ])
     }
@@ -2326,10 +2326,10 @@ public actor Client {
                     logger?.debug(
                         "Retrying client request after transient failure",
                         metadata: [
-                            "method": "\(method)",
+                            "method": "\(LogRedaction.peerText(method))",
                             "attempt": "\(attempt)",
                             "delay": "\(delay)",
-                            "error": "\(error)",
+                            "error": "\(LogRedaction.error(error))",
                         ]
                     )
                 }
@@ -3376,7 +3376,7 @@ public actor Client {
             pendingNotificationStreamOpens.removeValue(forKey: generation)
             guard generation == notificationStreamGeneration else { return }
             logger?.warning(
-                "Could not open the notification stream", metadata: ["error": "\(error)"])
+                "Could not open the notification stream", metadata: ["error": "\(LogRedaction.error(error))"])
             // Keep the stream that works.
             notificationStreamFilter = notificationStreamRequest
             failResourceWaiters(requested: wanted, error: error)
@@ -3796,7 +3796,7 @@ public actor Client {
         } catch {
             logger?.debug(
                 "Failed to send cancellation notification",
-                metadata: ["requestId": "\(requestID)", "error": "\(error)"])
+                metadata: ["requestId": "\(LogRedaction.peerID(requestID))", "error": "\(LogRedaction.error(error))"])
         }
     }
 
@@ -3968,8 +3968,7 @@ public actor Client {
                 case .malformedAnswer(let id):
                     malformedCount += 1
                     if malformedIDSample.count < 4 {
-                        malformedIDSample.append(
-                            MCPRequestHeaders.sanitized(String("\(id)".prefix(128))))
+                        malformedIDSample.append(LogRedaction.peerID(id))
                     }
                     if pendingIDs?.contains(id) ?? true, seenInvalidIDs.insert(id).inserted {
                         invalidAnswerIDs.append(id)
@@ -4022,13 +4021,9 @@ public actor Client {
     }
 
     private func logUnexpectedMessage(_ data: Data) {
-        // Peer text: only a sanitized prefix is logged.
         logger?.warning(
             "Unexpected message received by client (not single/batch response or notification)",
-            metadata: [
-                "message": .string(
-                    MCPRequestHeaders.sanitized(String(decoding: data.prefix(512), as: UTF8.self)))
-            ]
+            metadata: ["bytes": "\(data.count)"]
         )
     }
 
@@ -4324,8 +4319,8 @@ public actor Client {
             logger?.debug(
                 "Received cancellation notification",
                 metadata: [
-                    "requestId": params.requestID.map { "\($0)" } ?? "none",
-                    "reason": params.reason.map { "\($0)" } ?? "none",
+                    "requestId": params.requestID.map { "\(LogRedaction.peerID($0))" } ?? "none",
+                    "reason": params.reason.map { "\(LogRedaction.peerText($0))" } ?? "none",
                 ])
             guard let requestID = params.requestID else { return }
             // The server cancels a request it sent: stop its handler.
@@ -4761,7 +4756,7 @@ public actor Client {
             for (name, problem) in toolNameWarnings.warnings(for: result.tools.map(\.name), checkDuplicates: false) {
                 logger?.warning(
                     "The server listed a tool whose name does not follow the specification (SEP-986): \(problem)",
-                    metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
+                    metadata: ["tool": "\(LogRedaction.peerText(name))"])
             }
             if firstPage { toolTaskSupport = [:] }
             for tool in result.tools { toolTaskSupport[tool.name] = tool.taskSupport }
@@ -4781,7 +4776,7 @@ public actor Client {
                 if matchesGeneration {
                     recorded[tool.name] = nil
                 }
-                rejected.append((MCPRequestHeaders.sanitized(tool.name), "\(error)"))
+                rejected.append((LogRedaction.peerText(tool.name), LogRedaction.error(error)))
             }
         }
         if matchesGeneration {
@@ -4907,7 +4902,7 @@ public actor Client {
                 }
                 logger?.info(
                     "server/discover refused; falling back to initialize",
-                    metadata: ["error": "\(failure.error)"])
+                    metadata: ["error": "\(LogRedaction.error(failure.error))"])
                 return try await initialize()
             } catch is DiscoverTimeout {
                 logger?.info("server/discover timed out; falling back to initialize")
@@ -4918,7 +4913,7 @@ public actor Client {
                 try ensureCurrent()
                 logger?.info(
                     "server/discover failed; falling back to initialize",
-                    metadata: ["error": "\(error)"])
+                    metadata: ["error": "\(LogRedaction.error(error))"])
                 return try await initialize()
             }
             let served =
@@ -5649,13 +5644,13 @@ public actor Client {
     private func handleRawSuccessResponse(id: ID, resultData: Data) async {
         logger?.trace(
             "Processing response",
-            metadata: ["id": "\(id)"])
+            metadata: ["id": "\(LogRedaction.peerID(id))"])
 
         guard unsentRequests[id] == nil else {
             ignoredUnsentResponseCount += 1
             logger?.warning(
                 "Ignoring response for unsent request",
-                metadata: ["id": .string(MCPRequestHeaders.sanitized(String("\(id)".prefix(128))))]
+                metadata: ["id": .string(LogRedaction.peerID(id))]
             )
             return
         }
@@ -5674,7 +5669,7 @@ public actor Client {
             }
             logger?.warning(
                 "Attempted to handle response for already removed request",
-                metadata: ["id": "\(id)"]
+                metadata: ["id": "\(LogRedaction.peerID(id))"]
             )
         }
 
@@ -5775,22 +5770,30 @@ public actor Client {
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
         guard let id = response.id else {
+            var metadata: Logger.Metadata = [:]
+            switch response.result {
+            case .success:
+                metadata["kind"] = "success"
+            case .failure(let error):
+                metadata["kind"] = "error"
+                metadata["code"] = "\(error.code)"
+            }
             logger?.warning(
                 "Received response with null ID",
-                metadata: ["result": "\(response.result)"]
+                metadata: metadata
             )
             return
         }
 
         logger?.trace(
             "Processing response",
-            metadata: ["id": "\(id)"])
+            metadata: ["id": "\(LogRedaction.peerID(id))"])
 
         guard unsentRequests[id] == nil else {
             ignoredUnsentResponseCount += 1
             logger?.warning(
                 "Ignoring response for unsent request",
-                metadata: ["id": .string(MCPRequestHeaders.sanitized(String("\(id)".prefix(128))))]
+                metadata: ["id": .string(LogRedaction.peerID(id))]
             )
             return
         }
@@ -5819,7 +5822,7 @@ public actor Client {
             // Log this, but it's not an error in race condition scenarios.
             logger?.warning(
                 "Attempted to handle response for already removed request",
-                metadata: ["id": "\(id)"]
+                metadata: ["id": "\(LogRedaction.peerID(id))"]
             )
         }
 
@@ -5839,7 +5842,7 @@ public actor Client {
     private func handleMessage(_ message: Message<AnyNotification>) async {
         logger?.trace(
             "Processing notification",
-            metadata: ["method": "\(message.method)"])
+            metadata: ["method": "\(LogRedaction.peerText(message.method))"])
 
         // A replaced background stream may carry what its successor does not.
         if let stream = message.meta?.subscriptionID, retiredNotificationStreams.contains(stream),
@@ -5859,8 +5862,8 @@ public actor Client {
                 logger?.error(
                     "Error handling notification",
                     metadata: [
-                        "method": "\(message.method)",
-                        "error": "\(error)",
+                        "method": "\(LogRedaction.peerText(message.method))",
+                        "error": "\(LogRedaction.error(error))",
                     ])
             }
         }
@@ -6060,12 +6063,15 @@ public actor Client {
         guard !Task.isCancelled else { return }
         logger?.trace(
             "Processing incoming request from server",
-            metadata: ["method": "\(request.method)", "id": "\(request.id)"])
+            metadata: [
+                "method": "\(LogRedaction.peerText(request.method))",
+                "id": "\(LogRedaction.peerID(request.id))",
+            ])
 
         guard let handler = methodHandlers[ExactString(request.method)] else {
             logger?.warning(
                 "No handler registered for method",
-                metadata: ["method": "\(request.method)"])
+                metadata: ["method": "\(LogRedaction.peerText(request.method))"])
             let error = MCPError.methodNotFound("Unknown method: \(request.method)")
             let response = AnyMethod.response(id: request.id, error: error)
             do {
@@ -6073,7 +6079,7 @@ public actor Client {
             } catch {
                 logger?.error(
                     "Failed to send error response",
-                    metadata: ["error": "\(error)"])
+                    metadata: ["error": "\(LogRedaction.error(error))"])
             }
             return
         }
@@ -6100,7 +6106,7 @@ public actor Client {
             } catch {
                 logger?.error(
                     "Failed to send error response",
-                    metadata: ["error": "\(error)"])
+                    metadata: ["error": "\(LogRedaction.error(error))"])
             }
         }
     }

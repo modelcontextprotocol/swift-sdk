@@ -51,7 +51,7 @@ public struct ServerCardResponder: HTTPRequestValidator {
         do {
             body = try encoder.encode(card)
         } catch {
-            throw ServerCardError(.invalidCard, "The card does not encode as JSON: \(error)")
+            throw ServerCardError(.invalidCard, "The card does not encode as JSON: \(LogRedaction.error(error))")
         }
         let digest = SHA256.hash(data: body).prefix(16).map { String(format: "%02x", $0) }.joined()
         etag = "\"\(digest)\""

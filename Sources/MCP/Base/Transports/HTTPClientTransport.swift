@@ -960,7 +960,7 @@ public actor HTTPClientTransport: Transport {
             if let superseded = inFlightPosts[id] {
                 logger.warning(
                     "Cancelling superseded in-flight POST for duplicate request ID",
-                    metadata: ["requestID": "\(id)"])
+                    metadata: ["requestID": "\(LogRedaction.peerID(id))"])
                 superseded.task.cancel()
                 var supersededAuth = authorizations.removeValue(forKey: id)
                 supersededAuth?.resumeWaiters()
@@ -1214,7 +1214,7 @@ public actor HTTPClientTransport: Transport {
                     logger.debug(
                         "Authorization interval cap reached for request",
                         metadata: [
-                            "requestID": "\(id)",
+                            "requestID": "\(LogRedaction.peerID(id))",
                             "limit": "\(Self.maxAuthorizationIntervalsPerRequest)",
                         ]
                     )
@@ -1612,7 +1612,7 @@ public actor HTTPClientTransport: Transport {
                 if !wasReady, isReadyForStandaloneStream {
                     triggerSessionReadySignal()
                 }
-                logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+                logger.debug("Session ID received")
             } else if !acceptSessionID {
                 logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
             } else if isStaleInitialized {
@@ -1759,7 +1759,7 @@ public actor HTTPClientTransport: Transport {
                         }
                     })
             } catch where awaited != nil && lastEventID != nil && !Task.isCancelled && !Self.isOversizedEvent(error) {
-                logger.debug("POST SSE stream failed before its response", metadata: ["error": "\(error)"])
+                logger.debug("POST SSE stream failed before its response", metadata: ["error": "\(LogRedaction.error(error))"])
             }
             if let awaited, !responded, !Task.isCancelled {
                 try await resumeResponseStream(
@@ -1818,13 +1818,13 @@ public actor HTTPClientTransport: Transport {
             if httpResponse.statusCode == 202 {
                 let metadata: Logger.Metadata? =
                     if let rawContentType, !rawContentType.isEmpty {
-                        ["contentType": "\(MCPRequestHeaders.sanitized(rawContentType))"]
+                        ["contentType": "\(LogRedaction.peerText(rawContentType))"]
                     } else {
                         nil
                     }
                 logger.warning("Unexpected HTTP 202 Accepted for JSON-RPC request", metadata: metadata)
             } else {
-                logger.warning("Unexpected content type: \(MCPRequestHeaders.sanitized(rawContentType ?? ""))")
+                logger.warning("Unexpected content type: \(LogRedaction.peerText(rawContentType ?? ""))")
             }
             if let requestID = message.requestID {
                 deliverStreamLoss(
@@ -1878,7 +1878,7 @@ public actor HTTPClientTransport: Transport {
         lastEventID = nil
         if let newSessionID {
             self.sessionID = newSessionID
-            logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+            logger.debug("Session ID received")
         }
         if replaceOpenStreamAfterInitialize {
             // Stop an open standalone stream from a superseded session immediately so it
@@ -2353,7 +2353,7 @@ public actor HTTPClientTransport: Transport {
                 await reference.transport?.signalStandaloneStreamDispatched(generation: generation)
                 consecutiveFailures += 1
                 if !Task.isCancelled {
-                    logger.error("❌ SSE connection error (attempt #\(attemptCount)): \(error)")
+                    logger.error("❌ SSE connection error (attempt #\(attemptCount)): \(LogRedaction.error(error))")
                 } else {
                     logger.debug("⏹️ SSE task cancelled")
                 }
@@ -2479,8 +2479,8 @@ public actor HTTPClientTransport: Transport {
     )? {
         guard isConnected && usesSessions && standaloneStreamGeneration == generation else { return nil }
 
-        if let lastEventID = lastEventID {
-            logger.info("→ Resuming SSE stream with Last-Event-ID", metadata: ["lastEventID": "\(lastEventID)"])
+        if lastEventID != nil {
+            logger.debug("→ Resuming SSE stream with Last-Event-ID")
         } else {
             logger.info("→ Connecting to SSE stream (no last event ID to resume from)")
         }
@@ -2547,7 +2547,7 @@ public actor HTTPClientTransport: Transport {
                 if !wasReady, isReadyForStandaloneStream {
                     triggerSessionReadySignal()
                 }
-                logger.debug("Session ID received", metadata: ["sessionID": "\(newSessionID)"])
+                logger.debug("Session ID received")
             } else {
                 logger.warning("Ignoring Mcp-Session-Id on a GET stream redirected across origins")
             }
@@ -2575,15 +2575,17 @@ public actor HTTPClientTransport: Transport {
         logger.trace(
             "SSE event received",
             metadata: [
-                "type": "\(event.event ?? "message")",
-                "id": "\(event.id ?? "none")",
+                "type": "\(LogRedaction.peerText(event.event ?? "message"))",
+                "hasID": "\(event.id.map { !$0.isEmpty } ?? false)",
             ]
         )
 
         // An empty `id` resets the last event ID.
         if let eventID = event.id {
             lastEventID = eventID.isEmpty ? nil : eventID
-            logger.debug("Stored event ID for resumability", metadata: ["eventID": "\(eventID)"])
+            logger.debug(
+                eventID.isEmpty ? "Cleared event ID for resumability" : "Stored event ID for resumability"
+            )
         }
 
         if let retry = event.retry {
@@ -2981,7 +2983,6 @@ public actor HTTPClientTransport: Transport {
             logger.debug(
                 "Resuming a response stream",
                 metadata: [
-                    "lastEventID": "\(resumeFrom)",
                     "attempt": "\(attempts)",
                     "totalAttempt": "\(totalAttempts)",
                 ])
@@ -3003,7 +3004,7 @@ public actor HTTPClientTransport: Transport {
                 // A dropped connection is when resuming matters. Refusals,
                 // authorization failures and a closed transport are MCPErrors
                 // and still fail the request.
-                logger.debug("Resuming a response stream failed", metadata: ["error": "\(error)"])
+                logger.debug("Resuming a response stream failed", metadata: ["error": "\(LogRedaction.error(error))"])
                 continue
             }
             guard reply.statusCode == 200 else {
@@ -3064,7 +3065,7 @@ public actor HTTPClientTransport: Transport {
                 if Task.isCancelled { return }
                 // The replay would fail the same way.
                 if Self.isOversizedEvent(error) { throw error }
-                logger.debug("Resumed response stream failed", metadata: ["error": "\(error)"])
+                logger.debug("Resumed response stream failed", metadata: ["error": "\(LogRedaction.error(error))"])
             }
             if responded { return }
             // A server that polls (SEP-1699) closes streams that delivered
@@ -3083,7 +3084,7 @@ public actor HTTPClientTransport: Transport {
             logger.warning(
                 "Response stream total resumption limit reached",
                 metadata: [
-                    "requestID": "\(id)",
+                    "requestID": "\(LogRedaction.peerID(id))",
                     "totalAttempts": "\(totalAttempts)",
                     "maxTotalResumptions": "\(maxTotalResumptions)",
                 ])
@@ -3189,15 +3190,17 @@ public actor HTTPClientTransport: Transport {
                 logger.trace(
                     "SSE event received",
                     metadata: [
-                        "type": "\(event.event ?? "message")",
-                        "id": "\(event.id ?? "none")",
+                        "type": "\(LogRedaction.peerText(event.event ?? "message"))",
+                        "hasID": "\(event.id.map { !$0.isEmpty } ?? false)",
                     ]
                 )
 
                 // An empty `id` resets the last event ID.
                 if let eventID = event.id {
                     onEventID(eventID)
-                    logger.debug("Stored event ID for resumability", metadata: ["eventID": "\(eventID)"])
+                    logger.debug(
+                        eventID.isEmpty ? "Cleared event ID for resumability" : "Stored event ID for resumability"
+                    )
                 }
 
                 if let retry = event.retry {

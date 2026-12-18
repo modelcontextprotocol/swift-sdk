@@ -303,6 +303,60 @@ func asciiLowercased(_ byte: UInt8) -> UInt8 {
     (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
 }
 
+extension HTTPRequest: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary naming the HTTP method, path, header field names, and body byte count.
+    ///
+    /// Header values (such as `Authorization`, `Cookie`, and `Mcp-Session-Id`) and raw body bytes
+    /// are omitted so the request can be logged safely; read them from ``headers`` and ``body``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var description: String {
+        let names = sanitizedHeaderNames
+        return "HTTPRequest(method: \(LogRedaction.peerText(method)), path: \(redactedPath ?? "nil"), "
+            + "headers: \(names), bodyBytes: \(body?.count ?? 0))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var debugDescription: String { description }
+
+    fileprivate var sanitizedHeaderNames: [String] {
+        LogRedaction.sortedHeaderNames(of: headers)
+    }
+
+    fileprivate var redactedPath: String? {
+        path.map { raw in
+            let scalars = raw.unicodeScalars
+            let secondVisible = scalars.dropFirst().drop(while: LogRedaction.isIgnorablePrefixScalar).first
+            if raw == "*" || (scalars.first == "/" && secondVisible != "/" && secondVisible != "\\") {
+                let stripped =
+                    scalars.firstIndex(where: { $0 == "?" || $0 == "#" })
+                    .map { String(scalars[..<$0]) } ?? raw
+                return LogRedaction.peerText(stripped, limit: 256)
+            }
+            return LogRedaction.urlString(raw)
+        }
+    }
+}
+
+extension HTTPRequest: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "method": LogRedaction.peerText(method),
+                "path": redactedPath as Any,
+                "headers": sanitizedHeaderNames,
+                "bodyBytes": body?.count ?? 0,
+            ],
+            displayStyle: .struct)
+    }
+}
+
 /// HTTP status codes for JSON-RPC errors on stateless (2026-07-28) requests.
 enum JSONRPCErrorStatus {
     /// -32601 maps to 404; invalid request, invalid params and the
@@ -512,6 +566,49 @@ extension HTTPResponse {
             || (statusCode == 400 && headers.keys.contains {
                 $0.caseInsensitiveCompare(HTTPHeaderName.wwwAuthenticate) == .orderedSame
             })
+    }
+}
+
+extension HTTPResponse: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary naming the HTTP status code, header field names, and body kind.
+    ///
+    /// Header values (such as `Set-Cookie`, `WWW-Authenticate`, and `MCP-Session-Id`) and raw
+    /// body bytes are omitted so the response can be logged safely; read them from ``headers``
+    /// and ``body``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var description: String {
+        let names = LogRedaction.sortedHeaderNames(of: headers)
+        return "HTTPResponse(statusCode: \(statusCode), headers: \(names), body: \(bodySummary))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var debugDescription: String { description }
+
+    fileprivate var bodySummary: String {
+        switch body {
+        case .empty: "empty"
+        case .data(let data): "data(\(data.count) bytes)"
+        case .stream: "stream"
+        }
+    }
+}
+
+extension HTTPResponse: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "statusCode": statusCode,
+                "headers": LogRedaction.sortedHeaderNames(of: headers),
+                "body": bodySummary,
+            ],
+            displayStyle: .struct)
     }
 }
 

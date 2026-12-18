@@ -222,6 +222,28 @@ extension OAuthConfiguration {
     }
 }
 
+extension OAuthConfiguration.DPoP: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary naming only ``keyThumbprint`` without exposing the private signing key.
+    public var description: String {
+        "DPoP(keyThumbprint: \(keyThumbprint))"
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.DPoP: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "keyThumbprint": keyThumbprint
+            ],
+            displayStyle: .struct)
+    }
+}
+
 /// Signs DPoP proofs (RFC 9449 §4) and remembers server nonces (§8, §9).
 ///
 /// Nonces are kept per origin, separately for authorization servers and

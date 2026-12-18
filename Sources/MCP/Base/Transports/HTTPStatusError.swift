@@ -83,8 +83,24 @@ extension HTTPStatusError: CustomDebugStringConvertible {
     ///
     /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
     public var debugDescription: String {
-        let names = headers.keys.sorted { $0.lowercased() < $1.lowercased() }
+        let names = LogRedaction.sortedHeaderNames(of: headers)
         return
             "HTTPStatusError(statusCode: \(statusCode), isSessionExpired: \(isSessionExpired), headers: \(names))"
+    }
+}
+
+extension HTTPStatusError: CustomReflectable {
+    /// A mirror with the same redactions as ``debugDescription``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``headers``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "statusCode": statusCode,
+                "isSessionExpired": isSessionExpired,
+                "headers": LogRedaction.sortedHeaderNames(of: headers),
+            ],
+            displayStyle: .struct)
     }
 }

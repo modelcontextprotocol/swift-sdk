@@ -137,7 +137,8 @@ fixes merged to `main` after it (up to `234e412`), with before and after code:
   `StorageError` and `clearAll()`; and `OAuthAuthorizationError` is a struct (`CustomStringConvertible`,
   `Code: Codable`) with renamed codes (`protectedResourceMetadataDiscoveryFailed`,
   `clientIDMetadataDocumentNotSupported`, `insecureEndpoint`), removed `pkceS256Unavailable`,
-  thirteen new codes (including `metadataUnavailable` with redacted URLs), `statusCode: Int?`, and
+  thirteen new codes (including `metadataUnavailable` with redacted URLs), `statusCode: Int?`,
+  omitted `expected`/`actual` CSRF state values on `authorizationResponseStateMismatch`, and
   unavailable value-taking factories
   ([OAuth configuration](docs/migration.md#oauth-configuration),
   [OAuthAuthorizationError](docs/migration.md#oauthauthorizationerror)).
@@ -532,6 +533,18 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
+- Hardened logging, error formatting, and reflection redaction: added redacted
+  `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
+  `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
+  `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,
+  and `CustomReflectable` conformances to `OAuthAccessToken`, `OAuthConfiguration`,
+  `OAuthConfiguration.EndpointOverrides`, `OAuthConfiguration.TokenEndpointAuthentication`,
+  `OAuthConfiguration.DPoP`, `OAuthTokenExchange.Request`, `OAuthTokenExchange.Response`,
+  `HTTPRequest`, and `HTTPResponse`; formatted `MCPError.transportError` through redacted error
+  summaries (omitting `URLError` URLs on the JSON-RPC wire) and redacted
+  `MCPError.resourceNotFound` URIs in descriptions and mirrors (keeping JSON-RPC wire encoding
+  unchanged); omitted raw session IDs, SSE event IDs, null-ID response payloads, and malformed frame
+  bytes from logs; and sanitized peer-controlled strings across client, server, and HTTP transports.
 - `HTTPClientTransport.defaultConfiguration` sets `urlCache = nil` and
   `requestCachePolicy = .reloadIgnoringLocalCacheData`, avoiding on-disk `URLCache` I/O for
   uncacheable JSON-RPC traffic while leaving cookies unchanged.

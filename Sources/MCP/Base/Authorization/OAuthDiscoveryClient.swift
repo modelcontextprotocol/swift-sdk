@@ -63,7 +63,7 @@ extension OAuthMetadataFetch {
             throw error
         } catch {
             return .unavailable(
-                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: error.localizedDescription))
+                OAuthAuthorizationError.makeMetadataUnavailable(url: url, reason: LogRedaction.error(error)))
         }
         guard let http = response as? HTTPURLResponse else {
             return .unavailable(
