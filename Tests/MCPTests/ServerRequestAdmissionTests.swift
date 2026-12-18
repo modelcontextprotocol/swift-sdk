@@ -163,6 +163,10 @@ struct ServerRequestAdmissionTests {
     func configuration() throws {
         #expect(Server.Configuration().maximumConcurrentRequests == nil)
         #expect(Server.Configuration().maximumQueuedRequests == 0)
+        let legacyInitializer: (Bool, [String], [String: CacheHint], CacheHint, Int, Int, Int)
+            -> Server.Configuration = Server.Configuration.init
+        let legacy = legacyInitializer(false, Version.stateless + Version.handshake, [:], .uncached, 1000, 100, 256)
+        #expect(legacy == Server.Configuration(maximumConcurrentRequests: nil))
         var config = Server.Configuration(maximumConcurrentRequests: 0, maximumQueuedRequests: -1)
         #expect(config.maximumConcurrentRequests == 1 && config.maximumQueuedRequests == 0)
         config.maximumConcurrentRequests = -99; config.maximumQueuedRequests = -99

@@ -112,6 +112,36 @@ public actor Server {
         ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
         ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
         ///   - maximumSubscriptionsPerStream: See ``maximumSubscriptionsPerStream``.
+        public init(
+            isStrict: Bool = false,
+            protocolVersions: [String] = Version.stateless + Version.handshake,
+            cacheHints: [String: CacheHint] = [:],
+            defaultCacheHint: CacheHint = .uncached,
+            maximumSubscriptionStreams: Int = 1000,
+            maximumSubscriptionStreamsPerPrincipal: Int = 100,
+            maximumSubscriptionsPerStream: Int = 256
+        ) {
+            self.init(
+                isStrict: isStrict,
+                protocolVersions: protocolVersions,
+                cacheHints: cacheHints,
+                defaultCacheHint: defaultCacheHint,
+                maximumSubscriptionStreams: maximumSubscriptionStreams,
+                maximumSubscriptionStreamsPerPrincipal: maximumSubscriptionStreamsPerPrincipal,
+                maximumSubscriptionsPerStream: maximumSubscriptionsPerStream,
+                maximumConcurrentRequests: nil)
+        }
+
+        /// Creates a server configuration with explicit request admission settings.
+        ///
+        /// - Parameters:
+        ///   - isStrict: See ``isStrict``.
+        ///   - protocolVersions: See ``protocolVersions``.
+        ///   - cacheHints: See ``cacheHints``.
+        ///   - defaultCacheHint: See ``defaultCacheHint``.
+        ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
+        ///   - maximumSubscriptionsPerStream: See ``maximumSubscriptionsPerStream``.
         ///   - maximumConcurrentRequests: See ``maximumConcurrentRequests``.
         ///   - maximumQueuedRequests: See ``maximumQueuedRequests``.
         public init(
@@ -122,7 +152,7 @@ public actor Server {
             maximumSubscriptionStreams: Int = 1000,
             maximumSubscriptionStreamsPerPrincipal: Int = 100,
             maximumSubscriptionsPerStream: Int = 256,
-            maximumConcurrentRequests: Int? = nil,
+            maximumConcurrentRequests: Int?,
             maximumQueuedRequests: Int = 0
         ) {
             self.isStrict = isStrict
