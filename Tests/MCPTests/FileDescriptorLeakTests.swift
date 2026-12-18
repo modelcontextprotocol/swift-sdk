@@ -225,7 +225,7 @@ struct FileDescriptorLeakTests {
                     for fd in s.activeConnections {
                         _ = shutdown(fd, Int32(SHUT_RDWR))
                     }
-                    return !wasStopped
+                    return !wasStopped && !s.listenerClosed
                 }
                 if shouldWake {
                     LoopbackTCP.wakeListener(onPort: port)
@@ -363,7 +363,7 @@ struct FileDescriptorLeakTests {
                     for fd in s.accepted {
                         _ = shutdown(fd, Int32(SHUT_RDWR))
                     }
-                    return !wasStopped
+                    return !wasStopped && !s.closed
                 }
                 if shouldWake {
                     LoopbackTCP.wakeListener(onPort: port)
@@ -875,10 +875,10 @@ struct FileDescriptorLeakTests {
                     listener.cancel()
                     let flushed = Atomic<Bool>(false)
                     queue.async { flushed.store(true, ordering: .releasing) }
-                    _ = await eventually(within: .seconds(5)) { flushed.load(ordering: .acquiring) }
+                    _ = await eventually(within: .seconds(30)) { flushed.load(ordering: .acquiring) }
                     let tasks = tracker.takeAll()
                     for task in tasks { task.cancel() }
-                    _ = await eventually(within: .seconds(5)) { tracker.activeCount == 0 }
+                    _ = await eventually(within: .seconds(30)) { tracker.activeCount == 0 }
                     throw error
                 }
 
@@ -972,7 +972,13 @@ struct FileDescriptorLeakTests {
                 await client.disconnect()
             }
 
-            let stalledAcceptor = try StalledTCPAcceptor()
+            let stalledAcceptor: StalledTCPAcceptor
+            do {
+                stalledAcceptor = try StalledTCPAcceptor()
+            } catch {
+                await listener.stop()
+                throw error
+            }
             do {
                 try await oneCycle(verifyActiveSocket: true)
                 for _ in 1..<45 { try await oneCycle() }

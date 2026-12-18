@@ -116,7 +116,7 @@ final class LoopbackHTTPServer: @unchecked Sendable {
             for fd in activeConnections {
                 _ = shutdown(fd, Int32(SHUT_RDWR))
             }
-            return !wasStopped
+            return !wasStopped && !listenerClosed
         }
         if shouldWake {
             LoopbackTCP.wakeListener(onPort: port)
