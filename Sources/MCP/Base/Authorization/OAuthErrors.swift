@@ -126,7 +126,7 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         /// The authorization response has no `state` parameter.
         public static let authorizationResponseMissingState = Code(rawValue: "authorizationResponseMissingState")
         /// The `state` of the authorization response is not the one sent, which may indicate a
-        /// CSRF attack: ``expected``, ``actual``.
+        /// CSRF attack. Raw `state` values are omitted from the error to avoid logging CSRF tokens.
         public static let authorizationResponseStateMismatch = Code(rawValue: "authorizationResponseStateMismatch")
         /// The authorization response has no `code` parameter.
         public static let authorizationResponseMissingCode = Code(rawValue: "authorizationResponseMissingCode")
@@ -277,10 +277,13 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
 
     /// A localized human-readable description of the authorization failure.
     public var errorDescription: String? {
-        let expected = expected.joined(separator: ", ")
-        let actual = actual.joined(separator: ", ")
-        let context = context ?? "URL"
-        let url = url ?? ""
+        let expected = redactedExpected.joined(separator: ", ")
+        let actual = redactedActual.joined(separator: ", ")
+        let context = context.map { LogRedaction.displayText($0, limit: 128) } ?? "URL"
+        let url = redactedURL ?? ""
+        let clientID = redactedClientID ?? ""
+        let oauthError = oauthError.map { LogRedaction.displayText($0, limit: 128) }
+        let detail = detail.map { LogRedaction.displayText($0, limit: 512) }
         switch code {
         case .missingAuthorizationServer:
             return "No authorization server was found in protected resource metadata"
@@ -305,7 +308,7 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         case .invalidResourceURI:
             return "Invalid resource URI: \(detail ?? "")"
         case .invalidClientIDMetadataURL:
-            return "Client ID metadata document URL must use https and include a path: \(clientID ?? "")"
+            return "Client ID metadata document URL must use https and include a path: \(clientID)"
         case .protectedResourceMismatch:
             let mismatch = "Protected resource metadata resource mismatch. Expected \(expected), got \(actual)"
             return detail.map { "\(mismatch). \($0)" } ?? mismatch
@@ -325,7 +328,7 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
             return "Client registration response is invalid"
         case .clientIDMetadataDocumentNotSupported:
             return
-                "Authorization server does not support Client ID Metadata Documents; configure pre-registered credentials or ensure the server advertises client_id_metadata_document_supported: \(clientID ?? "")"
+                "Authorization server does not support Client ID Metadata Documents; configure pre-registered credentials or ensure the server advertises client_id_metadata_document_supported: \(clientID)"
         case .privateIPAddressBlocked:
             return
                 "\(context) resolves to a private or reserved IP address which is blocked for SSRF protection: \(url)"
@@ -344,7 +347,7 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         case .authorizationResponseMissingState:
             return "Authorization response is missing state"
         case .authorizationResponseStateMismatch:
-            return "Authorization response state mismatch. Expected \(expected), got \(actual)"
+            return "Authorization response state mismatch"
         case .authorizationResponseMissingCode:
             return "Authorization response is missing the authorization code"
         case .pkceCodeChallengeMethodsMissing:
@@ -579,7 +582,7 @@ extension OAuthAuthorizationError {
     @available(
         *, unavailable,
         message:
-            "Use OAuthAuthorizationError(code: .authorizationResponseStateMismatch, expected:actual:); to match, catch .authorizationResponseStateMismatch and read expected or actual"
+            "Use OAuthAuthorizationError(code: .authorizationResponseStateMismatch); to match, catch .authorizationResponseStateMismatch"
     )
     public static func authorizationResponseStateMismatch(expected: String, actual: String) -> Self { fatalError() }
 
@@ -659,8 +662,8 @@ extension OAuthAuthorizationError {
         Self(code: .authorizationResponseRedirectMismatch, expected: [expected], actual: [actual])
     }
 
-    static func makeAuthorizationResponseStateMismatch(expected: String, actual: String) -> Self {
-        Self(code: .authorizationResponseStateMismatch, expected: [expected], actual: [actual])
+    static func makeAuthorizationResponseStateMismatch() -> Self {
+        Self(code: .authorizationResponseStateMismatch)
     }
 
     static func makePKCES256NotSupported(advertisedMethods: [String]) -> Self {
@@ -689,5 +692,99 @@ extension OAuthAuthorizationError {
 
     static func makeMetadataUnavailable(url: URL, reason: String) -> Self {
         Self(code: .metadataUnavailable, url: OAuthURLPolicy.redacted(url), detail: reason)
+    }
+}
+
+// MARK: - Descriptions & Reflection
+
+extension OAuthAuthorizationError: CustomDebugStringConvertible {
+    /// A redacted structured summary of the authorization error.
+    ///
+    /// URLs omit user information, queries, and fragments, and
+    /// ``Code/authorizationResponseStateMismatch`` omits ``expected`` and ``actual``.
+    public var debugDescription: String {
+        var parts = ["code: \(code.rawValue)"]
+        if let statusCode {
+            parts.append("statusCode: \(statusCode)")
+        }
+        if let sanitizedOAuthError, !sanitizedOAuthError.isEmpty {
+            parts.append("oauthError: \(sanitizedOAuthError)")
+        }
+        if let sanitizedContext, !sanitizedContext.isEmpty {
+            parts.append("context: \(sanitizedContext)")
+        }
+        if let redactedURL, !redactedURL.isEmpty {
+            parts.append("url: \(redactedURL)")
+        }
+        if let redactedClientID, !redactedClientID.isEmpty {
+            parts.append("clientID: \(redactedClientID)")
+        }
+        if let sanitizedDetail, !sanitizedDetail.isEmpty {
+            parts.append("detail: \(sanitizedDetail)")
+        }
+        if code != .authorizationResponseStateMismatch {
+            if !redactedExpected.isEmpty {
+                parts.append("expected: \(redactedExpected)")
+            }
+            if !redactedActual.isEmpty {
+                parts.append("actual: \(redactedActual)")
+            }
+        }
+        return "OAuthAuthorizationError(\(parts.joined(separator: ", ")))"
+    }
+
+    var sanitizedOAuthError: String? {
+        oauthError.map { LogRedaction.peerText($0, limit: 128) }
+    }
+
+    var sanitizedContext: String? {
+        context.map { LogRedaction.peerText($0, limit: 128) }
+    }
+
+    var sanitizedDetail: String? {
+        detail.map { LogRedaction.peerText($0, limit: 512) }
+    }
+
+    var redactedURL: String? {
+        url.map(LogRedaction.urlString)
+    }
+
+    var redactedClientID: String? {
+        clientID.map { raw in
+            switch code {
+            case .invalidClientIDMetadataURL, .clientIDMetadataDocumentNotSupported:
+                return LogRedaction.urlString(raw)
+            default:
+                return LogRedaction.clientID(raw)
+            }
+        }
+    }
+
+    var redactedExpected: [String] {
+        expected.map(LogRedaction.urlIfPresent)
+    }
+
+    var redactedActual: [String] {
+        actual.map(LogRedaction.urlIfPresent)
+    }
+}
+
+extension OAuthAuthorizationError: CustomReflectable {
+    /// A mirror with the same redactions as ``debugDescription``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        var children: [(label: String?, value: Any)] = [
+            ("code", code),
+            ("statusCode", statusCode as Any),
+            ("oauthError", sanitizedOAuthError as Any),
+            ("context", sanitizedContext as Any),
+            ("url", redactedURL as Any),
+            ("clientID", redactedClientID as Any),
+            ("detail", sanitizedDetail as Any),
+        ]
+        if code != .authorizationResponseStateMismatch {
+            children.append(("expected", redactedExpected))
+            children.append(("actual", redactedActual))
+        }
+        return Mirror(self, children: children, displayStyle: .struct)
     }
 }

@@ -105,7 +105,7 @@ extension HTTPAuthorizationChallenge: CustomStringConvertible, CustomDebugString
     /// The endpoint is shown without user information, query and fragment.
     public var description: String {
         "HTTPAuthorizationChallenge(statusCode: \(statusCode), endpoint: \(redactedEndpoint), "
-            + "operationKey: \(operationKey ?? "nil"), headers: \(headerNames))"
+            + "operationKey: \(sanitizedOperationKey ?? "nil"), headers: \(headerNames))"
     }
 
     /// The same as ``description``.
@@ -113,11 +113,16 @@ extension HTTPAuthorizationChallenge: CustomStringConvertible, CustomDebugString
 
     /// The names of the headers, without their values.
     private var headerNames: [String] {
-        headers.keys.sorted { $0.lowercased() < $1.lowercased() }
+        LogRedaction.sortedHeaderNames(of: headers)
     }
 
     /// The endpoint without user information, query and fragment, which can carry secrets.
-    private var redactedEndpoint: String { OAuthURLPolicy.redacted(endpoint) }
+    private var redactedEndpoint: String { LogRedaction.url(endpoint) }
+
+    /// The sanitized operation key for safe logging.
+    private var sanitizedOperationKey: String? {
+        operationKey.map { LogRedaction.peerText($0) }
+    }
 }
 
 extension HTTPAuthorizationChallenge: CustomReflectable {
@@ -128,7 +133,7 @@ extension HTTPAuthorizationChallenge: CustomReflectable {
             children: [
                 "statusCode": statusCode,
                 "endpoint": redactedEndpoint,
-                "operationKey": operationKey as Any,
+                "operationKey": sanitizedOperationKey as Any,
                 "headers": headerNames,
             ],
             displayStyle: .struct)

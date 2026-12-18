@@ -151,9 +151,16 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
 
     /// A stream of the session: the standalone GET stream, or the stream of
     /// one request. No request ID names the standalone stream.
-    private enum StreamKey: Hashable {
+    private enum StreamKey: Hashable, CustomStringConvertible {
         case standalone
         case request(ID)
+
+        var description: String {
+            switch self {
+            case .standalone: "standalone"
+            case .request(let id): "request(\(LogRedaction.peerID(id)))"
+            }
+        }
 
         /// The stream's part of an SSE event ID, `<prefix>_<counter>`: `g`
         /// for the standalone stream, `n` and the number for a number ID,
@@ -473,7 +480,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 routeServerInitiatedMessage(data)
             }
         case .invalid(let method, _, _):
-            logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+            logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(LogRedaction.peerText(method))"])
         case .invalidResponse:
             logger.warning("Invalid outgoing response dropped")
         }
@@ -1000,7 +1007,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         streamGenerations[.request(requestID)] = nil
         requestSSEContinuations.removeValue(forKey: requestID)?.finish()
         if storedEventCounts[.request(requestID)] == nil { evictedThrough[.request(requestID)] = nil }
-        logger.debug("Released a cancelled request", metadata: ["requestID": "\(requestID)"])
+        logger.debug("Released a cancelled request", metadata: ["requestID": "\(LogRedaction.peerID(requestID))"])
     }
 
     // MARK: - Message Routing
@@ -1013,7 +1020,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         guard let continuation = requestSSEContinuations[requestID] else {
             logger.debug(
                 "No active stream for request, message stored for replay",
-                metadata: ["requestID": "\(requestID)"]
+                metadata: ["requestID": "\(LogRedaction.peerID(requestID))"]
             )
             return
         }
@@ -1729,7 +1736,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         guard requestStreamsWithEventID.contains(requestID),
             let continuation = requestSSEContinuations[requestID]
         else { return }
-        logger.debug("Closing SSE stream for request", metadata: ["requestID": "\(requestID)"])
+        logger.debug("Closing SSE stream for request", metadata: ["requestID": "\(LogRedaction.peerID(requestID))"])
         detachSSEStream(for: .request(requestID), continuation: continuation)
     }
 

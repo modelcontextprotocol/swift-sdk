@@ -266,7 +266,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             if scanned.jsonrpcIs2_0 && !scanned.hasMethod && (scanned.hasResult || scanned.hasError) {
                 if let id = scanned.id, let idRange = scanned.idValueRange {
                     guard let exchange = exchanges.removeValue(forKey: id) else {
-                        logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])
+                        logger.debug("No waiter for response", metadata: ["requestID": "\(LogRedaction.peerID(id))"])
                         return
                     }
                     let spliced = TopLevelJSONScanner.splice(
@@ -297,7 +297,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 else {
                     logger.debug(
                         "Message without an in-flight request dropped in stateless mode",
-                        metadata: ["method": "\(method)"]
+                        metadata: ["method": "\(LogRedaction.peerText(method))"]
                     )
                     return
                 }
@@ -308,7 +308,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                     else {
                         logger.error(
                             "Failed to rewrite outgoing subscription ID",
-                            metadata: ["requestID": "\(related)", "method": "\(method)"])
+                            metadata: ["requestID": "\(LogRedaction.peerID(related))", "method": "\(LogRedaction.peerText(method))"])
                         return
                     }
                     payload = rewrittenSub
@@ -334,7 +334,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             // The server answers with the internal id the transport gave
             // the request.
             guard let exchange = exchanges.removeValue(forKey: id) else {
-                logger.debug("No waiter for response", metadata: ["requestID": "\(id)"])
+                logger.debug("No waiter for response", metadata: ["requestID": "\(LogRedaction.peerID(id))"])
                 return
             }
             guard let rewritten = JSONRPCMessageFields.replacingIDReadingErrorCode(in: data, with: exchange.clientID)
@@ -362,7 +362,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             else {
                 logger.debug(
                     "Message without an in-flight request dropped in stateless mode",
-                    metadata: ["method": "\(method)"]
+                    metadata: ["method": "\(LogRedaction.peerText(method))"]
                 )
                 return
             }
@@ -374,7 +374,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 else {
                     logger.error(
                         "Failed to rewrite outgoing subscription ID",
-                        metadata: ["requestID": "\(related)", "method": "\(method)"])
+                        metadata: ["requestID": "\(LogRedaction.peerID(related))", "method": "\(LogRedaction.peerText(method))"])
                     return
                 }
                 payload = rewrittenSub
@@ -384,14 +384,14 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             exchange.outgoing.yield(.message(payload))
 
         case .invalid(let method, _, _):
-            logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(method)"])
+            logger.warning("Invalid outgoing message dropped", metadata: ["method": "\(LogRedaction.peerText(method))"])
         case .invalidResponse:
             logger.warning("Invalid outgoing response dropped")
         }
     }
 
     private func failUnrewritableResponse(exchange: Exchange, internalID: ID) {
-        logger.error("Failed to rewrite outgoing response ID", metadata: ["requestID": "\(internalID)"])
+        logger.error("Failed to rewrite outgoing response ID", metadata: ["requestID": "\(LogRedaction.peerID(internalID))"])
         let error = MCPError.internalError("Response could not be rewritten for client ID")
         let fallback =
             (try? MCPJSON.makeEncoder().encode(AnyMethod.response(id: exchange.clientID, error: error)))

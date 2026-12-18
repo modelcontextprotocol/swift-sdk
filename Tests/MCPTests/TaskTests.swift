@@ -4,6 +4,10 @@ import Testing
 
 @testable import MCP
 
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
 // Tasks (SEP-1686, SEP-2663): the wire forms of both generations, and the
 // server at 2026-07-28.
 
@@ -1143,6 +1147,52 @@ struct StatelessTaskServerTests {
         defer { Task { await server.stop() } }
         let done = try await server.wait(try #require(try await server.call("protocolError")["taskId"]?.stringValue))
         #expect(done["statusMessage"]?.stringValue?.contains("nope") == true)
+    }
+
+    @Test("A task failing with transportError(URLError) omits the failing URL from statusMessage")
+    func transportErrorStatusMessageOmitsURL() async throws {
+        let manager = TaskManager()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "upstream", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
+        }
+        await server.setHandler(for: CallTool.self) { _, handlerContext in
+            try await handlerContext.runAsTask { _ in
+                let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
+                let urlError = URLError(
+                    .cannotConnectToHost,
+                    userInfo: [
+                        NSURLErrorFailingURLErrorKey: upstreamURL,
+                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                    ]
+                )
+                throw MCPError.transportError(urlError)
+            }
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let created = try await wire.send(
+            message(id: 1, method: CallTool.name, params: ["name": "upstream"], capabilities: tasksCapabilities))
+        let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        var task: [String: Value] = [:]
+        while ContinuousClock.now < deadline {
+            let got = try await wire.send(
+                message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
+            task = got.first?.objectValue?["result"]?.objectValue ?? [:]
+            if task["status"] == "failed" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(task["status"] == "failed")
+        let statusMessage = try #require(task["statusMessage"]?.stringValue)
+        #expect(statusMessage == "Transport error: URLError(code: \(URLError.cannotConnectToHost.rawValue))")
+        #expect(!statusMessage.contains("internal.example.com"))
+        #expect(!statusMessage.contains("pass-secret"))
+        #expect(!statusMessage.contains("query-secret"))
     }
 
     @Test("Without a principal hook only the overall limit applies")

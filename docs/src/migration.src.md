@@ -726,9 +726,11 @@ Its `code` says what failed, and properties carry the details: `statusCode`,
   `registrationRequestFailed`, `registrationResponseInvalid`, and
   `metadataUnavailable`).
 - `statusCode` is `Int?` (`nil` when the response is not an HTTP response).
-  Error descriptions and messages redact URL user information, queries, and
-  fragments. `HTTPClientTransport` throws `OAuthAuthorizationError` wrapped in
-  `MCPError.transportError(_:)` ([HTTP client errors](#http-client-errors)).
+  Error descriptions, debug descriptions, and mirrors redact URL user
+  information, queries, and fragments, and `.authorizationResponseStateMismatch`
+  intentionally leaves `expected` and `actual` empty so CSRF state tokens are
+  not stored or logged. `HTTPClientTransport` throws `OAuthAuthorizationError`
+  wrapped in `MCPError.transportError(_:)` ([HTTP client errors](#http-client-errors)).
   More codes can appear in a minor release, so a `switch` needs a `default`.
   See [Authorization](#authorization).
 
@@ -1059,8 +1061,11 @@ The descriptions changed, so match on the error rather than its text:
   `Method not allowed` instead of `Server does not support streaming`, and an
   unlisted status, which reads `Unexpected HTTP response: <status>` without the
   content type in parentheses.
-- An authorizer error reads as the error's own description, without
-  `Authorization flow failed: `.
+- An `OAuthAuthorizationError` reads as its redacted description, without
+  `Authorization flow failed: `. Other transport and custom authorizer errors
+  use the SDK's redacted summary (for example `URLError(code: -1009)` or the
+  Swift type name for custom `Error` types) rather than echoing arbitrary
+  `localizedDescription` text.
 
 The error's `code` is -32001 instead of -32603. A server handler that calls
 another server through a `Client` and lets such an error propagate now answers

@@ -265,10 +265,7 @@ struct AuthorizationCodeFlow: Sendable {
         }
 
         guard state == expectedState else {
-            throw OAuthAuthorizationError.makeAuthorizationResponseStateMismatch(
-                expected: expectedState,
-                actual: state
-            )
+            throw OAuthAuthorizationError.makeAuthorizationResponseStateMismatch()
         }
 
         if let expectedIssuer {

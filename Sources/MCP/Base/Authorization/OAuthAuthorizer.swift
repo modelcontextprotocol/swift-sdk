@@ -1292,7 +1292,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
         guard let resourceURL = URL(string: resource) else {
             throw OAuthAuthorizationError.makeInvalidResourceURI(
-                "Protected resource metadata contains an invalid resource URI: \(resource)"
+                "Protected resource metadata contains an invalid resource URI"
             )
         }
 

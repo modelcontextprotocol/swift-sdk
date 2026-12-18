@@ -994,3 +994,136 @@ extension Date {
         return numericDate
     }
 }
+
+// MARK: - TokenEndpointAuthentication Descriptions & Reflection
+
+extension OAuthConfiguration.TokenEndpointAuthentication: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary naming the authentication method and client ID without exposing secrets.
+    ///
+    /// Client secrets (for `client_secret_basic` and `client_secret_post`) and internal signing
+    /// closures are omitted. For Client ID Metadata Documents, user information, queries, and
+    /// fragments are stripped from the URL.
+    public var description: String {
+        switch method {
+        case .clientIDMetadataDocument(let url):
+            return "TokenEndpointAuthentication(method: \(methodName), metadataURL: \(LogRedaction.url(url)))"
+        default:
+            return "TokenEndpointAuthentication(method: \(methodName), clientID: \(redactedClientID))"
+        }
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+
+    fileprivate var redactedClientID: String {
+        if case .clientIDMetadataDocument(let url) = method {
+            return LogRedaction.url(url)
+        }
+        return LogRedaction.clientID(clientID)
+    }
+}
+
+extension OAuthConfiguration.TokenEndpointAuthentication: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        var children: [(label: String?, value: Any)] = [
+            ("clientID", redactedClientID),
+            ("method", methodName),
+        ]
+        if case .clientIDMetadataDocument(let url) = method {
+            children.append(("metadataURL", LogRedaction.url(url)))
+        }
+        return Mirror(self, children: children, displayStyle: .struct)
+    }
+}
+
+// MARK: - EndpointOverrides & OAuthConfiguration Descriptions & Reflection
+
+extension OAuthConfiguration.EndpointOverrides: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary of the configured endpoint overrides without URL credentials, queries, or fragments.
+    public var description: String {
+        "EndpointOverrides("
+            + "protectedResourceMetadataURL: \(protectedResourceMetadataURL.map(LogRedaction.url) ?? "nil"), "
+            + "authorizationServer: \(authorizationServer.map(LogRedaction.url) ?? "nil"), "
+            + "tokenEndpoint: \(tokenEndpoint.map(LogRedaction.url) ?? "nil"), "
+            + "resource: \(resource.map(LogRedaction.url) ?? "nil"))"
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.EndpointOverrides: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "protectedResourceMetadataURL": protectedResourceMetadataURL.map(LogRedaction.url) as Any,
+                "authorizationServer": authorizationServer.map(LogRedaction.url) as Any,
+                "tokenEndpoint": tokenEndpoint.map(LogRedaction.url) as Any,
+                "resource": resource.map(LogRedaction.url) as Any,
+            ],
+            displayStyle: .struct)
+    }
+}
+
+extension OAuthConfiguration: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary of the OAuth configuration that omits secret values.
+    ///
+    /// ``additionalTokenRequestParameters`` reports only sorted parameter names without their
+    /// values, ``authentication`` and ``dpop`` use their redacted summaries, and all URLs omit
+    /// user information, queries, and fragments.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``additionalTokenRequestParameters``.
+    public var description: String {
+        let paramKeys = LogRedaction.sortedHeaderNames(of: additionalTokenRequestParameters)
+        let redirect = authorizationRedirectURI.map(LogRedaction.url) ?? "nil"
+        let dpopSummary = dpop.map(\.description) ?? "nil"
+        let appType = applicationType.map(\.rawValue) ?? "nil"
+        return "OAuthConfiguration("
+            + "grantType: \(grantType), "
+            + "authentication: \(authentication), "
+            + "endpointOverrides: \(endpointOverrides), "
+            + "authorizationRedirectURI: \(redirect), "
+            + "additionalTokenRequestParameterKeys: \(paramKeys), "
+            + "clientName: \(LogRedaction.peerText(clientName)), "
+            + "applicationType: \(appType), "
+            + "allowsDiscoveredAuthorizationServer: \(allowsDiscoveredAuthorizationServer), "
+            + "dpop: \(dpopSummary), "
+            + "proactiveRefreshWindow: \(proactiveRefreshWindow))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``additionalTokenRequestParameters``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``additionalTokenRequestParameters``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "grantType": grantType,
+                "authentication": authentication,
+                "authorizationLimits": authorizationLimits,
+                "endpointOverrides": endpointOverrides,
+                "authorizationRedirectURI": authorizationRedirectURI.map(LogRedaction.url) as Any,
+                "additionalTokenRequestParameterKeys": LogRedaction.sortedHeaderNames(
+                    of: additionalTokenRequestParameters),
+                "clientName": LogRedaction.peerText(clientName),
+                "applicationType": applicationType as Any,
+                "hasAccessTokenProvider": accessTokenProvider != nil,
+                "hasAssertionProvider": assertionProvider != nil,
+                "allowsDiscoveredAuthorizationServer": allowsDiscoveredAuthorizationServer,
+                "dpop": dpop as Any,
+                "hasAuthorizationDelegate": authorizationDelegate != nil,
+                "proactiveRefreshWindow": proactiveRefreshWindow,
+            ],
+            displayStyle: .struct)
+    }
+}
