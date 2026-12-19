@@ -13,6 +13,48 @@
 
     print("HelloClient starts HelloServer as a subprocess, which this platform cannot do.")
     exit(1)
+#elseif os(Windows)
+    // Foundation's `FileHandle` has no `fileDescriptor` on Windows, so this variant makes
+    // the pipes with swift-system and hands the server its ends as file handles.
+    import Foundation
+    import MCP
+    import SystemPackage
+
+    let serverPath =
+        CommandLine.arguments.dropFirst().first
+        ?? URL(fileURLWithPath: CommandLine.arguments[0])
+            .deletingLastPathComponent().appendingPathComponent("HelloServer.exe").path
+
+    let (serverInput, toServer) = try FileDescriptor.pipe()
+    let (fromServer, serverOutput) = try FileDescriptor.pipe()
+    let serverStandardInput = FileHandle(fileDescriptor: serverInput.rawValue, closeOnDealloc: true)
+    let serverStandardOutput = FileHandle(fileDescriptor: serverOutput.rawValue, closeOnDealloc: true)
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: serverPath)
+    process.standardInput = serverStandardInput
+    process.standardOutput = serverStandardOutput
+    try process.run()
+    // The server has its own copies of its ends now.
+    try serverStandardInput.close()
+    try serverStandardOutput.close()
+
+    let transport = StdioTransport(input: fromServer, output: toServer)
+    let client = Client(name: "hello-client", version: "1.0.0")
+    try await client.connect(transport: transport)
+
+    let tools = try await client.listTools().tools
+    print("Tools:", tools.map(\.name).joined(separator: ", "))
+
+    let result = try await client.callTool(name: "greet", arguments: ["name": "Swift"])
+    for text in result.content.compactMap(\.textValue) {
+        print(text)
+    }
+
+    await client.disconnect()
+    try toServer.close()  // EOF on the server's stdin: it exits.
+    process.waitUntilExit()
+    try fromServer.close()
+    exit(result.isError ? 1 : 0)
 #else
     // snippet: hello-client-spawn
     import Foundation

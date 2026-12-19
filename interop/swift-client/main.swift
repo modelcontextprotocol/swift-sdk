@@ -840,7 +840,10 @@ func makeClient(_ options: Options, _ counters: Counters, tasks: Bool = false, a
 /// there `--stdio` fails and only `--url` works.
 final class Connection: @unchecked Sendable {
     let transport: any Transport
-    #if !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
+    #if os(Windows)
+        private var process: Process?
+        private var toServer: FileDescriptor?
+    #elseif !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
         private var process: Process?
         private var toServer: Pipe?
     #endif
@@ -859,6 +862,24 @@ final class Connection: @unchecked Sendable {
         }
         #if os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
             throw Failure("--stdio needs a platform that can start a process; use --url")
+        #elseif os(Windows)
+            // Foundation's `FileHandle` has no `fileDescriptor` on Windows: the pipes come
+            // from swift-system, and the child gets its ends as file handles.
+            let (childInput, input) = try FileDescriptor.pipe()
+            let (output, childOutput) = try FileDescriptor.pipe()
+            let childStandardInput = FileHandle(fileDescriptor: childInput.rawValue, closeOnDealloc: true)
+            let childStandardOutput = FileHandle(fileDescriptor: childOutput.rawValue, closeOnDealloc: true)
+            let child = Process()
+            child.executableURL = URL(fileURLWithPath: options.stdio[0])
+            child.arguments = Array(options.stdio.dropFirst())
+            child.standardInput = childStandardInput
+            child.standardOutput = childStandardOutput
+            try child.run()
+            try childStandardInput.close()
+            try childStandardOutput.close()
+            process = child
+            toServer = input
+            transport = StdioTransport(input: output, output: input)
         #else
             let input = Pipe()
             let output = Pipe()
@@ -877,7 +898,10 @@ final class Connection: @unchecked Sendable {
     }
 
     func close() {
-        #if !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
+        #if os(Windows)
+            try? toServer?.close()
+            process?.terminate()
+        #elseif !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
             try? toServer?.fileHandleForWriting.close()
             process?.terminate()
         #endif
