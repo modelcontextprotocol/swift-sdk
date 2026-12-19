@@ -5,19 +5,20 @@ One-time provisioning for a Windows 11 ARM64 UTM VM (or any Windows dev host)
 used with scripts/ci-windows.sh.
 
 .DESCRIPTION
-Enables Windows long paths, installs and starts OpenSSH Server with PowerShell
-as the default shell, installs Git, Visual Studio 2022 Build Tools (MSVC +
-Windows 11 SDK), and the Swift Windows toolchain via winget, and verifies that
-swift and built-in tar.exe are available on PATH.
+Enables Windows long paths, installs and starts OpenSSH Server (keeping its
+default cmd.exe shell so non-interactive SSH calls preserve exact exit codes
+and avoid loading PowerShell profiles), installs Git, Visual Studio 2022 Build
+Tools (MSVC + Windows 11 SDK), and the Swift Windows toolchain via winget, and
+verifies that swift, git, and built-in tar.exe are available on PATH.
 
 .PARAMETER SwiftVersion
 Optional exact version to pass to `winget install Swift.Toolchain --version`
 (for example, 6.2.4). Defaults to the newest version available in winget.
 
 .PARAMETER AuthorizedKey
-Optional SSH public key line (for example, the contents of ~/.ssh/id_ed25519.pub
-from the macOS host) to install into the appropriate authorized_keys file with
-strict permissions.
+Optional single-line OpenSSH public key (for example, the contents of
+~/.ssh/id_ed25519.pub copied from the macOS host) to install into
+C:\ProgramData\ssh\administrators_authorized_keys with strict SID-based ACLs.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File scripts\ci\deps-windows.ps1
@@ -62,23 +63,28 @@ function Install-WingetPackage {
         [string]$Override = ''
     )
 
-    $args = @(
+    if ($Version -and $Version -notmatch '^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9._-]+)?$') {
+        throw "Invalid package version format '$Version' for $Id."
+    }
+
+    $wingetArgs = @(
         'install',
         '--id', $Id,
         '--exact',
+        '--source', 'winget',
         '--accept-package-agreements',
         '--accept-source-agreements',
         '--silent'
     )
     if ($Version) {
-        $args += @('--version', $Version)
+        $wingetArgs += @('--version', $Version)
     }
     if ($Override) {
-        $args += @('--override', $Override)
+        $wingetArgs += @('--override', $Override)
     }
 
     Write-Info "Installing $Id via winget"
-    & winget @args
+    & winget @wingetArgs
     $code = $LASTEXITCODE
 
     # winget exit codes:
@@ -95,6 +101,12 @@ function Install-WingetPackage {
         return
     }
     if ($code -eq -1978335189 -or $code -eq -1978335135) {
+        if ($Version) {
+            $listed = (& winget list --id $Id --exact --source winget --accept-source-agreements 2>&1 | Out-String)
+            if ($LASTEXITCODE -ne 0 -or $listed -notmatch [regex]::Escape($Version)) {
+                throw "$Id is already installed with a different version than requested ($Version). Uninstall the existing version or omit -SwiftVersion."
+            }
+        }
         Write-Info "$Id is already installed."
         return
     }
@@ -105,48 +117,46 @@ function Install-WingetPackage {
 function Install-AuthorizedKey {
     param([Parameter(Mandatory = $true)][string]$PublicKey)
 
-    $trimmed = $PublicKey.Trim()
-    if (-not $trimmed) {
-        throw 'AuthorizedKey cannot be empty.'
+    if ($PublicKey -match '[\r\n]') {
+        throw 'AuthorizedKey must be a single line with no CR/LF characters.'
     }
 
-    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
-    $principal = New-Object Security.Principal.WindowsPrincipal($identity)
-    $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $trimmed = $PublicKey.Trim()
+    $keyPattern = '^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)\s+[A-Za-z0-9+/]+=*(\s+\S.*)?$'
+    if ($trimmed -notmatch $keyPattern) {
+        throw 'AuthorizedKey does not look like a valid OpenSSH public key line.'
+    }
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-
-    if ($isAdmin) {
-        $sshDir = Join-Path $env:ProgramData 'ssh'
-        $authFile = Join-Path $sshDir 'administrators_authorized_keys'
-        New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
-        if (-not (Test-Path -LiteralPath $authFile)) {
-            [System.IO.File]::WriteAllText($authFile, '', $utf8NoBom)
-        }
-        $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue
-        if ($existing -notcontains $trimmed) {
-            [System.IO.File]::AppendAllLines($authFile, [string[]]@($trimmed), $utf8NoBom)
-        }
-        # Windows OpenSSH requires strict ACLs on administrators_authorized_keys:
-        # inheritance disabled, accessible only to Administrators and SYSTEM.
-        & icacls.exe $authFile /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            throw "icacls failed for $authFile with exit code $LASTEXITCODE"
-        }
-        Write-Info "Installed SSH public key in $authFile"
-    } else {
-        $sshDir = Join-Path $env:USERPROFILE '.ssh'
-        $authFile = Join-Path $sshDir 'authorized_keys'
-        New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
-        if (-not (Test-Path -LiteralPath $authFile)) {
-            [System.IO.File]::WriteAllText($authFile, '', $utf8NoBom)
-        }
-        $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue
-        if ($existing -notcontains $trimmed) {
-            [System.IO.File]::AppendAllLines($authFile, [string[]]@($trimmed), $utf8NoBom)
-        }
-        Write-Info "Installed SSH public key in $authFile"
+    $sshDir = Join-Path $env:ProgramData 'ssh'
+    $authFile = Join-Path $sshDir 'administrators_authorized_keys'
+    New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+    if (-not (Test-Path -LiteralPath $authFile)) {
+        [System.IO.File]::WriteAllText($authFile, '', $utf8NoBom)
     }
+
+    $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue
+    if ($existing -notcontains $trimmed) {
+        [System.IO.File]::AppendAllLines($authFile, [string[]]@($trimmed), $utf8NoBom)
+    }
+
+    # Windows OpenSSH requires strict ACLs on administrators_authorized_keys:
+    # reset pre-existing ACEs, disable inheritance, and grant only Administrators
+    # (*S-1-5-32-544) and SYSTEM (*S-1-5-18) using locale-independent SIDs.
+    $icacls = Join-Path $env:SystemRoot 'System32\icacls.exe'
+    & $icacls $authFile /reset | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls /reset failed for $authFile with exit code $LASTEXITCODE"
+    }
+    & $icacls $authFile /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "icacls /grant failed for $authFile with exit code $LASTEXITCODE"
+    }
+    Write-Info "Installed SSH public key in $authFile"
+}
+
+if ($SwiftVersion -and $SwiftVersion -notmatch '^[0-9]+(\.[0-9]+){1,3}(-[A-Za-z0-9._-]+)?$') {
+    throw "Invalid -SwiftVersion '$SwiftVersion' (expected e.g. 6.2.4)."
 }
 
 # 1. Enable Windows long paths so SwiftPM .build trees do not hit MAX_PATH.
@@ -154,7 +164,9 @@ Write-Info 'Enabling Windows long paths'
 $fsKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem'
 New-ItemProperty -Path $fsKey -Name 'LongPathsEnabled' -Value 1 -PropertyType DWord -Force | Out-Null
 
-# 2. Install and configure Windows OpenSSH Server with PowerShell as DefaultShell.
+# 2. Install and start Windows OpenSSH Server (leave DefaultShell as cmd.exe so
+#    non-interactive commands preserve exact exit codes and skip user profiles;
+#    scripts/ci-windows.sh invokes powershell.exe explicitly when needed).
 Write-Info 'Configuring OpenSSH Server'
 $sshCap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
 if (-not $sshCap) {
@@ -162,19 +174,12 @@ if (-not $sshCap) {
 }
 if ($sshCap.State -ne 'Installed') {
     Write-Info "Installing capability $($sshCap.Name)"
-    Add-WindowsCapability -Online -Name $sshCap.Name | Out-Null
+    $capResult = Add-WindowsCapability -Online -Name $sshCap.Name
+    if ($capResult.RestartNeeded) {
+        $script:RebootRequired = $true
+        Write-Warn "$($sshCap.Name) requested a reboot."
+    }
 }
-
-$openSshKey = 'HKLM:\SOFTWARE\OpenSSH'
-if (-not (Test-Path -LiteralPath $openSshKey)) {
-    New-Item -Path $openSshKey -Force | Out-Null
-}
-New-ItemProperty `
-    -Path $openSshKey `
-    -Name 'DefaultShell' `
-    -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' `
-    -PropertyType String `
-    -Force | Out-Null
 
 Set-Service -Name 'sshd' -StartupType Automatic
 $sshd = Get-Service -Name 'sshd'
@@ -213,10 +218,11 @@ Install-WingetPackage -Id 'Git.Git'
 
 # Install Visual Studio 2022 Build Tools before Swift.Toolchain so Swift's
 # installer detects the Windows 11 SDK and deploys its modulemaps automatically.
-$arch = $env:PROCESSOR_ARCHITECTURE
+$arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
 $vsComponents = @(
     '--wait',
     '--passive',
+    '--norestart',
     '--add', 'Microsoft.VisualStudio.Workload.VCTools',
     '--includeRecommended'
 )
@@ -231,15 +237,18 @@ Install-WingetPackage `
 
 Install-WingetPackage -Id 'Swift.Toolchain' -Version $SwiftVersion
 
-# 4. Refresh PATH and verify required tools.
+# 4. Refresh PATH, configure Git long paths, and verify required tools.
 Update-SessionPath
 
-$gitCmd = Get-Command git -ErrorAction SilentlyContinue
-if ($gitCmd) {
-    & git config --system core.longpaths true
+if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+    throw 'git was not found on PATH after installation. Open a new shell or reboot and verify `git --version`.'
+}
+& git config --system core.longpaths true
+if ($LASTEXITCODE -ne 0) {
+    throw "git config --system core.longpaths true failed with exit code $LASTEXITCODE"
 }
 
-Write-Info 'Verifying toolchain and tar.exe'
+Write-Info 'Verifying toolchain, git, and tar.exe'
 $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
 if (-not (Test-Path -LiteralPath $tarExe)) {
     throw "Built-in tar.exe was not found at $tarExe"
@@ -249,16 +258,21 @@ if ($LASTEXITCODE -ne 0) {
     throw "tar.exe verification failed with exit code $LASTEXITCODE"
 }
 
+& git --version
+if ($LASTEXITCODE -ne 0) {
+    throw "git --version failed with exit code $LASTEXITCODE"
+}
+
 if (-not (Get-Command swift -ErrorAction SilentlyContinue)) {
     throw 'swift was not found on PATH after installation. Open a new shell or reboot and verify `swift --version`.'
 }
-& swift --version
+$swiftVersionOutput = (& swift --version 2>&1 | Out-String)
 if ($LASTEXITCODE -ne 0) {
     throw "swift --version failed with exit code $LASTEXITCODE"
 }
-
-if ($gitCmd) {
-    & git --version
+Write-Host $swiftVersionOutput.TrimEnd()
+if ($SwiftVersion -and $swiftVersionOutput -notmatch [regex]::Escape($SwiftVersion)) {
+    throw "Installed Swift version does not match requested -SwiftVersion '$SwiftVersion'."
 }
 
 # 5. Print connection details and SSH authorized_keys instructions.
@@ -283,15 +297,16 @@ Next step: authorize your macOS host SSH public key (~/.ssh/id_ed25519.pub).
 If your Windows account is in the local Administrators group (default on a
 new Windows 11 VM), run these commands in an elevated PowerShell prompt:
 
-  $key = '<paste contents of ~/.ssh/id_ed25519.pub>'
+  $key = '<paste contents of macOS ~/.ssh/id_ed25519.pub>'
   $auth = 'C:\ProgramData\ssh\administrators_authorized_keys'
   New-Item -ItemType Directory -Force -Path (Split-Path $auth) | Out-Null
   Add-Content -LiteralPath $auth -Value $key -Encoding ascii
-  icacls.exe $auth /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+  & "$env:SystemRoot\System32\icacls.exe" $auth /reset
+  & "$env:SystemRoot\System32\icacls.exe" $auth /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F'
 
 For a standard (non-administrator) account instead:
 
-  $key = '<paste contents of ~/.ssh/id_ed25519.pub>'
+  $key = '<paste contents of macOS ~/.ssh/id_ed25519.pub>'
   $auth = "$env:USERPROFILE\.ssh\authorized_keys"
   New-Item -ItemType Directory -Force -Path (Split-Path $auth) | Out-Null
   Add-Content -LiteralPath $auth -Value $key -Encoding ascii

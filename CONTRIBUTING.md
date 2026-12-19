@@ -202,7 +202,7 @@ Windows host):
    ```
 
    Authorize your macOS host's `~/.ssh/id_ed25519.pub` key using the instructions the script
-   prints (or pass `-AuthorizedKey "$(cat ~/.ssh/id_ed25519.pub)"`).
+   prints (or pass `-AuthorizedKey '<paste contents of macOS ~/.ssh/id_ed25519.pub>'`).
 
 Daily usage from macOS:
 
@@ -217,11 +217,11 @@ scripts/ci-windows.sh --host win@192.168.64.5 build                  # bypass UT
 scripts/ci-windows.sh --stop-vm                                      # shut down the UTM VM
 ```
 
-Each run streams tracked and non-ignored untracked files over SSH into Windows' built-in
-`tar.exe` at `C:\mcp-ci\<key>`, keeping `.build` intact for incremental rebuilds and serializing
-concurrent runs per workspace. Note that a local Apple silicon UTM VM builds for
-`aarch64-unknown-windows-msvc`, whereas GitHub Actions `windows-latest` builds for
-`x86_64-unknown-windows-msvc`.
+Each run transfers tracked and non-ignored untracked files over SSH via `scp` and extracts them
+with Windows' built-in `tar.exe` at `C:\mcp-ci\<key>`, keeping `.build` intact for incremental
+rebuilds. Only one run at a time is allowed per target and workspace (concurrent runs fail
+immediately). Note that a local Apple silicon UTM VM builds for `aarch64-unknown-windows-msvc`,
+whereas GitHub Actions `windows-latest` builds for `x86_64-unknown-windows-msvc`.
 
 ## Documentation
 
