@@ -84,6 +84,15 @@ Checked on ubi9 and noble:
 - Cancelling a task that has just finished can complete it a second time in corelibs;
   `ResponseBody.Completion` ensures `task.cancel()` is claimed at most once before completion, and
   `StreamingSessionDelegate.awaitingRegistration` / `completedEarly` track early failures cleanly.
+- `URLSessionDataTask.suspend()` / `resume()` does not pause TCP flow control via `curl_easy_pause`
+  in corelibs (verified on both `swift:6.2-rhel-ubi9` / libcurl 7.76 and `swift:6.2-noble` /
+  libcurl 8.5): `suspend()` tears down the active libcurl transfer (`ECONNRESET`) and `resume()`
+  re-sends the entire HTTP request (including non-idempotent POSTs) from byte 0 on a new connection,
+  concatenating the second response body onto the first. Linux therefore leaves
+  `ResponseBody.backpressure` as `nil` and enforces bounds via `StreamingSessionDelegate`'s
+  `maximumBytes` / `maximumBytesForResponse` caps (including MCP POST JSON, peer-error, and
+  headers-only responses), immediate `cancel()` in `ResponseBody.collect(limit:)`, and immediate
+  task cancellation in `ChunkedServerSentEvents` when an SSE line or event exceeds its limit.
 
 ## Differences by design
 

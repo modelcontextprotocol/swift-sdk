@@ -11,10 +11,12 @@ import Synchronization
 ///   that are not related to an in-flight request
 /// - DELETE requests terminate the session
 /// - Built-in event store for resumability (reconnection with `Last-Event-ID`)
-/// - Buffers at most 1,024 outbound SSE events per live stream for a slow
-///   consumer; if the buffer fills, the transport detaches and finishes the
-///   stalled stream after delivering its contiguous buffered prefix so the
-///   client can reconnect with `Last-Event-ID` to replay remaining stored events
+/// - Buffers at most 1,024 outbound SSE events and 16 MiB of formatted bytes per
+///   live stream (always accepting the first data event even behind an unconsumed
+///   priming event) for a slow consumer; if either bound is reached, the transport
+///   detaches and finishes the stalled stream after delivering its contiguous
+///   buffered prefix so the client can reconnect with `Last-Event-ID` to replay
+///   remaining stored events
 ///
 /// ## Usage
 ///
@@ -123,6 +125,20 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// reconnect with `Last-Event-ID` to replay remaining stored events.
     static let maximumBufferedSSEEvents = 1024
 
+    /// The most formatted bytes buffered on a live outbound SSE stream while its
+    /// client reads slowly (matching the default replay store byte cap). An empty
+    /// buffer always accepts at least one event so a single large payload can still
+    /// be delivered.
+    static let maximumBufferedSSEBytes = 16 << 20
+
+    /// Active per-stream live SSE byte cap; defaults to ``maximumBufferedSSEBytes``
+    /// and can be lowered via ``setMaximumBufferedSSEBytes(_:)`` in tests.
+    private var liveSSEByteCapacity = StatefulHTTPServerTransport.maximumBufferedSSEBytes
+
+    func setMaximumBufferedSSEBytes(_ limit: Int) {
+        liveSSEByteCapacity = max(1, limit)
+    }
+
     /// An SSE comment line: ignored by clients, keeps the connection busy.
     static let keepAliveComment = Data(": keep-alive\n\n".utf8)
 
@@ -212,6 +228,16 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         /// The SSE event ID of event `counter` on this stream.
         func eventID(counter: Int) -> String {
             "\(eventIDPrefix)_\(counter)"
+        }
+
+        /// Sanitized, length-bounded description safe for structured log metadata.
+        var logDescription: String {
+            switch self {
+            case .standalone:
+                return "standalone"
+            case .request(let id):
+                return "request(\(MCPRequestHeaders.sanitized("\(id)")))"
+            }
         }
     }
 
@@ -1212,53 +1238,54 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     /// the consumer goes idle on an empty, open buffer and `keepAliveInterval` is set.
     /// Keep-alive comments never enter the bounded event buffer, so a slow or paused
     /// consumer cannot lose real events or be detached by heartbeats.
-    private final class LiveSSEChannel: Sendable {
+    private final class LiveSSEChannel: CancellableSSEChannel {
         enum YieldResult {
             case enqueued
             case dropped
             case terminated
         }
 
-        private enum WaitOutcome {
+        private enum WaitOutcome: Sendable {
             case element(Data)
             case keepAlive
             case finished
         }
 
-        private struct State {
-            var buffer: [Data] = []
-            var head = 0
+        private struct BufferedEntry: SSEBufferedEntry {
+            var data: Data
+            var isPriming: Bool
+            var byteCount: Int { data.count }
+        }
+
+        private struct State: Sendable {
+            var buffer = SSEByteRingBuffer<BufferedEntry>()
+            /// Number of non-priming data events currently buffered.
+            var bufferedDataEvents = 0
             var finished = false
             var cancelled = false
-            var waiter: CheckedContinuation<WaitOutcome, Never>?
-            var waiterGeneration: UInt64 = 0
-            var firedKeepAliveGeneration: UInt64?
+            var keepAliveWaiter = KeepAliveWaiterState<WaitOutcome>()
             var onCancel: (@Sendable () -> Void)?
 
-            var count: Int { buffer.count - head }
+            var count: Int { buffer.count }
+            var bufferedBytes: Int { buffer.bufferedBytes }
 
             mutating func popFirst() -> Data? {
-                guard head < buffer.count else { return nil }
-                let value = buffer[head]
-                buffer[head] = Data()
-                head += 1
-                if head == buffer.count {
-                    buffer.removeAll(keepingCapacity: false)
-                    head = 0
-                } else if head >= 64, head * 2 >= buffer.count {
-                    buffer.removeFirst(head)
-                    head = 0
+                guard let entry = buffer.popFirst() else { return nil }
+                if !entry.isPriming {
+                    bufferedDataEvents -= 1
                 }
-                return value
+                return entry.data
             }
         }
 
-        private let capacity: Int
+        let capacity: Int
+        let byteCapacity: Int
         private let keepAliveInterval: Duration?
         private let state = Mutex(State())
 
-        init(capacity: Int, keepAliveInterval: Duration?) {
+        init(capacity: Int, byteCapacity: Int, keepAliveInterval: Duration?) {
             self.capacity = capacity
+            self.byteCapacity = max(1, byteCapacity)
             self.keepAliveInterval = keepAliveInterval.map(AsyncSleeper.clamp)
         }
 
@@ -1278,7 +1305,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
 
         @discardableResult
-        func yield(_ data: Data) -> YieldResult {
+        func yield(_ data: Data, isPriming: Bool = false) -> YieldResult {
             enum Action {
                 case result(YieldResult)
                 case resume(CheckedContinuation<WaitOutcome, Never>, Data)
@@ -1287,16 +1314,23 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 if state.finished || state.cancelled {
                     return .result(.terminated)
                 }
-                if let waiter = state.waiter {
-                    state.waiter = nil
-                    state.waiterGeneration &+= 1
-                    state.firedKeepAliveGeneration = nil
+                if let waiter = state.keepAliveWaiter.takeWaiter() {
                     return .resume(waiter, data)
                 }
                 guard state.count < capacity else {
                     return .result(.dropped)
                 }
-                state.buffer.append(data)
+                // Always accept a priming event on an empty buffer, and always accept the
+                // first real data event even when an unconsumed priming event sits in slot 0
+                // so a valid ~16 MiB response is never detached by priming/SSE framing overhead.
+                let exemptFirstData = !isPriming && state.bufferedDataEvents == 0
+                guard state.count == 0 || exemptFirstData || data.count <= byteCapacity - state.bufferedBytes else {
+                    return .result(.dropped)
+                }
+                state.buffer.append(BufferedEntry(data: data, isPriming: isPriming))
+                if !isPriming {
+                    state.bufferedDataEvents += 1
+                }
                 return .result(.enqueued)
             }
             switch action {
@@ -1314,52 +1348,34 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 state.finished = true
                 // Normal server-side close is not a consumer disconnect.
                 state.onCancel = nil
-                let existing = state.waiter
-                if existing != nil {
-                    state.waiter = nil
-                    state.waiterGeneration &+= 1
-                    state.firedKeepAliveGeneration = nil
-                }
-                return existing
+                return state.keepAliveWaiter.takeWaiter()
             }
             waiter?.resume(returning: .finished)
         }
 
         func cancel() {
-            let (waiter, onCancel): (CheckedContinuation<WaitOutcome, Never>?, (@Sendable () -> Void)?) =
+            let (waiter, onCancel, droppedBuffer): (
+                CheckedContinuation<WaitOutcome, Never>?, (@Sendable () -> Void)?, [BufferedEntry?]
+            ) =
                 state.withLock { state in
-                    guard !state.cancelled else { return (nil, nil) }
+                    guard !state.cancelled else { return (nil, nil, []) }
                     state.cancelled = true
-                    state.buffer.removeAll(keepingCapacity: false)
-                    state.head = 0
-                    let existing = state.waiter
-                    if existing != nil {
-                        state.waiter = nil
-                        state.waiterGeneration &+= 1
-                        state.firedKeepAliveGeneration = nil
-                    }
+                    let dropped = state.buffer.clear()
+                    state.bufferedDataEvents = 0
+                    let existing = state.keepAliveWaiter.takeWaiter()
                     let callback = state.finished ? nil : state.onCancel
                     state.onCancel = nil
-                    return (existing, callback)
+                    return (existing, callback, dropped)
                 }
+            _ = droppedBuffer
             waiter?.resume(returning: .finished)
             onCancel?()
         }
 
         private func fireKeepAlive(generation: UInt64) {
             let waiter: CheckedContinuation<WaitOutcome, Never>? = state.withLock { state in
-                guard !state.finished, !state.cancelled, state.waiterGeneration == generation else {
-                    return nil
-                }
-                if let existing = state.waiter {
-                    state.waiter = nil
-                    state.waiterGeneration &+= 1
-                    state.firedKeepAliveGeneration = nil
-                    return existing
-                }
-                // Timer fired before the consumer installed `waiter` for this generation.
-                state.firedKeepAliveGeneration = generation
-                return nil
+                guard !state.finished, !state.cancelled else { return nil }
+                return state.keepAliveWaiter.fireKeepAlive(generation: generation)
             }
             waiter?.resume(returning: .keepAlive)
         }
@@ -1381,9 +1397,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
                 if state.finished || state.cancelled {
                     return .finished
                 }
-                state.waiterGeneration &+= 1
-                state.firedKeepAliveGeneration = nil
-                return .wait(state.waiterGeneration)
+                return .wait(state.keepAliveWaiter.beginWait())
             }
             let generation: UInt64
             switch fast {
@@ -1396,47 +1410,30 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             }
 
             // Truly idle (buffer empty and open): arm a keep-alive timer only if configured.
-            let timer: Task<Void, Never>? = keepAliveInterval.map { interval in
-                Task { [weak self] in
-                    do {
-                        try await Task.sleep(for: interval)
-                    } catch {
-                        return
-                    }
-                    self?.fireKeepAlive(generation: generation)
-                }
-            }
-
-            let outcome = await withTaskCancellationHandler {
-                await withCheckedContinuation { (continuation: CheckedContinuation<WaitOutcome, Never>) in
-                    let immediate: WaitOutcome? = state.withLock { state in
+            let outcome = await KeepAliveWaiterState<WaitOutcome>.awaitOutcome(
+                channel: self,
+                interval: keepAliveInterval,
+                generation: generation,
+                onFire: { channel, gen in
+                    channel.fireKeepAlive(generation: gen)
+                },
+                installOrImmediate: { continuation in
+                    state.withLock { state in
                         if let first = state.popFirst() {
-                            state.waiterGeneration &+= 1
-                            state.firedKeepAliveGeneration = nil
+                            state.keepAliveWaiter.cancelPendingWait()
                             return .element(first)
                         }
                         if state.finished || state.cancelled || Task.isCancelled {
-                            state.waiterGeneration &+= 1
-                            state.firedKeepAliveGeneration = nil
+                            state.keepAliveWaiter.cancelPendingWait()
                             return .finished
                         }
-                        if state.firedKeepAliveGeneration == generation {
-                            state.waiterGeneration &+= 1
-                            state.firedKeepAliveGeneration = nil
+                        if !state.keepAliveWaiter.installWaiter(continuation, for: generation) {
                             return .keepAlive
                         }
-                        state.waiter = continuation
                         return nil
                     }
-                    if let immediate {
-                        continuation.resume(returning: immediate)
-                    }
                 }
-            } onCancel: {
-                timer?.cancel()
-                self.cancel()
-            }
-            timer?.cancel()
+            )
 
             switch outcome {
             case .element(let data):
@@ -1452,27 +1449,18 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
     }
 
-    /// Cancels a `LiveSSEChannel` when the consumer drops its `AsyncThrowingStream`
-    /// without finishing (either before reading or after breaking out of iteration).
-    private final class SSEConsumerGuard: Sendable {
-        let channel: LiveSSEChannel
-
-        init(_ channel: LiveSSEChannel) {
-            self.channel = channel
-        }
-
-        deinit {
-            channel.cancel()
-        }
-    }
-
     private func makeSSEStream(
-        capacity: Int = StatefulHTTPServerTransport.maximumBufferedSSEEvents
+        capacity: Int = StatefulHTTPServerTransport.maximumBufferedSSEEvents,
+        byteCapacity: Int? = nil
     ) -> (
         stream: AsyncThrowingStream<Data, Swift.Error>,
         continuation: LiveSSEChannel
     ) {
-        let channel = LiveSSEChannel(capacity: capacity, keepAliveInterval: keepAliveInterval)
+        let channel = LiveSSEChannel(
+            capacity: capacity,
+            byteCapacity: byteCapacity ?? liveSSEByteCapacity,
+            keepAliveInterval: keepAliveInterval
+        )
         let consumer = SSEConsumerGuard(channel)
         let stream = AsyncThrowingStream<Data, Swift.Error> {
             await consumer.channel.next()
@@ -1605,12 +1593,17 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
     private func yieldSSE(
         _ data: Data,
         to continuation: LiveSSEChannel,
-        stream: StreamKey
+        stream: StreamKey,
+        isPriming: Bool = false
     ) {
-        if case .dropped = continuation.yield(data) {
+        if case .dropped = continuation.yield(data, isPriming: isPriming) {
             logger.warning(
                 "SSE stream buffer full; closing stream for Last-Event-ID resumption",
-                metadata: ["stream": "\(stream)", "capacity": "\(Self.maximumBufferedSSEEvents)"]
+                metadata: [
+                    "stream": "\(stream.logDescription)",
+                    "capacity": "\(continuation.capacity)",
+                    "byteCapacity": "\(continuation.byteCapacity)",
+                ]
             )
             detachSSEStream(for: stream, continuation: continuation)
         }
@@ -1647,7 +1640,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         }
         let primingEventID = unstoredEventID(on: stream)
         let primingEvent = SSEEvent.priming(id: primingEventID, retry: retryInterval?.wholeMilliseconds)
-        yieldSSE(primingEvent.formatted(), to: continuation, stream: stream)
+        yieldSSE(primingEvent.formatted(), to: continuation, stream: stream, isPriming: true)
     }
 
     private func extractProtocolVersion(from body: Data, request: HTTPRequest, isInitialize: Bool) -> String {

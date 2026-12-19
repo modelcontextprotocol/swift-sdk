@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Synchronization
 import Testing
 
@@ -5722,5 +5723,1298 @@ struct StatefulHTTPServerTransportBackpressureTests {
         let ack = try #require(try await iterator.next())
         #expect(String(decoding: ack, as: UTF8.self).contains("acknowledged"))
         await server.stop()
+    }
+
+    private func makeLargeNotification(seq: Int, payloadSize: Int) -> Data {
+        let padding = String(repeating: "x", count: payloadSize)
+        return Data(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"large-\#(seq)-\#(padding)"}}"#
+                .utf8
+        )
+    }
+
+    @Test("Standalone GET SSE stream enforces live byte cap below event-count cap and resumes gap-free")
+    func testStandaloneGETSSEStreamByteCapOverflowAndResumption() async throws {
+        let byteCap = 4096
+        let total = 16
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            keepAliveInterval: nil,
+            eventStoreCapacity: total + 100,
+            eventStoreByteCapacity: 1 << 20
+        )
+        await transport.setMaximumBufferedSSEBytes(byteCap)
+        let sessionID = try await initializeSession(transport: transport)
+
+        let getResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let stream) = getResponse.body else {
+            Issue.record("Expected .stream response for GET")
+            await transport.disconnect()
+            return
+        }
+
+        // Send 16 x ~1 KiB events (< 1024 count cap, > 4 KiB byte cap) while consumer is paused.
+        for seq in 0..<total {
+            try await transport.send(makeLargeNotification(seq: seq, payloadSize: 900))
+        }
+
+        // Stalled stream must have detached on the byte cap and yield a contiguous prefix <= byteCap.
+        var initialChunks: [Data] = []
+        for try await chunk in stream {
+            initialChunks.append(chunk)
+        }
+        let initialBytes = initialChunks.reduce(0) { $0 + $1.count }
+        #expect(initialBytes <= byteCap)
+        // Slot 0 is the priming event; at least one message must have fit before detaching.
+        #expect(initialChunks.count >= 2)
+        #expect(initialChunks.count < total + 1)
+        let deliveredMessages = initialChunks.count - 1
+        for seq in 0..<deliveredMessages {
+            #expect(String(decoding: initialChunks[seq + 1], as: UTF8.self).contains(#""large-\#(seq)-"#))
+        }
+
+        // Reconnect with Last-Event-ID and verify all remaining events replay gap-free.
+        let lastEventID = try extractEventID(from: String(decoding: try #require(initialChunks.last), as: UTF8.self))
+        let resumedGet = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastEventID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumedGet.body else {
+            Issue.record("Expected .stream response for resumed GET, got \(resumedGet.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        await transport.disconnect()
+
+        var resumedChunks: [String] = []
+        for try await chunk in resumedStream {
+            resumedChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+        let expectedRemaining = total - deliveredMessages
+        #expect(resumedChunks.count == expectedRemaining + 1)
+        for offset in 0..<expectedRemaining {
+            #expect(resumedChunks[offset].contains(#""large-\#(deliveredMessages + offset)-"#))
+        }
+    }
+
+    @Test("Request POST SSE stream enforces live byte cap and replays remaining notifications plus final response")
+    func testRequestPOSTSSEStreamByteCapOverflowAndResumption() async throws {
+        let byteCap = 4096
+        let totalNotifications = 12
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            keepAliveInterval: nil,
+            eventStoreCapacity: totalNotifications + 100,
+            eventStoreByteCapacity: 1 << 20
+        )
+        await transport.setMaximumBufferedSSEBytes(byteCap)
+        let sessionID = try await initializeSession(transport: transport)
+
+        let postResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "POST",
+                headers: [
+                    HTTPHeaderName.accept: "\(ContentType.json), \(ContentType.sse)",
+                    HTTPHeaderName.contentType: ContentType.json,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ],
+                body: Data(#"{"jsonrpc":"2.0","id":77,"method":"tools/call","params":{"name":"big"}}"#.utf8)
+            )
+        )
+        guard case .stream(let stream) = postResponse.body else {
+            Issue.record("Expected .stream response for POST")
+            await transport.disconnect()
+            return
+        }
+
+        for seq in 0..<totalNotifications {
+            try await transport.send(
+                makeLargeNotification(seq: seq, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .number(77))
+            )
+        }
+        let finalResponse = Data(
+            #"{"jsonrpc":"2.0","id":77,"result":{"content":[{"type":"text","text":"final-byte-cap"}]}}"#.utf8
+        )
+        try await transport.send(finalResponse)
+
+        var initialChunks: [Data] = []
+        for try await chunk in stream {
+            initialChunks.append(chunk)
+        }
+        let initialBytes = initialChunks.reduce(0) { $0 + $1.count }
+        #expect(initialBytes <= byteCap)
+        #expect(initialChunks.count >= 2)
+        let deliveredMessages = initialChunks.count - 1
+        #expect(deliveredMessages < totalNotifications)
+
+        let lastEventID = try extractEventID(from: String(decoding: try #require(initialChunks.last), as: UTF8.self))
+        let resumed = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    HTTPHeaderName.lastEventID: lastEventID,
+                ]
+            )
+        )
+        guard case .stream(let resumedStream) = resumed.body else {
+            Issue.record("Expected .stream response for resumed POST, got \(resumed.statusCode)")
+            await transport.disconnect()
+            return
+        }
+
+        var resumedChunks: [String] = []
+        for try await chunk in resumedStream {
+            resumedChunks.append(String(decoding: chunk, as: UTF8.self))
+        }
+        let expectedRemaining = totalNotifications - deliveredMessages
+        #expect(resumedChunks.count == expectedRemaining + 1)
+        for offset in 0..<expectedRemaining {
+            #expect(resumedChunks[offset].contains(#""large-\#(deliveredMessages + offset)-"#))
+        }
+        #expect(resumedChunks.last?.contains("final-byte-cap") == true)
+        await transport.disconnect()
+    }
+
+    @Test("Oversized single SSE event succeeds on empty buffer and replays via Last-Event-ID on primed stream")
+    func testOversizedSingleSSEEventDeliveryAndPrimedResumption() async throws {
+        // 1. Once the priming event is drained so the buffer is empty, an empty buffer accepts
+        // a single oversized event (> byteCap) without detaching; a second queued event detaches.
+        do {
+            let transport = StatefulHTTPServerTransport(
+                validators: [],
+                keepAliveInterval: nil,
+                eventStoreCapacity: 16,
+                eventStoreByteCapacity: 1 << 20
+            )
+            await transport.setMaximumBufferedSSEBytes(1024)
+            let sessionID = try await initializeSession(transport: transport)
+
+            let getResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            guard case .stream(let stream) = getResponse.body else {
+                Issue.record("Expected .stream response for GET")
+                await transport.disconnect()
+                return
+            }
+
+            // Drain the priming event so the live buffer is empty before the oversized event arrives.
+            var iterator = stream.makeAsyncIterator()
+            let priming = try #require(try await iterator.next())
+            #expect(!String(decoding: priming, as: UTF8.self).contains("large-0-"))
+
+            // First event (4 KiB > 1 KiB cap) enters empty buffer; second event detaches.
+            try await transport.send(makeLargeNotification(seq: 0, payloadSize: 4096))
+            try await transport.send(makeNotification(seq: 1))
+
+            var chunks: [String] = []
+            while let chunk = try await iterator.next() {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.count == 1)
+            #expect(chunks[0].contains(#""large-0-"#))
+            await transport.disconnect()
+        }
+
+        // 2. With a priming event (2025-11-25) already buffered in slot 0, the first real data
+        // event is still accepted (even when > byteCap) so a valid large single response is never
+        // detached by priming/SSE framing overhead. A second queued data event then detaches
+        // cleanly and replays via Last-Event-ID.
+        do {
+            let transport = StatefulHTTPServerTransport(
+                validators: [],
+                keepAliveInterval: nil,
+                eventStoreCapacity: 16,
+                eventStoreByteCapacity: 1 << 20
+            )
+            await transport.setMaximumBufferedSSEBytes(1024)
+            let sessionID = try await initializeSession(transport: transport)
+
+            let getResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                    ]
+                )
+            )
+            guard case .stream(let stream) = getResponse.body else {
+                Issue.record("Expected .stream response for primed GET")
+                await transport.disconnect()
+                return
+            }
+
+            try await transport.send(makeLargeNotification(seq: 0, payloadSize: 4096))
+            try await transport.send(makeNotification(seq: 1))
+
+            var initialChunks: [String] = []
+            for try await chunk in stream {
+                initialChunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(initialChunks.count == 2)
+            #expect(!initialChunks[0].contains("large-0-"))
+            #expect(initialChunks[1].contains(#""large-0-"#))
+
+            let lastEventID = try extractEventID(from: initialChunks[1])
+            let resumed = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.accept: ContentType.sse,
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                        HTTPHeaderName.lastEventID: lastEventID,
+                    ]
+                )
+            )
+            guard case .stream(let resumedStream) = resumed.body else {
+                Issue.record("Expected .stream response for resumed GET")
+                await transport.disconnect()
+                return
+            }
+            await transport.disconnect()
+
+            var resumedChunks: [String] = []
+            for try await chunk in resumedStream {
+                resumedChunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(resumedChunks.count == 2)
+            #expect(resumedChunks[0].contains(#""seq-1""#))
+        }
+    }
+
+    @Test("Draining SSE consumer stays connected across total volume exceeding live byte cap")
+    func testDrainingSSEConsumerExceedingByteCapStaysOpen() async throws {
+        let byteCap = 2400
+        let total = 16
+        let transport = StatefulHTTPServerTransport(
+            validators: [],
+            keepAliveInterval: nil,
+            eventStoreCapacity: total + 100,
+            eventStoreByteCapacity: 1 << 20
+        )
+        await transport.setMaximumBufferedSSEBytes(byteCap)
+        let sessionID = try await initializeSession(transport: transport)
+
+        let getResponse = await transport.handleRequest(
+            HTTPRequest(
+                method: "GET",
+                headers: [
+                    HTTPHeaderName.accept: ContentType.sse,
+                    HTTPHeaderName.sessionID: sessionID,
+                    HTTPHeaderName.protocolVersion: Version.latestHandshake,
+                ]
+            )
+        )
+        guard case .stream(let stream) = getResponse.body else {
+            Issue.record("Expected .stream response for GET")
+            await transport.disconnect()
+            return
+        }
+
+        var iterator = stream.makeAsyncIterator()
+        // Drain the priming event first.
+        let priming = try #require(try await iterator.next())
+        #expect(!String(decoding: priming, as: UTF8.self).contains("large-"))
+
+        // Use a sliding window of 2 buffered events (~2 KiB <= 2400 B byteCap): every send for
+        // seq >= 1 runs with `state.count == 1 > 0`, which directly exercises `bufferedBytes`
+        // subtraction on pop (without decrementing `bufferedBytes`, seq == 2 would detach).
+        var totalBytesReceived = 0
+        try await transport.send(makeLargeNotification(seq: 0, payloadSize: 900))
+        for seq in 1..<total {
+            try await transport.send(makeLargeNotification(seq: seq, payloadSize: 900))
+            let chunk = try #require(try await iterator.next())
+            totalBytesReceived += chunk.count
+            #expect(String(decoding: chunk, as: UTF8.self).contains(#""large-\#(seq - 1)-"#))
+        }
+        let lastChunk = try #require(try await iterator.next())
+        totalBytesReceived += lastChunk.count
+        #expect(String(decoding: lastChunk, as: UTF8.self).contains(#""large-\#(total - 1)-"#))
+        #expect(totalBytesReceived > byteCap * 4)
+
+        await transport.disconnect()
+        #expect(try await iterator.next() == nil)
+    }
+
+    @Test("StatelessHTTPServerTransport enforces live SSE byte cap, evicts oldest notifications, and preserves response")
+    func testStatelessSSEByteCapEvictsOldestAndPreservesResponse() async throws {
+        let byteCap = 2400
+        let total = 16
+        let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+        await transport.setOutgoingByteCapacity(byteCap)
+        try await transport.connect()
+        defer { Task { await transport.disconnect() } }
+
+        let requestBody = Data(
+            #"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"stream"}}"#.utf8)
+        let pending = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: requestBody,
+                    accept: "\(ContentType.json), \(ContentType.sse)"
+                )
+            )
+        }
+        let internalID = try await nextServerRequestID(transport)
+
+        // Send first notification to open SSE stream.
+        try await transport.send(
+            makeLargeNotification(seq: 0, payloadSize: 900),
+            options: TransportSendOptions(relatedRequestID: .string(internalID))
+        )
+        let httpResponse = await pending.value
+        guard case .stream(let stream) = httpResponse.body else {
+            Issue.record("Expected SSE stream, got status \(httpResponse.statusCode)")
+            return
+        }
+
+        // Flood 15 more ~1 KiB notifications (< 1024 count cap, > 6x byte cap) while consumer is paused.
+        for seq in 1..<total {
+            try await transport.send(
+                makeLargeNotification(seq: seq, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+        }
+        let finalResponse = Data(
+            #"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"final-stateless-byte-cap"}]}}"#
+                .utf8)
+        try await transport.send(finalResponse)
+
+        var chunks: [Data] = []
+        for try await chunk in stream {
+            chunks.append(chunk)
+        }
+        // Terminal response is always last and never dropped.
+        let lastText = String(decoding: try #require(chunks.last), as: UTF8.self)
+        #expect(lastText.contains("final-stateless-byte-cap"))
+
+        // Buffered notifications stayed within byteCap and kept the newest suffix.
+        let notificationChunks = chunks.dropLast()
+        let notificationBytes = notificationChunks.reduce(0) { $0 + $1.count }
+        #expect(!notificationChunks.isEmpty)
+        #expect(notificationChunks.count < total)
+        #expect(notificationBytes <= byteCap)
+        let decodedNotifications = notificationChunks.map { String(decoding: $0, as: UTF8.self) }
+        #expect(!decodedNotifications.contains { $0.contains(#""large-0-"#) })
+        #expect(decodedNotifications.last?.contains(#""large-\#(total - 1)-"#) == true)
+    }
+
+    @Test("StatelessHTTPServerTransport handles oversized single notification, oversized response, and consumer cancel")
+    func testStatelessSSEOversizedAndCancelBehavior() async throws {
+        // 1. Two oversized notifications while paused evict the older one; an oversized final
+        //    response appends after the surviving notification and delivers intact without
+        //    evicting it.
+        do {
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+            await transport.setOutgoingByteCapacity(1024)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"oversized"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            try await transport.send(
+                makeLargeNotification(seq: 0, payloadSize: 4096),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+            try await transport.send(
+                makeLargeNotification(seq: 1, payloadSize: 4096),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            let bigResult = String(repeating: "r", count: 4096)
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"\#(bigResult)"}]}}"#.utf8)
+            )
+
+            var chunks: [String] = []
+            for try await chunk in stream {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.count == 2)
+            #expect(chunks[0].contains("large-1-"))
+            #expect(!chunks[0].contains("large-0-"))
+            #expect(chunks[1].contains(bigResult))
+        }
+
+        // 2. Breaking out of the SSE stream and dropping it invokes abandon() and sends
+        //    notifications/cancelled to the server.
+        do {
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            var incoming = await transport.receive().makeAsyncIterator()
+            let internalID: String
+            do {
+                let pending = Task {
+                    await transport.handleRequest(
+                        makeStatelessPOSTRequest(
+                            body: Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"abandon"}}"#.utf8),
+                            accept: "\(ContentType.json), \(ContentType.sse)"
+                        )
+                    )
+                }
+                let reqData = try #require(try await incoming.next())
+                let reqJSON = try JSONSerialization.jsonObject(with: reqData) as? [String: Any]
+                internalID = try #require(reqJSON?["id"] as? String)
+
+                try await transport.send(
+                    makeNotification(seq: 0),
+                    options: TransportSendOptions(relatedRequestID: .string(internalID))
+                )
+                let response = await pending.value
+                guard case .stream(let stream) = response.body else {
+                    Issue.record("Expected SSE stream")
+                    return
+                }
+                for try await chunk in stream {
+                    #expect(String(decoding: chunk, as: UTF8.self).contains(#""seq-0""#))
+                    break
+                }
+            }
+
+            let cancelData = try #require(try await incoming.next())
+            let cancelText = String(decoding: cancelData, as: UTF8.self)
+            #expect(cancelText.contains("notifications/cancelled"))
+            #expect(cancelText.contains(internalID))
+        }
+    }
+
+    @Test("StatelessHTTPServerTransport disconnect() wakes actively suspended SSE waiter with connectionClosed")
+    func testStatelessDisconnectWakesSuspendedSSEWaiterWithConnectionClosed() async throws {
+        let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+        try await transport.connect()
+
+        let pending = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":"wait-disc","method":"tools/call","params":{"name":"slow"}}"#.utf8),
+                    accept: "\(ContentType.json), \(ContentType.sse)"
+                )
+            )
+        }
+        let internalID = try await nextServerRequestID(transport)
+
+        try await transport.send(
+            makeNotification(seq: 0),
+            options: TransportSendOptions(relatedRequestID: .string(internalID))
+        )
+        let response = await pending.value
+        guard case .stream(let stream) = response.body else {
+            Issue.record("Expected SSE stream")
+            await transport.disconnect()
+            return
+        }
+
+        var iterator = stream.makeAsyncIterator()
+        let first = try #require(try await iterator.next())
+        #expect(String(decoding: first, as: UTF8.self).contains(#""seq-0""#))
+
+        let waiterTask = Task<Data?, any Error> {
+            try await iterator.next()
+        }
+        // Wait deterministically until the consumer continuation is installed in `state.sseWaiter`.
+        #expect(await eventually { await transport.hasSuspendedSSEWaiter })
+
+        await transport.disconnect()
+
+        let result = await outcome(within: .seconds(30)) {
+            try await waiterTask.value
+        }
+        #expect(!result.didTimeOut)
+        #expect(result.mcpError == .connectionClosed)
+    }
+
+    @Test("StatelessHTTPServerTransport paused consumer with fast keepAliveInterval loses no notifications or response")
+    func testStatelessPausedConsumerWithFastKeepAlivePreservesNotificationsAndResponse() async throws {
+        let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: .milliseconds(5))
+        try await transport.connect()
+        defer { Task { await transport.disconnect() } }
+
+        var incoming = await transport.receive().makeAsyncIterator()
+
+        // Stream A: paused consumer whose notifications must not be evicted by keep-alives.
+        let pendingA = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":"ka-paused","method":"tools/call","params":{"name":"work"}}"#.utf8),
+                    accept: "\(ContentType.json), \(ContentType.sse)"
+                )
+            )
+        }
+        let reqAData = try #require(try await incoming.next())
+        let idA = try #require((try JSONSerialization.jsonObject(with: reqAData) as? [String: Any])?["id"] as? String)
+        try await transport.send(
+            makeNotification(seq: 0),
+            options: TransportSendOptions(relatedRequestID: .string(idA))
+        )
+        let responseA = await pendingA.value
+        guard case .stream(let streamA) = responseA.body else {
+            Issue.record("Expected SSE stream A")
+            return
+        }
+
+        // Stream B: active idle consumer on the same transport used to wait deterministically
+        // for multiple keep-alive ticks without a fixed Task.sleep.
+        let pendingB = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":"ka-idle","method":"tools/call","params":{"name":"idle"}}"#.utf8),
+                    accept: "\(ContentType.json), \(ContentType.sse)"
+                )
+            )
+        }
+        let reqBData = try #require(try await incoming.next())
+        let idB = try #require((try JSONSerialization.jsonObject(with: reqBData) as? [String: Any])?["id"] as? String)
+        try await transport.send(
+            makeNotification(seq: 0),
+            options: TransportSendOptions(relatedRequestID: .string(idB))
+        )
+        let responseB = await pendingB.value
+        guard case .stream(let streamB) = responseB.body else {
+            Issue.record("Expected SSE stream B")
+            return
+        }
+
+        var iterB = streamB.makeAsyncIterator()
+        _ = try #require(try await iterB.next())
+        for _ in 0..<3 {
+            let ka = try #require(try await iterB.next())
+            #expect(ka == StatelessHTTPServerTransport.keepAliveComment)
+        }
+        try await transport.send(
+            Data(#"{"jsonrpc":"2.0","id":"\#(idB)","result":{"content":[]}}"#.utf8)
+        )
+
+        // Now send more notifications + response on paused Stream A and verify none were lost.
+        for seq in 1..<6 {
+            try await transport.send(
+                makeNotification(seq: seq),
+                options: TransportSendOptions(relatedRequestID: .string(idA))
+            )
+        }
+        try await transport.send(
+            Data(#"{"jsonrpc":"2.0","id":"\#(idA)","result":{"content":[{"type":"text","text":"ka-ok"}]}}"#.utf8)
+        )
+
+        var chunksA: [String] = []
+        for try await chunk in streamA {
+            chunksA.append(String(decoding: chunk, as: UTF8.self))
+        }
+        #expect(chunksA.count == 7)
+        for seq in 0..<6 {
+            #expect(chunksA[seq].contains(#""seq-\#(seq)""#))
+        }
+        #expect(chunksA.last?.contains("ka-ok") == true)
+        #expect(!chunksA.contains { $0.contains("keep-alive") })
+    }
+
+    @Test("StatelessHTTPServerTransport rate-limits drop warnings with sanitized requestID and logs end-of-exchange summary")
+    func testStatelessDropWarningRateLimitedWithSanitizedRequestIDAndSummary() async throws {
+        let logHandler = CapturingLogHandler()
+        let logger = Logger(label: "mcp.test.stateless.drops") { _ in logHandler }
+        let byteCap = 2400
+        let total = 16
+        let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+        await transport.setOutgoingByteCapacity(byteCap)
+        try await transport.connect()
+        defer { Task { await transport.disconnect() } }
+
+        // Client ID with embedded CR/LF to verify header/log sanitization.
+        let rawBody = Data(
+            #"{"jsonrpc":"2.0","id":"req-1\r\nforged: 1","method":"tools/call","params":{"name":"flood"}}"#.utf8
+        )
+        let pending = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: rawBody,
+                    accept: "\(ContentType.json), \(ContentType.sse)"
+                )
+            )
+        }
+        let internalID = try await nextServerRequestID(transport)
+
+        try await transport.send(
+            makeLargeNotification(seq: 0, payloadSize: 900),
+            options: TransportSendOptions(relatedRequestID: .string(internalID))
+        )
+        let response = await pending.value
+        guard case .stream(let stream) = response.body else {
+            Issue.record("Expected SSE stream")
+            return
+        }
+
+        for seq in 1..<total {
+            try await transport.send(
+                makeLargeNotification(seq: seq, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+        }
+        try await transport.send(
+            Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"done"}]}}"#.utf8)
+        )
+
+        var chunks: [Data] = []
+        for try await chunk in stream {
+            chunks.append(chunk)
+        }
+        let keptNotifications = chunks.count - 1
+        let expectedDropped = total - keptNotifications
+        #expect(expectedDropped > 1)
+
+        let initialWarnings = logHandler.entries.filter {
+            $0.message.contains("Dropping oldest buffered SSE notifications")
+        }
+        let summaryWarnings = logHandler.entries.filter {
+            $0.message.contains("Dropped buffered SSE notifications")
+        }
+        #expect(initialWarnings.count == 1)
+        #expect(summaryWarnings.count == 1)
+
+        let initialID = initialWarnings.first?.metadata["requestID"]?.description ?? ""
+        #expect(!initialID.isEmpty)
+        #expect(!initialID.contains("\r") && !initialID.contains("\n"))
+        #expect(
+            initialWarnings.first?.metadata["capacity"]?.description
+                == "\(StatelessHTTPServerTransport.maximumBufferedMessages)"
+        )
+        #expect(initialWarnings.first?.metadata["byteCapacity"]?.description == "\(byteCap)")
+
+        let summaryID = summaryWarnings.first?.metadata["requestID"]?.description ?? ""
+        #expect(summaryID == initialID)
+        #expect(summaryWarnings.first?.metadata["droppedCount"]?.description == "\(expectedDropped)")
+    }
+
+    @Test("StatelessHTTPServerTransport suppresses summary for single drop and flushes on abandon, cancel, and disconnect")
+    func testStatelessDropSummarySingleDropAndAlternativeExits() async throws {
+        // 1. Single-drop exchange: emits initial warning only, no duplicate summary warning.
+        do {
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.stateless.drops.single") { _ in logHandler }
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+            await transport.setOutgoingByteCapacity(1800)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"single-1","method":"tools/call","params":{"name":"flood"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            // Two 900-byte notifications (~980 bytes SSE-formatted each) exceed 1800 bytes by exactly 1 drop.
+            try await transport.send(
+                makeLargeNotification(seq: 0, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+            try await transport.send(
+                makeLargeNotification(seq: 1, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"ok"}]}}"#.utf8)
+            )
+            var chunks: [Data] = []
+            for try await chunk in stream { chunks.append(chunk) }
+            #expect(chunks.count == 2) // 1 kept notification + 1 response => droppedCount == 1
+
+            let initialWarnings = logHandler.entries.filter {
+                $0.message.contains("Dropping oldest buffered SSE notifications")
+            }
+            let summaryWarnings = logHandler.entries.filter {
+                $0.message.contains("Dropped buffered SSE notifications")
+            }
+            #expect(initialWarnings.count == 1)
+            #expect(summaryWarnings.isEmpty)
+        }
+
+        // 2. Non-deliverResponse exit paths (abandon via consumer cancel, cancellation via
+        //    notifications/cancelled, and terminate via transport.disconnect) each flush the summary.
+        enum ExitMode { case abandon, cancellation, terminate }
+        for mode in [ExitMode.abandon, .cancellation, .terminate] {
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.stateless.drops.\(mode)") { _ in logHandler }
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+            await transport.setOutgoingByteCapacity(1800)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    HTTPRequest(
+                        method: "POST",
+                        headers: [
+                            "Content-Type": "application/json",
+                            "Accept": "\(ContentType.json), \(ContentType.sse)",
+                            "Authorization": "Bearer test-token",
+                        ],
+                        body: Data(#"{"jsonrpc":"2.0","id":"exit-\#(mode)","method":"tools/call","params":{"name":"flood"}}"#.utf8)
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            try await transport.send(
+                makeLargeNotification(seq: 0, payloadSize: 900),
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream for \(mode)")
+                return
+            }
+            // Send 4 more 900-byte notifications so droppedCount == 4 (> 1).
+            for seq in 1...4 {
+                try await transport.send(
+                    makeLargeNotification(seq: seq, payloadSize: 900),
+                    options: TransportSendOptions(relatedRequestID: .string(internalID))
+                )
+            }
+
+            switch mode {
+            case .abandon:
+                // Drain the buffered event so the consumer suspends on the next SSE chunk,
+                // then cancel the consumer task to trigger channel.cancel() -> abandon().
+                let consumer = Task {
+                    for try await _ in stream {}
+                }
+                #expect(await eventually { await transport.hasSuspendedSSEWaiter })
+                consumer.cancel()
+                _ = try? await consumer.value
+            case .cancellation:
+                let cancelReq = HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Accept": ContentType.json,
+                        "Authorization": "Bearer test-token",
+                    ],
+                    body: Data(#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"exit-cancellation"}}"#.utf8)
+                )
+                _ = await transport.handleRequest(cancelReq)
+            case .terminate:
+                await transport.disconnect()
+            }
+
+            #expect(
+                await eventually {
+                    logHandler.entries.contains {
+                        $0.message.contains("Dropped buffered SSE notifications")
+                    }
+                }
+            )
+            let summaryWarnings = logHandler.entries.filter {
+                $0.message.contains("Dropped buffered SSE notifications")
+            }
+            #expect(summaryWarnings.count == 1)
+            #expect(summaryWarnings.first?.metadata["droppedCount"]?.description == "4")
+        }
+    }
+
+    @Test("SSEByteRingBuffer and KeepAliveWaiterState primitives preserve invariants")
+    func testSSEByteRingBufferAndKeepAliveWaiterStatePrimitives() async {
+        // 1. SSEByteRingBuffer: FIFO, exact byte accounting, popFirst(where:) head/interior/none,
+        //    compaction past head >= 64, and clear().
+        struct Item: SSEBufferedEntry, Equatable {
+            let id: Int
+            let byteCount: Int
+            let droppable: Bool
+        }
+
+        var ring = SSEByteRingBuffer<Item>()
+        #expect(ring.isEmpty && ring.count == 0 && ring.bufferedBytes == 0)
+        #expect(ring.popFirst() == nil)
+        #expect(ring.popFirst(where: \.droppable) == nil)
+
+        ring.append(Item(id: 1, byteCount: 10, droppable: false))
+        ring.append(Item(id: 2, byteCount: 20, droppable: true))
+        ring.append(Item(id: 3, byteCount: 30, droppable: false))
+        ring.append(Item(id: 4, byteCount: 40, droppable: true))
+        #expect(ring.count == 4 && ring.bufferedBytes == 100)
+
+        // Interior match skips non-droppable head and preserves FIFO of remaining items.
+        #expect(ring.popFirst(where: \.droppable) == Item(id: 2, byteCount: 20, droppable: true))
+        #expect(ring.count == 3 && ring.bufferedBytes == 80)
+        #expect(ring.popFirst(where: \.droppable) == Item(id: 4, byteCount: 40, droppable: true))
+        #expect(ring.count == 2 && ring.bufferedBytes == 40)
+        // No droppable items left -> returns nil without mutating remaining non-droppable items.
+        #expect(ring.popFirst(where: \.droppable) == nil)
+        #expect(ring.popFirst() == Item(id: 1, byteCount: 10, droppable: false))
+        #expect(ring.popFirst() == Item(id: 3, byteCount: 30, droppable: false))
+        #expect(ring.isEmpty && ring.bufferedBytes == 0)
+
+        // Compaction across >64 pops preserves exact order and byte count.
+        for i in 0..<150 {
+            ring.append(Item(id: i, byteCount: i + 1, droppable: true))
+        }
+        for i in 0..<100 {
+            #expect(ring.popFirst(where: \.droppable) == Item(id: i, byteCount: i + 1, droppable: true))
+        }
+        #expect(ring.count == 50)
+        let expectedRemaining = (100..<150).reduce(0) { $0 + ($1 + 1) }
+        #expect(ring.bufferedBytes == expectedRemaining)
+        let cleared = ring.clear()
+        #expect(ring.isEmpty && ring.count == 0 && ring.bufferedBytes == 0)
+        #expect(!cleared.isEmpty)
+
+        // 2. KeepAliveWaiterState: generation counting, timer-before-install race, stale
+        //    generation rejection, cancelPendingWait, and takeWaiter.
+        enum Outcome: Equatable, Sendable { case data(Int), keepAlive, finished }
+        final class TestChannel: CancellableSSEChannel {
+            let state = Mutex(KeepAliveWaiterState<Outcome>())
+            let cancelled = Mutex(false)
+            func cancel() {
+                cancelled.withLock { $0 = true }
+                let waiter = state.withLock { $0.takeWaiter() }
+                waiter?.resume(returning: .finished)
+            }
+        }
+
+        // Case 2a: fireKeepAlive fires BEFORE installWaiter -> installWaiter returns false;
+        // afterward, installing a newer waiter rejects stale genA without disturbing genNext.
+        let chA = TestChannel()
+        let genA = chA.state.withLock { $0.beginWait() }
+        let earlyWaiter = chA.state.withLock { $0.fireKeepAlive(generation: genA) }
+        #expect(earlyWaiter == nil)
+        let outcomeA: Outcome = await withCheckedContinuation { cont in
+            let installed = chA.state.withLock { $0.installWaiter(cont, for: genA) }
+            #expect(!installed)
+            cont.resume(returning: .keepAlive)
+        }
+        #expect(outcomeA == .keepAlive)
+        #expect(chA.state.withLock { !$0.hasWaiter })
+        let genNext = chA.state.withLock { $0.beginWait() }
+        let nextWaitTask = Task {
+            await withCheckedContinuation { (cont: CheckedContinuation<Outcome, Never>) in
+                let installed = chA.state.withLock { $0.installWaiter(cont, for: genNext) }
+                if !installed {
+                    cont.resume(returning: .keepAlive)
+                }
+            }
+        }
+        #expect(await eventually { chA.state.withLock { $0.hasWaiter } })
+        // Stale genA must be ignored and must not consume or disturb genNext's waiter.
+        #expect(chA.state.withLock { $0.fireKeepAlive(generation: genA) } == nil)
+        #expect(chA.state.withLock { $0.hasWaiter })
+        let liveWaiter = chA.state.withLock { $0.fireKeepAlive(generation: genNext) }
+        #expect(liveWaiter != nil)
+        liveWaiter?.resume(returning: .keepAlive)
+        #expect(await nextWaitTask.value == .keepAlive)
+
+        // Case 2b: cancelPendingWait invalidates generation so a racing fireKeepAlive is ignored.
+        let genB = chA.state.withLock { $0.beginWait() }
+        chA.state.withLock { $0.cancelPendingWait() }
+        #expect(chA.state.withLock { $0.fireKeepAlive(generation: genB) } == nil)
+
+        // Case 2c: awaitOutcome suspends, installs waiter, and resumes on takeWaiter().
+        let chC = TestChannel()
+        let genC = chC.state.withLock { $0.beginWait() }
+        let waitTask = Task {
+            await KeepAliveWaiterState<Outcome>.awaitOutcome(
+                channel: chC,
+                interval: nil,
+                generation: genC,
+                onFire: { _, _ in },
+                installOrImmediate: { cont in
+                    let installed = chC.state.withLock { $0.installWaiter(cont, for: genC) }
+                    return installed ? nil : .keepAlive
+                }
+            )
+        }
+        #expect(await eventually { chC.state.withLock { $0.hasWaiter } })
+        let taken = chC.state.withLock { $0.takeWaiter() }
+        #expect(taken != nil)
+        taken?.resume(returning: .data(42))
+        #expect(await waitTask.value == .data(42))
+
+        // Case 2d: cancelling awaitOutcome task invokes channel.cancel() and finishes cleanly.
+        let chD = TestChannel()
+        let genD = chD.state.withLock { $0.beginWait() }
+        let cancelTask = Task {
+            await KeepAliveWaiterState<Outcome>.awaitOutcome(
+                channel: chD,
+                interval: .seconds(60),
+                generation: genD,
+                onFire: { ch, gen in
+                    let w = ch.state.withLock { $0.fireKeepAlive(generation: gen) }
+                    w?.resume(returning: .keepAlive)
+                },
+                installOrImmediate: { cont in
+                    let installed = chD.state.withLock { $0.installWaiter(cont, for: genD) }
+                    return installed ? nil : .keepAlive
+                }
+            )
+        }
+        #expect(await eventually { chD.state.withLock { $0.hasWaiter } })
+        cancelTask.cancel()
+        #expect(await cancelTask.value == .finished)
+        #expect(chD.cancelled.withLock { $0 })
+    }
+
+    @Test("StatelessHTTPServerTransport preserves notifications before oversized response and never evicts server-to-client requests")
+    func testStatelessOversizedResponsePreservesNotificationsAndEvictionPreservesServerRequests() async throws {
+        // 1. Oversized terminal response (>= byteCapacity) must NOT evict buffered notifications.
+        do {
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.stateless.bigresp") { _ in logHandler }
+            let byteCap = 2048
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+            await transport.setOutgoingByteCapacity(byteCap)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"bigresp-1","method":"tools/call","params":{"name":"work"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            // Buffer 3 small notifications well under byteCap.
+            for seq in 0..<3 {
+                try await transport.send(
+                    makeLargeNotification(seq: seq, payloadSize: 100),
+                    options: TransportSendOptions(relatedRequestID: .string(internalID))
+                )
+            }
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+
+            // Send a terminal response larger than byteCap; all 3 notifications must survive.
+            let bigPayload = String(repeating: "R", count: byteCap * 2)
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"\#(bigPayload)"}]}}"#.utf8)
+            )
+
+            var chunks: [String] = []
+            for try await chunk in stream {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.count == 4)
+            #expect(chunks[0].contains("large-0-"))
+            #expect(chunks[1].contains("large-1-"))
+            #expect(chunks[2].contains("large-2-"))
+            #expect(chunks[3].contains(bigPayload))
+            #expect(logHandler.entries.isEmpty)
+        }
+
+        // 2. Notification flood eviction must NEVER drop a buffered server-to-client request.
+        do {
+            let byteCap = 2400
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+            await transport.setOutgoingByteCapacity(byteCap)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"srvreq-1","method":"tools/call","params":{"name":"work"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            // Buffer a server-to-client request first, then flood notifications past byteCap.
+            let serverReq = Data(
+                #"{"jsonrpc":"2.0","id":"srv-elicit-1","method":"elicitation/create","params":{"message":"confirm?"}}"#.utf8
+            )
+            try await transport.send(
+                serverReq,
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+
+            for seq in 0..<12 {
+                try await transport.send(
+                    makeLargeNotification(seq: seq, payloadSize: 900),
+                    options: TransportSendOptions(relatedRequestID: .string(internalID))
+                )
+            }
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"done"}]}}"#.utf8)
+            )
+
+            var chunks: [String] = []
+            for try await chunk in stream {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.first?.contains(#""id":"srv-elicit-1""#) == true)
+            #expect(chunks.last?.contains(#""text":"done""#) == true)
+            // Older notifications were evicted while the server-to-client request survived intact.
+            #expect(chunks.count < 14)
+        }
+
+        // 3. When buffered server-to-client requests leave no room for an incoming message:
+        //    (a) a droppable notification is dropped without evicting existing smaller buffered
+        //        notifications, and
+        //    (b) a second non-droppable server-to-client request throws instead of bypassing
+        //        the byte cap.
+        do {
+            let req1 = Data(
+                #"{"jsonrpc":"2.0","id":"srv-req-1","method":"elicitation/create","params":{"message":"\#(String(repeating: "q", count: 400))"}}"#
+                    .utf8
+            )
+            let smallNotif = makeLargeNotification(seq: 10, payloadSize: 50)
+            let bigNotif = makeLargeNotification(seq: 11, payloadSize: 300)
+            let req2 = Data(
+                #"{"jsonrpc":"2.0","id":"srv-req-2","method":"elicitation/create","params":{"message":"\#(String(repeating: "r", count: 300))"}}"#
+                    .utf8
+            )
+            let req1Bytes = SSEEvent.message(data: req1).formatted().count
+            let smallBytes = SSEEvent.message(data: smallNotif).formatted().count
+            let byteCap = req1Bytes + smallBytes
+            #expect(req1Bytes + SSEEvent.message(data: bigNotif).formatted().count > byteCap)
+            #expect(req1Bytes + SSEEvent.message(data: req2).formatted().count > byteCap)
+
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil)
+            await transport.setOutgoingByteCapacity(byteCap)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            let pending = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"req-cap-1","method":"tools/call","params":{"name":"elicit"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let internalID = try await nextServerRequestID(transport)
+
+            try await transport.send(req1, options: TransportSendOptions(relatedRequestID: .string(internalID)))
+            let response = await pending.value
+            guard case .stream(let stream) = response.body else {
+                Issue.record("Expected SSE stream")
+                return
+            }
+
+            // Fill remaining capacity with `smallNotif`.
+            try await transport.send(smallNotif, options: TransportSendOptions(relatedRequestID: .string(internalID)))
+
+            // `bigNotif` cannot fit even if `smallNotif` were evicted -> drop `bigNotif` and KEEP `smallNotif`.
+            try await transport.send(bigNotif, options: TransportSendOptions(relatedRequestID: .string(internalID)))
+
+            // `req2` cannot fit behind `req1` -> reject with MCPError.internalError rather than bypassing byteCap.
+            do {
+                try await transport.send(req2, options: TransportSendOptions(relatedRequestID: .string(internalID)))
+                Issue.record("Expected second server-to-client request exceeding byteCap to throw")
+            } catch let error as MCPError {
+                guard case .internalError = error else {
+                    Issue.record("Expected MCPError.internalError, got \(error)")
+                    return
+                }
+            }
+
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"ok"}]}}"#.utf8)
+            )
+
+            var chunks: [String] = []
+            for try await chunk in stream {
+                chunks.append(String(decoding: chunk, as: UTF8.self))
+            }
+            #expect(chunks.count == 3)
+            #expect(chunks[0].contains(#""id":"srv-req-1""#))
+            #expect(chunks[1].contains("large-10-"))
+            #expect(!chunks.contains { $0.contains("large-11-") })
+            #expect(!chunks.contains { $0.contains(#""id":"srv-req-2""#) })
+            #expect(chunks[2].contains(#""text":"ok""#))
+        }
+    }
+
+    @Test("Stateful and Stateless HTTP server transports honor exact-fill SSE byte boundaries")
+    func testHTTPServerSSEExactFillByteBoundaries() async throws {
+        // 1. Stateless exact-fill: 2 SSE-formatted notifications summing to exact byteCap -> 0 drops;
+        //    a 3rd notification evicts the oldest.
+        do {
+            let n0 = makeLargeNotification(seq: 0, payloadSize: 200)
+            let n1 = makeLargeNotification(seq: 1, payloadSize: 200)
+            let n2 = makeLargeNotification(seq: 2, payloadSize: 200)
+            let exactCap = SSEEvent.message(data: n0).formatted().count + SSEEvent.message(data: n1).formatted().count
+
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.stateless.exact") { _ in logHandler }
+            let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+            await transport.setOutgoingByteCapacity(exactCap)
+            try await transport.connect()
+            defer { Task { await transport.disconnect() } }
+
+            // Subcase A: exact fill (n0 + n1 == exactCap) -> 0 drops.
+            let pendingA = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"ex-a","method":"tools/call","params":{"name":"w"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let idA = try await nextServerRequestID(transport)
+            try await transport.send(n0, options: TransportSendOptions(relatedRequestID: .string(idA)))
+            let respA = await pendingA.value
+            guard case .stream(let streamA) = respA.body else {
+                Issue.record("Expected SSE stream A")
+                return
+            }
+            try await transport.send(n1, options: TransportSendOptions(relatedRequestID: .string(idA)))
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(idA)","result":{"content":[]}}"#.utf8)
+            )
+            var chunksA: [String] = []
+            for try await chunk in streamA { chunksA.append(String(decoding: chunk, as: UTF8.self)) }
+            #expect(chunksA.count == 3)
+            #expect(chunksA[0].contains("large-0-") && chunksA[1].contains("large-1-"))
+            #expect(logHandler.entries.isEmpty)
+
+            // Subcase B: exact fill + 1 extra event -> evicts n0, keeps n1 and n2.
+            let pendingB = Task {
+                await transport.handleRequest(
+                    makeStatelessPOSTRequest(
+                        body: Data(#"{"jsonrpc":"2.0","id":"ex-b","method":"tools/call","params":{"name":"w"}}"#.utf8),
+                        accept: "\(ContentType.json), \(ContentType.sse)"
+                    )
+                )
+            }
+            let idB = try await nextServerRequestID(transport)
+            try await transport.send(n0, options: TransportSendOptions(relatedRequestID: .string(idB)))
+            let respB = await pendingB.value
+            guard case .stream(let streamB) = respB.body else {
+                Issue.record("Expected SSE stream B")
+                return
+            }
+            try await transport.send(n1, options: TransportSendOptions(relatedRequestID: .string(idB)))
+            try await transport.send(n2, options: TransportSendOptions(relatedRequestID: .string(idB)))
+            try await transport.send(
+                Data(#"{"jsonrpc":"2.0","id":"\#(idB)","result":{"content":[]}}"#.utf8)
+            )
+            var chunksB: [String] = []
+            for try await chunk in streamB { chunksB.append(String(decoding: chunk, as: UTF8.self)) }
+            #expect(chunksB.count == 3)
+            #expect(chunksB[0].contains("large-1-") && chunksB[1].contains("large-2-"))
+        }
+
+        // 2. Stateful exact-fill: priming + 2 data events summing to exact byteCap stay attached;
+        //    1 additional byte detaches the live stream.
+        do {
+            let transport = StatefulHTTPServerTransport(
+                sessionIDGenerator: UUIDSessionIDGenerator(),
+                validators: [],
+                keepAliveInterval: nil
+            )
+            defer { Task { await transport.disconnect() } }
+            let sessionID = try await initializeSession(transport: transport)
+
+            let ev1 = makeLargeNotification(seq: 1, payloadSize: 200)
+            let ev2 = makeLargeNotification(seq: 2, payloadSize: 200)
+            // After initializeSession (counters 1–2) and standalone GET priming (g_3),
+            // ev1 and ev2 carry exact event IDs g_4 and g_5.
+            let formatted1 = SSEEvent.message(data: ev1, id: "g_4").formatted()
+            let formatted2 = SSEEvent.message(data: ev2, id: "g_5").formatted()
+            let exactCap = formatted1.count + formatted2.count
+            await transport.setMaximumBufferedSSEBytes(exactCap)
+
+            // Open standalone GET stream and consume its priming event (g_3) so buffer starts empty.
+            let getResp = await transport.handleRequest(
+                makeGETRequest(sessionID: sessionID)
+            )
+            guard case .stream(let stream) = getResp.body else {
+                Issue.record("Expected standalone GET SSE stream")
+                return
+            }
+            var iter = stream.makeAsyncIterator()
+            let priming = try #require(try await iter.next())
+            #expect(String(decoding: priming, as: UTF8.self).contains("id: g_3\n"))
+
+            // Consumer is not calling next() yet, so send ev1 + ev2 -> exact fill (== exactCap)!
+            try await transport.send(ev1)
+            try await transport.send(ev2)
+
+            // Drain ev1 and ev2; verify exact wire byte sum and that stream stays attached.
+            let got1 = try #require(try await iter.next())
+            let got2 = try #require(try await iter.next())
+            #expect(got1.count + got2.count == exactCap)
+            #expect(String(decoding: got1, as: UTF8.self).contains("id: g_4\n"))
+            #expect(String(decoding: got2, as: UTF8.self).contains("id: g_5\n"))
+
+            // Now send ev3 (g_6, 200-byte payload) + ev4 (g_7, 201-byte payload) -> exactCap + 1 byte!
+            // Stream must detach on ev4 after delivering ev3.
+            let ev3 = makeLargeNotification(seq: 3, payloadSize: 200)
+            let ev4 = makeLargeNotification(seq: 4, payloadSize: 201)
+            #expect(
+                SSEEvent.message(data: ev3, id: "g_6").formatted().count
+                    + SSEEvent.message(data: ev4, id: "g_7").formatted().count == exactCap + 1
+            )
+            try await transport.send(ev3)
+            try await transport.send(ev4)
+
+            let got3 = try #require(try await iter.next())
+            #expect(String(decoding: got3, as: UTF8.self).contains("large-3-"))
+            let end = try await iter.next()
+            #expect(end == nil)
+        }
     }
 }

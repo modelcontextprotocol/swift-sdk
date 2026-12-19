@@ -114,6 +114,15 @@ struct ResponseBody: AsyncSequence, Sendable {
     /// cancellation (such as `Client`'s `requestTimeout`) still cancels the task via
     /// `onTermination` -> `cancel()` -> `task.cancel()`.
     ///
+    /// On Linux (`swift-corelibs-foundation`, verified on `swift:6.2-rhel-ubi9` / libcurl 7.76
+    /// and `swift:6.2-noble` / libcurl 8.5), `URLSessionDataTask.suspend()` tears down the
+    /// active libcurl transfer (`ECONNRESET`) and `resume()` re-sends the entire HTTP request
+    /// (including non-idempotent POSTs) from byte 0 on a new connection while concatenating
+    /// the second response body onto the first. Linux therefore leaves `backpressure` as `nil`
+    /// and relies on `StreamingSessionDelegate`'s `maximumBytes` cap, immediate `cancel()` in
+    /// ``ResponseBody/collect(limit:)``, and immediate task cancellation in
+    /// ``ChunkedServerSentEvents`` when an SSE frame exceeds its limit.
+    ///
     /// Concurrency invariant: `state` is never held across any `URLSessionDataTask`
     /// call (`suspend`, `resume`, `cancel`), preventing same-thread reentrancy deadlocks
     /// (for example `task.cancel()` -> `URLProtocol.stopLoading()` -> `didCompleteWithError`
@@ -321,7 +330,7 @@ struct ResponseBody: AsyncSequence, Sendable {
     }
 
     /// The `maximumBytes` cap to pass to
-    /// ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` when a caller
+    /// ``URLSession/responseBody(for:streaming:maximumBytes:maximumBytesForResponse:onResumed:)`` when a caller
     /// enforces `limit` bytes via ``collect(limit:)``.
     ///
     /// Adds one sentinel byte past `limit` so exact-limit bodies complete
@@ -333,7 +342,9 @@ struct ResponseBody: AsyncSequence, Sendable {
         return clamped == .max ? nil : clamped + 1
     }
 
-    /// The whole body, up to `limit` bytes.
+    /// The whole body, up to `limit` bytes. Cancels the underlying data task
+    /// immediately once `limit` bytes have been collected so oversized responses
+    /// stop buffering right away on platforms without `URLSessionDataTask.suspend()`.
     func collect(limit: Int = .max) async throws -> Data {
         var body = Data()
         var iterator = makeAsyncIterator()
@@ -344,6 +355,9 @@ struct ResponseBody: AsyncSequence, Sendable {
             } else {
                 body.append(chunk.prefix(limit - body.count))
             }
+        }
+        if body.count >= limit {
+            cancel()
         }
         return body
     }
@@ -365,7 +379,11 @@ struct ResponseBody: AsyncSequence, Sendable {
             /// Maximum bytes yielded into `body` before the delegate stops
             /// buffering and cancels the underlying data task on libcurl's
             /// queue (`nil` for unbounded streams such as SSE).
-            let maximumBytes: Int?
+            var maximumBytes: Int?
+            /// Optional response-header-driven cap resolved in `didReceive response:`
+            /// when `maximumBytes` was not fixed upfront (for example, MCP POSTs that
+            /// may return either a bounded JSON body or an unbounded SSE stream).
+            let maximumBytesForResponse: (@Sendable (URLResponse) -> Int?)?
             var receivedBytes = 0
             var truncated = false
             var responded = false
@@ -373,11 +391,11 @@ struct ResponseBody: AsyncSequence, Sendable {
 
         private struct State {
             var pending: [Int: Pending] = [:]
-            /// Tasks that completed while ``start(_:body:completion:maximumBytes:beforeRegistration:resumed:)``
+            /// Tasks that completed while ``start(_:body:completion:maximumBytes:maximumBytesForResponse:beforeRegistration:resumed:)``
             /// was registering them (before `pending` was installed), as one cancelled first
             /// does: their error, `nil` for success.
             var completedEarly: [Int: Swift.Error?] = [:]
-            /// Task identifiers inside ``start(_:body:completion:maximumBytes:beforeRegistration:resumed:)``
+            /// Task identifiers inside ``start(_:body:completion:maximumBytes:maximumBytesForResponse:beforeRegistration:resumed:)``
             /// awaiting installation into `pending`. Any `didCompleteWithError` for a task neither
             /// in `pending` nor in this set is a late/duplicate callback and is ignored.
             var awaitingRegistration: Set<Int> = []
@@ -392,7 +410,7 @@ struct ResponseBody: AsyncSequence, Sendable {
         }
 
         /// A delegate that leaves the redirects to
-        /// ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` when there is a
+        /// ``URLSession/responseBody(for:streaming:maximumBytes:maximumBytesForResponse:onResumed:)`` when there is a
         /// `redirects` policy, and follows every redirect otherwise.
         init(redirects: (any HTTPRedirectDeciding)? = nil) {
             self.redirects = redirects
@@ -411,6 +429,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             _ task: URLSessionDataTask, body: AsyncThrowingStream<Data, Swift.Error>.Continuation,
             completion: ResponseBody.Completion? = nil,
             maximumBytes: Int? = nil,
+            maximumBytesForResponse: (@Sendable (URLResponse) -> Int?)? = nil,
             beforeRegistration: () -> Void = {},
             resumed: () -> Void = {}
         ) async throws -> URLResponse {
@@ -440,7 +459,8 @@ struct ResponseBody: AsyncSequence, Sendable {
                         }
                         state.pending[taskID] = Pending(
                             response: continuation, body: body, completion: completion,
-                            maximumBytes: maximumBytes)
+                            maximumBytes: maximumBytes,
+                            maximumBytesForResponse: maximumBytesForResponse)
                         return .resumeTask
                     }
                     defer { resumed() }
@@ -489,6 +509,13 @@ struct ResponseBody: AsyncSequence, Sendable {
                 entry.body.finish(throwing: URLError(.badServerResponse))
                 return
             }
+            if let entry, entry.maximumBytes == nil, let resolveLimit = entry.maximumBytesForResponse {
+                if let resolved = resolveLimit(response) {
+                    state.withLock { state in
+                        state.pending[taskID]?.maximumBytes = resolved
+                    }
+                }
+            }
             completionHandler(.allow)
             waiter?.resume(returning: response)
         }
@@ -500,7 +527,7 @@ struct ResponseBody: AsyncSequence, Sendable {
             // swift-corelibs-foundation sends no body after a redirect it
             // follows, and traps when the handler is called after the task
             // was cancelled: the 3xx is the response, and
-            // `responseBody(for:streaming:maximumBytes:onResumed:)` sends the request the
+            // `responseBody(for:streaming:maximumBytes:maximumBytesForResponse:onResumed:)` sends the request the
             // policy returns.
             completionHandler(redirects == nil ? request : nil)
         }
@@ -814,18 +841,21 @@ extension URLSession {
     /// method follows the redirects: that platform sends no body after a
     /// redirect it follows.
     ///
-    /// When `maximumBytes` is non-nil, the Linux streaming delegate stops
-    /// buffering and cancels the underlying task once that many body bytes
-    /// have been received. Apple platforms ignore `maximumBytes` because
-    /// ``ResponseBody/Backpressure`` bounds buffering; callers must still
-    /// enforce body size limits when reading (for example via
-    /// ``ResponseBody/collect(limit:)``).
+    /// When `maximumBytes` (or the cap returned by `maximumBytesForResponse`) is
+    /// non-nil, the Linux streaming delegate stops buffering and cancels the
+    /// underlying task once that many body bytes have been received. Apple
+    /// platforms ignore both because ``ResponseBody/Backpressure`` bounds
+    /// buffering; callers must still enforce body size limits when reading (for
+    /// example via ``ResponseBody/collect(limit:)``).
     ///
     /// When `onResumed` is provided, it runs synchronously right after the
     /// initial request's underlying `URLSessionDataTask` is resumed (or fails
     /// before resuming), before response headers arrive.
     func responseBody(
-        for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil,
+        for request: URLRequest,
+        streaming: StreamingSession,
+        maximumBytes: Int? = nil,
+        maximumBytesForResponse: (@Sendable (URLResponse) -> Int?)? = nil,
         onResumed: (@Sendable () -> Void)? = nil
     ) async throws -> (ResponseBody, URLResponse) {
         #if canImport(FoundationNetworking)
@@ -835,7 +865,10 @@ extension URLSession {
             var chain = HTTPRedirectChain()
             while true {
                 var (body, response) = try await streamingResponseBody(
-                    for: current, streaming: streaming, maximumBytes: maximumBytes,
+                    for: current,
+                    streaming: streaming,
+                    maximumBytes: maximumBytes,
+                    maximumBytesForResponse: maximumBytesForResponse,
                     onResumed: redirects == 0 ? onResumed : nil)
                 guard let policy = streaming.redirects, let response = response as? HTTPURLResponse,
                     let proposed = HTTPRedirect.proposedRequest(after: current, response: response)
@@ -910,7 +943,10 @@ extension URLSession {
     #if canImport(FoundationNetworking)
         /// The response to `request` and its body, without following redirects.
         private func streamingResponseBody(
-            for request: URLRequest, streaming: StreamingSession, maximumBytes: Int? = nil,
+            for request: URLRequest,
+            streaming: StreamingSession,
+            maximumBytes: Int? = nil,
+            maximumBytesForResponse: (@Sendable (URLResponse) -> Int?)? = nil,
             onResumed: (@Sendable () -> Void)? = nil
         ) async throws -> (ResponseBody, URLResponse) {
             // The lifetime ends at the transport's disconnect().
@@ -944,9 +980,14 @@ extension URLSession {
                     }
                 }
             }
+            // Note: `backpressure` stays `nil` on swift-corelibs-foundation because
+            // `URLSessionDataTask.suspend()`/`resume()` tears down the libcurl transfer
+            // and replays the full HTTP request (including POSTs) from byte 0 on a new
+            // connection (verified on swift:6.2-rhel-ubi9 and swift:6.2-noble).
             let response = try await streaming.delegate.start(
                 task, body: continuation, completion: completion,
-                maximumBytes: maximumBytes)
+                maximumBytes: maximumBytes,
+                maximumBytesForResponse: maximumBytesForResponse)
             {
                 streaming.lifetime.end()
                 onResumed?()
@@ -1033,7 +1074,7 @@ struct StreamingSession: Sendable {
     }
 
     /// Cancels the session's tasks, and those of `others`, and releases its
-    /// delegate. Later ``URLSession/responseBody(for:streaming:maximumBytes:onResumed:)`` calls
+    /// delegate. Later ``URLSession/responseBody(for:streaming:maximumBytes:maximumBytesForResponse:onResumed:)`` calls
     /// throw.
     func invalidate(along others: URLSession...) {
         #if canImport(FoundationNetworking)
