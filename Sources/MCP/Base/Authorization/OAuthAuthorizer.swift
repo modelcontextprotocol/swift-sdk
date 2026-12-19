@@ -1013,8 +1013,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 from: endpoint
             ).absoluteString
             let operationAttemptKey = normalizedOperationKey(operationKey)
+            // `offline_access` added by the SDK (SEP-2207) is not part of
+            // the upgrade, so it does not start a new count of attempts.
+            let attemptScopes =
+                requestsOfflineAccess && !requiredScopes.contains(OAuthScopeValue.offlineAccess)
+                ? upgradedScopes.subtracting([OAuthScopeValue.offlineAccess]) : upgradedScopes
             let attemptKey =
-                "\(resourceKey)|\(operationAttemptKey)|\(upgradedScopes.sorted().joined(separator: " "))"
+                "\(resourceKey)|\(operationAttemptKey)|\(attemptScopes.sorted().joined(separator: " "))"
             let allowed = state.withLock { state in
                 let attempts = state.stepUpAttempts[attemptKey, default: 0]
                 guard attempts < state.configuration.authorizationLimits.maximumScopeUpgradeAttempts else { return false }
@@ -1545,7 +1550,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
 
         let requestedScopes = Self.addingOfflineAccess(
-            to: requestedScopes, if: configuration.requestsOfflineAccess, asMetadata: asMetadata)
+            to: requestedScopes, if: requestsOfflineAccess, asMetadata: asMetadata)
         let verifier = OAuthPKCE.makeVerifier()
         let challenge = try OAuthPKCE.makeChallenge(from: verifier)
         let state = UUID().uuidString
@@ -1595,6 +1600,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             session: session
         )
         try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
+    }
+
+    /// SEP-2207: whether token requests add `offline_access`. Only the
+    /// authorization code grant, and the refreshes of its tokens, do.
+    private var requestsOfflineAccess: Bool {
+        let configuration = configuration
+        return configuration.requestsOfflineAccess && configuration.grantType == .authorizationCode
     }
 
     /// SEP-2207: `scopes` with `offline_access` added when `enabled`, the
@@ -1699,6 +1711,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             return false
         }
 
+        // SEP-2207: a refresh that names scopes keeps `offline_access`, so
+        // the new token can still be refreshed and its stored scopes keep it.
+        let requestedScopes = Self.addingOfflineAccess(
+            to: requestedScopes, if: requestsOfflineAccess, asMetadata: asMetadata)
         var bodyParameters: [String: String] = configuration.additionalTokenRequestParameters
         bodyParameters[OAuthParameterName.grantType] = OAuthGrantTypeValue.refreshToken
         bodyParameters[OAuthParameterName.refreshToken] = refreshToken
