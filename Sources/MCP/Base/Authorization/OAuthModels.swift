@@ -72,6 +72,36 @@ public struct OAuthChallenge: Hashable, Sendable {
     }
 }
 
+extension OAuthChallenge: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description listing sorted parameter names without raw `WWW-Authenticate` values.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var description: String {
+        "OAuthChallenge(parameters: \(sortedParameterNames))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var debugDescription: String { description }
+
+    fileprivate var sortedParameterNames: [String] {
+        LogRedaction.sortedHeaderNames(of: parameters)
+    }
+}
+
+extension OAuthChallenge: CustomReflectable {
+    /// A mirror listing sorted sanitized parameter names without raw values, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``parameters``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: ["parameters": sortedParameterNames],
+            displayStyle: .struct)
+    }
+}
+
 /// Renamed to ``OAuthChallenge``.
 @available(*, unavailable, renamed: "OAuthChallenge")
 public typealias OAuthBearerChallenge = OAuthChallenge
@@ -353,6 +383,78 @@ public struct OAuthAccessToken: Hashable, Codable, Sendable {
 extension OAuthAccessToken {
     /// Default clock skew buffer applied by ``isExpired(at:skew:)``.
     static let defaultExpirySkew: Duration = .seconds(30)
+}
+
+extension OAuthAccessToken: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary of the access token that omits ``value`` and ``refreshToken``.
+    ///
+    /// Read the raw token values directly from ``value`` and ``refreshToken`` when needed.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var description: String {
+        let server = authorizationServer.map(LogRedaction.url) ?? "nil"
+        let refresh = refreshToken != nil ? "<redacted>" : "nil"
+        let expiry = Self.safeDateDescription(expiresAt)
+        let redactedClientID = clientID.map(LogRedaction.clientID) ?? "nil"
+        return "OAuthAccessToken(value: <redacted>, tokenType: \(sanitizedTokenType), "
+            + "expiresAt: \(expiry), scopes: \(sanitizedScopes), "
+            + "authorizationServer: \(server), refreshToken: \(refresh), "
+            + "clientID: \(redactedClientID), keyThumbprint: \(sanitizedKeyThumbprint ?? "nil"))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var debugDescription: String { description }
+
+    fileprivate var sanitizedTokenType: String {
+        LogRedaction.peerText(tokenType.rawValue)
+    }
+
+    fileprivate var sanitizedScopes: [String] {
+        scopes.map(LogRedaction.urlIfPresent).sorted()
+    }
+
+    fileprivate var sanitizedKeyThumbprint: String? {
+        keyThumbprint.map { LogRedaction.peerText($0) }
+    }
+
+    /// Formats a `Date?` without trapping on Linux or Windows when `timeIntervalSinceReferenceDate`
+    /// is non-finite or outside `Date.distantPast...Date.distantFuture`.
+    fileprivate static func safeDateDescription(_ date: Date?) -> String {
+        guard let date else { return "nil" }
+        return (Date.distantPast...Date.distantFuture).contains(date)
+            ? "\(date)"
+            : "\(date.timeIntervalSinceReferenceDate)"
+    }
+
+    fileprivate var safeExpiresAtForMirror: Any {
+        guard let expiresAt else { return Optional<Date>.none as Any }
+        return (Date.distantPast...Date.distantFuture).contains(expiresAt)
+            ? (expiresAt as Any)
+            : ("\(expiresAt.timeIntervalSinceReferenceDate)" as Any)
+    }
+}
+
+extension OAuthAccessToken: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "value": "<redacted>",
+                "tokenType": sanitizedTokenType,
+                "expiresAt": safeExpiresAtForMirror,
+                "scopes": sanitizedScopes,
+                "authorizationServer": authorizationServer.map(LogRedaction.url) as Any,
+                "refreshToken": (refreshToken != nil ? "<redacted>" : nil) as Any,
+                "clientID": clientID.map(LogRedaction.clientID) as Any,
+                "keyThumbprint": sanitizedKeyThumbprint as Any,
+            ],
+            displayStyle: .struct)
+    }
 }
 
 /// Token introspection result passed from the caller's token verifier to ``BearerTokenValidator``.

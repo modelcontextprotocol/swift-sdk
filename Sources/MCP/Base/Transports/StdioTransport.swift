@@ -232,11 +232,11 @@ import Synchronization
                         usesSendNoSignal = true
                         logger.debug(
                             "F_SETNOSIGPIPE failed on socket output; falling back to MSG_NOSIGNAL",
-                            metadata: ["error": "\(error)"])
+                            metadata: ["error": "\(LogRedaction.error(error))"])
                     } else {
                         logger.warning(
                             "Failed to enable F_SETNOSIGPIPE on output descriptor",
-                            metadata: ["error": "\(error)"])
+                            metadata: ["error": "\(LogRedaction.error(error))"])
                     }
                 }
             #endif
@@ -376,7 +376,7 @@ import Synchronization
                     // `ECONNRESET` on a socket, which the stream ends with, so the client or
                     // server sees a failure rather than the end of the input.
                     if !Task.isCancelled && isConnected {
-                        logger.error("Read error occurred", metadata: ["error": "\(error)"])
+                        logger.error("Read error occurred", metadata: ["error": "\(LogRedaction.error(error))"])
                         failure = .transportError(error)
                     }
                     break

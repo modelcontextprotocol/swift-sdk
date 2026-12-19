@@ -217,12 +217,7 @@ enum MCPRequestHeaders {
     /// Peer text for logs and errors: characters outside printable ASCII
     /// replaced with `?`, at most `limit` characters.
     static func sanitized(_ text: String, limit: Int = 128) -> String {
-        var scalars = String.UnicodeScalarView()
-        for scalar in text.unicodeScalars.prefix(limit) {
-            scalars.append((0x20...0x7E).contains(scalar.value) ? scalar : "?")
-        }
-        let result = String(scalars)
-        return text.unicodeScalars.count > limit ? result + "..." : result
+        LogRedaction.peerText(text, limit: limit)
     }
 
     /// RFC 9110 `tchar`.

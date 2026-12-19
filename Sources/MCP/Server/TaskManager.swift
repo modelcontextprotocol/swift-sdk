@@ -998,7 +998,11 @@ public actor TaskManager {
         case .error(let error):
             record.status = .failed
             record.error = error
-            record.statusMessage = error.errorDescription ?? "The task failed"
+            if case .transportError = error {
+                record.statusMessage = error.wireMessage
+            } else {
+                record.statusMessage = error.errorDescription ?? "The task failed"
+            }
         case .cancelled:
             record.status = .cancelled
         }
@@ -2031,7 +2035,7 @@ extension Server.HandlerContext {
             throw CancellationError()
         } catch {
             if let server {
-                await server.logger?.error("Task store failed to create task", metadata: ["error": "\(error)"])
+                await server.logger?.error("Task store failed to create task", metadata: ["error": "\(LogRedaction.error(error))"])
             }
             throw MCPError.internalError("Failed to create task")
         }

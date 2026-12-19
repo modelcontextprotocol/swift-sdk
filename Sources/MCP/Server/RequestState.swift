@@ -456,7 +456,7 @@ struct RequestStateBoundary: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw InvalidRequestStateError("codec error: \(error)")
+            throw InvalidRequestStateError("codec error: \(LogRedaction.error(error))")
         }
         guard let claims = try? JSONDecoder().decode(Claims.self, from: payload),
             claims.v == Self.envelopeVersion

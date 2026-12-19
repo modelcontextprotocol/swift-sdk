@@ -483,3 +483,139 @@ extension OAuthConfiguration {
         }
     }
 }
+
+// MARK: - Descriptions & Reflection
+
+extension OAuthTokenExchange.Request: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary of the token exchange request that omits ``subjectToken``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var description: String {
+        let sortedScopes = sanitizedScopes.map { "\($0)" } ?? "nil"
+        let redactedResource = resource.map(LogRedaction.url) ?? "nil"
+        return "OAuthTokenExchange.Request(subjectToken: <redacted>, "
+            + "subjectTokenType: \(sanitizedSubjectTokenType), requestedTokenType: \(sanitizedRequestedTokenType), "
+            + "audience: \(redactedAudience ?? "nil"), resource: \(redactedResource), scopes: \(sortedScopes))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var debugDescription: String { description }
+
+    fileprivate var sanitizedSubjectTokenType: String { LogRedaction.urlIfPresent(subjectTokenType.rawValue) }
+    fileprivate var sanitizedRequestedTokenType: String { LogRedaction.urlIfPresent(requestedTokenType.rawValue) }
+    fileprivate var redactedAudience: String? { audience.map(LogRedaction.urlIfPresent) }
+    fileprivate var sanitizedScopes: [String]? { scopes.map { $0.map(LogRedaction.urlIfPresent).sorted() } }
+}
+
+extension OAuthTokenExchange.Request: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "subjectToken": "<redacted>",
+                "subjectTokenType": sanitizedSubjectTokenType,
+                "requestedTokenType": sanitizedRequestedTokenType,
+                "audience": redactedAudience as Any,
+                "resource": resource.map(LogRedaction.url) as Any,
+                "scopes": sanitizedScopes as Any,
+            ],
+            displayStyle: .struct)
+    }
+}
+
+extension OAuthTokenExchange.Response: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted summary of the token exchange response that omits ``accessToken`` and ``refreshToken``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var description: String {
+        let sortedScopes = sanitizedScopes.map { "\($0)" } ?? "nil"
+        let expiry = expiresIn.map { "\($0)" } ?? "nil"
+        let refresh = refreshToken != nil ? "<redacted>" : "nil"
+        return "OAuthTokenExchange.Response(accessToken: <redacted>, "
+            + "issuedTokenType: \(sanitizedIssuedTokenType), tokenType: \(sanitizedTokenType), "
+            + "expiresIn: \(expiry), scopes: \(sortedScopes), refreshToken: \(refresh))"
+    }
+
+    /// The same redacted summary as ``description``.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var debugDescription: String { description }
+
+    fileprivate var sanitizedIssuedTokenType: String { LogRedaction.urlIfPresent(issuedTokenType.rawValue) }
+    fileprivate var sanitizedTokenType: String { LogRedaction.peerText(tokenType.rawValue) }
+    fileprivate var sanitizedScopes: [String]? { scopes.map { $0.map(LogRedaction.urlIfPresent).sorted() } }
+}
+
+extension OAuthTokenExchange.Response: CustomReflectable {
+    /// A mirror with the same redactions as ``description``, for `dump(_:)` and debuggers.
+    ///
+    /// - Complexity: O(*n* log *n*), where *n* is the number of entries in ``scopes``.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "accessToken": "<redacted>",
+                "issuedTokenType": sanitizedIssuedTokenType,
+                "tokenType": sanitizedTokenType,
+                "expiresIn": expiresIn as Any,
+                "scopes": sanitizedScopes as Any,
+                "refreshToken": (refreshToken != nil ? "<redacted>" : nil) as Any,
+            ],
+            displayStyle: .struct)
+    }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider.Endpoint: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description stripping userinfo, query, and fragment from the endpoint URL.
+    public var description: String {
+        switch self {
+        case .tokenEndpoint(let url):
+            return "tokenEndpoint(\(LogRedaction.url(url)))"
+        case .issuer(let url):
+            return "issuer(\(LogRedaction.url(url)))"
+        }
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider.Endpoint: CustomReflectable {
+    /// A mirror with the same URL redaction as ``description``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        switch self {
+        case .tokenEndpoint(let url):
+            return Mirror(self, children: ["tokenEndpoint": LogRedaction.url(url)], displayStyle: .enum)
+        case .issuer(let url):
+            return Mirror(self, children: ["issuer": LogRedaction.url(url)], displayStyle: .enum)
+        }
+    }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider: CustomStringConvertible, CustomDebugStringConvertible {
+    /// A redacted description of the enterprise identity provider with redacted endpoint URL and authentication.
+    public var description: String {
+        "EnterpriseIdentityProvider(endpoint: \(endpoint), authentication: \(authentication))"
+    }
+
+    /// The same redacted summary as ``description``.
+    public var debugDescription: String { description }
+}
+
+extension OAuthConfiguration.EnterpriseIdentityProvider: CustomReflectable {
+    /// A mirror exposing the redacted ``endpoint`` and ``authentication``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "endpoint": endpoint,
+                "authentication": authentication,
+            ],
+            displayStyle: .struct)
+    }
+}

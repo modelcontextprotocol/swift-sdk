@@ -394,9 +394,9 @@ extension Server {
             throw CancellationError()
         } catch {
             if let logger {
-                var metadata: Logger.Metadata = ["error": "\(error)"]
+                var metadata: Logger.Metadata = ["error": "\(LogRedaction.error(error))"]
                 if let toolName {
-                    metadata["tool"] = "\(MCPRequestHeaders.sanitized(toolName))"
+                    metadata["tool"] = "\(LogRedaction.peerText(toolName))"
                 }
                 logger.warning("Tool handler failed", metadata: metadata)
             }
@@ -457,38 +457,26 @@ extension Server {
     private static func describeDecodingError(_ error: DecodingError) -> String {
         switch error {
         case .keyNotFound(let key, let context):
-            let path = MCPRequestHeaders.sanitized(formatCodingPath(context.codingPath + [key]))
+            let path = LogRedaction.peerText(LogRedaction.formatCodingPath(context.codingPath + [key]))
             return "Missing required argument '\(path)'."
         case .typeMismatch(_, let context):
-            let path = MCPRequestHeaders.sanitized(formatCodingPath(context.codingPath))
+            let path = LogRedaction.peerText(LogRedaction.formatCodingPath(context.codingPath))
             return path.isEmpty
                 ? "Invalid argument types."
                 : "Invalid type for argument '\(path)'."
         case .valueNotFound(_, let context):
-            let path = MCPRequestHeaders.sanitized(formatCodingPath(context.codingPath))
+            let path = LogRedaction.peerText(LogRedaction.formatCodingPath(context.codingPath))
             return path.isEmpty
                 ? "Missing required argument value."
                 : "Missing value for argument '\(path)'."
         case .dataCorrupted(let context):
-            let path = MCPRequestHeaders.sanitized(formatCodingPath(context.codingPath))
+            let path = LogRedaction.peerText(LogRedaction.formatCodingPath(context.codingPath))
             return path.isEmpty
                 ? "Invalid arguments."
                 : "Invalid value for argument '\(path)'."
         @unknown default:
             return "Invalid arguments."
         }
-    }
-
-    private static func formatCodingPath(_ path: [any CodingKey]) -> String {
-        var result = ""
-        for key in path {
-            if let index = key.intValue {
-                result += "[\(index)]"
-            } else {
-                result += result.isEmpty ? key.stringValue : ".\(key.stringValue)"
-            }
-        }
-        return result
     }
 
     private static func encodeStructuredToolOutput<Output: Encodable>(

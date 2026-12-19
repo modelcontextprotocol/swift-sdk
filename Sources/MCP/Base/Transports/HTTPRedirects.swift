@@ -351,7 +351,7 @@ final class HTTPClientRedirects: HTTPRedirectDeciding {
         if let refusal = HTTPRedirect.refusal(of: proposed.url, from: response.url) {
             logger?.warning(
                 "Redirect not followed: \(refusal)",
-                metadata: ["target": "\(proposed.url.map { OAuthURLPolicy.redacted($0) } ?? "none")"])
+                metadata: ["target": "\(proposed.url.map(LogRedaction.url) ?? "none")"])
             return nil
         }
         var (request, isSameOrigin) = HTTPRedirect.request(
@@ -372,8 +372,8 @@ final class HTTPClientRedirects: HTTPRedirectDeciding {
                 logger?.warning(
                     "Redirect not followed: no authorization headers for its target",
                     metadata: [
-                        "target": "\(OAuthURLPolicy.redacted(url))",
-                        "error": "\(error.localizedDescription)",
+                        "target": "\(LogRedaction.url(url))",
+                        "error": "\(LogRedaction.error(error))",
                     ])
             }
             chain.failure = error

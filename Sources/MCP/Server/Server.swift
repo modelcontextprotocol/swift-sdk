@@ -1136,7 +1136,7 @@ public actor Server {
                         // Unreadable messages are answered above; errors from
                         // notification handling are only logged.
                         logger?.error(
-                            "Error processing message", metadata: ["error": "\(error)"])
+                            "Error processing message", metadata: ["error": "\(LogRedaction.error(error))"])
                     }
                 }
             } catch {
@@ -1147,12 +1147,12 @@ public actor Server {
                 // is a failure of the transport, for example a stdio read.
                 if Task.isCancelled || isStopping {
                     logger?.debug(
-                        "Message handling loop ended by stop()", metadata: ["error": "\(error)"])
+                        "Message handling loop ended by stop()", metadata: ["error": "\(LogRedaction.error(error))"])
                 } else if case .connectionClosed? = error as? MCPError {
                     logger?.debug("Connection closed by the peer", metadata: [:])
                 } else {
                     logger?.error(
-                        "Fatal error in message handling loop", metadata: ["error": "\(error)"])
+                        "Fatal error in message handling loop", metadata: ["error": "\(LogRedaction.error(error))"])
                     streamError = error
                 }
             }
@@ -1736,7 +1736,7 @@ public actor Server {
         } catch {
             logger?.debug(
                 "List-changed notification not encoded",
-                metadata: ["method": "\(notification.method)", "error": "\(error)"])
+                metadata: ["method": "\(LogRedaction.peerText(notification.method))", "error": "\(LogRedaction.error(error))"])
             return
         }
 
@@ -1791,7 +1791,7 @@ public actor Server {
             } catch {
                 logger?.debug(
                     "List-changed notification not sent",
-                    metadata: ["method": "\(next.method)", "error": "\(error)"])
+                    metadata: ["method": "\(LogRedaction.peerText(next.method))", "error": "\(LogRedaction.error(error))"])
             }
         }
         if handshakeListChangedDrainID == drainID,
@@ -2400,7 +2400,7 @@ public actor Server {
                             // Not a replay: the check could not be made.
                             await logger?.error(
                                 "requestState replay check failed",
-                                metadata: ["method": "\(M.name)", "error": "\(error)"])
+                                metadata: ["method": "\(M.name)", "error": "\(LogRedaction.error(error))"])
                             throw MCPError.internalError("Could not check requestState")
                         }
                         if !fresh { throw InvalidRequestStateError("replayed") }
@@ -2411,9 +2411,11 @@ public actor Server {
                 } catch let error as CancellationError {
                     throw error
                 } catch {
+                    let reason = (error as? InvalidRequestStateError).map { LogRedaction.peerText($0.reason, limit: 256) }
+                        ?? LogRedaction.error(error)
                     await logger?.warning(
                         "requestState rejected",
-                        metadata: ["method": "\(M.name)", "reason": "\((error as? InvalidRequestStateError)?.reason ?? "\(error)")"])
+                        metadata: ["method": "\(M.name)", "reason": "\(reason)"])
                     throw RequestStateBoundary.rejection
                 }
             }
@@ -2754,7 +2756,9 @@ public actor Server {
             try await connection.send(
                 encoder.encode(cancelled), options: TransportSendOptions(relatedRequestID: relatedRequestID))
         } catch {
-            logger?.debug("Withdrawal not sent", metadata: ["requestId": "\(id)", "error": "\(error)"])
+            logger?.debug(
+                "Withdrawal not sent",
+                metadata: ["requestId": "\(LogRedaction.peerID(id))", "error": "\(LogRedaction.error(error))"])
         }
     }
 
@@ -2884,12 +2888,12 @@ public actor Server {
             // that request, which would otherwise never complete.
             guard let item = try? decoder.decode(Server.Batch.Item.self, from: data) else {
                 let error = JSONRPCMessageKind.classificationError(for: data)
-                logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+                logger?.warning("Invalid message", metadata: ["error": "\(LogRedaction.error(error))"])
                 enqueueErrorReply(BatchReply.unattributedError(error), generation: generation)
                 return
             }
             let error = MCPError.invalidRequest("Invalid JSON-RPC message")
-            logger?.warning("Invalid message", metadata: ["error": "\(error)"])
+            logger?.warning("Invalid message", metadata: ["error": "\(LogRedaction.error(error))"])
             switch item {
             case .invalid(let id?, _):
                 enqueueErrorReply(
@@ -3594,7 +3598,7 @@ public actor Server {
         do {
             try await connection.send(encoder.encode(cancelled))
         } catch {
-            logger?.debug("Listen teardown not sent", metadata: ["error": "\(error)"])
+            logger?.debug("Listen teardown not sent", metadata: ["error": "\(LogRedaction.error(error))"])
         }
     }
 
@@ -4408,7 +4412,7 @@ public actor Server {
                 generation: generation)
         } catch {
             if !Task.isCancelled {
-                logger?.error("Error processing batch", metadata: ["error": "\(error)"])
+                logger?.error("Error processing batch", metadata: ["error": "\(LogRedaction.error(error))"])
             }
         }
     }
@@ -4562,8 +4566,8 @@ public actor Server {
         logger?.trace(
             "Processing request",
             metadata: [
-                "method": "\(request.method)",
-                "id": "\(request.id)",
+                "method": "\(LogRedaction.peerText(request.method))",
+                "id": "\(LogRedaction.peerID(request.id))",
             ])
 
         // Replies with an error without running a handler; not once `stop()`
@@ -4635,7 +4639,7 @@ public actor Server {
             }
             if !StatelessRequests.isDeclared(request.method, in: capabilities) {
                 if generation == connectionGeneration, let warning = undeclaredCapabilityWarning(request.method) {
-                    logger?.warning("\(warning)", metadata: ["method": "\(request.method)"])
+                    logger?.warning("\(warning)", metadata: ["method": "\(LogRedaction.peerText(request.method))"])
                 }
                 return try await reject(
                     .methodNotFound("\(request.method): capability not declared by the server"))
@@ -4908,7 +4912,10 @@ public actor Server {
                 // Request was cancelled, don't send a response per MCP spec
                 logger?.debug(
                     "Request cancelled",
-                    metadata: ["id": "\(request.id)", "method": "\(request.method)"]
+                    metadata: [
+                        "id": "\(LogRedaction.peerID(request.id))",
+                        "method": "\(LogRedaction.peerText(request.method))",
+                    ]
                 )
                 throw CancellationError()
             } catch {
@@ -5255,7 +5262,7 @@ public actor Server {
         for (name, problem) in toolNameWarnings.warnings(for: names, checkDuplicates: true) {
             logger?.warning(
                 "Tool name does not follow the specification (SEP-986): \(problem)",
-                metadata: ["tool": "\(MCPRequestHeaders.sanitized(name))"])
+                metadata: ["tool": "\(LogRedaction.peerText(name))"])
         }
     }
 
@@ -5277,8 +5284,8 @@ public actor Server {
                 logger?.warning(
                     "Tool not listed: invalid x-mcp-header annotation",
                     metadata: [
-                        "tool": "\(MCPRequestHeaders.sanitized(tool.objectValue?["name"]?.stringValue ?? "?"))",
-                        "error": "\(error)",
+                        "tool": "\(LogRedaction.peerText(tool.objectValue?["name"]?.stringValue ?? "?"))",
+                        "error": "\(LogRedaction.error(error))",
                     ])
             }
         }
@@ -5294,7 +5301,7 @@ public actor Server {
         guard generation == connectionGeneration else { return }
         logger?.trace(
             "Processing notification",
-            metadata: ["method": "\(message.method)"])
+            metadata: ["method": "\(LogRedaction.peerText(message.method))"])
 
         // A strict server ignores notifications of handshake clients before
         // `initialize`; a notification is never answered, not even with an
@@ -5306,7 +5313,8 @@ public actor Server {
             !message.method.isExactly(CancelledNotification.name)
         {
             logger?.warning(
-                "Notification before initialize ignored", metadata: ["method": "\(message.method)"])
+                "Notification before initialize ignored",
+                metadata: ["method": "\(LogRedaction.peerText(message.method))"])
             return
         }
 
@@ -5318,7 +5326,7 @@ public actor Server {
         if case .dropped? = notificationQueue?.yield(message) {
             logger?.warning(
                 "Dropped incoming notification because notification queue is full",
-                metadata: ["method": "\(message.method)"])
+                metadata: ["method": "\(LogRedaction.peerText(message.method))"])
         }
     }
 
@@ -5345,8 +5353,8 @@ public actor Server {
                 logger?.error(
                     "Error handling notification",
                     metadata: [
-                        "method": "\(message.method)",
-                        "error": "\(error)",
+                        "method": "\(LogRedaction.peerText(message.method))",
+                        "error": "\(LogRedaction.error(error))",
                     ])
             }
         }
@@ -5354,9 +5362,17 @@ public actor Server {
 
     private func handleResponse(_ response: Response<AnyMethod>) async {
         guard let id = response.id else {
+            var metadata: Logger.Metadata = [:]
+            switch response.result {
+            case .success:
+                metadata["kind"] = "success"
+            case .failure(let error):
+                metadata["kind"] = "error"
+                metadata["code"] = "\(error.code)"
+            }
             logger?.warning(
                 "Received response with null ID",
-                metadata: ["result": "\(response.result)"]
+                metadata: metadata
             )
             return
         }
@@ -5370,7 +5386,7 @@ public actor Server {
         } else {
             logger?.warning(
                 "Received response for unknown request",
-                metadata: ["id": "\(id)"]
+                metadata: ["id": "\(LogRedaction.peerID(id))"]
             )
         }
     }
@@ -5517,9 +5533,9 @@ public actor Server {
     }
 
     private func logErrorReplySendFailure(_ error: any Swift.Error, requestID: ID?) {
-        var metadata: Logger.Metadata = ["error": "\(error)"]
+        var metadata: Logger.Metadata = ["error": "\(LogRedaction.error(error))"]
         if let requestID {
-            metadata["id"] = "\(requestID)"
+            metadata["id"] = "\(LogRedaction.peerID(requestID))"
         }
         logger?.error("Failed to send error response", metadata: metadata)
     }
@@ -5755,15 +5771,15 @@ public actor Server {
             logger?.debug(
                 "Received cancellation notification",
                 metadata: [
-                    "requestId": requestID.map { "\($0)" } ?? "none",
-                    "reason": reason.map { "\($0)" } ?? "none",
+                    "requestId": requestID.map { "\(LogRedaction.peerID($0))" } ?? "none",
+                    "reason": reason.map { "\(LogRedaction.peerText($0))" } ?? "none",
                 ]
             )
 
             guard let requestID = requestID else {
                 logger?.warning(
                     "Received cancellation notification with no requestId (violates spec MUST)",
-                    metadata: ["reason": reason.map { "\($0)" } ?? "none"]
+                    metadata: ["reason": reason.map { "\(LogRedaction.peerText($0))" } ?? "none"]
                 )
                 return
             }
@@ -5772,22 +5788,22 @@ public actor Server {
             if cancelRequestHandler(id: requestID) {
                 logger?.debug(
                     "Cancelled request",
-                    metadata: ["requestId": "\(requestID)"]
+                    metadata: ["requestId": "\(LogRedaction.peerID(requestID))"]
                 )
             } else {
                 // Request may have already completed or is unknown
                 // Per MCP spec, we should ignore this gracefully
                 logger?.trace(
                     "Cancellation notification for unknown or completed request",
-                    metadata: ["requestId": "\(requestID)"]
+                    metadata: ["requestId": "\(LogRedaction.peerID(requestID))"]
                 )
             }
         } catch {
             logger?.error(
                 "Error handling notification",
                 metadata: [
-                    "method": "\(message.method)",
-                    "error": "\(error)",
+                    "method": "\(LogRedaction.peerText(message.method))",
+                    "error": "\(LogRedaction.error(error))",
                 ])
         }
     }
