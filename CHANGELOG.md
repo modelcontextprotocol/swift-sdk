@@ -356,6 +356,8 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- Add opt-in server request admission with `maximumConcurrentRequests` and
+  `maximumQueuedRequests`, bounded FIFO waiting, and independent ping capacity.
 - Configure received-message limits on `StdioTransport` and `HTTPClientTransport` with
   `maximumMessageLength` (16 MiB by default; `Int.max` removes the limit).
 - Signed Apple apps can persist OAuth access and refresh tokens with `KeychainOAuthTokenStorage`.

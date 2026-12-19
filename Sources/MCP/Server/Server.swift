@@ -777,6 +777,10 @@ public actor Server {
     static let maximumConcurrentPingRequests = 4
     /// Running application work, including responses still being delivered (for tests).
     var activeApplicationRequestCount: Int { applicationSlots.count }
+    /// Raw frame bytes retained by queued requests (for tests).
+    var queuedApplicationRequestRawByteCount: Int {
+        admissionFIFO.entries.compactMap { $0?.rawData?.count }.reduce(0, +)
+    }
     /// Decoded application requests awaiting execution, without handler tasks (for tests).
     var queuedApplicationRequestCount: Int { admissionFIFO.count }
     /// Queue storage includes a bounded number of cleared slots (for tests).
@@ -3031,10 +3035,16 @@ public actor Server {
                 // a different wire error. Classification still precedes execution.
                 let refusal: MCPError
                 do {
-                    if case .stateless(let info) = try StatelessRequests.classify(
+                    let era = try StatelessRequests.classify(
                         request.meta, served: configuration.protocolVersions)
-                    {
+                    try StatelessRequests.checkProgressToken(request.meta)
+                    if case .stateless(let info) = era {
                         refusal = .methodNotFound("ping is not available at protocol version \(info.protocolVersion)")
+                    } else if handshakeVersions.isEmpty {
+                        refusal = request.meta?[MetaKey.protocolVersion] == nil
+                            ? StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions)
+                            : .unsupportedProtocolVersion(
+                                supported: configuration.protocolVersions, requested: request.meta?.protocolVersion)
                     } else {
                         refusal = .internalError("Server overloaded")
                     }
@@ -3060,6 +3070,10 @@ public actor Server {
                     refuseAdmissionWork(work, error: .invalidRequest("Invalid JSON-RPC message"))
                     return
                 }
+            } else if rawData != nil {
+                work = AdmissionWork(
+                    token: work.token, generation: generation, request: request,
+                    rawData: nil, paramsMaterialized: true, batchToken: batchToken, batchIndex: batchIndex)
             }
             admissionFIFO.append(work)
         } else {
@@ -3091,7 +3105,8 @@ public actor Server {
         do {
             if let response = try await handleRequest(
                 request, rawData: work.rawData, paramsMaterialized: work.paramsMaterialized,
-                sendResponse: work.batchToken == nil, generation: work.generation)
+                sendResponse: work.batchToken == nil, generation: work.generation,
+                admissionToken: work.batchToken == nil ? work.token : nil)
             {
                 reply = .response(response)
             }
@@ -3129,6 +3144,7 @@ public actor Server {
         guard generation == connectionGeneration, !Task.isCancelled, let connection = activeConnection else { return }
         let replies = batch.replies.compactMap { $0 }
         guard !replies.isEmpty else { return }
+        releaseAdmissionOwners(batch.owners)
         do { try await connection.send(encoder.encode(replies)) }
         catch {
             if !Task.isCancelled { logger?.error("Error delivering admitted batch", metadata: ["error": "\(error)"]) }
@@ -3211,6 +3227,9 @@ public actor Server {
         for (token, task) in admissionTasks {
             let isOpenListener = admissionWork[token]?.request.map { openedListenRequestIDs.contains($0.id) } ?? false
             if !keepingOpenListeners || !isOpenListener { task.cancel() }
+        }
+        while let queued = admissionFIFO.popFirst() {
+            if let id = queued.request?.id { startingRequests.removeValue(forKey: id) }
         }
         admissionFIFO = AdmissionFIFO()
         admissionOwners = [:]
@@ -4911,7 +4930,8 @@ public actor Server {
         rawData: Data? = nil,
         paramsMaterialized: Bool = true,
         sendResponse: Bool = true,
-        generation: Int
+        generation: Int,
+        admissionToken: UInt64? = nil
     ) async throws -> Response<AnyMethod>? {
         // While the request is tracked, a request that reuses its id is
         // refused (`admit(_:)`): in `startingRequests` until its handler task
@@ -4925,6 +4945,7 @@ public actor Server {
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if generation == connectionGeneration {
+                if let admissionToken { releaseAdmissionOwner(request.id, token: admissionToken) }
                 if isListenStream {
                     listenRequests.removeValue(forKey: request.id)
                     openedListenRequestIDs.remove(request.id)
@@ -5317,6 +5338,7 @@ public actor Server {
             guard isTracked else { return }
             isTracked = false
             if generation == connectionGeneration {
+                if let admissionToken { releaseAdmissionOwner(request.id, token: admissionToken) }
                 if isListenStream {
                     listenRequests.removeValue(forKey: request.id)
                     openedListenRequestIDs.remove(request.id)
@@ -5875,7 +5897,7 @@ public actor Server {
             let connection,
             let next = errorReplyQueue.dequeue()
         {
-            defer { releaseRefusedAdmissionOwners(next.admissionOwners, generation: generation) }
+            releaseRefusedAdmissionOwners(next.admissionOwners, generation: generation)
             do {
                 try await connection.send(next.data)
             } catch {

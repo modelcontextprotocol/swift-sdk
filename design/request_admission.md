@@ -27,7 +27,8 @@ A configured limit applies globally to ordinary requests and batch items. Comple
 items accumulate their replies without occupying execution slots. The final item retains
 its slot while delivering the aggregate, so stalled output cannot grow unlimited completed
 batches. If cancellation finishes a batch whose other replies are ready, final delivery
-reuses the freed queue position. Batch response ownership lasts until delivery completes.
+reuses the freed queue position. Batch ID ownership is released before delivery begins, while
+execution capacity remains held through delivery.
 Batch item and response-byte budgets remain deferred; these controls do not bound arbitrary
 application allocations, transport receive buffers, or notifications. Non-cooperative handlers
 can outlive a stopped connection; the next connection starts fresh accounting.
@@ -36,10 +37,10 @@ can outlive a stopped connection; the next connection starts fresh accounting.
 
 Overload uses `MCPError.internalError("Server overloaded")`, the standard -32603 code on
 both supported protocol eras. Refusals use the existing `ErrorReplyQueue`, including its
-1,024-item and 4-MiB bounds and warning/drop behavior when full. Refusal IDs remain reserved
-through delivery. Ping has a separate four-slot pool while admission is enabled, including
-custom handlers and response delivery; it still passes through normal protocol classification
-and admission checks. Invalid stateless ping remains -32601. Receiving responses and
+1,024-item and 4-MiB bounds and warning/drop behavior when full. Refusal IDs are released before
+delivery begins, allowing immediate reuse after the peer receives a reply. Ping has a separate
+four-slot pool while admission is enabled, including custom handlers and response delivery;
+it still passes through normal protocol classification and admission checks. Invalid stateless ping remains -32601. Receiving responses and
 cancellation never waits for an application or ping slot.
 
 `subscriptions/listen` occupies an application slot during setup, then releases it once the

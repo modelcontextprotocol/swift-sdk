@@ -53,6 +53,7 @@ private actor AdmissionTransport: Transport {
     private var blockedIDs: Set<String> = []
     private var blockAllResponses = false
     private var blockBatches = false
+    private var publishBeforeBlocking = false
     private var nextWaiter = 0
     private var waiters: [Int: CheckedContinuation<Void, any Error>] = [:]
     private(set) var messages: [Value] = []
@@ -73,6 +74,8 @@ private actor AdmissionTransport: Transport {
         continuation.finish()
     }
     func feed(_ value: Value) throws { continuation.yield(try JSONEncoder().encode(value)) }
+    func feedRaw(_ data: Data) { continuation.yield(data) }
+    func publishBeforeSendReturns() { publishBeforeBlocking = true }
     func finishInbound() { continuation.finish() }
     func blockContext() { contextBlocked = true }
     func unblockContext() {
@@ -103,6 +106,7 @@ private actor AdmissionTransport: Transport {
         let blocked = (blockBatches && value.arrayValue != nil)
             || (blockAllResponses && object?["method"] == nil)
             || object?["id"]?.stringValue.map { blockedIDs.contains($0) } == true
+        if publishBeforeBlocking { messages.append(value) }
         if blocked {
             nextWaiter += 1
             let token = nextWaiter
@@ -114,7 +118,7 @@ private actor AdmissionTransport: Transport {
             } onCancel: { Task { await self.cancel(token) } }
         }
         guard connected else { throw MCPError.connectionClosed }
-        messages.append(value)
+        if !publishBeforeBlocking { messages.append(value) }
     }
     func reply(_ id: String) -> Value? {
         messages.first { $0.objectValue?["id"]?.stringValue == id && $0.objectValue?["method"] == nil }
@@ -326,18 +330,19 @@ struct ServerRequestAdmissionTests {
         #expect(await gate.peak <= 2)
     }
 
-    @Test("Final batch delivery retains a slot and all batch IDs until output completes")
+    @Test("Final batch delivery retains capacity while releasing IDs before sending")
     func blockedBatchDelivery() async throws {
         let (server, transport, gate) = try await fixture(queued: 2)
         defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
         await gate.open(); await transport.block(batches: true)
+        await transport.publishBeforeSendReturns()
         try await transport.feed(.array([request("b1"), request("b2")]))
         #expect(await eventually { await transport.blockedSendCount == 1 })
+        #expect(await transport.batch()?.count == 2)
+        #expect(await server.activeApplicationRequestCount == 1)
         try await transport.feed(request("b1"))
-        let duplicate = try await reply("b1", from: transport)
-        #expect(duplicate.objectValue?["error"]?.objectValue?["code"] == -32600)
         try await transport.feed(request("outside"))
-        #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
+        #expect(await eventually { await server.queuedApplicationRequestCount == 2 })
         #expect(await gate.names == ["b1", "b2"])
         await transport.unblock()
         _ = try await reply("outside", from: transport)
@@ -354,7 +359,10 @@ struct ServerRequestAdmissionTests {
             let queued = await server.queuedApplicationRequestCount
             return names == ["old"] && queued == 1
         })
-        if eof { await transport.finishInbound(); try await server.waitUntilFinished() }
+        if eof {
+            await transport.finishInbound(); try await server.waitUntilFinished()
+            #expect(await server.startingRequestCount == 0)
+        }
         else { await server.stop() }
         let next = AdmissionTransport()
         try await server.start(transport: next)
@@ -545,6 +553,64 @@ struct ServerRequestAdmissionTests {
         let success = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
         #expect(success.objectValue?["id"] == "same")
         #expect(success.objectValue?["result"]?.objectValue?["name"] == "first")
+    }
+
+    @Test("Response IDs can be reused before send returns, without releasing execution capacity",
+          arguments: ["normal", "early", "overload"])
+    func reuseAfterDelivery(kind: String) async throws {
+        let (server, transport, gate) = try await fixture(limit: 2, queued: 2)
+        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await transport.publishBeforeSendReturns()
+        await transport.block(ids: ["reuse"])
+        if kind == "overload" {
+            for id in ["busy1", "busy2", "queued1", "queued2"] { try await transport.feed(request(id)) }
+            #expect(await eventually { await server.queuedApplicationRequestCount == 2 })
+        } else { await gate.open() }
+        try await transport.feed(request("reuse", method: kind == "early" ? "unknown/method" : AdmissionCall.name))
+        _ = try await reply("reuse", from: transport)
+        #expect(await eventually { await transport.blockedSendCount == 1 })
+        if kind == "normal" { #expect(await server.activeApplicationRequestCount == 1) }
+        try await transport.feed(request("reuse", method: Ping.name))
+        #expect(await eventually { await transport.blockedSendCount == 2 })
+        let replies = await transport.messages.filter { $0.objectValue?["id"]?.stringValue == "reuse" }
+        #expect(replies.count == 2)
+        #expect(replies.last?.objectValue?["result"] != nil)
+    }
+
+    @Test("Queued slow-path and initialize requests retain no raw frames")
+    func queuedRawFrames() async throws {
+        let (server, transport, gate) = try await fixture(queued: 2)
+        defer { Task { await gate.open(); await server.stop() } }
+        try await transport.feed(request("busy"))
+        #expect(await eventually { await gate.names == ["busy"] })
+        let data = try JSONEncoder().encode(request("slow"))
+        let escaped = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "method", with: "meth\\u006fd")
+        await transport.feedRaw(Data(escaped.utf8))
+        try await transport.feed(request("init", method: Initialize.name))
+        #expect(await eventually { await server.queuedApplicationRequestCount == 2 })
+        #expect(await server.queuedApplicationRequestRawByteCount == 0)
+    }
+
+    @Test("Saturated ping validates missing version and malformed progress tokens",
+          arguments: [false, true])
+    func saturatedPingValidation(malformedProgress: Bool) async throws {
+        let server = Server(name: "stateless", version: "1", configuration: .init(
+            protocolVersions: Version.stateless, maximumConcurrentRequests: 1))
+        let transport = AdmissionTransport()
+        try await server.start(transport: transport)
+        defer { Task { await transport.unblock(); await server.stop() } }
+        await transport.block(ids: Set((0..<4).map { "held-\($0)" }))
+        for i in 0..<4 { try await transport.feed(request("held-\(i)", method: Ping.name)) }
+        #expect(await eventually { await transport.blockedSendCount == 4 })
+        var probe = request("probe", method: Ping.name)
+        if malformedProgress {
+            probe = ["jsonrpc": "2.0", "id": "probe", "method": "ping",
+                     "params": ["_meta": [MetaKey.protocolVersion: "2026-07-28",
+                                          MetaKey.clientCapabilities: [:], "progressToken": []]]]
+        }
+        try await transport.feed(probe)
+        let response = try await reply("probe", from: transport)
+        #expect(response.objectValue?["error"]?.objectValue?["code"] == -32602)
     }
 
 }
