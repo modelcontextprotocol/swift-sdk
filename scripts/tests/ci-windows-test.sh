@@ -10,7 +10,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SCRIPT="$ROOT/scripts/ci-windows.sh"
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+HOLDER_PID=""
+cleanup_test() {
+    [[ -n "$HOLDER_PID" ]] && kill -9 "$HOLDER_PID" 2>/dev/null || true
+    rm -rf "$WORK"
+}
+trap cleanup_test EXIT
 FAILED=0
 
 check() {
@@ -285,7 +290,8 @@ check_contains "sync ssh passes -- before target" " -- dev@192.168.64.9 " "$sync
 sync_ps="$(decode_ssh_encoded_cmd "$sync_args")"
 check_contains "sync script checks workspace marker" ".mcp-ci-workspace" "$sync_ps"
 check_contains "sync script verifies powershell process identity before taskkill" "ProcessName -eq 'powershell'" "$sync_ps"
-check_contains "sync script checks StartTime before taskkill" "StartTime.ToFileTimeUtc() -eq \$oldStart" "$sync_ps"
+check_contains "sync script guards StartTime access before taskkill" '$start = $proc.StartTime' "$sync_ps"
+check_contains "sync script compares guarded StartTime before taskkill" '$start.ToFileTimeUtc() -eq $oldStart' "$sync_ps"
 check_contains "sync script removes .build via Test-Path on --clean" 'if (Test-Path -LiteralPath $buildDir)' "$sync_ps"
 check_not_contains "sync script --clean does not silence Remove-Item errors" 'Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue' "$sync_ps"
 check_contains "sync script preserves .build and marker during sweep" '$_.Name -ne' "$sync_ps"
@@ -437,24 +443,32 @@ perl -MFcntl=:flock -e '
     close($r);
     sleep 60;
 ' "$LOCK_PATH" "$LOCK_READY" &
-holder_pid=$!
-while [[ ! -f "$LOCK_READY" ]]; do sleep 0.05; done
+HOLDER_PID=$!
+lock_deadline=$((SECONDS + 10))
+while [[ ! -f "$LOCK_READY" ]]; do
+    if ! kill -0 "$HOLDER_PID" 2>/dev/null || [[ $SECONDS -ge $lock_deadline ]]; then
+        echo "FAIL lock holder did not become ready"
+        exit 1
+    fi
+    sleep 0.05
+done
 
 rc=0
 err_out="$(run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \
     --host dev@192.168.64.9 --port 22 --source "$REPO" --workspace 'C:\MCP-CI\LOCKTEST' build 2>&1)" || rc=$?
 check "live flock rejects --host run with normalized lock key" 2 "$rc"
-check_contains "live lock error names holder pid" "is busy (run $holder_pid)" "$err_out"
+check_contains "live lock error names holder pid" "is busy (run $HOLDER_PID)" "$err_out"
 
 rc=0
 err_out="$(run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \
     --source "$REPO" --workspace 'C:\mcp-ci\locktest' build 2>&1)" || rc=$?
 check "live flock also rejects UTM run against same resolved IP and workspace" 2 "$rc"
-check_contains "UTM lock error names holder pid" "is busy (run $holder_pid)" "$err_out"
+check_contains "UTM lock error names holder pid" "is busy (run $HOLDER_PID)" "$err_out"
 
 # SIGKILL the holder: kernel automatically releases flock without stale lock state.
-kill -9 "$holder_pid" 2>/dev/null || true
-wait "$holder_pid" 2>/dev/null || true
+kill -9 "$HOLDER_PID" 2>/dev/null || true
+wait "$HOLDER_PID" 2>/dev/null || true
+HOLDER_PID=""
 reset_mocks
 rc=0
 run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \

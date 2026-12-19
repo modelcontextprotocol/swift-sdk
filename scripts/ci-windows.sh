@@ -412,8 +412,14 @@ if (Test-Path -LiteralPath \$pidFile) {
         \$oldStart = [int64]\$Matches[2]
         if (\$oldPid -ne \$PID) {
             \$proc = Get-Process -Id \$oldPid -ErrorAction SilentlyContinue
-            if (\$proc -and \$proc.ProcessName -eq 'powershell' -and \$proc.StartTime.ToFileTimeUtc() -eq \$oldStart) {
-                & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
+            if (\$proc -and \$proc.ProcessName -eq 'powershell') {
+                try {
+                    \$start = \$proc.StartTime
+                    if (\$start -and \$start.ToFileTimeUtc() -eq \$oldStart) {
+                        & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
+                    }
+                } catch {
+                }
             }
         }
     }
@@ -494,10 +500,17 @@ try {
             \$oldStart = [int64]\$Matches[2]
             if (\$oldPid -ne \$PID) {
                 \$proc = Get-Process -Id \$oldPid -ErrorAction SilentlyContinue
-                if (\$proc -and \$proc.ProcessName -eq 'powershell' -and \$proc.StartTime.ToFileTimeUtc() -eq \$oldStart) {
-                    \$ErrorActionPreference = 'Continue'
-                    & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
-                    \$ErrorActionPreference = 'Stop'
+                if (\$proc -and \$proc.ProcessName -eq 'powershell') {
+                    try {
+                        \$start = \$proc.StartTime
+                        if (\$start -and \$start.ToFileTimeUtc() -eq \$oldStart) {
+                            \$ErrorActionPreference = 'Continue'
+                            & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
+                        }
+                    } catch {
+                    } finally {
+                        \$ErrorActionPreference = 'Stop'
+                    }
                 }
             }
         }
