@@ -237,9 +237,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         var registrationIssuer: URL?
         /// The authorization server of the last registration attempt.
         var registrationAttemptIssuer: URL?
-        /// A rejected 2xx registration response cached per issuer so repeated challenges
-        /// do not create orphaned clients on the same authorization server.
-        var rejectedRegistration: (issuer: URL, error: OAuthAuthorizationError)?
+        /// A rejected 2xx registration response (where the server issued a non-empty `client_id`)
+        /// cached per issuer until `expiresAt` so repeated challenges do not create orphaned
+        /// clients while still allowing recovery once the cooldown elapses.
+        var rejectedRegistration: (issuer: URL, error: OAuthAuthorizationError, expiresAt: ContinuousClock.Instant)?
         var refreshedTokenValue: String?
         var completedChallenges = 0
         var lastChallengeError: (any Error)?
@@ -341,6 +342,13 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     private let authCodeFlow: any OAuthAuthorizationCodeFlowing
     /// Signs DPoP proofs when ``OAuthConfiguration/dpop`` is set.
     private let dpopSigner: DPoPProofSigner?
+    /// Monotonic clock for bounding cached registration rejections.
+    private let monotonicNow: @Sendable () -> ContinuousClock.Instant
+    /// How long a post-creation 2xx registration rejection is remembered before refreshing
+    /// authorization server metadata and retrying registration.
+    private let rejectedRegistrationCooldown: Duration
+
+    static let defaultRejectedRegistrationCooldown: Duration = .seconds(60)
 
     /// Creates an `OAuthAuthorizer` with the given configuration and optional injectable dependencies.
     ///
@@ -400,7 +408,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         discoveryClient: any OAuthDiscoveryFetching,
         tokenEndpointClient: any OAuthTokenRequesting,
         clientRegistrar: any OAuthClientRegistering,
-        authCodeFlow: any OAuthAuthorizationCodeFlowing
+        authCodeFlow: any OAuthAuthorizationCodeFlowing,
+        monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
+        rejectedRegistrationCooldown: Duration = OAuthAuthorizer.defaultRejectedRegistrationCooldown
     ) {
         self.state = Mutex(State(configuration: configuration))
         self.configuredAuthentication = configuration.authentication
@@ -413,6 +423,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         self.clientRegistrar = clientRegistrar
         self.authCodeFlow = authCodeFlow
         self.dpopSigner = configuration.dpop.map(DPoPProofSigner.init)
+        self.monotonicNow = monotonicNow
+        self.rejectedRegistrationCooldown = rejectedRegistrationCooldown
     }
 
     // MARK: - HTTPClientAuthorizer
@@ -847,10 +859,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             // throws and the token is kept. A refreshed token is refreshed
             // again only after this read.
             var rejected = try await tokens.load(for: keyBefore)
-            let hasRejectedRegistration = state.withLock { $0.rejectedRegistration != nil }
             let current = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint, challenge: challenge,
-                refresh: rejected != nil || hasRejectedRegistration, session: session)
+                refresh: rejected != nil || shouldRefreshPRMForRegistrationState, session: session)
             // The metadata can name another resource than the endpoint, and so
             // another storage key: a token saved under it, for example in an
             // earlier launch, is used before a new sign-in, if a server the
@@ -963,6 +974,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             let metadata = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint,
                 challenge: challenge,
+                refresh: shouldRefreshPRMForRegistrationState,
                 session: session
             )
             let requiredScopes =
@@ -1318,7 +1330,18 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         endpoint: URL,
         session: URLSession
     ) async throws -> OAuthAuthorizationServerMetadata {
-        if let cached = authorizationServerMetadata {
+        let now = monotonicNow()
+        let cached: OAuthAuthorizationServerMetadata? = state.withLock { state in
+            if let rejected = state.rejectedRegistration, now >= rejected.expiresAt {
+                // Cooldown elapsed: clear both the cached rejection and AS metadata so the retry
+                // observes any server-side metadata or registration endpoint fixes.
+                state.rejectedRegistration = nil
+                state.authorizationServerMetadata = nil
+                return nil
+            }
+            return state.authorizationServerMetadata
+        }
+        if let cached {
             return cached
         }
 
@@ -1688,18 +1711,20 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard overrides.authorizationServer != nil || overrides.tokenEndpoint != nil else { return false }
         }
         // After a relaunch, dynamically registered credentials are not in memory;
-        // refresh as a public client using the stored client_id when issuer-matched
-        // (OAuth 2.1 §4.3.1), and skip refresh otherwise.
+        // refresh as a public client using the stored client_id (issuer or endpoint
+        // override trust was already verified above) unless the AS explicitly excludes
+        // `"none"`, and skip refresh otherwise.
         let refreshAuthentication: OAuthConfiguration.TokenEndpointAuthentication
         switch auth.method {
         case .dynamicRegistration,
             .publicClient where auth.clientID.isEmpty,
             .clientIDMetadataDocument where asMetadata.clientIDMetadataDocumentSupported != true:
-            guard let storedClientID = token.clientID, !storedClientID.isEmpty,
-                let issuer = token.authorizationServer,
-                let selectedServer,
-                authorizationServersMatch(issuer, selectedServer)
-            else { return false }
+            guard let storedClientID = token.clientID, !storedClientID.isEmpty else { return false }
+            if let supported = asMetadata.tokenEndpointAuthMethodsSupported, !supported.isEmpty,
+                !supported.contains(OAuthTokenEndpointAuthMethod.none)
+            {
+                return false
+            }
             refreshAuthentication = .publicClient(clientID: storedClientID)
         default:
             refreshAuthentication = auth
@@ -1711,10 +1736,12 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             return false
         }
 
-        // SEP-2207: a refresh that names scopes keeps `offline_access`, so
-        // the new token can still be refreshed and its stored scopes keep it.
+        // SEP-2207 / RFC 6749 §6: a refresh that names scopes keeps `offline_access`
+        // only when the token already holds it, without escalating beyond the grant.
         let requestedScopes = Self.addingOfflineAccess(
-            to: requestedScopes, if: requestsOfflineAccess, asMetadata: asMetadata)
+            to: requestedScopes,
+            if: requestsOfflineAccess && token.scopes.contains(OAuthScopeValue.offlineAccess),
+            asMetadata: asMetadata)
         var bodyParameters: [String: String] = configuration.additionalTokenRequestParameters
         bodyParameters[OAuthParameterName.grantType] = OAuthGrantTypeValue.refreshToken
         bodyParameters[OAuthParameterName.refreshToken] = refreshToken
@@ -1756,6 +1783,18 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - Client Registration
 
+    /// Whether a 401/403 challenge should refresh Protected Resource Metadata because an unpinned
+    /// authorization server has a cached registration rejection or missing AS metadata after a
+    /// prior PRM fetch (for example after a metadata-driven registration refusal or a failed
+    /// post-cooldown AS metadata refetch), so a server switch can recover even with empty storage.
+    private var shouldRefreshPRMForRegistrationState: Bool {
+        state.withLock {
+            guard $0.configuration.endpointOverrides.authorizationServer == nil else { return false }
+            return $0.rejectedRegistration != nil
+                || ($0.protectedResourceMetadata != nil && $0.authorizationServerMetadata == nil)
+        }
+    }
+
     /// Resets dynamically registered credentials and attempt tracking to
     /// `configuredAuthentication` when switching authorization servers.
     private func resetDynamicRegistrationLocked(_ state: inout State) {
@@ -1783,6 +1822,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
         let configuredAuthentication = configuredAuthentication
         let decision: RegistrationDecision = state.withLock { state in
+            // Cooldown expiry is handled in `resolveAuthorizationServerMetadata`, which runs
+            // immediately before this method inside the same gate.
             if let rejected = state.rejectedRegistration,
                 let selected = state.selectedAuthorizationServer,
                 authorizationServersMatch(rejected.issuer, selected)
@@ -1806,8 +1847,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             var registrationConfig = state.configuration
             if needsReset {
                 // Register again from the configured authentication without clearing state
-                // until `clientRegistrar.register` succeeds, so a failed or cancelled attempt
-                // still blocks `refreshAccessToken` from reusing an expired secret.
+                // until `clientRegistrar.registerOutcome` returns `.registered` or `.notNeeded`,
+                // so a failed, rejected, or cancelled attempt still blocks `refreshAccessToken`
+                // from reusing an expired secret.
                 registrationConfig.authentication = configuredAuthentication
             } else {
                 if state.clientRegistrationAttempted, state.registrationIssuer == nil,
@@ -1844,51 +1886,79 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             needsReset = reset
         }
 
-        let result: (OAuthClientRegistrationResponse, OAuthConfiguration.TokenEndpointAuthentication)?
+        let outcome: OAuthClientRegistrationOutcome
         do {
-            result = try await clientRegistrar.register(
+            outcome = try await clientRegistrar.registerOutcome(
                 configuration: registrationConfig,
                 asMetadata: asMetadata,
                 allowingLoopback: authorizationServerIsLoopback,
                 session: session
             )
         } catch {
-            // Transient failures, non-JSON 2xx decode failures (`detail == nil`), and missing
-            // registration capability are retried on the next flow. A semantic rejection of a
-            // decoded 2xx response (`registrationResponseInvalid` with `detail != nil`) means
-            // the server may already have created a client record, so remember it per issuer
-            // to avoid creating orphaned clients on repeated challenges.
+            // Transient failures, 2xx decode failures, empty `client_id` responses, and missing
+            // registration capability are retried on the next flow.
+            // Clear cached AS metadata when registration was refused from metadata so the next
+            // flow checks fresh AS metadata (and unpinned PRM) instead of wedging on stale metadata.
             // Preserve any expired secret state so `refreshAccessToken` remains guarded.
             state.withLock { state in
                 state.clientRegistrationAttempted = false
                 state.registrationAttemptIssuer = nil
-                if let oauthError = error as? OAuthAuthorizationError,
-                    oauthError.code == .registrationResponseInvalid,
-                    oauthError.detail != nil,
-                    let selected = state.selectedAuthorizationServer
-                {
-                    state.rejectedRegistration = (issuer: selected, error: oauthError)
+                if let oauthError = error as? OAuthAuthorizationError {
+                    switch oauthError.code {
+                    case .registrationInformationRequired,
+                        .clientIDMetadataDocumentNotSupported,
+                        .privateIPAddressBlocked,
+                        .insecureAuthorizationServerEndpoint,
+                        .invalidResourceURI:
+                        state.authorizationServerMetadata = nil
+                    default:
+                        break
+                    }
                 }
             }
             throw error
         }
-        if let (registration, updatedAuth) = result {
+        switch outcome {
+        case .registered(let registration, let updatedAuth):
             state.withLock { state in
                 state.configuration.authentication = updatedAuth
                 state.registrationIssuer = state.selectedAuthorizationServer
                 state.rejectedRegistration = nil
-                if let expiresAt = registration.clientSecretExpiresAt, expiresAt > 0 {
-                    state.clientSecretExpiresAt = Date(timeIntervalSince1970: Double(expiresAt))
+                if updatedAuth.usesClientSecret, let expiresAt = registration.clientSecretExpiresAt {
+                    if expiresAt == 0 {
+                        state.clientSecretExpiresAt = nil
+                    } else if expiresAt < 0 {
+                        // RFC 7591 §3.2.1: 0 means non-expiring; negative timestamps fail closed.
+                        state.clientSecretExpiresAt = .distantPast
+                    } else {
+                        state.clientSecretExpiresAt = Date(timeIntervalSince1970: Double(expiresAt))
+                    }
                 } else {
                     state.clientSecretExpiresAt = nil
                 }
             }
-        } else if needsReset {
+        case .rejectedClient(let error):
+            // The server returned a 2xx response with a non-empty `client_id` (so a client record
+            // may have been created), but with an unsupported auth method or missing secret.
+            // Cache the rejection per issuer for a cooldown window to avoid creating orphaned
+            // clients on repeated challenges while allowing recovery after server fixes.
+            let expiresAt = AsyncSleeper.advance(monotonicNow(), by: rejectedRegistrationCooldown)
             state.withLock { state in
-                state.configuration.authentication = configuredAuthentication
-                state.registrationIssuer = nil
-                state.clientSecretExpiresAt = nil
-                state.rejectedRegistration = nil
+                state.clientRegistrationAttempted = false
+                state.registrationAttemptIssuer = nil
+                if let selected = state.selectedAuthorizationServer {
+                    state.rejectedRegistration = (issuer: selected, error: error, expiresAt: expiresAt)
+                }
+            }
+            throw error
+        case .notNeeded:
+            if needsReset {
+                state.withLock { state in
+                    state.configuration.authentication = configuredAuthentication
+                    state.registrationIssuer = nil
+                    state.clientSecretExpiresAt = nil
+                    state.rejectedRegistration = nil
+                }
             }
         }
     }

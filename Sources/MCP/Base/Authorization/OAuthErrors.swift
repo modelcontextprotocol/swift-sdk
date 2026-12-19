@@ -87,8 +87,10 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         /// a request went to a URL outside the resource: ``expected``, ``actual``, and a
         /// ``detail`` when ``HTTPClientTransport`` was redirected to another origin.
         public static let protectedResourceMismatch = Code(rawValue: "protectedResourceMismatch")
-        /// The authorization server does not support dynamic registration and no pre-registered
-        /// credentials were supplied.
+        /// The authorization server does not support dynamic registration (or advertises a
+        /// non-empty `token_endpoint_auth_methods_supported` list with no method eligible for
+        /// dynamic registration under the configured grant, including on CIMD fallback) and no
+        /// pre-registered credentials were supplied: optional ``detail``.
         public static let registrationInformationRequired = Code(rawValue: "registrationInformationRequired")
         /// The client registration endpoint returned a non-2xx HTTP response (RFC 7591 §3.2.2),
         /// or a response that is not HTTP: ``statusCode`` (`nil` without an HTTP response),
@@ -199,8 +201,8 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
     public let clientID: String?
 
     /// Why the value or request failed, for ``Code/invalidResourceURI``,
-    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``
-    /// and ``Code/registrationResponseInvalid``.
+    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``,
+    /// ``Code/registrationInformationRequired``, and ``Code/registrationResponseInvalid``.
     public let detail: String?
 
     /// What the SDK required: one value for most codes, several for
@@ -310,6 +312,10 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
             let mismatch = "Protected resource metadata resource mismatch. Expected \(expected), got \(actual)"
             return detail.map { "\(mismatch). \($0)" } ?? mismatch
         case .registrationInformationRequired:
+            if let detail, !detail.isEmpty {
+                return
+                    "No supported client registration mechanism was available (\(detail)); provide pre-registered client credentials"
+            }
             return
                 "No supported client registration mechanism was available; provide pre-registered client credentials"
         case .registrationRequestFailed:
@@ -406,8 +412,6 @@ extension OAuthAuthorizationError {
     public static let authorizationEndpointMissing = Self(code: .authorizationEndpointMissing)
     /// See ``Code/tokenResponseInvalid``.
     public static let tokenResponseInvalid = Self(code: .tokenResponseInvalid)
-    /// See ``Code/registrationInformationRequired``.
-    public static let registrationInformationRequired = Self(code: .registrationInformationRequired)
     /// See ``Code/authorizationResponseMissingRedirectLocation``.
     public static let authorizationResponseMissingRedirectLocation = Self(
         code: .authorizationResponseMissingRedirectLocation)
@@ -428,6 +432,8 @@ extension OAuthAuthorizationError {
 
     /// Every error with code ``Code/tokenRequestFailed``, for `catch` and `case` patterns.
     public static let tokenRequestFailed = Self(code: .tokenRequestFailed)
+    /// Every error with code ``Code/registrationInformationRequired``, for `catch` and `case` patterns.
+    public static let registrationInformationRequired = Self(code: .registrationInformationRequired)
     /// Every error with code ``Code/registrationRequestFailed``, for `catch` and `case` patterns.
     public static let registrationRequestFailed = Self(code: .registrationRequestFailed)
     /// Every error with code ``Code/registrationResponseInvalid``, for `catch` and `case` patterns.
@@ -609,6 +615,10 @@ extension OAuthAuthorizationError {
 
     static func makeRegistrationRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
         Self(code: .registrationRequestFailed, statusCode: statusCode, oauthError: oauthError)
+    }
+
+    static func makeRegistrationInformationRequired(_ detail: String) -> Self {
+        Self(code: .registrationInformationRequired, detail: detail)
     }
 
     static func makeRegistrationResponseInvalid(_ detail: String) -> Self {

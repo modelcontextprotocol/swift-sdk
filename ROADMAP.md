@@ -33,8 +33,7 @@ and server behavior, and passing the corresponding conformance requirement setâ€
   - Custom-scheme redirect URIs ([#272](https://github.com/modelcontextprotocol/swift-sdk/issues/272)).
   - Static (pre-shared) Bearer token validator for local servers without OAuth protected resource
     metadata ([#284](https://github.com/modelcontextprotocol/swift-sdk/issues/284)).
-  - OIDC refresh token guidance / `offline_access` (SEP-2207, [#236](https://github.com/modelcontextprotocol/swift-sdk/issues/236)),
-    configurable dynamic client registration `grant_types` ([#222](https://github.com/modelcontextprotocol/swift-sdk/issues/222)),
+  - Configurable dynamic client registration `grant_types` ([#222](https://github.com/modelcontextprotocol/swift-sdk/issues/222)),
     and remaining authorization server binding follow-ups (SEP-2352, [#241](https://github.com/modelcontextprotocol/swift-sdk/issues/241)).
 - **Server, schema, and transport enhancements**:
   - Opt-in server request admission and response budgets ([#319](https://github.com/modelcontextprotocol/swift-sdk/issues/319)).

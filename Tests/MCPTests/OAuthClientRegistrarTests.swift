@@ -524,7 +524,6 @@ import Testing
                 (.authorizationCode, ["client_secret_post"], "client_secret_post"),
                 (.authorizationCode, ["client_secret_basic", "client_secret_post"], "client_secret_basic"),
                 (.authorizationCode, ["client_secret_post", "client_secret_basic"], "client_secret_basic"),
-                (.authorizationCode, ["private_key_jwt"], nil),
                 (.authorizationCode, [], nil),
                 // client_credentials requires confidential auth (RFC 6749 §4.4.2): basic, then post, never "none"
                 (.clientCredentials, nil, "client_secret_basic"),
@@ -533,8 +532,6 @@ import Testing
                 (.clientCredentials, ["client_secret_basic"], "client_secret_basic"),
                 (.clientCredentials, ["client_secret_post"], "client_secret_post"),
                 (.clientCredentials, ["client_secret_post", "client_secret_basic"], "client_secret_basic"),
-                (.clientCredentials, ["none"], nil),
-                (.clientCredentials, ["private_key_jwt"], nil),
                 (.clientCredentials, [], nil),
             ]
         )
@@ -849,6 +846,216 @@ import Testing
             }
         }
 
+        @Test(
+            "Fails early with registrationInformationRequired when server advertises only unsupported auth methods",
+            arguments: [
+                (OAuthConfiguration.GrantType.authorizationCode, ["private_key_jwt"]),
+                (.authorizationCode, ["tls_client_auth"]),
+                (.clientCredentials, ["none"]),
+                (.clientCredentials, ["private_key_jwt"]),
+            ]
+        )
+        func testRegisterFailsEarlyWhenOnlyUnsupportedMethodsAdvertised(
+            grantType: OAuthConfiguration.GrantType,
+            supportedMethods: [String]
+        ) async throws {
+            actor Counter {
+                var count = 0
+                func increment() { count += 1 }
+            }
+            let counter = Counter()
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                await counter.increment()
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"client_id":"should-not-post"}"#.utf8))
+            }
+
+            let config = OAuthConfiguration(
+                grantType: grantType,
+                authentication: .dynamicRegistration,
+                authorizationRedirectURI: grantType == .authorizationCode
+                    ? URL(string: "http://127.0.0.1:3000/callback") : nil
+            )
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: config,
+                    asMetadata: makeASMetadata(
+                        registrationEndpoint: registrationEndpoint,
+                        tokenEndpointAuthMethodsSupported: supportedMethods
+                    ),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            let thrown = try #require(error)
+            #expect(OAuthAuthorizationError.registrationInformationRequired ~= thrown)
+            #expect(thrown.code == .registrationInformationRequired)
+            #expect(thrown.detail?.contains(grantType.rawValue) == true)
+            for method in supportedMethods {
+                #expect(thrown.detail?.contains(method) == true)
+                #expect(thrown.errorDescription?.contains(method) == true)
+            }
+            #expect(await counter.count == 0)
+        }
+
+        @Test("Early registrationInformationRequired detail bounds and sanitizes advertised methods")
+        func testEarlyRegistrationInformationRequiredBoundsAndSanitizesAdvertisedMethods() async throws {
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                Issue.record("Should fail before sending any HTTP request")
+                return (HTTPURLResponse(url: self.registrationEndpoint, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data())
+            }
+
+            let noisyMethod = "bad\r\n\t\u{202E}" + String(repeating: "m", count: 100)
+            let manyMethods = [noisyMethod] + (2...10).map { "custom_method_\($0)" }
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(
+                        registrationEndpoint: registrationEndpoint,
+                        tokenEndpointAuthMethodsSupported: manyMethods
+                    ),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            let detail = try #require(error?.detail)
+            #expect(error?.code == .registrationInformationRequired)
+            #expect(detail.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) })
+            #expect(!detail.contains("\r"))
+            #expect(!detail.contains("\n"))
+            #expect(!detail.contains("\u{202E}"))
+            let expectedFirstEntry = "bad????" + String(repeating: "m", count: 57) + "..."
+            #expect(detail.contains("[\(expectedFirstEntry), "))
+            #expect(detail.contains("custom_method_8"))
+            #expect(!detail.contains("custom_method_9"))
+            #expect(detail.hasSuffix(", ...]"))
+        }
+
+        @Test("registerOutcome distinguishes post-creation rejections from empty client_id and decode failures")
+        func testRegisterOutcomeDistinguishesRejectedClientFromRetriableFailures() async throws {
+            let (session, key) = makeIsolatedSession()
+
+            // Non-empty client_id + unsupported method -> .rejectedClient
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                let body = Data(
+                    #"{"client_id":"orphaned-id","token_endpoint_auth_method":"tls_client_auth"}"#.utf8)
+                return (response, body)
+            }
+            let rejected = try await registrar.registerOutcome(
+                configuration: makeConfig(authentication: .dynamicRegistration),
+                asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                allowingLoopback: false,
+                session: session
+            )
+            guard case .rejectedClient(let rejectedError) = rejected else {
+                Issue.record("Expected .rejectedClient, got \(rejected)")
+                return
+            }
+            #expect(rejectedError.code == .registrationResponseInvalid)
+            #expect(rejectedError.detail?.contains("tls_client_auth") == true)
+
+            // Non-empty client_id + missing client_secret for secret-based method -> .rejectedClient
+            for method in ["client_secret_basic", "client_secret_post"] {
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    let response = HTTPURLResponse(
+                        url: self.registrationEndpoint, statusCode: 201,
+                        httpVersion: nil, headerFields: nil)!
+                    let body = Data(
+                        #"{"client_id":"orphaned-\#(method)","token_endpoint_auth_method":"\#(method)"}"#.utf8)
+                    return (response, body)
+                }
+                let missingSecret = try await registrar.registerOutcome(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+                guard case .rejectedClient(let missingSecretError) = missingSecret else {
+                    Issue.record("Expected .rejectedClient for \(method) without secret, got \(missingSecret)")
+                    return
+                }
+                #expect(missingSecretError.code == .registrationResponseInvalid)
+                #expect(missingSecretError.detail?.contains(method) == true)
+            }
+
+            // Empty client_id -> throws (not .rejectedClient)
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"client_id":"","token_endpoint_auth_method":"none"}"#.utf8))
+            }
+            let emptyIDError = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.registerOutcome(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            #expect(emptyIDError?.code == .registrationResponseInvalid)
+            #expect(emptyIDError?.detail == "empty client_id")
+
+            // Missing client_id (decode failure) -> throws (not .rejectedClient)
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, Data(#"{"token_endpoint_auth_method":"none"}"#.utf8))
+            }
+            let missingIDError = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.registerOutcome(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            #expect(missingIDError == .registrationResponseInvalid)
+        }
+
+        @Test("Unsupported peer token_endpoint_auth_method in error detail is bounded and sanitized")
+        func testUnsupportedPeerAuthMethodDetailIsBoundedAndSanitized() async throws {
+            let noisyMethod = "bad\r\nmethod\u{0000}\t\u{202E}é" + String(repeating: "x", count: 200)
+            let body = try JSONSerialization.data(withJSONObject: [
+                "client_id": "id",
+                "token_endpoint_auth_method": noisyMethod,
+            ])
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                let response = HTTPURLResponse(
+                    url: self.registrationEndpoint, statusCode: 201,
+                    httpVersion: nil, headerFields: nil)!
+                return (response, body)
+            }
+
+            let error = await #expect(throws: OAuthAuthorizationError.self) {
+                try await registrar.register(
+                    configuration: makeConfig(authentication: .dynamicRegistration),
+                    asMetadata: makeASMetadata(registrationEndpoint: registrationEndpoint),
+                    allowingLoopback: false,
+                    session: session
+                )
+            }
+            let detail = try #require(error?.detail)
+            #expect(!detail.contains("\r"))
+            #expect(!detail.contains("\n"))
+            #expect(!detail.contains("\0"))
+            #expect(!detail.contains("\t"))
+            #expect(!detail.contains("\u{202E}"))
+            #expect(!detail.contains("é"))
+            #expect(detail.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) })
+            #expect(detail.contains("..."))
+            #expect(detail.count < 120)
+        }
+
         // MARK: - updatedAuthentication helper
 
         @Test("updatedAuthentication updates client ID and secret for basic auth")
@@ -884,6 +1091,32 @@ import Testing
                     current: .clientSecretPost(clientID: "old-id", clientSecret: "kept-secret")
                 )
                 #expect(post == .clientSecretPost(clientID: "new-id", clientSecret: "kept-secret"))
+            }
+        }
+    }
+
+    extension OAuthClientRegistrar {
+        fileprivate func register(
+            configuration: OAuthConfiguration,
+            asMetadata: OAuthAuthorizationServerMetadata,
+            allowingLoopback: Bool,
+            session: URLSession
+        ) async throws -> (
+            response: OAuthClientRegistrationResponse,
+            updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication
+        )? {
+            switch try await registerOutcome(
+            configuration: configuration,
+            asMetadata: asMetadata,
+            allowingLoopback: allowingLoopback,
+            session: session
+        ) {
+            case .notNeeded:
+                return nil
+            case .registered(let response, let updatedAuthentication):
+                return (response: response, updatedAuthentication: updatedAuthentication)
+            case .rejectedClient(let error):
+                throw error
             }
         }
     }
