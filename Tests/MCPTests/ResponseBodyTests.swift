@@ -172,7 +172,7 @@ struct ResponseBodyTests {
 
     @Test("Streaming >512 KiB with slow reader completes without stalling under backpressure")
     func backpressureLargeStream() async throws {
-        // 16 chunks of 48 KiB = 768 KiB (> 256 KiB Backpressure.highWaterMark)
+        // 16 chunks of 48 KiB = 768 KiB (> 256 KiB BackpressureState.highWaterMark)
         let chunks = Array(repeating: 48 << 10, count: 16)
         let totalBytes = chunks.reduce(0, +)
         let received = try await withScriptedBody(.init(chunks: chunks)) { body in
@@ -188,6 +188,47 @@ struct ResponseBodyTests {
         #expect(received == ChunkScriptURLProtocol.bytes(0, totalBytes))
     }
 
+    /// Test harness exercising the shared `Mutex<BackpressureHosting>` reconcile
+    /// driver directly with pluggable callbacks.
+    private final class BackpressureHarness: Sendable {
+        private struct State: BackpressureHosting {
+            var backpressure = BackpressureState()
+        }
+
+        private let state = Mutex(State())
+        private let onSuspend: @Sendable () -> Void
+        private let onResume: @Sendable () -> Void
+        private let onCancel: @Sendable () -> Void
+
+        var isCompleted: Bool { state.withLock { $0.backpressure.completed } }
+
+        init(
+            onSuspend: @escaping @Sendable () -> Void,
+            onResume: @escaping @Sendable () -> Void,
+            onCancel: @escaping @Sendable () -> Void
+        ) {
+            self.onSuspend = onSuspend
+            self.onResume = onResume
+            self.onCancel = onCancel
+        }
+
+        func didBuffer(_ byteCount: Int) {
+            state.backpressureDidBuffer(byteCount, onSuspend: onSuspend, onResume: onResume)
+        }
+
+        func didConsume(_ byteCount: Int) {
+            state.backpressureDidConsume(byteCount, onSuspend: onSuspend, onResume: onResume)
+        }
+
+        func markCompleted() {
+            state.withLock { $0.backpressure.markCompleted() }
+        }
+
+        func cancel() {
+            state.backpressureCancel(onCancel: onCancel)
+        }
+    }
+
     @Test("Backpressure suspends at highWaterMark, resumes below lowWaterMark, and stops after completion/cancel")
     func backpressureWatermarks() {
         struct Counts {
@@ -196,13 +237,13 @@ struct ResponseBodyTests {
             var cancels = 0
         }
         let counts = Mutex(Counts())
-        let bp = ResponseBody.Backpressure(
+        let bp = BackpressureHarness(
             onSuspend: { counts.withLock { $0.suspends += 1 } },
             onResume: { counts.withLock { $0.resumes += 1 } },
             onCancel: { counts.withLock { $0.cancels += 1 } })
 
-        let high = ResponseBody.Backpressure.highWaterMark
-        let low = ResponseBody.Backpressure.lowWaterMark
+        let high = BackpressureState.highWaterMark
+        let low = BackpressureState.lowWaterMark
 
         // Below highWaterMark: no suspend
         bp.didBuffer(high - 1)
@@ -234,9 +275,9 @@ struct ResponseBodyTests {
         bp.cancel()
         #expect(counts.withLock { ($0.suspends, $0.resumes, $0.cancels) } == (2, 1, 0))
 
-        // On an active Backpressure, cancel() invokes onCancel once and suppresses later transitions
+        // On an active BackpressureState, cancel() invokes onCancel once and suppresses later transitions
         let cancelCounts = Mutex<(suspends: Int, resumes: Int, cancels: Int)>((0, 0, 0))
-        let activeBP = ResponseBody.Backpressure(
+        let activeBP = BackpressureHarness(
             onSuspend: { cancelCounts.withLock { $0.suspends += 1 } },
             onResume: { cancelCounts.withLock { $0.resumes += 1 } },
             onCancel: { cancelCounts.withLock { $0.cancels += 1 } }
@@ -268,38 +309,50 @@ struct ResponseBodyTests {
 
     @Test("Dropping an unconsumed ResponseBody cancels its backpressure/task on Owner deinit")
     func ownerDeinitCancelsUnconsumedBody() {
-        let cancelled = Mutex(0)
-        let suspended = Mutex(0)
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
+        // Cross-platform completion path: dropping unread ResponseBody claims completion and cancels task.
+        let completion = ResponseBody.Completion()
+        let completionTask = session.dataTask(with: URL(string: "http://127.0.0.1/unused")!)
         do {
-            let task = session.dataTask(with: URL(string: "http://127.0.0.1/unused")!)
             let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
-            let bp = ResponseBody.Backpressure(
-                onSuspend: { suspended.withLock { $0 += 1 } },
-                onResume: {},
-                onCancel: {
-                    cancelled.withLock { $0 += 1 }
-                    task.cancel()
-                })
-            // Simulate a backpressure-suspended response whose ResponseBody is dropped unread.
-            bp.didBuffer(ResponseBody.Backpressure.highWaterMark)
-            #expect(suspended.withLock { $0 } == 1)
             let body = ResponseBody(
                 chunks: chunks,
-                task: task,
+                task: completionTask,
                 cancellation: ResponseBody.Cancellation(),
-                backpressure: bp)
+                completion: completion)
+            #expect(!body.isCompleted)
             _ = body
             continuation.finish()
         }
-        #expect(cancelled.withLock { $0 } == 1)
+        #expect(completion.isCompleted)
+        #expect(completionTask.state == .canceling || completionTask.state == .completed)
+
+        #if !canImport(FoundationNetworking)
+            // Apple DarwinStreamingTaskDelegate path: dropping a backpressure-suspended
+            // ResponseBody unread cancels its underlying task via Owner.deinit.
+            let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            let delegate = DarwinStreamingTaskDelegate(body: continuation, policy: nil)
+            let darwinTask = session.dataTask(with: URL(string: "http://127.0.0.1/unused")!)
+            do {
+                delegate.urlSession(
+                    session, dataTask: darwinTask,
+                    didReceive: Data(count: BackpressureState.highWaterMark))
+                #expect(delegate.backpressureStats.suspends == 1)
+                let body = ResponseBody(chunks: chunks, task: darwinTask, delegate: delegate)
+                #expect(!body.isCompleted)
+                _ = body
+                continuation.finish()
+            }
+            #expect(delegate.isCompleted)
+            #expect(darwinTask.state == .canceling || darwinTask.state == .completed)
+        #endif
     }
 
     #if canImport(Network)
         @Test("Loopback POST >1 MiB with slow reader exercises production Backpressure suspend/resume", .timeLimit(.minutes(2)))
         func loopbackPostBackpressureSlowReader() async throws {
-            let totalBytes = 1 << 20 // 1 MiB (4x Backpressure.highWaterMark)
+            let totalBytes = 1 << 20 // 1 MiB (4x BackpressureState.highWaterMark)
             let expectedBody = ChunkScriptURLProtocol.bytes(0, totalBytes)
             let requestBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
             let queue = DispatchQueue(label: "test.responsebody.backpressure")
@@ -418,15 +471,15 @@ struct ResponseBodyTests {
 
             let (body, response) = try await session.responseBody(for: request, streaming: streaming)
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
-            let backpressure = try #require(body.backpressure)
+            _ = try #require(body.backpressureStats)
 
             // Wait until URLSession buffers past highWaterMark and Backpressure suspends the task,
             // proving didBuffer() actually engaged before the reader starts draining.
             let suspendDeadline = ContinuousClock.now + .seconds(30)
-            while backpressure.stats.suspends == 0 && ContinuousClock.now < suspendDeadline {
+            while (body.backpressureStats?.suspends ?? 0) == 0 && ContinuousClock.now < suspendDeadline {
                 try await Task.sleep(for: .milliseconds(5))
             }
-            #expect(backpressure.stats.suspends >= 1)
+            #expect((body.backpressureStats?.suspends ?? 0) >= 1)
 
             var received = Data()
             received.reserveCapacity(totalBytes)
@@ -435,7 +488,7 @@ struct ResponseBodyTests {
                 received.append(chunk)
             }
 
-            #expect(backpressure.stats.resumes >= 1)
+            #expect((body.backpressureStats?.resumes ?? 0) >= 1)
             #expect(postCount.withLock { $0 } == 1)
             #expect(receivedRequestBody.withLock { $0 } == requestBody)
             #expect(received == expectedBody)
@@ -528,36 +581,36 @@ struct ResponseBodyTests {
 
     @Test("Backpressure callbacks synchronously re-entering all operations never deadlock and cancel once", .timeLimit(.minutes(2)))
     func testBackpressureSynchronousReentrancyDoesNotDeadlock() {
-        let chunk = ResponseBody.Backpressure.highWaterMark
+        let chunk = BackpressureState.highWaterMark
 
         final class ReentrancyHarness: Sendable {
             private struct State {
-                var bp: ResponseBody.Backpressure?
+                var bp: BackpressureHarness?
                 var suspendCount = 0
                 var resumeCount = 0
                 var cancelCount = 0
             }
             private let state = Mutex(State())
 
-            func setBackpressure(_ bp: ResponseBody.Backpressure) {
+            func setBackpressure(_ bp: BackpressureHarness) {
                 state.withLock { $0.bp = bp }
             }
 
-            func recordSuspend() -> (bp: ResponseBody.Backpressure?, count: Int) {
+            func recordSuspend() -> (bp: BackpressureHarness?, count: Int) {
                 state.withLock { s in
                     s.suspendCount += 1
                     return (s.bp, s.suspendCount)
                 }
             }
 
-            func recordResume() -> (bp: ResponseBody.Backpressure?, count: Int) {
+            func recordResume() -> (bp: BackpressureHarness?, count: Int) {
                 state.withLock { s in
                     s.resumeCount += 1
                     return (s.bp, s.resumeCount)
                 }
             }
 
-            func recordCancel() -> (bp: ResponseBody.Backpressure?, count: Int) {
+            func recordCancel() -> (bp: BackpressureHarness?, count: Int) {
                 state.withLock { s in
                     s.cancelCount += 1
                     return (s.bp, s.cancelCount)
@@ -570,12 +623,12 @@ struct ResponseBodyTests {
         }
 
         let harness = ReentrancyHarness()
-        let bp = ResponseBody.Backpressure(
+        let bp = BackpressureHarness(
             onSuspend: {
                 let (bp, count) = harness.recordSuspend()
                 guard let bp, count == 1 else { return }
                 // Synchronously drain below lowWaterMark while inside onSuspend;
-                // reconcile() must pick up wantSuspended == false after onSuspend returns.
+                // backpressureReconcile must pick up wantSuspended == false after onSuspend returns.
                 bp.didConsume(chunk)
             },
             onResume: {
@@ -588,7 +641,7 @@ struct ResponseBodyTests {
             onCancel: {
                 let (bp, _) = harness.recordCancel()
                 guard let bp else { return }
-                // Synchronously re-enter every Backpressure entry point on the calling thread.
+                // Synchronously re-enter every backpressure entry point on the calling thread.
                 bp.didBuffer(chunk)
                 bp.didConsume(chunk)
                 bp.markCompleted()
@@ -672,9 +725,9 @@ struct ResponseBodyTests {
         }
 
         let rounds = 3
-        let chunk = ResponseBody.Backpressure.highWaterMark
+        let chunk = BackpressureState.highWaterMark
         let trace = HandoffTrace()
-        let bp = ResponseBody.Backpressure(
+        let bp = BackpressureHarness(
             onSuspend: {
                 trace.begin(.suspendStart)
                 trace.enteredSuspend.signal()
@@ -787,9 +840,9 @@ struct ResponseBodyTests {
             }
         }
 
-        let chunk = ResponseBody.Backpressure.highWaterMark
+        let chunk = BackpressureState.highWaterMark
         let trace = CompletionTrace()
-        let bp = ResponseBody.Backpressure(
+        let bp = BackpressureHarness(
             onSuspend: {
                 trace.begin(.suspendStart)
                 trace.enteredSuspend.signal()
@@ -840,7 +893,7 @@ struct ResponseBodyTests {
     }
 
     #if !canImport(FoundationNetworking)
-        @Test("Backpressure.cancel() does not deadlock with URLProtocol stopLoading() reentrancy", .timeLimit(.minutes(2)))
+        @Test("DarwinStreamingTaskDelegate.cancelTask does not deadlock with URLProtocol stopLoading() reentrancy", .timeLimit(.minutes(2)))
         func testBackpressureCancelDoesNotDeadlockOnReentrancy() async throws {
             let config = URLSessionConfiguration.ephemeral
             config.urlCache = nil
@@ -848,7 +901,7 @@ struct ResponseBodyTests {
             let session = URLSession(configuration: config)
             defer { session.invalidateAndCancel() }
 
-            let backpressureBox = Locked<ResponseBody.Backpressure?>(nil)
+            let delegateBox = Locked<(DarwinStreamingTaskDelegate, URLSessionDataTask)?>(nil)
             let started = Flag()
             let stopEntered = Flag()
             let (url, key) = CancelProbeURLProtocol.url(
@@ -856,32 +909,34 @@ struct ResponseBodyTests {
                     completeImmediately: false,
                     onStart: { Task { await started.set() } },
                     onStop: {
-                        if let bp = backpressureBox.withLock({ $0 }) {
-                            bp.markCompleted()
-                            bp.cancel()
+                        if let (delegate, task) = delegateBox.withLock({ $0 }) {
+                            delegate.markBackpressureCompleted()
+                            delegate.cancelTask(task)
                         }
                         Task { await stopEntered.set() }
                     }
                 ))
             defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
 
+            let (_, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            defer { continuation.finish() }
+            let delegate = DarwinStreamingTaskDelegate(body: continuation, policy: nil)
             let task = session.dataTask(with: URLRequest(url: url))
-            let backpressure = ResponseBody.Backpressure(task: task)
-            backpressureBox.withLock { $0 = backpressure }
+            delegateBox.withLock { $0 = (delegate, task) }
             task.resume()
             #expect(await eventually { await started.isSet })
 
-            // Drive backpressure above highWaterMark then cancel while stopLoading re-enters.
-            backpressure.didBuffer(ResponseBody.Backpressure.highWaterMark)
+            // Drive DarwinStreamingTaskDelegate above highWaterMark then cancel while stopLoading re-enters.
+            delegate.urlSession(session, dataTask: task, didReceive: Data(count: BackpressureState.highWaterMark))
             let cancelOutcome = await outcome(within: .seconds(30)) {
-                backpressure.cancel()
+                delegate.cancelTask(task)
             }
             #expect(!cancelOutcome.didTimeOut)
             #expect(cancelOutcome.error == nil)
             #expect(await eventually { await stopEntered.isSet })
         }
 
-        @Test("Concurrent Backpressure didBuffer/didConsume never strands URLSessionDataTask suspended", .timeLimit(.minutes(2)))
+        @Test("Concurrent DarwinStreamingTaskDelegate didReceive/didConsume never strands URLSessionDataTask suspended", .timeLimit(.minutes(2)))
         func testBackpressureConcurrentSuspendResumeNeverStrands() async throws {
             let config = URLSessionConfiguration.ephemeral
             config.urlCache = nil
@@ -891,20 +946,22 @@ struct ResponseBodyTests {
 
             let (url, key) = CancelProbeURLProtocol.url(.init(completeImmediately: false))
             defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+            let (_, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            defer { continuation.finish() }
+            let delegate = DarwinStreamingTaskDelegate(body: continuation, policy: nil)
             let task = session.dataTask(with: URLRequest(url: url))
-            let backpressure = ResponseBody.Backpressure(task: task)
             task.resume()
-            defer { backpressure.cancel() }
+            defer { delegate.cancelTask(task) }
 
-            let chunk = ResponseBody.Backpressure.highWaterMark
+            let chunkData = Data(count: BackpressureState.highWaterMark)
             for _ in 0..<200 {
                 await withTaskGroup(of: Void.self) { group in
-                    group.addTask { backpressure.didBuffer(chunk) }
-                    group.addTask { backpressure.didConsume(chunk) }
+                    group.addTask { delegate.urlSession(session, dataTask: task, didReceive: chunkData) }
+                    group.addTask { delegate.didConsume(chunkData.count, task: task) }
                 }
             }
             // Drain any remaining buffered bytes; task must end up running, never stuck suspended.
-            backpressure.didConsume(chunk * 4)
+            delegate.didConsume(chunkData.count * 4, task: task)
             #expect(task.state != .suspended)
         }
     #endif
@@ -935,14 +992,33 @@ struct ResponseBodyTests {
         do {
             let completion = ResponseBody.Completion()
             completion.markCompleted()
-            let owner = ResponseBody.Owner(
-                task: completedTask, backpressure: nil, completion: completion)
+            let owner = ResponseBody.Owner(task: completedTask, completion: completion)
+            #expect(owner.isCompleted)
             owner.cancel()
             _ = owner
         }
         #expect(completedTask.state == .running)
         #expect(completedStops.withLock { $0 } == 0)
+
+        #if !canImport(FoundationNetworking)
+            // Also verify Owner.Control.darwin suppresses task.cancel() after markBackpressureCompleted().
+            do {
+                let (_, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+                let delegate = DarwinStreamingTaskDelegate(body: continuation, policy: nil)
+                delegate.markBackpressureCompleted()
+                let darwinOwner = ResponseBody.Owner(task: completedTask, control: .darwin(delegate))
+                #expect(darwinOwner.isCompleted)
+                darwinOwner.cancel()
+                _ = darwinOwner
+                continuation.finish()
+            }
+            #expect(completedTask.state == .running)
+            #expect(completedStops.withLock { $0 } == 0)
+        #endif
+
+        // Confirm the probe fires when the task is actually cancelled, proving the zero count above wasn't vacuous.
         completedTask.cancel()
+        #expect(await eventually { completedStops.withLock { $0 } == 1 })
 
         // 2. Verify exact single-claim semantics directly on ResponseBody.Completion.
         let completion = ResponseBody.Completion()
@@ -971,8 +1047,7 @@ struct ResponseBodyTests {
             let task = session.dataTask(with: URLRequest(url: cancelURL))
             task.resume()
             #expect(await eventually { await started.isSet })
-            let owner = ResponseBody.Owner(
-                task: task, backpressure: nil, completion: ResponseBody.Completion())
+            let owner = ResponseBody.Owner(task: task, completion: ResponseBody.Completion())
             owner.cancel()
             owner.cancel()
         }
@@ -1829,11 +1904,12 @@ struct ResponseBodyTests {
             }
         }
 
-        // Apple-platform backpressure tests (`swift-corelibs-foundation` tears down
-        // and replays HTTP requests on `suspend()`/`resume()`, so Linux keeps `backpressure == nil`).
+        // Apple-platform backpressure tests (`swift-corelibs-foundation` tears down and replays
+        // HTTP requests on `suspend()`/`resume()`, so Linux uses `ResponseBody.Completion` without
+        // task backpressure).
         @Test("Two-phase loopback POST >1 MiB with slow reader exercises Backpressure suspend/resume", .timeLimit(.minutes(2)))
         func twoPhaseLoopbackPostBackpressureSlowReader() async throws {
-            let firstPartSize = 512 << 10   // 512 KiB (2x Backpressure.highWaterMark)
+            let firstPartSize = 512 << 10   // 512 KiB (2x BackpressureState.highWaterMark)
             let secondPartSize = 1024 << 10 // 1 MiB
             let totalBytes = firstPartSize + secondPartSize
             let expectedBody = Data((0..<totalBytes).map { UInt8(truncatingIfNeeded: $0 % 251) })
@@ -1856,11 +1932,11 @@ struct ResponseBodyTests {
 
             let (body, response) = try await session.responseBody(for: request, streaming: streaming)
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
-            let backpressure = try #require(body.backpressure)
+            _ = try #require(body.backpressureStats)
 
             // Wait until firstPart buffers past highWaterMark and Backpressure suspends the task
             // while the HTTP response is still open awaiting secondPart.
-            #expect(await eventually { backpressure.stats.suspends >= 1 })
+            #expect(await eventually { (body.backpressureStats?.suspends ?? 0) >= 1 })
 
             // Release the second half of the response and drain all bytes through the iterator.
             server.sendRemainder()
@@ -1872,7 +1948,7 @@ struct ResponseBodyTests {
                 received.append(chunk)
             }
 
-            #expect(backpressure.stats.resumes >= 1)
+            #expect((body.backpressureStats?.resumes ?? 0) >= 1)
             #expect(server.postCount == 1)
             #expect(server.receivedRequestBody == requestBody)
             #expect(received == expectedBody)
@@ -1880,7 +1956,7 @@ struct ResponseBodyTests {
 
         @Test("Loopback cancel while Backpressure-suspended terminates promptly without hanging", .timeLimit(.minutes(2)))
         func twoPhaseLoopbackCancelWhileSuspended() async throws {
-            let firstPartSize = 512 << 10   // 512 KiB (2x Backpressure.highWaterMark)
+            let firstPartSize = 512 << 10   // 512 KiB (2x BackpressureState.highWaterMark)
             let secondPartSize = 1024 << 10 // Held open until stopped so the task stays suspended
             let server = try TwoPhaseLoopbackServer(
                 firstPart: Data(repeating: 0x41, count: firstPartSize),
@@ -1898,11 +1974,11 @@ struct ResponseBodyTests {
                 streaming: streaming
             )
             #expect((response as? HTTPURLResponse)?.statusCode == 200)
-            let backpressure = try #require(body.backpressure)
+            _ = try #require(body.backpressureStats)
 
             // Wait until the underlying URLSessionDataTask is actively suspended by Backpressure
             // with the HTTP response still open.
-            #expect(await eventually { backpressure.stats.suspends >= 1 })
+            #expect(await eventually { (body.backpressureStats?.suspends ?? 0) >= 1 })
 
             // Cancel a reader task while the underlying data task is suspended.
             let gate = AsyncStream<Void>.makeStream()
@@ -1925,7 +2001,7 @@ struct ResponseBodyTests {
             // Cancelling the reader while suspended must tear down the underlying URLSessionDataTask
             // directly without resuming it or waiting for explicit body.cancel().
             #expect(await eventually { body.owner.task.state == .completed })
-            #expect(backpressure.stats.resumes == 0)
+            #expect(body.backpressureStats?.resumes == 0)
 
             // Explicit cancel after reader cancellation is a safe no-op.
             body.cancel()
@@ -2028,5 +2104,115 @@ struct ResponseBodyTests {
         #if canImport(FoundationNetworking)
             #expect(streaming.delegate.completedEarlyCount == 0)
         #endif
+    }
+
+    @Test("ResponseBody.isCompleted reflects natural EOF and cancellation, and dropping an unconsumed streamed body cancels its task", .timeLimit(.minutes(2)))
+    func testResponseBodyIsCompletedAndUnconsumedDeinit() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.protocolClasses = [CancelProbeURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let streaming = StreamingSession(configuration: config)
+        defer { streaming.invalidate(along: session) }
+
+        // 1. Open stream starts uncompleted and marks completed on explicit cancel().
+        do {
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+            #expect(!body.isCompleted)
+            body.cancel()
+            #expect(body.isCompleted)
+            #expect(await eventually { stopCount.withLock { $0 } == 1 })
+        }
+
+        // 2. Naturally finished stream sets isCompleted == true without waiting on URLProtocol.stopLoading()
+        //    (swift-corelibs-foundation may never invoke stopLoading() after normal EOF).
+        do {
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: true,
+                    chunks: [Data("done".utf8)]
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+            let data = try await body.collect()
+            #expect(data == Data("done".utf8))
+            #expect(body.isCompleted)
+            body.cancel()
+            #expect(body.isCompleted)
+        }
+
+        // 3. Dropping an unconsumed live ResponseBody cancels the underlying task on Owner.deinit.
+        do {
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            do {
+                let (body, _) = try await session.responseBody(for: URLRequest(url: url), streaming: streaming)
+                #expect(!body.isCompleted)
+                _ = body
+            }
+            #expect(await eventually { stopCount.withLock { $0 } == 1 })
+        }
+
+        // 4. Verify ResponseBody.cancel() suppresses task.cancel() on a live task once completed.
+        do {
+            let started = Flag()
+            let stopCount = Mutex(0)
+            let (url, key) = CancelProbeURLProtocol.url(
+                .init(
+                    completeImmediately: false,
+                    onStart: { Task { await started.set() } },
+                    onStop: { stopCount.withLock { $0 += 1 } }
+                ))
+            defer { CancelProbeURLProtocol.removeProbe(forKey: key) }
+
+            let task = session.dataTask(with: URLRequest(url: url))
+            defer { task.cancel() }
+            task.resume()
+            #expect(await eventually { await started.isSet })
+
+            let (chunks, continuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+            defer { continuation.finish() }
+            let completion = ResponseBody.Completion()
+            #expect(!completion.isCompleted)
+            completion.markCompleted()
+            let completedBody = ResponseBody(
+                chunks: chunks, task: task, cancellation: ResponseBody.Cancellation(), completion: completion)
+            #expect(completedBody.isCompleted)
+            completedBody.cancel()
+            #expect(task.state == .running)
+            #expect(stopCount.withLock { $0 } == 0)
+
+            #if !canImport(FoundationNetworking)
+                let (darwinChunks, darwinContinuation) = AsyncThrowingStream<Data, Swift.Error>.makeStream()
+                defer { darwinContinuation.finish() }
+                let delegate = DarwinStreamingTaskDelegate(body: darwinContinuation, policy: nil)
+                #expect(!delegate.isCompleted)
+                delegate.markBackpressureCompleted()
+                let darwinBody = ResponseBody(chunks: darwinChunks, task: task, delegate: delegate)
+                #expect(darwinBody.isCompleted)
+                darwinBody.cancel()
+                #expect(task.state == .running)
+                #expect(stopCount.withLock { $0 } == 0)
+            #endif
+
+            // Cancelling the task directly afterwards proves the probe fires when not suppressed.
+            task.cancel()
+            #expect(await eventually { stopCount.withLock { $0 } == 1 })
+        }
     }
 }

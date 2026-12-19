@@ -88,11 +88,13 @@ Checked on ubi9 and noble:
   in corelibs (verified on both `swift:6.2-rhel-ubi9` / libcurl 7.76 and `swift:6.2-noble` /
   libcurl 8.5): `suspend()` tears down the active libcurl transfer (`ECONNRESET`) and `resume()`
   re-sends the entire HTTP request (including non-idempotent POSTs) from byte 0 on a new connection,
-  concatenating the second response body onto the first. Linux therefore leaves
-  `ResponseBody.backpressure` as `nil` and enforces bounds via `StreamingSessionDelegate`'s
-  `maximumBytes` / `maximumBytesForResponse` caps (including MCP POST JSON, peer-error, and
-  headers-only responses), immediate `cancel()` in `ResponseBody.collect(limit:)`, and immediate
-  task cancellation in `ChunkedServerSentEvents` when an SSE line or event exceeds its limit.
+  concatenating the second response body onto the first. Linux therefore does not use
+  `BackpressureState` (`ResponseBody.Owner` uses `ResponseBody.Completion` via
+  `StreamingSessionDelegate` rather than `DarwinStreamingTaskDelegate`) and enforces bounds via
+  `StreamingSessionDelegate`'s `maximumBytes` / `maximumBytesForResponse` caps (including MCP POST
+  JSON, peer-error, and headers-only responses), immediate `cancel()` in
+  `ResponseBody.collect(limit:)`, and immediate task cancellation in `ChunkedServerSentEvents` when
+  an SSE line or event exceeds its limit.
 
 ## Differences by design
 
