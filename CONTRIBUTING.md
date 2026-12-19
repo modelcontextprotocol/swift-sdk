@@ -183,6 +183,46 @@ scripts/ci-linux.sh -- scripts/ci/fuzz.sh 300 # five minutes per target
 An input that crashes is saved in `.build/linux/<image>-<arch>/fuzz/artifacts/`; add it to
 `fuzz/corpus/<target>/` with the fix.
 
+### Windows (UTM)
+
+Windows containers require a Windows NT kernel and cannot run under Apple's `container` CLI.
+On an Apple silicon Mac, `scripts/ci-windows.sh` provides the same incremental edit-build-test
+loop against a local Windows 11 ARM64 VM in [UTM](https://mac.getutm.app) (or any SSH-reachable
+Windows host):
+
+1. Install UTM (`brew install --cask utm`) and create a Windows 11 ARM64 VM named `mcp-windows`
+   on UTM's QEMU backend (with Hypervisor.framework acceleration). Install UTM's SPICE Guest
+   Tools inside the VM so `utmctl ip-address` can discover its IP (or pass `--host <ip>`).
+2. In an elevated PowerShell prompt inside the VM, run the one-time provisioning script to
+   enable Windows long paths and OpenSSH Server and install Git, Visual Studio 2022 Build Tools,
+   and `Swift.Toolchain`:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File scripts\ci\deps-windows.ps1
+   ```
+
+   Authorize your macOS host's `~/.ssh/id_ed25519.pub` key using the instructions the script
+   prints (or pass `-AuthorizedKey "$(cat ~/.ssh/id_ed25519.pub)"`).
+
+Daily usage from macOS:
+
+```sh
+scripts/ci-windows.sh build                                          # swift build --target MCP
+scripts/ci-windows.sh build-test                                     # swift build && swift test
+scripts/ci-windows.sh -- swift test --filter OAuthURLValidatorTests  # any command in workspace
+scripts/ci-windows.sh --shell                                        # sync and open PowerShell
+scripts/ci-windows.sh --source ../wt-497 build                       # another git worktree
+scripts/ci-windows.sh --clean build                                  # wipe .build first
+scripts/ci-windows.sh --host win@192.168.64.5 build                  # bypass UTM discovery
+scripts/ci-windows.sh --stop-vm                                      # shut down the UTM VM
+```
+
+Each run streams tracked and non-ignored untracked files over SSH into Windows' built-in
+`tar.exe` at `C:\mcp-ci\<key>`, keeping `.build` intact for incremental rebuilds and serializing
+concurrent runs per workspace. Note that a local Apple silicon UTM VM builds for
+`aarch64-unknown-windows-msvc`, whereas GitHub Actions `windows-latest` builds for
+`x86_64-unknown-windows-msvc`.
+
 ## Documentation
 
 | What | Where | How |
