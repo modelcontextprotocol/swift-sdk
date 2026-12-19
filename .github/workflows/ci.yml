@@ -210,12 +210,14 @@ jobs:
           curl -sf --retry 3 https://raw.githubusercontent.com/swiftlang/github-workflows/87329d126a6992483ba89aabefa1eaef1e5b0aad/.github/workflows/scripts/install-and-build-with-sdk.sh | \
           bash -s -- --static --flags="$BUILD_FLAGS" ${{ matrix.swift-version }}
 
-  # The MCP target on Windows, built but not tested: the test target uses StdioTransport,
-  # which Windows doesn't have yet. 6.2 is the package's tools floor, 6.4 the current
-  # release. Only the reusable workflow is pinned, to a commit of swiftlang/github-workflows
-  # (main on 2026-10-24): inside, it uses actions by tag, checks out github-workflows' main
-  # for its scripts and runs the latest swift:<version>-windowsservercore-ltsc2022 image.
-  # The job has only read access and no token.
+  # The package on Windows: everything builds, and the StdioTransport tests run. The other
+  # tests are not run there yet: Foundation's URLSession crashes in the HTTP tests, and some
+  # tests with fixed time limits fail when the whole suite runs in parallel. 6.2 is the
+  # package's tools floor, 6.4 the current release. Only the reusable workflow is pinned, to
+  # a commit of swiftlang/github-workflows (main on 2026-10-24): inside, it uses actions by
+  # tag, checks out github-workflows' main for its scripts and runs the latest
+  # swift:<version>-windowsservercore-ltsc2022 image. The job has only read access and no
+  # token.
   windows-build:
     name: Windows Build
     uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@87329d126a6992483ba89aabefa1eaef1e5b0aad
@@ -223,4 +225,4 @@ jobs:
       enable_linux_checks: false
       enable_windows_checks: true
       windows_swift_versions: '["6.2", "6.4"]'
-      windows_build_command: Invoke-Program swift build --target MCP
+      windows_build_command: Invoke-Program swift test --filter StdioTransportTests
