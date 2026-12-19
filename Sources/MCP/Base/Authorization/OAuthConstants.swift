@@ -64,6 +64,14 @@ enum OAuthTokenType {
     static let dpop = "DPoP"
 }
 
+// MARK: - OAuth Scope Values
+
+/// Scope values the SDK itself adds to a request.
+enum OAuthScopeValue {
+    /// Asks for a refresh token (OpenID Connect Core §11, SEP-2207).
+    static let offlineAccess = "offline_access"
+}
+
 // MARK: - OAuth Code Challenge Method
 
 enum OAuthCodeChallengeMethod {

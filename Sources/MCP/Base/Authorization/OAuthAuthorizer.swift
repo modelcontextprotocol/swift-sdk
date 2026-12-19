@@ -1544,6 +1544,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             throw OAuthAuthorizationError.registrationInformationRequired
         }
 
+        let requestedScopes = Self.addingOfflineAccess(
+            to: requestedScopes, if: configuration.requestsOfflineAccess, asMetadata: asMetadata)
         let verifier = OAuthPKCE.makeVerifier()
         let challenge = try OAuthPKCE.makeChallenge(from: verifier)
         let state = UUID().uuidString
@@ -1593,6 +1595,22 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             session: session
         )
         try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
+    }
+
+    /// SEP-2207: `scopes` with `offline_access` added when `enabled`, the
+    /// authorization server lists it in `scopes_supported`, and `scopes` is
+    /// not empty. `nil` or empty scopes stay as they are, so a request that
+    /// omits `scope` keeps the authorization server's default scopes.
+    static func addingOfflineAccess(
+        to scopes: Set<String>?,
+        if enabled: Bool,
+        asMetadata: OAuthAuthorizationServerMetadata
+    ) -> Set<String>? {
+        guard enabled, var scopes, !scopes.isEmpty,
+            asMetadata.scopesSupported?.contains(OAuthScopeValue.offlineAccess) == true
+        else { return scopes }
+        scopes.insert(OAuthScopeValue.offlineAccess)
+        return scopes
     }
 
     /// RFC 9449 §5.1, §5.2: the resource may require DPoP, and the
