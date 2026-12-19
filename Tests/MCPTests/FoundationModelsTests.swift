@@ -8394,5 +8394,189 @@ import Testing
             }
             #expect(serverInvalid == .invalidParams("Custom invalidParams detail"))
         }
+
+        @Test("arguments(as:) sanitizes tool names and omits raw errors and integer literals in -32602")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func argumentsSanitizesInvalidParamsErrors() async throws {
+            struct CustomDecodeFailure: Error {
+                let internalDetail: String
+            }
+            struct LocalizedDecodeFailure: LocalizedError {
+                var errorDescription: String? { "internal localized decode detail" }
+            }
+            struct FailingCustomArguments: ConvertibleFromGeneratedContent {
+                init(_ content: GeneratedContent) throws {
+                    let mode: String? = try content.value(forProperty: "mode")
+                    switch mode {
+                    case "localized":
+                        throw LocalizedDecodeFailure()
+                    case "nserror":
+                        throw NSError(
+                            domain: "InternalDecodeDomain",
+                            code: 42,
+                            userInfo: [NSLocalizedDescriptionKey: "internal ns detail"])
+                    default:
+                        throw CustomDecodeFailure(internalDetail: "internal-state-token")
+                    }
+                }
+            }
+
+            let rawControlName = "tool\r\nname\u{0000}"
+            let expectedControlName = "tool??name?"
+            let nonASCIIName = "café"
+            let expectedNonASCIIName = "caf?"
+            let overlongName = String(repeating: "a", count: 140)
+            let expectedOverlongName = String(repeating: "a", count: 128) + "..."
+
+            // 1. Custom non-MCPError, LocalizedError, and bridged NSError do not leak error dumps or control chars.
+            for mode in ["custom", "localized", "nserror"] {
+                let params = CallTool.Parameters(name: rawControlName, arguments: ["mode": .string(mode)])
+                let error = #expect(throws: MCPError.self) {
+                    _ = try params.arguments(as: FailingCustomArguments.self)
+                }
+                #expect(error == .invalidParams("Invalid arguments for tool '\(expectedControlName)'."))
+                let description = error?.errorDescription ?? ""
+                #expect(!description.contains("CustomDecodeFailure"))
+                #expect(!description.contains("LocalizedDecodeFailure"))
+                #expect(!description.contains("internal-state-token"))
+                #expect(!description.contains("internal localized decode detail"))
+                #expect(!description.contains("InternalDecodeDomain"))
+                #expect(!description.contains("internal ns detail"))
+                #expect(!description.contains("\r"))
+                #expect(!description.contains("\n"))
+                #expect(!description.contains("\u{0000}"))
+            }
+
+            // 2. Non-ASCII and overlong tool names are sanitized and truncated.
+            let nonASCIIError = #expect(throws: MCPError.self) {
+                _ = try CallTool.Parameters(name: nonASCIIName, arguments: ["city": 123])
+                    .arguments(as: FMWeatherQuery.self)
+            }
+            #expect(nonASCIIError == .invalidParams("Invalid arguments for tool '\(expectedNonASCIIName)'."))
+
+            let overlongError = #expect(throws: MCPError.self) {
+                _ = try CallTool.Parameters(name: overlongName, arguments: ["city": 123])
+                    .arguments(as: FMWeatherQuery.self)
+            }
+            #expect(overlongError == .invalidParams("Invalid arguments for tool '\(expectedOverlongName)'."))
+
+            // 3. @Generable mismatch omits GeneratedContent diagnostics and echoed argument payloads.
+            let mismatchPayload = "sentinel-argument-payload"
+            let mismatchError = #expect(throws: MCPError.self) {
+                _ = try CallTool.Parameters(
+                    name: "get_weather",
+                    arguments: ["city": 123, "units": .string(mismatchPayload)]
+                ).arguments(as: FMWeatherQuery.self)
+            }
+            #expect(mismatchError == .invalidParams("Invalid arguments for tool 'get_weather'."))
+            let mismatchDescription = mismatchError?.errorDescription ?? ""
+            #expect(!mismatchDescription.contains("GeneratedContent"))
+            #expect(!mismatchDescription.contains(mismatchPayload))
+            #expect(!mismatchDescription.contains("123"))
+
+            // 4. Out-of-precision Int omits the raw integer literal and sanitizes the tool name.
+            #if _pointerBitWidth(_64)
+                let oversizedPositive = (1 << 53) + 1
+                let oversizedNegative = -((1 << 53) + 1)
+                for oversized in [oversizedPositive, oversizedNegative] {
+                    let precisionError = #expect(throws: MCPError.self) {
+                        _ = try CallTool.Parameters(
+                            name: rawControlName,
+                            arguments: ["id": .int(oversized)]
+                        ).arguments(as: FMLargeIDArguments.self)
+                    }
+                    #expect(
+                        precisionError
+                            == .invalidParams(
+                                "Invalid arguments for tool '\(expectedControlName)': integer exceeds exact Double precision."
+                            ))
+                    let precisionDescription = precisionError?.errorDescription ?? ""
+                    #expect(!precisionDescription.contains("\(oversized)"))
+                }
+            #endif
+
+            // 5. Non-finite Double sanitizes the tool name and matches Server.decodeFoundationModelsArguments.
+            for nonFinite in [Double.nan, .infinity, -.infinity] {
+                let nonFiniteError = #expect(throws: MCPError.self) {
+                    _ = try CallTool.Parameters(
+                        name: rawControlName,
+                        arguments: ["id": .double(nonFinite)]
+                    ).arguments(as: FMLargeIDArguments.self)
+                }
+                #expect(
+                    nonFiniteError
+                        == .invalidParams(
+                            "Invalid arguments for tool '\(expectedControlName)': non-finite number is not valid JSON."
+                        ))
+            }
+
+            // 6. End-to-end JSON-RPC -32602 through a low-level CallTool handler carries sanitized message and data.detail.
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(
+                info: .init(name: "fm-sanitize-server", version: "1.0"),
+                capabilities: .init(tools: .init()))
+            await server.setHandler(for: CallTool.self) { params, _ in
+                if params.name.hasPrefix("custom") {
+                    _ = try params.arguments(as: FailingCustomArguments.self)
+                } else if params.name.hasPrefix("weather") {
+                    _ = try params.arguments(as: FMWeatherQuery.self)
+                } else {
+                    _ = try params.arguments(as: FMLargeIDArguments.self)
+                }
+                return CallTool.Result(content: [.text("ok")])
+            }
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "fm-sanitize-client", version: "1.0"))
+            _ = try await client.connect(transport: clientTransport)
+
+            let wireCustom = await #expect(throws: MCPError.self) {
+                _ = try await client.callTool(name: "custom\r\ntool", arguments: ["mode": "custom"])
+            }
+            #expect(wireCustom == .invalidParams("Invalid arguments for tool 'custom??tool'."))
+            #expect(wireCustom?.data == ["detail": .string("Invalid arguments for tool 'custom??tool'.")])
+
+            let wireGenerable = await #expect(throws: MCPError.self) {
+                _ = try await client.callTool(
+                    name: "weather\r\ntool",
+                    arguments: ["city": 123, "units": .string(mismatchPayload)])
+            }
+            #expect(wireGenerable == .invalidParams("Invalid arguments for tool 'weather??tool'."))
+            #expect(wireGenerable?.data == ["detail": .string("Invalid arguments for tool 'weather??tool'.")])
+
+            #if _pointerBitWidth(_64)
+                let oversized = (1 << 53) + 1
+                let wirePrecision = await #expect(throws: MCPError.self) {
+                    _ = try await client.callTool(name: "id\r\ntool", arguments: ["id": .int(oversized)])
+                }
+                #expect(
+                    wirePrecision
+                        == .invalidParams(
+                            "Invalid arguments for tool 'id??tool': integer exceeds exact Double precision."
+                        ))
+                #expect(
+                    wirePrecision?.data
+                        == [
+                            "detail": .string(
+                                "Invalid arguments for tool 'id??tool': integer exceeds exact Double precision."
+                            )
+                        ])
+            #endif
+
+            await client.disconnect()
+            await server.stop()
+
+            // 7. Server.decodeFoundationModelsArguments shares sanitization and uses explicit toolName (not params.name).
+            let mismatchedParams = CallTool.Parameters(name: "client_supplied_name", arguments: ["mode": "custom"])
+            let serverDecoded = try Server.decodeFoundationModelsArguments(
+                mismatchedParams,
+                as: FailingCustomArguments.self,
+                toolName: rawControlName)
+            guard case .failure(let serverErrorResult) = serverDecoded else {
+                Issue.record("Expected sanitized failure result from Server.decodeFoundationModelsArguments")
+                return
+            }
+            #expect(serverErrorResult.isError)
+            #expect(serverErrorResult.content == [.text("Invalid arguments for tool '\(expectedControlName)'.")])
+        }
     }
 #endif

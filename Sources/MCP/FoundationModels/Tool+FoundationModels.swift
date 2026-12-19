@@ -177,37 +177,67 @@ import Foundation
         ///
         /// - Parameter type: The target type to decode from the call arguments.
         /// - Returns: The decoded arguments value of type `T`.
-        /// - Throws: ``MCPError/invalidParams(_:)`` when the arguments do not
-        ///   match `type`, contain an ``Value/int(_:)`` outside exact `Double`
+        /// - Throws: ``MCPError/invalidParams(_:)`` with a sanitized message
+        ///   (matching ``MCP/Server/addTool(_:title:annotations:icons:execution:meta:)``
+        ///   and `FoundationModels.Tool.call(_:)`) when the arguments do not
+        ///   match `type`, contain a ``Value/int(_:)`` outside exact `Double`
         ///   precision, or contain a non-finite number, so that the call is
-        ///   answered with -32602. Any ``MCPError`` or `CancellationError`
+        ///   answered with -32602 without echoing raw numeric literals or
+        ///   underlying error details. Any ``MCPError`` or `CancellationError`
         ///   thrown by `T.init(_:)` is rethrown unchanged.
         public func arguments<T: ConvertibleFromGeneratedContent>(as type: T.Type = T.self) throws -> T {
+            switch try decodeFoundationModelsArguments(as: type, toolName: name) {
+            case .success(let decoded):
+                return decoded
+            case .invalid(let message):
+                throw MCPError.invalidParams(message)
+            }
+        }
+
+        /// Outcome of decoding FoundationModels tool arguments.
+        enum DecodedFoundationModelsArguments<Arguments> {
+            case success(Arguments)
+            case invalid(String)
+        }
+
+        /// Decodes the call's arguments into `type`, returning either the
+        /// decoded value or a sanitized invalid-arguments message suitable for
+        /// untrusted peers.
+        ///
+        /// `MCPRequestHeaders.sanitized(toolName)` runs only on failure paths
+        /// so valid calls incur no sanitization overhead. Any ``MCPError`` or
+        /// `CancellationError` thrown by `type.init(_:)` is rethrown unchanged.
+        func decodeFoundationModelsArguments<T: ConvertibleFromGeneratedContent>(
+            as type: T.Type,
+            toolName: String
+        ) throws -> DecodedFoundationModelsArguments<T> {
             let root = Value.object(arguments ?? [:])
             if let failure = Self.firstUnrepresentableNumber(in: root) {
+                let safeName = MCPRequestHeaders.sanitized(toolName)
                 switch failure {
-                case .integerExceedsDoublePrecision(let integer):
-                    throw MCPError.invalidParams(
-                        "Invalid arguments for tool \(name): integer \(integer) exceeds exact Double precision")
+                case .integerExceedsDoublePrecision:
+                    return .invalid(
+                        "Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
                 case .nonFiniteNumber:
-                    throw MCPError.invalidParams(
-                        "Invalid arguments for tool \(name): non-finite number is not valid JSON")
+                    return .invalid(
+                        "Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
                 }
             }
             do {
-                return try T(GeneratedContent(root))
+                return .success(try type.init(GeneratedContent(root)))
             } catch let error as MCPError {
                 throw error
             } catch let error as CancellationError {
                 throw error
             } catch {
-                throw MCPError.invalidParams("Invalid arguments for tool \(name): \(error)")
+                let safeName = MCPRequestHeaders.sanitized(toolName)
+                return .invalid("Invalid arguments for tool '\(safeName)'.")
             }
         }
 
         /// Reason a numeric value cannot be represented losslessly in `GeneratedContent`.
         enum RepresentableNumberFailure {
-            case integerExceedsDoublePrecision(Int)
+            case integerExceedsDoublePrecision
             case nonFiniteNumber
         }
 
@@ -224,7 +254,7 @@ import Foundation
             switch value {
             case .int(let integer):
                 guard Self.isExactInDouble(Int64(integer)) else {
-                    return .integerExceedsDoublePrecision(integer)
+                    return .integerExceedsDoublePrecision
                 }
                 return nil
             case .double(let number):
