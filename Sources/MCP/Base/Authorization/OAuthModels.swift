@@ -109,6 +109,9 @@ struct OAuthAuthorizationServerMetadata: Decodable, Sendable, Equatable {
     var authorizationResponseIssParameterSupported: Bool? = nil
     /// The JWS algorithms the server accepts in DPoP proofs (RFC 9449 §5.1).
     var dpopSigningAlgValuesSupported: [String]? = nil
+    /// The scope values the authorization server supports (RFC 8414 §2), read
+    /// for `offline_access` (SEP-2207).
+    var scopesSupported: [String]? = nil
 
     enum CodingKeys: String, CodingKey {
         case issuer
@@ -120,6 +123,7 @@ struct OAuthAuthorizationServerMetadata: Decodable, Sendable, Equatable {
         case clientIDMetadataDocumentSupported = "client_id_metadata_document_supported"
         case authorizationResponseIssParameterSupported = "authorization_response_iss_parameter_supported"
         case dpopSigningAlgValuesSupported = "dpop_signing_alg_values_supported"
+        case scopesSupported = "scopes_supported"
     }
 
     /// The endpoints a 2025-03-26 server without metadata serves at its root:

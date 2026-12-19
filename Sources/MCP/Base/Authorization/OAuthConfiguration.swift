@@ -753,6 +753,17 @@ public struct OAuthConfiguration: Sendable {
     /// Additional form fields to include in token requests.
     public var additionalTokenRequestParameters: [String: String]
 
+    /// Whether the authorization code grant adds `offline_access` to the
+    /// requested scopes, to ask for a refresh token (SEP-2207).
+    ///
+    /// Off by default. When on, the scope is added to the authorization and
+    /// token requests only when the authorization server lists
+    /// `offline_access` in its metadata's `scopes_supported` and the request
+    /// already carries scopes: a request without a `scope` parameter keeps
+    /// the authorization server's default scopes. The authorization server
+    /// may still issue no refresh token. Other grants ignore it.
+    public var requestsOfflineAccess: Bool = false
+
     /// The `client_name` sent during dynamic client registration (RFC 7591).
     /// Defaults to `"mcp-swift-sdk"`. Override with your application's name.
     public var clientName: String
