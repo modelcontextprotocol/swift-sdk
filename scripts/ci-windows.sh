@@ -238,7 +238,7 @@ wrap_remote_ps() {
         "\$ErrorActionPreference = 'Stop'" \
         "\$ws = $WS_QUOTED" \
         "\$pidFile = Join-Path \$ws '.mcp-ci-pid'" \
-        "Set-Content -LiteralPath \$pidFile -Value \$PID -Encoding ascii" \
+        "Set-Content -LiteralPath \$pidFile -Value \"\$PID|\$((Get-Process -Id \$PID).StartTime.ToFileTimeUtc())\" -Encoding ascii" \
         "\$rc = 0" \
         "try {" \
         "    Set-Location -LiteralPath \$ws" \
@@ -315,12 +315,13 @@ fi
 
 command -v ssh >/dev/null 2>&1 || die "ssh not found"
 command -v scp >/dev/null 2>&1 || die "scp not found"
+command -v perl >/dev/null 2>&1 || die "perl not found"
 
 SSH_TARGET=""
-LOCK_TARGET=""
+LOCK_HOST=""
 if [[ -n "$HOST" ]]; then
     SSH_TARGET="${SSH_USER:+$SSH_USER@}$HOST"
-    LOCK_TARGET="host:${SSH_TARGET}${PORT:+:$PORT}"
+    LOCK_HOST="${HOST#*@}"
 else
     UTMCTL="$(find_utmctl)" ||
         die "utmctl not found: install UTM (brew install --cask utm), or pass --host <user@host>"
@@ -368,18 +369,20 @@ else
     fi
 
     SSH_TARGET="${SSH_USER:+$SSH_USER@}$VM_IP"
-    LOCK_TARGET="vm:${VM}:${VM_IP}${PORT:+:$PORT}"
+    LOCK_HOST="$VM_IP"
 fi
 
 # MARK: Lock & SSH Multiplexing
 
+# Key the lock on normalized resolved address, effective port, and case-folded
+# Windows workspace path so UTM and --host runs against the same target collide.
+LOCK_TARGET="$(printf '%s' "$LOCK_HOST" | tr '[:upper:]' '[:lower:]'):${PORT:-22}"
+LOCK_WS="$(printf '%s' "$WORKSPACE" | tr '[:upper:]' '[:lower:]')"
 CACHE_ROOT="${XDG_CACHE_HOME:-$HOME/Library/Caches}/mcp-swift-sdk-ci"
 LOCKS_DIR="$CACHE_ROOT/windows/locks"
 mkdir -p "$LOCKS_DIR"
-LOCK_PATH="$LOCKS_DIR/$(sha256_short "${LOCK_TARGET}|${WORKSPACE}").lock"
-RECLAIM_DIR="$LOCK_PATH.reclaim"
+LOCK_PATH="$LOCKS_DIR/$(sha256_short "${LOCK_TARGET}|${LOCK_WS}").lock"
 LOCKED=0
-RECLAIM_LOCKED=0
 CTRL_ACTIVE=0
 REMOTE_RUNNING=0
 SSH_PID=""
@@ -403,15 +406,22 @@ stop_remote_run() {
     local stop_ps stop_b64
     stop_ps="\$pidFile = Join-Path $WS_QUOTED '.mcp-ci-pid'
 if (Test-Path -LiteralPath \$pidFile) {
-    \$oldPid = (Get-Content -LiteralPath \$pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    if (\$oldPid -and \$oldPid.Trim() -match '^[1-9][0-9]*$') {
-        & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid.Trim() 2>\$null | Out-Null
+    \$line = (Get-Content -LiteralPath \$pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if (\$line -and \$line.Trim() -match '^([1-9][0-9]*)\\|([0-9]+)\$') {
+        \$oldPid = [int]\$Matches[1]
+        \$oldStart = [int64]\$Matches[2]
+        if (\$oldPid -ne \$PID) {
+            \$proc = Get-Process -Id \$oldPid -ErrorAction SilentlyContinue
+            if (\$proc -and \$proc.ProcessName -eq 'powershell' -and \$proc.StartTime.ToFileTimeUtc() -eq \$oldStart) {
+                & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
+            }
+        }
     }
     Remove-Item -LiteralPath \$pidFile -Force -ErrorAction SilentlyContinue
 }"
     stop_b64="$(ps_encode "$stop_ps")"
     ssh -n -o ConnectTimeout=5 "${SSH_OPTS[@]}" -- "$SSH_TARGET" \
-        "powershell.exe -NoProfile -NonInteractive -EncodedCommand $stop_b64" >/dev/null 2>&1 || true
+        "powershell.exe -NoProfile -NonInteractive -EncodedCommand $stop_b64" 9>&- >/dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -420,47 +430,34 @@ cleanup() {
         stop_remote_run
     fi
     if [[ $CTRL_ACTIVE -eq 1 && -S "$CTRL_SOCK" ]]; then
-        ssh -o "ControlPath=$CTRL_SOCK" -O exit -- "$SSH_TARGET" >/dev/null 2>&1 || true
+        ssh -o "ControlPath=$CTRL_SOCK" -O exit -- "$SSH_TARGET" 9>&- >/dev/null 2>&1 || true
     fi
-    [[ $RECLAIM_LOCKED -eq 1 ]] && rmdir "$RECLAIM_DIR" 2>/dev/null || true
-    if [[ $LOCKED -eq 1 && "$(readlink "$LOCK_PATH" 2>/dev/null || true)" == "$$" ]]; then
-        rm -f "$LOCK_PATH"
+    if [[ $LOCKED -eq 1 ]]; then
+        exec 9>&-
     fi
     rm -rf "$WORK"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# Publish our PID atomically in a symlink target so no window exists where a
-# lock exists without an owner PID. Serialize stale-lock reclamation behind a
-# short-lived reclaim directory.
-if ln -s "$$" "$LOCK_PATH" 2>/dev/null; then
-    LOCKED=1
-else
-    owner="$(readlink "$LOCK_PATH" 2>/dev/null || true)"
-    if [[ "$owner" =~ ^[1-9][0-9]*$ ]] && kill -0 -- "$owner" 2>/dev/null; then
+# Acquire an atomic, kernel-managed exclusive flock on FD 9 (never unlinked, so
+# there is no TOCTOU window and the kernel releases it automatically on SIGKILL).
+exec 9>>"$LOCK_PATH"
+if ! perl -MFcntl=:flock -e '
+    open(my $fh, "+<&=", 9) or exit 2;
+    flock($fh, LOCK_EX | LOCK_NB) or exit 1;
+    seek($fh, 0, 0) or exit 2;
+    truncate($fh, 0) or exit 2;
+    print $fh "$ARGV[0]\n" or exit 2;
+' "$$"; then
+    owner="$(head -n 1 "$LOCK_PATH" 2>/dev/null || true)"
+    exec 9>&-
+    if [[ "$owner" =~ ^[1-9][0-9]*$ ]]; then
         die "workspace $WORKSPACE on $LOCK_TARGET is busy (run $owner)"
     fi
-    if ! mkdir "$RECLAIM_DIR" 2>/dev/null; then
-        die "workspace $WORKSPACE on $LOCK_TARGET is busy"
-    fi
-    RECLAIM_LOCKED=1
-    owner="$(readlink "$LOCK_PATH" 2>/dev/null || true)"
-    if [[ "$owner" =~ ^[1-9][0-9]*$ ]] && kill -0 -- "$owner" 2>/dev/null; then
-        rmdir "$RECLAIM_DIR" 2>/dev/null || true
-        RECLAIM_LOCKED=0
-        die "workspace $WORKSPACE on $LOCK_TARGET is busy (run $owner)"
-    fi
-    rm -f "$LOCK_PATH"
-    if ! ln -s "$$" "$LOCK_PATH" 2>/dev/null; then
-        rmdir "$RECLAIM_DIR" 2>/dev/null || true
-        RECLAIM_LOCKED=0
-        die "workspace $WORKSPACE on $LOCK_TARGET is busy"
-    fi
-    LOCKED=1
-    rmdir "$RECLAIM_DIR" 2>/dev/null || true
-    RECLAIM_LOCKED=0
+    die "workspace $WORKSPACE on $LOCK_TARGET is busy"
 fi
+LOCKED=1
 
 # MARK: Sync
 
@@ -491,11 +488,18 @@ try {
     }
     \$pidFile = Join-Path \$ws '.mcp-ci-pid'
     if (Test-Path -LiteralPath \$pidFile) {
-        \$oldPid = (Get-Content -LiteralPath \$pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-        if (\$oldPid -and \$oldPid.Trim() -match '^[1-9][0-9]*$') {
-            \$ErrorActionPreference = 'Continue'
-            & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid.Trim() 2>\$null | Out-Null
-            \$ErrorActionPreference = 'Stop'
+        \$line = (Get-Content -LiteralPath \$pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
+        if (\$line -and \$line.Trim() -match '^([1-9][0-9]*)\\|([0-9]+)\$') {
+            \$oldPid = [int]\$Matches[1]
+            \$oldStart = [int64]\$Matches[2]
+            if (\$oldPid -ne \$PID) {
+                \$proc = Get-Process -Id \$oldPid -ErrorAction SilentlyContinue
+                if (\$proc -and \$proc.ProcessName -eq 'powershell' -and \$proc.StartTime.ToFileTimeUtc() -eq \$oldStart) {
+                    \$ErrorActionPreference = 'Continue'
+                    & (Join-Path \$env:SystemRoot 'System32\\taskkill.exe') /T /F /PID \$oldPid 2>\$null | Out-Null
+                    \$ErrorActionPreference = 'Stop'
+                }
+            }
         }
         Remove-Item -LiteralPath \$pidFile -Force -ErrorAction SilentlyContinue
     }
@@ -548,9 +552,9 @@ start=$SECONDS
 CTRL_ACTIVE=1
 info "syncing $SOURCE"
 pack_source >"$WORK/src.tar"
-scp -q "${SCP_OPTS[@]}" -- "$WORK/src.tar" "$(format_scp_dest "$SSH_TARGET" "$REMOTE_TAR")"
+scp -q "${SCP_OPTS[@]}" -- "$WORK/src.tar" "$(format_scp_dest "$SSH_TARGET" "$REMOTE_TAR")" 9>&-
 ssh -n "${SSH_OPTS[@]}" -- "$SSH_TARGET" \
-    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $SYNC_B64"
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $SYNC_B64" 9>&-
 
 # MARK: Run
 
@@ -558,7 +562,7 @@ REMOTE_B64="$(ps_encode "$REMOTE_PS")"
 status=0
 if [[ $SHELL_MODE -eq 1 ]]; then
     ssh -t "${SSH_OPTS[@]}" -- "$SSH_TARGET" \
-        "powershell.exe -NoProfile -NoExit -EncodedCommand $REMOTE_B64" || status=$?
+        "powershell.exe -NoProfile -NoExit -EncodedCommand $REMOTE_B64" 9>&- || status=$?
     exit $status
 fi
 
@@ -567,7 +571,7 @@ REMOTE_RUNNING=1
 # Run in the background so Bash executes INT/TERM traps immediately during wait
 # and cleanup() can terminate the remote Windows process tree before exiting.
 ssh -n "${SSH_OPTS[@]}" -- "$SSH_TARGET" \
-    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $REMOTE_B64" &
+    "powershell.exe -NoProfile -NonInteractive -EncodedCommand $REMOTE_B64" 9>&- &
 SSH_PID=$!
 wait "$SSH_PID" || status=$?
 REMOTE_RUNNING=0

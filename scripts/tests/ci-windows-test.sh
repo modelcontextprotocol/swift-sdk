@@ -284,7 +284,8 @@ sync_args="$(cat "$MOCK_LOG/ssh.1.args")"
 check_contains "sync ssh passes -- before target" " -- dev@192.168.64.9 " "$sync_args"
 sync_ps="$(decode_ssh_encoded_cmd "$sync_args")"
 check_contains "sync script checks workspace marker" ".mcp-ci-workspace" "$sync_ps"
-check_contains "sync script reaps orphan pid file" ".mcp-ci-pid" "$sync_ps"
+check_contains "sync script verifies powershell process identity before taskkill" "ProcessName -eq 'powershell'" "$sync_ps"
+check_contains "sync script checks StartTime before taskkill" "StartTime.ToFileTimeUtc() -eq \$oldStart" "$sync_ps"
 check_contains "sync script removes .build via Test-Path on --clean" 'if (Test-Path -LiteralPath $buildDir)' "$sync_ps"
 check_not_contains "sync script --clean does not silence Remove-Item errors" 'Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue' "$sync_ps"
 check_contains "sync script preserves .build and marker during sweep" '$_.Name -ne' "$sync_ps"
@@ -296,7 +297,7 @@ run_args="$(cat "$MOCK_LOG/ssh.2.args")"
 check_contains "run ssh passes -- before target" " -- dev@192.168.64.9 " "$run_args"
 run_ps="$(decode_ssh_encoded_cmd "$run_args")"
 check_contains "run script sets location to workspace" '$ws = '\''C:\mcp-ci\test'\''' "$run_ps"
-check_contains "run script writes remote pid file" 'Set-Content -LiteralPath $pidFile -Value $PID' "$run_ps"
+check_contains "run script writes remote pid and StartTime" 'StartTime.ToFileTimeUtc()' "$run_ps"
 expected_quoted="'OAuth''s $(printf '\xe2\x80\x99\xe2\x80\x99')Test'"
 check_contains "run script escapes ASCII and Unicode single quotes" "$expected_quoted" "$run_ps"
 check_contains "run script propagates exit code" 'exit $rc' "$run_ps"
@@ -408,7 +409,8 @@ run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" --stop-vm >/dev/null 2>&1 || rc=$
 check "--stop-vm succeeds on already-stopped VM" 0 "$rc"
 check_not_contains "--stop-vm skips stop when already stopped" "stop mcp-windows" "$(cat "$MOCK_LOG/utmctl.calls")"
 
-# 8. Atomic symlink per-workspace locking: live holder blocks; stale PID is reclaimed.
+# 8. Kernel flock per-workspace locking: normalized lock key collides across
+#    UTM and --host (with case-folded workspace), and SIGKILL releases the lock.
 sha256_short() {
     if command -v shasum >/dev/null 2>&1; then
         printf '%s' "$1" | shasum -a 256 | cut -c1-8
@@ -416,31 +418,47 @@ sha256_short() {
         printf '%s' "$1" | sha256sum | cut -c1-8
     fi
 }
-LOCK_KEY="$(sha256_short 'host:dev@10.0.0.9|C:\mcp-ci\locktest')"
+LOCK_KEY="$(sha256_short '192.168.64.9:22|c:\mcp-ci\locktest')"
 LOCKS_DIR="$WORK/cache/mcp-swift-sdk-ci/windows/locks"
 LOCK_PATH="$LOCKS_DIR/$LOCK_KEY.lock"
 
 reset_mocks
+printf 'started\n' >"$MOCK_LOG/vm.state"
 mkdir -p "$LOCKS_DIR"
-ln -s "$$" "$LOCK_PATH"
+LOCK_READY="$WORK/lock.ready"
+rm -f "$LOCK_READY"
+perl -MFcntl=:flock -e '
+    open(my $fh, "+>>", $ARGV[0]) or die $!;
+    flock($fh, LOCK_EX | LOCK_NB) or die "flock failed";
+    seek($fh, 0, 0); truncate($fh, 0);
+    print $fh "$$\n";
+    select((select($fh), $| = 1)[0]);
+    open(my $r, ">", $ARGV[1]) or die $!;
+    close($r);
+    sleep 60;
+' "$LOCK_PATH" "$LOCK_READY" &
+holder_pid=$!
+while [[ ! -f "$LOCK_READY" ]]; do sleep 0.05; done
+
 rc=0
 err_out="$(run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \
-    --host dev@10.0.0.9 --source "$REPO" --workspace 'C:\mcp-ci\locktest' build 2>&1)" || rc=$?
-check "live symlink lock rejects concurrent run" 2 "$rc"
-check_contains "live lock error mentions busy" "is busy" "$err_out"
-check "live symlink lock preserved" "$$" "$(readlink "$LOCK_PATH")"
+    --host dev@192.168.64.9 --port 22 --source "$REPO" --workspace 'C:\MCP-CI\LOCKTEST' build 2>&1)" || rc=$?
+check "live flock rejects --host run with normalized lock key" 2 "$rc"
+check_contains "live lock error names holder pid" "is busy (run $holder_pid)" "$err_out"
 
-# Stale lock (PID of an already-exited subshell).
-(exit 0) &
-dead_pid=$!
-wait "$dead_pid"
-rm -f "$LOCK_PATH"
-ln -s "$dead_pid" "$LOCK_PATH"
+rc=0
+err_out="$(run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \
+    --source "$REPO" --workspace 'C:\mcp-ci\locktest' build 2>&1)" || rc=$?
+check "live flock also rejects UTM run against same resolved IP and workspace" 2 "$rc"
+check_contains "UTM lock error names holder pid" "is busy (run $holder_pid)" "$err_out"
+
+# SIGKILL the holder: kernel automatically releases flock without stale lock state.
+kill -9 "$holder_pid" 2>/dev/null || true
+wait "$holder_pid" 2>/dev/null || true
 reset_mocks
 rc=0
 run_clean_env PATH="$MOCK_BIN:$PATH" "$SCRIPT" \
-    --host dev@10.0.0.9 --source "$REPO" --workspace 'C:\mcp-ci\locktest' build >/dev/null 2>&1 || rc=$?
-check "stale symlink lock is reclaimed and run succeeds" 0 "$rc"
-check "symlink lock cleaned up on exit" "0" "$( [[ -L "$LOCK_PATH" ]] && echo 1 || echo 0 )"
+    --host dev@192.168.64.9 --source "$REPO" --workspace 'C:\mcp-ci\locktest' build >/dev/null 2>&1 || rc=$?
+check "SIGKILL releases kernel flock so next run succeeds" 0 "$rc"
 
 exit "$FAILED"

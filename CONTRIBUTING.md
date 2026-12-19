@@ -202,7 +202,9 @@ Windows host):
    ```
 
    Authorize your macOS host's `~/.ssh/id_ed25519.pub` key using the instructions the script
-   prints (or pass `-AuthorizedKey '<paste contents of macOS ~/.ssh/id_ed25519.pub>'`).
+   prints (or pass `-AuthorizedKey '<paste contents of macOS ~/.ssh/id_ed25519.pub>'`). If your
+   Windows account name differs from your macOS one, set `CI_WINDOWS_USER=<windows-user>` (or
+   pass `--user`).
 
 Daily usage from macOS:
 

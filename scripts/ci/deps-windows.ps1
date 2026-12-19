@@ -102,8 +102,16 @@ function Install-WingetPackage {
     }
     if ($code -eq -1978335189 -or $code -eq -1978335135) {
         if ($Version) {
-            $listed = (& winget list --id $Id --exact --source winget --accept-source-agreements 2>&1 | Out-String)
-            if ($LASTEXITCODE -ne 0 -or $listed -notmatch [regex]::Escape($Version)) {
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $listed = (& winget list --id $Id --exact --source winget --accept-source-agreements 2>&1 | Out-String)
+                $listExit = $LASTEXITCODE
+            } finally {
+                $ErrorActionPreference = $prevEap
+            }
+            $verPattern = "(?<![0-9A-Za-z._-])$([regex]::Escape($Version))(?![0-9A-Za-z._-])"
+            if ($listExit -ne 0 -or $listed -notmatch $verPattern) {
                 throw "$Id is already installed with a different version than requested ($Version). Uninstall the existing version or omit -SwiftVersion."
             }
         }
@@ -137,7 +145,9 @@ function Install-AuthorizedKey {
 
     $existing = Get-Content -LiteralPath $authFile -ErrorAction SilentlyContinue
     if ($existing -notcontains $trimmed) {
-        [System.IO.File]::AppendAllLines($authFile, [string[]]@($trimmed), $utf8NoBom)
+        $raw = [System.IO.File]::ReadAllText($authFile)
+        $prefix = if ($raw.Length -gt 0 -and -not $raw.EndsWith("`n")) { "`r`n" } else { '' }
+        [System.IO.File]::AppendAllText($authFile, "$prefix$trimmed`r`n", $utf8NoBom)
     }
 
     # Windows OpenSSH requires strict ACLs on administrators_authorized_keys:
@@ -148,7 +158,7 @@ function Install-AuthorizedKey {
     if ($LASTEXITCODE -ne 0) {
         throw "icacls /reset failed for $authFile with exit code $LASTEXITCODE"
     }
-    & $icacls $authFile /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' | Out-Null
+    & $icacls $authFile /inheritance:r /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-18:F' | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "icacls /grant failed for $authFile with exit code $LASTEXITCODE"
     }
@@ -266,12 +276,19 @@ if ($LASTEXITCODE -ne 0) {
 if (-not (Get-Command swift -ErrorAction SilentlyContinue)) {
     throw 'swift was not found on PATH after installation. Open a new shell or reboot and verify `swift --version`.'
 }
-$swiftVersionOutput = (& swift --version 2>&1 | Out-String)
-if ($LASTEXITCODE -ne 0) {
-    throw "swift --version failed with exit code $LASTEXITCODE"
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    $swiftVersionOutput = (& swift --version 2>&1 | Out-String)
+    $swiftExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $prevEap
+}
+if ($swiftExit -ne 0) {
+    throw "swift --version failed with exit code $swiftExit"
 }
 Write-Host $swiftVersionOutput.TrimEnd()
-if ($SwiftVersion -and $swiftVersionOutput -notmatch [regex]::Escape($SwiftVersion)) {
+if ($SwiftVersion -and $swiftVersionOutput -notmatch "(?<![0-9A-Za-z._-])$([regex]::Escape($SwiftVersion))(?![0-9A-Za-z._-])") {
     throw "Installed Swift version does not match requested -SwiftVersion '$SwiftVersion'."
 }
 
@@ -302,7 +319,7 @@ new Windows 11 VM), run these commands in an elevated PowerShell prompt:
   New-Item -ItemType Directory -Force -Path (Split-Path $auth) | Out-Null
   Add-Content -LiteralPath $auth -Value $key -Encoding ascii
   & "$env:SystemRoot\System32\icacls.exe" $auth /reset
-  & "$env:SystemRoot\System32\icacls.exe" $auth /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F'
+  & "$env:SystemRoot\System32\icacls.exe" $auth /inheritance:r /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-18:F'
 
 For a standard (non-administrator) account instead:
 
