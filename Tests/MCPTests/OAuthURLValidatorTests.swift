@@ -922,41 +922,44 @@ struct OAuthURLValidatorTests {
             redirectedTo: proposed, original: original, from: original.url, chain: &chain) == nil)
     }
 
-    @Test(
-        "URLSession.oauthData strips configuration credentials on cross-origin redirects",
-        .timeLimit(.minutes(1)), arguments: [false, true])
-    func testOAuthDataSeparatesConfigurationCredentials(crossOrigin: Bool) async throws {
-        let server = try LoopbackHTTPServer()
-        defer { server.stop() }
-        let other = try LoopbackHTTPServer()
-        defer { other.stop() }
-        let landing = crossOrigin ? other : server
-        server.routes = ["/meta": (302, ["Location": "\(landing.baseURL)/landed"], Data())]
-        landing.routes["/landed"] = (200, ["Content-Type": "application/json"], Data("{}".utf8))
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpAdditionalHeaders = [
-            "Authorization": "Bearer cfg-token", "Cookie": "sid=cfg", "Mcp-Session-Id": "sess-cfg",
-            "X-Config": "kept",
-        ]
-        let session = URLSession(configuration: configuration)
-        defer { session.finishTasksAndInvalidate() }
+    // LoopbackHTTPServer uses POSIX sockets.
+    #if !os(Windows)
+        @Test(
+            "URLSession.oauthData strips configuration credentials on cross-origin redirects",
+            .timeLimit(.minutes(1)), arguments: [false, true])
+        func testOAuthDataSeparatesConfigurationCredentials(crossOrigin: Bool) async throws {
+            let server = try LoopbackHTTPServer()
+            defer { server.stop() }
+            let other = try LoopbackHTTPServer()
+            defer { other.stop() }
+            let landing = crossOrigin ? other : server
+            server.routes = ["/meta": (302, ["Location": "\(landing.baseURL)/landed"], Data())]
+            landing.routes["/landed"] = (200, ["Content-Type": "application/json"], Data("{}".utf8))
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpAdditionalHeaders = [
+                "Authorization": "Bearer cfg-token", "Cookie": "sid=cfg", "Mcp-Session-Id": "sess-cfg",
+                "X-Config": "kept",
+            ]
+            let session = URLSession(configuration: configuration)
+            defer { session.finishTasksAndInvalidate() }
 
-        let (data, response) = try await session.oauthData(
-            for: URLRequest(url: URL(string: "\(server.baseURL)/meta")!),
-            redirects: .validated, validator: OAuthURLPolicy())
-        #expect((response as? HTTPURLResponse)?.statusCode == 200)
-        #expect(data == Data("{}".utf8))
-        let first = try #require(server.requests.first)
-        #expect(first.headers["authorization"] == "Bearer cfg-token")
-        #expect(first.headers["cookie"] == "sid=cfg")
-        #expect(first.headers["mcp-session-id"] == "sess-cfg")
-        let landed = try #require(landing.requests.first { $0.path == "/landed" })
-        #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer cfg-token"))
-        #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=cfg"))
-        #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-cfg"))
-        #expect(landed.headers["x-config"] == "kept")
-        #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer cfg-token")
-    }
+            let (data, response) = try await session.oauthData(
+                for: URLRequest(url: URL(string: "\(server.baseURL)/meta")!),
+                redirects: .validated, validator: OAuthURLPolicy())
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(data == Data("{}".utf8))
+            let first = try #require(server.requests.first)
+            #expect(first.headers["authorization"] == "Bearer cfg-token")
+            #expect(first.headers["cookie"] == "sid=cfg")
+            #expect(first.headers["mcp-session-id"] == "sess-cfg")
+            let landed = try #require(landing.requests.first { $0.path == "/landed" })
+            #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer cfg-token"))
+            #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=cfg"))
+            #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-cfg"))
+            #expect(landed.headers["x-config"] == "kept")
+            #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer cfg-token")
+        }
+    #endif
 
     @Test("Token and registration requests follow no redirect")
     func testRedirectGuardNone() {

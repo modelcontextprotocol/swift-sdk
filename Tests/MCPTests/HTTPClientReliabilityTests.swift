@@ -575,7 +575,7 @@ struct HTTPClientConnectionLimitTests {
                 configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
                 configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
                 let authorizer = GateAuthorizer()
-                let modifierCalls = Mutex(0)
+                let modifierCalls = Locked(0)
                 let transport = HTTPClientTransport(
                     endpoint: endpoint, configuration: configuration, opensStandaloneStream: false,
                     sessionIDWaitTimeout: .milliseconds(50),
@@ -619,7 +619,7 @@ struct HTTPClientConnectionLimitTests {
             do {
                 final class ResponseGateAuthorizer: HTTPClientAuthorizer, Sendable {
                     var maximumAuthorizationAttempts: Int { 3 }
-                    let responseReceived = Mutex(false)
+                    let responseReceived = Locked(false)
                     let gate: AsyncStream<Void>
                     let release: AsyncStream<Void>.Continuation
 
@@ -653,7 +653,7 @@ struct HTTPClientConnectionLimitTests {
 
                 let authorizer = ResponseGateAuthorizer()
                 let (transport, key) = makeTransport(authorizer: authorizer)
-                let requestCount = Mutex(0)
+                let requestCount = Locked(0)
                 let endpoint = self.endpoint
                 await IsolatedMockURLProtocol.setHandler(key: key) { _ in
                     let call = requestCount.withLock { c -> Int in
@@ -679,7 +679,7 @@ struct HTTPClientConnectionLimitTests {
                 }
                 try await transport.connect()
 
-                let received = Mutex<[String]>([])
+                let received = Locked<[String]>([])
                 let receiver = Task {
                     for try await data in await transport.receive() {
                         received.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
@@ -1259,7 +1259,7 @@ struct HTTPClientConnectionLimitTests {
             do {
                 let (transport, key) = makeTransport(opensStandaloneStream: false)
                 let forged = #"{"jsonrpc":"2.0","id":"r-ct","result":{"forged":true}}"#
-                let getCount = Mutex(0)
+                let getCount = Locked(0)
                 await IsolatedMockURLProtocol.setHandler(key: key) { request in
                     if request.httpMethod == "GET" {
                         getCount.withLock { $0 += 1 }
@@ -1688,7 +1688,7 @@ struct HTTPClientConnectionLimitTests {
             // 2. disconnect() during prepare() throws MCPError.connectionClosed unwrapped.
             do {
                 let authorizer = GatedAuth(gateStage: .prepare)
-                let modifierCalls = Mutex(0)
+                let modifierCalls = Locked(0)
                 let (transport, key) = makeCustomTransport(
                     authorizer: authorizer,
                     requestModifier: { _ in modifierCalls.withLock { $0 += 1 } })
@@ -2059,412 +2059,223 @@ struct HTTPClientConnectionLimitTests {
         func add(_ value: TimeInterval) { values.append(value) }
     }
 
-    @Suite("HTTP client SSE EOF keep-alive and concurrency", .timeLimit(.minutes(2)))
-    struct HTTPClientSSEKeepAliveAndConcurrencyTests {
-        /// Persistent HTTP/1.1 keep-alive server that serves chunked `text/event-stream`
-        /// responses to sequential POSTs on the same TCP connection and counts accepted sockets.
-        private final class KeepAliveSSEServer: Sendable {
-            private struct State {
-                var acceptedConnections = 0
-                var requestsHandled = 0
-                var stopped = false
-                var activeConnections: Set<Int32> = []
-            }
-
-            let port: Int
-            var endpoint: URL { URL(string: "http://127.0.0.1:\(port)/mcp")! }
-            private let listener: Int32
-            private let eofDelayMicroseconds: useconds_t
-            private let state = Mutex(State())
-
-            var acceptedConnections: Int { state.withLock { $0.acceptedConnections } }
-            var requestsHandled: Int { state.withLock { $0.requestsHandled } }
-
-            init(eofDelayMicroseconds: useconds_t = 0) throws {
-                let (socket, assignedPort) = try LoopbackTCP.bindListener()
-                self.listener = socket
-                self.port = assignedPort
-                self.eofDelayMicroseconds = eofDelayMicroseconds
-                let thread = Thread { [self] in acceptLoop() }
-                thread.start()
-            }
-
-            func stop() {
-                let shouldWake = state.withLock { s -> Bool in
-                    if s.stopped { return false }
-                    s.stopped = true
-                    for fd in s.activeConnections {
-                        _ = shutdown(fd, Int32(SHUT_RDWR))
-                    }
-                    return true
+    // The server uses POSIX sockets directly.
+    #if !os(Windows)
+        @Suite("HTTP client SSE EOF keep-alive and concurrency", .timeLimit(.minutes(2)))
+        struct HTTPClientSSEKeepAliveAndConcurrencyTests {
+            /// Persistent HTTP/1.1 keep-alive server that serves chunked `text/event-stream`
+            /// responses to sequential POSTs on the same TCP connection and counts accepted sockets.
+            private final class KeepAliveSSEServer: Sendable {
+                private struct State {
+                    var acceptedConnections = 0
+                    var requestsHandled = 0
+                    var stopped = false
+                    var activeConnections: Set<Int32> = []
                 }
-                guard shouldWake else { return }
-                LoopbackTCP.wakeListener(onPort: port)
-            }
 
-            private func acceptLoop() {
-                defer { _ = close(listener) }
-                while !state.withLock({ $0.stopped }) {
-                    let conn = LoopbackTCP.acceptConnection(on: listener)
-                    guard conn >= 0 else { break }
-                    let accepted = state.withLock { s -> Bool in
-                        guard !s.stopped else { return false }
-                        s.acceptedConnections += 1
-                        s.activeConnections.insert(conn)
+                let port: Int
+                var endpoint: URL { URL(string: "http://127.0.0.1:\(port)/mcp")! }
+                private let listener: Int32
+                private let eofDelayMicroseconds: useconds_t
+                private let state = Mutex(State())
+
+                var acceptedConnections: Int { state.withLock { $0.acceptedConnections } }
+                var requestsHandled: Int { state.withLock { $0.requestsHandled } }
+
+                init(eofDelayMicroseconds: useconds_t = 0) throws {
+                    let (socket, assignedPort) = try LoopbackTCP.bindListener()
+                    self.listener = socket
+                    self.port = assignedPort
+                    self.eofDelayMicroseconds = eofDelayMicroseconds
+                    let thread = Thread { [self] in acceptLoop() }
+                    thread.start()
+                }
+
+                func stop() {
+                    let shouldWake = state.withLock { s -> Bool in
+                        if s.stopped { return false }
+                        s.stopped = true
+                        for fd in s.activeConnections {
+                            _ = shutdown(fd, Int32(SHUT_RDWR))
+                        }
                         return true
                     }
-                    guard accepted else {
+                    guard shouldWake else { return }
+                    LoopbackTCP.wakeListener(onPort: port)
+                }
+
+                private func acceptLoop() {
+                    defer { _ = close(listener) }
+                    while !state.withLock({ $0.stopped }) {
+                        let conn = LoopbackTCP.acceptConnection(on: listener)
+                        guard conn >= 0 else { break }
+                        let accepted = state.withLock { s -> Bool in
+                            guard !s.stopped else { return false }
+                            s.acceptedConnections += 1
+                            s.activeConnections.insert(conn)
+                            return true
+                        }
+                        guard accepted else {
+                            _ = close(conn)
+                            break
+                        }
+                        let worker = Thread { [self] in handleConnection(conn) }
+                        worker.start()
+                    }
+                }
+
+                private func handleConnection(_ conn: Int32) {
+                    defer {
+                        _ = state.withLock { $0.activeConnections.remove(conn) }
                         _ = close(conn)
-                        break
                     }
-                    let worker = Thread { [self] in handleConnection(conn) }
-                    worker.start()
-                }
-            }
-
-            private func handleConnection(_ conn: Int32) {
-                defer {
-                    _ = state.withLock { $0.activeConnections.remove(conn) }
-                    _ = close(conn)
-                }
-                var buffer = Data()
-                var readBuf = [UInt8](repeating: 0, count: 4096)
-                let separator = Data("\r\n\r\n".utf8)
-                while !state.withLock({ $0.stopped }) {
-                    while buffer.range(of: separator) == nil {
-                        let n = LoopbackTCP.readOnce(conn, into: &readBuf, count: readBuf.count)
-                        guard n > 0 else { return }
-                        buffer.append(contentsOf: readBuf[..<n])
-                    }
-                    let headEnd = buffer.range(of: separator)!
-                    let headText = String(decoding: buffer[..<headEnd.lowerBound], as: UTF8.self)
-                    let contentLength = headText
-                        .split(separator: "\r\n")
-                        .compactMap { line -> Int? in
-                            guard let colon = line.firstIndex(of: ":") else { return nil }
-                            let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
-                            guard name == "content-length" else { return nil }
-                            return Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                    var buffer = Data()
+                    var readBuf = [UInt8](repeating: 0, count: 4096)
+                    let separator = Data("\r\n\r\n".utf8)
+                    while !state.withLock({ $0.stopped }) {
+                        while buffer.range(of: separator) == nil {
+                            let n = LoopbackTCP.readOnce(conn, into: &readBuf, count: readBuf.count)
+                            guard n > 0 else { return }
+                            buffer.append(contentsOf: readBuf[..<n])
                         }
-                        .first ?? 0
-                    let bodyEnd = headEnd.upperBound + contentLength
-                    while buffer.count < bodyEnd {
-                        let n = LoopbackTCP.readOnce(
-                            conn, into: &readBuf, count: min(readBuf.count, bodyEnd - buffer.count))
-                        guard n > 0 else { return }
-                        buffer.append(contentsOf: readBuf[..<n])
-                    }
-                    let requestBody = Data(buffer[headEnd.upperBound..<bodyEnd])
-                    buffer.removeSubrange(..<bodyEnd)
-
-                    let reqNumber = state.withLock { s -> Int in
-                        s.requestsHandled += 1
-                        return s.requestsHandled
-                    }
-                    let idToken: String =
-                        if let scanned = TopLevelJSONScanner.scan(requestBody), let id = scanned.id {
-                            String(decoding: MCPJSON.encodeID(id), as: UTF8.self)
-                        } else {
-                            "\(reqNumber)"
+                        let headEnd = buffer.range(of: separator)!
+                        let headText = String(decoding: buffer[..<headEnd.lowerBound], as: UTF8.self)
+                        let contentLength = headText
+                            .split(separator: "\r\n")
+                            .compactMap { line -> Int? in
+                                guard let colon = line.firstIndex(of: ":") else { return nil }
+                                let name = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                                guard name == "content-length" else { return nil }
+                                return Int(line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces))
+                            }
+                            .first ?? 0
+                        let bodyEnd = headEnd.upperBound + contentLength
+                        while buffer.count < bodyEnd {
+                            let n = LoopbackTCP.readOnce(
+                                conn, into: &readBuf, count: min(readBuf.count, bodyEnd - buffer.count))
+                            guard n > 0 else { return }
+                            buffer.append(contentsOf: readBuf[..<n])
                         }
-                    let eventPayload = "data: {\"jsonrpc\":\"2.0\",\"id\":\(idToken),\"result\":{\"seq\":\(reqNumber)}}\n\n"
-                    let payloadBytes = Data(eventPayload.utf8)
-                    let header =
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n"
-                    let chunkFrame = "\(String(payloadBytes.count, radix: 16))\r\n"
-                    let firstWrite = Data(header.utf8) + Data(chunkFrame.utf8) + payloadBytes + Data("\r\n".utf8)
-                    guard LoopbackTCP.writeAll(firstWrite, to: conn) else { return }
-                    if eofDelayMicroseconds > 0 {
-                        usleep(eofDelayMicroseconds)
+                        let requestBody = Data(buffer[headEnd.upperBound..<bodyEnd])
+                        buffer.removeSubrange(..<bodyEnd)
+
+                        let reqNumber = state.withLock { s -> Int in
+                            s.requestsHandled += 1
+                            return s.requestsHandled
+                        }
+                        let idToken: String =
+                            if let scanned = TopLevelJSONScanner.scan(requestBody), let id = scanned.id {
+                                String(decoding: MCPJSON.encodeID(id), as: UTF8.self)
+                            } else {
+                                "\(reqNumber)"
+                            }
+                        let eventPayload = "data: {\"jsonrpc\":\"2.0\",\"id\":\(idToken),\"result\":{\"seq\":\(reqNumber)}}\n\n"
+                        let payloadBytes = Data(eventPayload.utf8)
+                        let header =
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n"
+                        let chunkFrame = "\(String(payloadBytes.count, radix: 16))\r\n"
+                        let firstWrite = Data(header.utf8) + Data(chunkFrame.utf8) + payloadBytes + Data("\r\n".utf8)
+                        guard LoopbackTCP.writeAll(firstWrite, to: conn) else { return }
+                        if eofDelayMicroseconds > 0 {
+                            usleep(eofDelayMicroseconds)
+                        }
+                        guard LoopbackTCP.writeAll(Data("0\r\n\r\n".utf8), to: conn) else { return }
                     }
-                    guard LoopbackTCP.writeAll(Data("0\r\n\r\n".utf8), to: conn) else { return }
                 }
             }
-        }
 
-        private final class SSEBehaviorURLProtocol: URLProtocol {
-            struct Behavior: Sendable {
-                let chunks: [Data]
-                let finishStream: Bool
-                let onStop: @Sendable () -> Void
-            }
-
-            private static let behaviors = Mutex<[String: Behavior]>([:])
-            private let activeKey = Mutex<String?>(nil)
-            private let stop = URLProtocolStop()
-
-            static func register(_ behavior: Behavior) -> (url: URL, key: String) {
-                let key = UUID().uuidString
-                behaviors.withLock { $0[key] = behavior }
-                return (URL(string: "http://127.0.0.1/\(key)")!, key)
-            }
-
-            static func unregister(_ key: String) {
-                _ = behaviors.withLock { $0.removeValue(forKey: key) }
-            }
-
-            override class func canInit(with request: URLRequest) -> Bool { true }
-            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-            override func startLoading() {
-                guard let url = request.url else { return }
-                let key = url.lastPathComponent
-                activeKey.withLock { $0 = key }
-                guard let behavior = Self.behaviors.withLock({ $0[key] }) else { return }
-                let response = HTTPURLResponse(
-                    url: url, statusCode: 200, httpVersion: "HTTP/1.1",
-                    headerFields: ["Content-Type": "text/event-stream"])!
-                stop.ifLoading(self) { [self] in
-                    client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            private final class SSEBehaviorURLProtocol: URLProtocol {
+                struct Behavior: Sendable {
+                    let chunks: [Data]
+                    let finishStream: Bool
+                    let onStop: @Sendable () -> Void
                 }
-                for chunk in behavior.chunks {
+
+                private static let behaviors = Mutex<[String: Behavior]>([:])
+                private let activeKey = Mutex<String?>(nil)
+                private let stop = URLProtocolStop()
+
+                static func register(_ behavior: Behavior) -> (url: URL, key: String) {
+                    let key = UUID().uuidString
+                    behaviors.withLock { $0[key] = behavior }
+                    return (URL(string: "http://127.0.0.1/\(key)")!, key)
+                }
+
+                static func unregister(_ key: String) {
+                    _ = behaviors.withLock { $0.removeValue(forKey: key) }
+                }
+
+                override class func canInit(with request: URLRequest) -> Bool { true }
+                override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+                override func startLoading() {
+                    guard let url = request.url else { return }
+                    let key = url.lastPathComponent
+                    activeKey.withLock { $0 = key }
+                    guard let behavior = Self.behaviors.withLock({ $0[key] }) else { return }
+                    let response = HTTPURLResponse(
+                        url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"])!
                     stop.ifLoading(self) { [self] in
-                        client?.urlProtocol(self, didLoad: chunk)
+                        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    }
+                    for chunk in behavior.chunks {
+                        stop.ifLoading(self) { [self] in
+                            client?.urlProtocol(self, didLoad: chunk)
+                        }
+                    }
+                    if behavior.finishStream {
+                        stop.ifLoading(self) { [self] in
+                            client?.urlProtocolDidFinishLoading(self)
+                        }
                     }
                 }
-                if behavior.finishStream {
-                    stop.ifLoading(self) { [self] in
-                        client?.urlProtocolDidFinishLoading(self)
+
+                override func stopLoading() {
+                    stop.stop()
+                    guard let key = activeKey.withLock({ $0 }) else { return }
+                    let onStop = Self.behaviors.withLock { $0[key]?.onStop }
+                    onStop?()
+                }
+            }
+
+            @Test("POST SSE EOF lets URLSession reuse HTTP/1.1 keep-alive connection across sequential requests", arguments: [0, 10_000])
+            func sseEOFPreservesKeepAlive(eofDelayMicroseconds: UInt32) async throws {
+                let server = try KeepAliveSSEServer(eofDelayMicroseconds: eofDelayMicroseconds)
+                defer { server.stop() }
+
+                let configuration = HTTPClientTransport.defaultConfiguration
+                let transport = HTTPClientTransport(
+                    endpoint: server.endpoint,
+                    configuration: configuration,
+                    opensStandaloneStream: false
+                )
+                await transport.setSSEEOFGraceTimeout(.seconds(5))
+                try await transport.connect()
+
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
                     }
                 }
-            }
+                defer { reader.cancel() }
 
-            override func stopLoading() {
-                stop.stop()
-                guard let key = activeKey.withLock({ $0 }) else { return }
-                let onStop = Self.behaviors.withLock { $0[key]?.onStop }
-                onStop?()
-            }
-        }
-
-        @Test("POST SSE EOF lets URLSession reuse HTTP/1.1 keep-alive connection across sequential requests", arguments: [0, 10_000])
-        func sseEOFPreservesKeepAlive(eofDelayMicroseconds: UInt32) async throws {
-            let server = try KeepAliveSSEServer(eofDelayMicroseconds: eofDelayMicroseconds)
-            defer { server.stop() }
-
-            let configuration = HTTPClientTransport.defaultConfiguration
-            let transport = HTTPClientTransport(
-                endpoint: server.endpoint,
-                configuration: configuration,
-                opensStandaloneStream: false
-            )
-            await transport.setSSEEOFGraceTimeout(.seconds(5))
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
+                for i in 1...3 {
+                    let request = Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8)
+                    try await transport.send(request)
                 }
+
+                #expect(await eventually { received.withLock { $0.count } == 3 })
+                #expect(server.requestsHandled == 3)
+                #expect(server.acceptedConnections == 1)
+
+                await transport.disconnect()
+                _ = try? await reader.value
             }
-            defer { reader.cancel() }
 
-            for i in 1...3 {
-                let request = Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8)
-                try await transport.send(request)
-            }
-
-            #expect(await eventually { received.withLock { $0.count } == 3 })
-            #expect(server.requestsHandled == 3)
-            #expect(server.acceptedConnections == 1)
-
-            await transport.disconnect()
-            _ = try? await reader.value
-        }
-
-        @Test("Hung POST SSE stream after awaited response cancels after sseEOFGraceTimeout")
-        func sseHungStreamCancelsAfterGraceTimeout() async throws {
-            let stopCount = Mutex(0)
-            let (url, key) = SSEBehaviorURLProtocol.register(
-                .init(
-                    chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
-                    finishStream: false,
-                    onStop: { stopCount.withLock { $0 += 1 } }
-                ))
-            defer { SSEBehaviorURLProtocol.unregister(key) }
-
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
-            let transport = HTTPClientTransport(
-                endpoint: url, configuration: configuration, opensStandaloneStream: false)
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
-                }
-            }
-            defer { reader.cancel() }
-
-            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
-
-            #expect(await eventually { received.withLock { $0.count } == 1 })
-            #expect(await eventually { stopCount.withLock { $0 } == 1 })
-
-            await transport.disconnect()
-            _ = try? await reader.value
-        }
-
-        @Test("Trailing SSE event after awaited response cancels open stream without delivering extra event")
-        func sseTrailingEventCancelsOpenStream() async throws {
-            let stopCount = Mutex(0)
-            let (url, key) = SSEBehaviorURLProtocol.register(
-                .init(
-                    chunks: [
-                        Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8),
-                        Data("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/extra\"}\n\n".utf8),
-                    ],
-                    finishStream: false,
-                    onStop: { stopCount.withLock { $0 += 1 } }
-                ))
-            defer { SSEBehaviorURLProtocol.unregister(key) }
-
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
-            let transport = HTTPClientTransport(
-                endpoint: url, configuration: configuration, opensStandaloneStream: false)
-            // Exceed the suite's 2-minute time limit so this test fails if trailing-event
-            // cancellation ever falls back to `drainTimer`.
-            await transport.setSSEEOFGraceTimeout(.seconds(180))
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
-                }
-            }
-            defer { reader.cancel() }
-
-            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
-            #expect(await eventually { received.withLock { $0.count } == 1 })
-            #expect(await eventually { stopCount.withLock { $0 } == 1 })
-
-            await transport.disconnect()
-            _ = try? await reader.value
-            #expect(received.withLock { $0.count } == 1)
-        }
-
-        @Test("disconnect() aborts processSSE EOF drain promptly without waiting for sseEOFGraceTimeout")
-        func sseEOFDrainAbortsPromptlyOnDisconnect() async throws {
-            let stopCount = Mutex(0)
-            let (url, key) = SSEBehaviorURLProtocol.register(
-                .init(
-                    chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
-                    finishStream: false,
-                    onStop: { stopCount.withLock { $0 += 1 } }
-                ))
-            defer { SSEBehaviorURLProtocol.unregister(key) }
-
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
-            let transport = HTTPClientTransport(
-                endpoint: url, configuration: configuration, opensStandaloneStream: false)
-            // Exceed the suite's 2-minute time limit so this test fails if disconnect()
-            // fails to abort the EOF drain and falls back to `drainTimer`.
-            await transport.setSSEEOFGraceTimeout(.seconds(180))
-            let drainEntered = AsyncStream<Void>.makeStream()
-            defer { drainEntered.continuation.finish() }
-            await transport.setSSEEOFDrainHooks(.init(onEnterDrain: {
-                drainEntered.continuation.yield()
-            }))
-            try await transport.connect()
-
-            let delivered = AsyncStream<Data>.makeStream()
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    delivered.continuation.yield(message)
-                }
-                delivered.continuation.finish()
-            }
-            defer { reader.cancel() }
-
-            let sendTask = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
-            }
-            defer { sendTask.cancel() }
-
-            var deliveredIterator = delivered.stream.makeAsyncIterator()
-            let first = await deliveredIterator.next()
-            #expect(first != nil)
-            var drainIterator = drainEntered.stream.makeAsyncIterator()
-            #expect(await drainIterator.next() != nil)
-            // The response has been delivered while the open SSE stream is parked in the EOF drain.
-            #expect(await transport.hasInFlightPost(for: .number(1)))
-            #expect(stopCount.withLock { $0 } == 0)
-
-            await transport.disconnect()
-
-            let sendOutcome = await outcome(within: .seconds(30)) { try await sendTask.value }
-            #expect(!sendOutcome.didTimeOut, "disconnect() stalled during processSSE EOF drain")
-            #expect(await eventually { stopCount.withLock { $0 } == 1 })
-            #expect(!(await transport.hasInFlightPost(for: .number(1))))
-            _ = try? await reader.value
-        }
-
-        @Test("Caller task cancellation aborts processSSE EOF drain promptly without waiting for sseEOFGraceTimeout")
-        func sseEOFDrainAbortsPromptlyOnCallerCancellation() async throws {
-            let stopCount = Mutex(0)
-            let (url, key) = SSEBehaviorURLProtocol.register(
-                .init(
-                    chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
-                    finishStream: false,
-                    onStop: { stopCount.withLock { $0 += 1 } }
-                ))
-            defer { SSEBehaviorURLProtocol.unregister(key) }
-
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
-            let transport = HTTPClientTransport(
-                endpoint: url, configuration: configuration, opensStandaloneStream: false)
-            // Exceed the suite's 2-minute time limit so this test fails if caller cancellation
-            // fails to abort the EOF drain and falls back to `drainTimer`.
-            await transport.setSSEEOFGraceTimeout(.seconds(180))
-            let drainEntered = AsyncStream<Void>.makeStream()
-            defer { drainEntered.continuation.finish() }
-            await transport.setSSEEOFDrainHooks(.init(onEnterDrain: {
-                drainEntered.continuation.yield()
-            }))
-            try await transport.connect()
-
-            let delivered = AsyncStream<Data>.makeStream()
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    delivered.continuation.yield(message)
-                }
-                delivered.continuation.finish()
-            }
-            defer { reader.cancel() }
-
-            let sendTask = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
-            }
-            defer { sendTask.cancel() }
-
-            var deliveredIterator = delivered.stream.makeAsyncIterator()
-            let first = await deliveredIterator.next()
-            #expect(first != nil)
-            var drainIterator = drainEntered.stream.makeAsyncIterator()
-            #expect(await drainIterator.next() != nil)
-            // The response has been delivered while the open SSE stream is parked in the EOF drain.
-            #expect(await transport.hasInFlightPost(for: .number(1)))
-            #expect(stopCount.withLock { $0 } == 0)
-
-            sendTask.cancel()
-
-            let sendOutcome = await outcome(within: .seconds(30)) { try await sendTask.value }
-            #expect(!sendOutcome.didTimeOut, "Caller task cancellation stalled during processSSE EOF drain")
-            #expect(await eventually { stopCount.withLock { $0 } == 1 })
-            #expect(!(await transport.hasInFlightPost(for: .number(1))))
-
-            await transport.disconnect()
-            _ = try? await reader.value
-        }
-
-        @Test("Pre-drain check skips EOF drain and cancels stream immediately on cancel or disconnect")
-        func ssePreDrainCheckSkipsDrainOnCancelAndDisconnect() async throws {
-            for triggerDisconnect in [false, true] {
+            @Test("Hung POST SSE stream after awaited response cancels after sseEOFGraceTimeout")
+            func sseHungStreamCancelsAfterGraceTimeout() async throws {
                 let stopCount = Mutex(0)
                 let (url, key) = SSEBehaviorURLProtocol.register(
                     .init(
@@ -2478,24 +2289,88 @@ struct HTTPClientConnectionLimitTests {
                 configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
                 let transport = HTTPClientTransport(
                     endpoint: url, configuration: configuration, opensStandaloneStream: false)
-                await transport.setSSEEOFGraceTimeout(.seconds(180))
+                try await transport.connect()
 
-                let beforeDrainEntered = AsyncStream<Void>.makeStream()
-                let beforeDrainRelease = AsyncStream<Void>.makeStream()
-                let drainEnteredCount = Mutex(0)
-                defer {
-                    beforeDrainEntered.continuation.finish()
-                    beforeDrainRelease.continuation.finish()
-                }
-                await transport.setSSEEOFDrainHooks(.init(
-                    onBeforeDrain: {
-                        beforeDrainEntered.continuation.yield()
-                        for await _ in beforeDrainRelease.stream { break }
-                    },
-                    onEnterDrain: {
-                        drainEnteredCount.withLock { $0 += 1 }
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
                     }
-                ))
+                }
+                defer { reader.cancel() }
+
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+
+                #expect(await eventually { received.withLock { $0.count } == 1 })
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+
+                await transport.disconnect()
+                _ = try? await reader.value
+            }
+
+            @Test("Trailing SSE event after awaited response cancels open stream without delivering extra event")
+            func sseTrailingEventCancelsOpenStream() async throws {
+                let stopCount = Mutex(0)
+                let (url, key) = SSEBehaviorURLProtocol.register(
+                    .init(
+                        chunks: [
+                            Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8),
+                            Data("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/extra\"}\n\n".utf8),
+                        ],
+                        finishStream: false,
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { SSEBehaviorURLProtocol.unregister(key) }
+
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
+                let transport = HTTPClientTransport(
+                    endpoint: url, configuration: configuration, opensStandaloneStream: false)
+                // Exceed the suite's 2-minute time limit so this test fails if trailing-event
+                // cancellation ever falls back to `drainTimer`.
+                await transport.setSSEEOFGraceTimeout(.seconds(180))
+                try await transport.connect()
+
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
+                    }
+                }
+                defer { reader.cancel() }
+
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                #expect(await eventually { received.withLock { $0.count } == 1 })
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+
+                await transport.disconnect()
+                _ = try? await reader.value
+                #expect(received.withLock { $0.count } == 1)
+            }
+
+            @Test("disconnect() aborts processSSE EOF drain promptly without waiting for sseEOFGraceTimeout")
+            func sseEOFDrainAbortsPromptlyOnDisconnect() async throws {
+                let stopCount = Mutex(0)
+                let (url, key) = SSEBehaviorURLProtocol.register(
+                    .init(
+                        chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
+                        finishStream: false,
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { SSEBehaviorURLProtocol.unregister(key) }
+
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
+                let transport = HTTPClientTransport(
+                    endpoint: url, configuration: configuration, opensStandaloneStream: false)
+                // Exceed the suite's 2-minute time limit so this test fails if disconnect()
+                // fails to abort the EOF drain and falls back to `drainTimer`.
+                await transport.setSSEEOFGraceTimeout(.seconds(180))
+                let drainEntered = AsyncStream<Void>.makeStream()
+                defer { drainEntered.continuation.finish() }
+                await transport.setSSEEOFDrainHooks(.init(onEnterDrain: {
+                    drainEntered.continuation.yield()
+                }))
                 try await transport.connect()
 
                 let delivered = AsyncStream<Data>.makeStream()
@@ -2513,69 +2388,214 @@ struct HTTPClientConnectionLimitTests {
                 defer { sendTask.cancel() }
 
                 var deliveredIterator = delivered.stream.makeAsyncIterator()
-                #expect(await deliveredIterator.next() != nil)
-                var beforeDrainIterator = beforeDrainEntered.stream.makeAsyncIterator()
-                #expect(await beforeDrainIterator.next() != nil)
+                let first = await deliveredIterator.next()
+                #expect(first != nil)
+                var drainIterator = drainEntered.stream.makeAsyncIterator()
+                #expect(await drainIterator.next() != nil)
+                // The response has been delivered while the open SSE stream is parked in the EOF drain.
+                #expect(await transport.hasInFlightPost(for: .number(1)))
+                #expect(stopCount.withLock { $0 } == 0)
 
-                if triggerDisconnect {
-                    await transport.disconnect()
-                } else {
-                    sendTask.cancel()
-                }
-                beforeDrainRelease.continuation.finish()
+                await transport.disconnect()
 
                 let sendOutcome = await outcome(within: .seconds(30)) { try await sendTask.value }
-                #expect(!sendOutcome.didTimeOut)
-                #expect(drainEnteredCount.withLock { $0 } == 0)
+                #expect(!sendOutcome.didTimeOut, "disconnect() stalled during processSSE EOF drain")
+                #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                #expect(!(await transport.hasInFlightPost(for: .number(1))))
+                _ = try? await reader.value
+            }
+
+            @Test("Caller task cancellation aborts processSSE EOF drain promptly without waiting for sseEOFGraceTimeout")
+            func sseEOFDrainAbortsPromptlyOnCallerCancellation() async throws {
+                let stopCount = Mutex(0)
+                let (url, key) = SSEBehaviorURLProtocol.register(
+                    .init(
+                        chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
+                        finishStream: false,
+                        onStop: { stopCount.withLock { $0 += 1 } }
+                    ))
+                defer { SSEBehaviorURLProtocol.unregister(key) }
+
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
+                let transport = HTTPClientTransport(
+                    endpoint: url, configuration: configuration, opensStandaloneStream: false)
+                // Exceed the suite's 2-minute time limit so this test fails if caller cancellation
+                // fails to abort the EOF drain and falls back to `drainTimer`.
+                await transport.setSSEEOFGraceTimeout(.seconds(180))
+                let drainEntered = AsyncStream<Void>.makeStream()
+                defer { drainEntered.continuation.finish() }
+                await transport.setSSEEOFDrainHooks(.init(onEnterDrain: {
+                    drainEntered.continuation.yield()
+                }))
+                try await transport.connect()
+
+                let delivered = AsyncStream<Data>.makeStream()
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        delivered.continuation.yield(message)
+                    }
+                    delivered.continuation.finish()
+                }
+                defer { reader.cancel() }
+
+                let sendTask = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                }
+                defer { sendTask.cancel() }
+
+                var deliveredIterator = delivered.stream.makeAsyncIterator()
+                let first = await deliveredIterator.next()
+                #expect(first != nil)
+                var drainIterator = drainEntered.stream.makeAsyncIterator()
+                #expect(await drainIterator.next() != nil)
+                // The response has been delivered while the open SSE stream is parked in the EOF drain.
+                #expect(await transport.hasInFlightPost(for: .number(1)))
+                #expect(stopCount.withLock { $0 } == 0)
+
+                sendTask.cancel()
+
+                let sendOutcome = await outcome(within: .seconds(30)) { try await sendTask.value }
+                #expect(!sendOutcome.didTimeOut, "Caller task cancellation stalled during processSSE EOF drain")
                 #expect(await eventually { stopCount.withLock { $0 } == 1 })
                 #expect(!(await transport.hasInFlightPost(for: .number(1))))
 
-                if !triggerDisconnect {
-                    await transport.disconnect()
-                }
+                await transport.disconnect()
                 _ = try? await reader.value
             }
-        }
 
-        @Test("De-isolated concurrent sends handle cancellation, duplicate-ID superseding, and disconnect safely")
-        func concurrentDeisolatedSendCancelAndDisconnect() async throws {
-            let key = UUID().uuidString
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
-            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
-            let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
+            @Test("Pre-drain check skips EOF drain and cancels stream immediately on cancel or disconnect")
+            func ssePreDrainCheckSkipsDrainOnCancelAndDisconnect() async throws {
+                for triggerDisconnect in [false, true] {
+                    let stopCount = Mutex(0)
+                    let (url, key) = SSEBehaviorURLProtocol.register(
+                        .init(
+                            chunks: [Data("data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n".utf8)],
+                            finishStream: false,
+                            onStop: { stopCount.withLock { $0 += 1 } }
+                        ))
+                    defer { SSEBehaviorURLProtocol.unregister(key) }
 
-            let cancelGate = AsyncStream<Void>.makeStream()
-            let disconnectGate = AsyncStream<Void>.makeStream()
-            let supersedeGate = AsyncStream<Void>.makeStream()
-            defer {
-                cancelGate.continuation.finish()
-                disconnectGate.continuation.finish()
-                supersedeGate.continuation.finish()
+                    let configuration = URLSessionConfiguration.ephemeral
+                    configuration.protocolClasses = [SSEBehaviorURLProtocol.self]
+                    let transport = HTTPClientTransport(
+                        endpoint: url, configuration: configuration, opensStandaloneStream: false)
+                    await transport.setSSEEOFGraceTimeout(.seconds(180))
+
+                    let beforeDrainEntered = AsyncStream<Void>.makeStream()
+                    let beforeDrainRelease = AsyncStream<Void>.makeStream()
+                    let drainEnteredCount = Mutex(0)
+                    defer {
+                        beforeDrainEntered.continuation.finish()
+                        beforeDrainRelease.continuation.finish()
+                    }
+                    await transport.setSSEEOFDrainHooks(.init(
+                        onBeforeDrain: {
+                            beforeDrainEntered.continuation.yield()
+                            for await _ in beforeDrainRelease.stream { break }
+                        },
+                        onEnterDrain: {
+                            drainEnteredCount.withLock { $0 += 1 }
+                        }
+                    ))
+                    try await transport.connect()
+
+                    let delivered = AsyncStream<Data>.makeStream()
+                    let reader = Task {
+                        for try await message in await transport.receive() {
+                            delivered.continuation.yield(message)
+                        }
+                        delivered.continuation.finish()
+                    }
+                    defer { reader.cancel() }
+
+                    let sendTask = Task {
+                        try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                    }
+                    defer { sendTask.cancel() }
+
+                    var deliveredIterator = delivered.stream.makeAsyncIterator()
+                    #expect(await deliveredIterator.next() != nil)
+                    var beforeDrainIterator = beforeDrainEntered.stream.makeAsyncIterator()
+                    #expect(await beforeDrainIterator.next() != nil)
+
+                    if triggerDisconnect {
+                        await transport.disconnect()
+                    } else {
+                        sendTask.cancel()
+                    }
+                    beforeDrainRelease.continuation.finish()
+
+                    let sendOutcome = await outcome(within: .seconds(30)) { try await sendTask.value }
+                    #expect(!sendOutcome.didTimeOut)
+                    #expect(drainEnteredCount.withLock { $0 } == 0)
+                    #expect(await eventually { stopCount.withLock { $0 } == 1 })
+                    #expect(!(await transport.hasInFlightPost(for: .number(1))))
+
+                    if !triggerDisconnect {
+                        await transport.disconnect()
+                    }
+                    _ = try? await reader.value
+                }
             }
-            let stalledEntered = AsyncStream<Void>.makeStream()
-            let supersedeCalls = Mutex(0)
-            await IsolatedMockURLProtocol.setHandler(key: key) { request in
-                let body = request.httpBodyStreamData() ?? Data()
-                let scanned = TopLevelJSONScanner.scan(body)
-                let id = scanned?.id
 
-                if id == .string("stall-cancel") {
-                    stalledEntered.continuation.yield()
-                    for await _ in cancelGate.stream { break }
-                } else if id == .string("stall-disconnect") {
-                    stalledEntered.continuation.yield()
-                    for await _ in disconnectGate.stream { break }
-                } else if id == .string("stall-supersede") {
-                    let call = supersedeCalls.withLock { c -> Int in
-                        c += 1
-                        return c
-                    }
-                    if call == 1 {
+            @Test("De-isolated concurrent sends handle cancellation, duplicate-ID superseding, and disconnect safely")
+            func concurrentDeisolatedSendCancelAndDisconnect() async throws {
+                let key = UUID().uuidString
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+                configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+                let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
+
+                let cancelGate = AsyncStream<Void>.makeStream()
+                let disconnectGate = AsyncStream<Void>.makeStream()
+                let supersedeGate = AsyncStream<Void>.makeStream()
+                defer {
+                    cancelGate.continuation.finish()
+                    disconnectGate.continuation.finish()
+                    supersedeGate.continuation.finish()
+                }
+                let stalledEntered = AsyncStream<Void>.makeStream()
+                let supersedeCalls = Mutex(0)
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    let body = request.httpBodyStreamData() ?? Data()
+                    let scanned = TopLevelJSONScanner.scan(body)
+                    let id = scanned?.id
+
+                    if id == .string("stall-cancel") {
                         stalledEntered.continuation.yield()
-                        for await _ in supersedeGate.stream { break }
+                        for await _ in cancelGate.stream { break }
+                    } else if id == .string("stall-disconnect") {
+                        stalledEntered.continuation.yield()
+                        for await _ in disconnectGate.stream { break }
+                    } else if id == .string("stall-supersede") {
+                        let call = supersedeCalls.withLock { c -> Int in
+                            c += 1
+                            return c
+                        }
+                        if call == 1 {
+                            stalledEntered.continuation.yield()
+                            for await _ in supersedeGate.stream { break }
+                        }
+                        let responseJSON = #"{"jsonrpc":"2.0","id":"stall-supersede","result":{"attempt":\#(call)}}"#
+                        return (
+                            HTTPURLResponse(
+                                url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                                headerFields: ["Content-Type": "application/json"])!,
+                            Data(responseJSON.utf8)
+                        )
                     }
-                    let responseJSON = #"{"jsonrpc":"2.0","id":"stall-supersede","result":{"attempt":\#(call)}}"#
+
+                    let idToken = id.map { String(decoding: MCPJSON.encodeID($0), as: UTF8.self) } ?? "null"
+                    let responseJSON = #"{"jsonrpc":"2.0","id":\#(idToken),"result":{"ok":true}}"#
+                    if case .number(let n) = id, n.isMultiple(of: 2) {
+                        return (
+                            HTTPURLResponse(
+                                url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                                headerFields: ["Content-Type": "text/event-stream"])!,
+                            Data("data: \(responseJSON)\n\n".utf8)
+                        )
+                    }
                     return (
                         HTTPURLResponse(
                             url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
@@ -2584,396 +2604,379 @@ struct HTTPClientConnectionLimitTests {
                     )
                 }
 
-                let idToken = id.map { String(decoding: MCPJSON.encodeID($0), as: UTF8.self) } ?? "null"
-                let responseJSON = #"{"jsonrpc":"2.0","id":\#(idToken),"result":{"ok":true}}"#
-                if case .number(let n) = id, n.isMultiple(of: 2) {
+                let transport = HTTPClientTransport(
+                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+                try await transport.connect()
+
+                let receivedByID = Mutex<[ID: String]>([:])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        if let id = HTTPClientTransport.answeredRequestID(in: message) {
+                            let text = String(decoding: message, as: UTF8.self)
+                            receivedByID.withLock { $0[id] = text }
+                        }
+                    }
+                }
+                defer { reader.cancel() }
+
+                // Start one request to cancel via abandonRequest, one to end via disconnect,
+                // and one to supersede via a duplicate request ID.
+                let cancelledSend = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-cancel","method":"ping"}"#.utf8))
+                }
+                let disconnectedSend = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-disconnect","method":"ping"}"#.utf8))
+                }
+                let supersededFirstSend = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-supersede","method":"ping"}"#.utf8))
+                }
+                defer {
+                    cancelledSend.cancel()
+                    disconnectedSend.cancel()
+                    supersededFirstSend.cancel()
+                }
+                var enteredCount = 0
+                for await _ in stalledEntered.stream {
+                    enteredCount += 1
+                    if enteredCount == 3 { break }
+                }
+
+                // Send a second request with the same ID "stall-supersede": the first fails with
+                // cancellation while the second succeeds and delivers its response.
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-supersede","method":"ping"}"#.utf8))
+                let supersedeOutcome = await outcome(within: .seconds(30)) { try await supersededFirstSend.value }
+                #expect(!supersedeOutcome.didTimeOut)
+                let supersedeCancelled =
+                    supersedeOutcome.error is CancellationError
+                    || (supersedeOutcome.error as? URLError)?.code == .cancelled
+                #expect(supersedeCancelled, "Expected cancellation error, got \(String(describing: supersedeOutcome.error))")
+
+                // While the remaining two are stalled, execute 16 concurrent fast JSON + SSE sends off-actor.
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for i in 1...16 {
+                        group.addTask {
+                            try await transport.send(Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8))
+                        }
+                    }
+                    try await group.waitForAll()
+                }
+
+                // Cancel the first stalled request via abandonRequest while its handler is still gated.
+                await transport.abandonRequest(.string("stall-cancel"))
+                let cancelOutcome = await outcome(within: .seconds(30)) { try await cancelledSend.value }
+                #expect(!cancelOutcome.didTimeOut)
+                let abandonedCancelled =
+                    cancelOutcome.error is CancellationError
+                    || (cancelOutcome.error as? URLError)?.code == .cancelled
+                #expect(abandonedCancelled, "Expected cancellation error, got \(String(describing: cancelOutcome.error))")
+                #expect(!(await transport.hasInFlightPost(for: .string("stall-cancel"))))
+
+                // Disconnect ends the second stalled request promptly while its handler is still gated.
+                await transport.disconnect()
+                let disconnectOutcome = await outcome(within: .seconds(30)) { try await disconnectedSend.value }
+                #expect(!disconnectOutcome.didTimeOut && disconnectOutcome.error != nil)
+                cancelGate.continuation.finish()
+                disconnectGate.continuation.finish()
+                supersedeGate.continuation.finish()
+
+                _ = try? await reader.value
+                let delivered = receivedByID.withLock { $0 }
+                for i in 1...16 {
+                    #expect(delivered[.number(i)] != nil, "Missing concurrent response \(i)")
+                }
+                #expect(delivered[.string("stall-supersede")]?.contains(#""attempt":2"#) == true)
+                #expect(supersedeCalls.withLock { $0 } == 2)
+                #expect(delivered[.string("stall-cancel")] == nil)
+                #expect(delivered[.string("stall-disconnect")] == nil)
+            }
+
+            @Test("Already-cancelled send() transmits no POST and does not supersede a live in-flight request")
+            func preCancelledSendDoesNotTransmitOrSupersede() async throws {
+                let key = UUID().uuidString
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+                configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+                let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
+
+                let liveEntered = AsyncStream<Void>.makeStream()
+                let liveRelease = AsyncStream<Void>.makeStream()
+                defer { liveRelease.continuation.finish() }
+                let requestCount = Mutex(0)
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    requestCount.withLock { $0 += 1 }
+                    liveEntered.continuation.yield()
+                    for await _ in liveRelease.stream { break }
                     return (
                         HTTPURLResponse(
                             url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
-                            headerFields: ["Content-Type": "text/event-stream"])!,
-                        Data("data: \(responseJSON)\n\n".utf8)
+                            headerFields: ["Content-Type": "application/json"])!,
+                        Data(#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#.utf8)
                     )
                 }
-                return (
-                    HTTPURLResponse(
-                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "application/json"])!,
-                    Data(responseJSON.utf8)
-                )
-            }
 
-            let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
-            try await transport.connect()
+                let transport = HTTPClientTransport(
+                    endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
+                try await transport.connect()
 
-            let receivedByID = Mutex<[ID: String]>([:])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    if let id = HTTPClientTransport.answeredRequestID(in: message) {
-                        let text = String(decoding: message, as: UTF8.self)
-                        receivedByID.withLock { $0[id] = text }
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
                     }
                 }
-            }
-            defer { reader.cancel() }
+                defer { reader.cancel() }
 
-            // Start one request to cancel via abandonRequest, one to end via disconnect,
-            // and one to supersede via a duplicate request ID.
-            let cancelledSend = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-cancel","method":"ping"}"#.utf8))
-            }
-            let disconnectedSend = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-disconnect","method":"ping"}"#.utf8))
-            }
-            let supersededFirstSend = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-supersede","method":"ping"}"#.utf8))
-            }
-            defer {
-                cancelledSend.cancel()
-                disconnectedSend.cancel()
-                supersededFirstSend.cancel()
-            }
-            var enteredCount = 0
-            for await _ in stalledEntered.stream {
-                enteredCount += 1
-                if enteredCount == 3 { break }
-            }
-
-            // Send a second request with the same ID "stall-supersede": the first fails with
-            // cancellation while the second succeeds and delivers its response.
-            try await transport.send(Data(#"{"jsonrpc":"2.0","id":"stall-supersede","method":"ping"}"#.utf8))
-            let supersedeOutcome = await outcome(within: .seconds(30)) { try await supersededFirstSend.value }
-            #expect(!supersedeOutcome.didTimeOut)
-            let supersedeCancelled =
-                supersedeOutcome.error is CancellationError
-                || (supersedeOutcome.error as? URLError)?.code == .cancelled
-            #expect(supersedeCancelled, "Expected cancellation error, got \(String(describing: supersedeOutcome.error))")
-
-            // While the remaining two are stalled, execute 16 concurrent fast JSON + SSE sends off-actor.
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for i in 1...16 {
-                    group.addTask {
-                        try await transport.send(Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8))
-                    }
+                let liveSend = Task {
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":"live-1","method":"ping"}"#.utf8))
                 }
-                try await group.waitForAll()
-            }
+                defer { liveSend.cancel() }
+                for await _ in liveEntered.stream { break }
 
-            // Cancel the first stalled request via abandonRequest while its handler is still gated.
-            await transport.abandonRequest(.string("stall-cancel"))
-            let cancelOutcome = await outcome(within: .seconds(30)) { try await cancelledSend.value }
-            #expect(!cancelOutcome.didTimeOut)
-            let abandonedCancelled =
-                cancelOutcome.error is CancellationError
-                || (cancelOutcome.error as? URLError)?.code == .cancelled
-            #expect(abandonedCancelled, "Expected cancellation error, got \(String(describing: cancelOutcome.error))")
-            #expect(!(await transport.hasInFlightPost(for: .string("stall-cancel"))))
-
-            // Disconnect ends the second stalled request promptly while its handler is still gated.
-            await transport.disconnect()
-            let disconnectOutcome = await outcome(within: .seconds(30)) { try await disconnectedSend.value }
-            #expect(!disconnectOutcome.didTimeOut && disconnectOutcome.error != nil)
-            cancelGate.continuation.finish()
-            disconnectGate.continuation.finish()
-            supersedeGate.continuation.finish()
-
-            _ = try? await reader.value
-            let delivered = receivedByID.withLock { $0 }
-            for i in 1...16 {
-                #expect(delivered[.number(i)] != nil, "Missing concurrent response \(i)")
-            }
-            #expect(delivered[.string("stall-supersede")]?.contains(#""attempt":2"#) == true)
-            #expect(supersedeCalls.withLock { $0 } == 2)
-            #expect(delivered[.string("stall-cancel")] == nil)
-            #expect(delivered[.string("stall-disconnect")] == nil)
-        }
-
-        @Test("Already-cancelled send() transmits no POST and does not supersede a live in-flight request")
-        func preCancelledSendDoesNotTransmitOrSupersede() async throws {
-            let key = UUID().uuidString
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
-            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
-            let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
-
-            let liveEntered = AsyncStream<Void>.makeStream()
-            let liveRelease = AsyncStream<Void>.makeStream()
-            defer { liveRelease.continuation.finish() }
-            let requestCount = Mutex(0)
-            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
-                requestCount.withLock { $0 += 1 }
-                liveEntered.continuation.yield()
-                for await _ in liveRelease.stream { break }
-                return (
-                    HTTPURLResponse(
-                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "application/json"])!,
-                    Data(#"{"jsonrpc":"2.0","id":"live-1","result":{"ok":true}}"#.utf8)
-                )
-            }
-
-            let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: configuration, opensStandaloneStream: false)
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
-                }
-            }
-            defer { reader.cancel() }
-
-            let liveSend = Task {
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"live-1","method":"ping"}"#.utf8))
-            }
-            defer { liveSend.cancel() }
-            for await _ in liveEntered.stream { break }
-
-            // Cancelled request with the same ID must fail with CancellationError without
-            // hitting the network or cancelling the live in-flight request.
-            let preCancelledRequest = Task {
-                withUnsafeCurrentTask { $0?.cancel() }
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":"live-1","method":"ping"}"#.utf8))
-            }
-            await #expect(throws: CancellationError.self) {
-                try await preCancelledRequest.value
-            }
-
-            // Cancelled notification must also fail with CancellationError without transmitting.
-            let preCancelledNotification = Task {
-                withUnsafeCurrentTask { $0?.cancel() }
-                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
-            }
-            await #expect(throws: CancellationError.self) {
-                try await preCancelledNotification.value
-            }
-
-            #expect(requestCount.withLock { $0 } == 1)
-
-            liveRelease.continuation.finish()
-            try await liveSend.value
-            #expect(await eventually { received.withLock { $0.count } == 1 })
-
-            await transport.disconnect()
-            _ = try? await reader.value
-        }
-
-        @Test(
-            "Cancellation during SSE event delivery throws CancellationError without yielding or committing initialize session",
-            .timeLimit(.minutes(2)))
-        func cancellationDuringSSEEventThrowsAndDoesNotCommitInitialize() async throws {
-            final class CancelOnStoredEventIDHandler: LogHandler, Sendable {
-                private let state = Mutex<(metadata: Logger.Metadata, logLevel: Logger.Level)>(([:], .debug))
-                var metadata: Logger.Metadata {
-                    get { state.withLock { $0.metadata } }
-                    set { state.withLock { $0.metadata = newValue } }
-                }
-                var logLevel: Logger.Level {
-                    get { state.withLock { $0.logLevel } }
-                    set { state.withLock { $0.logLevel = newValue } }
-                }
-                subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-                    get { state.withLock { $0.metadata[key] } }
-                    set { state.withLock { $0.metadata[key] = newValue } }
-                }
-                func log(event: LogEvent) {
-                    guard "\(event.message)" == "Stored event ID for resumability" else { return }
+                // Cancelled request with the same ID must fail with CancellationError without
+                // hitting the network or cancelling the live in-flight request.
+                let preCancelledRequest = Task {
                     withUnsafeCurrentTask { $0?.cancel() }
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":"live-1","method":"ping"}"#.utf8))
                 }
-            }
-
-            let testURL = URL(string: "http://127.0.0.1:9/mcp")!
-            let key = UUID().uuidString
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
-            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
-
-            let sseBody =
-                "id: e1\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
-            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
-                (
-                    HTTPURLResponse(
-                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: [
-                            "Content-Type": "text/event-stream",
-                            HTTPHeaderName.sessionID: "sess-cancelled-init",
-                        ])!,
-                    Data(sseBody.utf8)
-                )
-            }
-
-            let logger = Logger(label: "mcp.test.sse.cancel") { _ in CancelOnStoredEventIDHandler() }
-            let transport = HTTPClientTransport(
-                endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
-                protocolVersion: Version.v2025_11_25, logger: logger)
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
-                }
-            }
-            defer { reader.cancel() }
-
-            let initRequest = Data(
-                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
-                    .utf8)
-            let initSend = Task { try await transport.send(initRequest) }
-            await #expect(throws: CancellationError.self) {
-                try await initSend.value
-            }
-            #expect(await transport.sessionID == nil)
-
-            // Non-initialize SSE request cancelled after event ID storage must also throw
-            // CancellationError (exercising processSSE's post-callback cancellation check)
-            // instead of returning normally while dropping the response.
-            let pingSSEBody = "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"
-            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
-                (
-                    HTTPURLResponse(
-                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "text/event-stream"])!,
-                    Data(pingSSEBody.utf8)
-                )
-            }
-            let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
-            let pingSend = Task { try await transport.send(pingRequest) }
-            await #expect(throws: CancellationError.self) {
-                try await pingSend.value
-            }
-
-            await transport.disconnect()
-            _ = try? await reader.value
-            #expect(received.withLock { $0 }.isEmpty)
-        }
-
-        @Test(
-            "Cancellation during resumed SSE delivery throws CancellationError without yielding or committing session",
-            .timeLimit(.minutes(2)))
-        func cancellationDuringResumedSSEEventThrowsCancellationError() async throws {
-            final class CancelOnNthStoredEventIDHandler: LogHandler, Sendable {
-                private let state: Mutex<(count: Int, target: Int, metadata: Logger.Metadata, logLevel: Logger.Level)>
-
-                init(target: Int) {
-                    self.state = Mutex((0, target, [:], .debug))
+                await #expect(throws: CancellationError.self) {
+                    try await preCancelledRequest.value
                 }
 
-                func reset(target: Int) {
-                    state.withLock {
-                        $0.count = 0
-                        $0.target = target
+                // Cancelled notification must also fail with CancellationError without transmitting.
+                let preCancelledNotification = Task {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                }
+                await #expect(throws: CancellationError.self) {
+                    try await preCancelledNotification.value
+                }
+
+                #expect(requestCount.withLock { $0 } == 1)
+
+                liveRelease.continuation.finish()
+                try await liveSend.value
+                #expect(await eventually { received.withLock { $0.count } == 1 })
+
+                await transport.disconnect()
+                _ = try? await reader.value
+            }
+
+            @Test(
+                "Cancellation during SSE event delivery throws CancellationError without yielding or committing initialize session",
+                .timeLimit(.minutes(2)))
+            func cancellationDuringSSEEventThrowsAndDoesNotCommitInitialize() async throws {
+                final class CancelOnStoredEventIDHandler: LogHandler, Sendable {
+                    private let state = Mutex<(metadata: Logger.Metadata, logLevel: Logger.Level)>(([:], .debug))
+                    var metadata: Logger.Metadata {
+                        get { state.withLock { $0.metadata } }
+                        set { state.withLock { $0.metadata = newValue } }
                     }
-                }
-
-                var metadata: Logger.Metadata {
-                    get { state.withLock { $0.metadata } }
-                    set { state.withLock { $0.metadata = newValue } }
-                }
-                var logLevel: Logger.Level {
-                    get { state.withLock { $0.logLevel } }
-                    set { state.withLock { $0.logLevel = newValue } }
-                }
-                subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-                    get { state.withLock { $0.metadata[key] } }
-                    set { state.withLock { $0.metadata[key] = newValue } }
-                }
-                func log(event: LogEvent) {
-                    guard "\(event.message)" == "Stored event ID for resumability" else { return }
-                    let shouldCancel = state.withLock { s -> Bool in
-                        s.count += 1
-                        return s.count == s.target
+                    var logLevel: Logger.Level {
+                        get { state.withLock { $0.logLevel } }
+                        set { state.withLock { $0.logLevel = newValue } }
                     }
-                    if shouldCancel {
+                    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+                        get { state.withLock { $0.metadata[key] } }
+                        set { state.withLock { $0.metadata[key] = newValue } }
+                    }
+                    func log(event: LogEvent) {
+                        guard "\(event.message)" == "Stored event ID for resumability" else { return }
                         withUnsafeCurrentTask { $0?.cancel() }
                     }
                 }
-            }
 
-            let testURL = URL(string: "http://127.0.0.1:9/mcp")!
-            let key = UUID().uuidString
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
-            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+                let testURL = URL(string: "http://127.0.0.1:9/mcp")!
+                let key = UUID().uuidString
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+                configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
 
-            let logHandler = CancelOnNthStoredEventIDHandler(target: 2)
-            let logger = Logger(label: "mcp.test.resumed.sse.cancel") { _ in logHandler }
-            let transport = HTTPClientTransport(
-                endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
-                protocolVersion: Version.v2025_11_25, logger: logger)
-            try await transport.connect()
-
-            let received = Mutex<[Data]>([])
-            let reader = Task {
-                for try await message in await transport.receive() {
-                    received.withLock { $0.append(message) }
-                }
-            }
-            defer { reader.cancel() }
-
-            // 1. Resumed initialize SSE cancelled on the resumed GET's event must propagate
-            // CancellationError out of resumeResponseStream without committing sessionID.
-            await IsolatedMockURLProtocol.setHandler(key: key) { request in
-                if request.httpMethod == "POST" {
-                    return (
+                let sseBody =
+                    "id: e1\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    (
                         HTTPURLResponse(
                             url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
                             headerFields: [
                                 "Content-Type": "text/event-stream",
-                                HTTPHeaderName.sessionID: "sess-resumed-cancelled",
+                                HTTPHeaderName.sessionID: "sess-cancelled-init",
                             ])!,
-                        Data("id: e1\nretry: 1\ndata: \n\n".utf8)
+                        Data(sseBody.utf8)
                     )
                 }
-                return (
-                    HTTPURLResponse(
-                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "text/event-stream"])!,
-                    Data(
-                        "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
-                            .utf8)
-                )
+
+                let logger = Logger(label: "mcp.test.sse.cancel") { _ in CancelOnStoredEventIDHandler() }
+                let transport = HTTPClientTransport(
+                    endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
+                    protocolVersion: Version.v2025_11_25, logger: logger)
+                try await transport.connect()
+
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
+                    }
+                }
+                defer { reader.cancel() }
+
+                let initRequest = Data(
+                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                        .utf8)
+                let initSend = Task { try await transport.send(initRequest) }
+                await #expect(throws: CancellationError.self) {
+                    try await initSend.value
+                }
+                #expect(await transport.sessionID == nil)
+
+                // Non-initialize SSE request cancelled after event ID storage must also throw
+                // CancellationError (exercising processSSE's post-callback cancellation check)
+                // instead of returning normally while dropping the response.
+                let pingSSEBody = "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"
+                await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                    (
+                        HTTPURLResponse(
+                            url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "text/event-stream"])!,
+                        Data(pingSSEBody.utf8)
+                    )
+                }
+                let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+                let pingSend = Task { try await transport.send(pingRequest) }
+                await #expect(throws: CancellationError.self) {
+                    try await pingSend.value
+                }
+
+                await transport.disconnect()
+                _ = try? await reader.value
+                #expect(received.withLock { $0 }.isEmpty)
             }
 
-            let initRequest = Data(
-                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
-                    .utf8)
-            let initSend = Task { try await transport.send(initRequest) }
-            await #expect(throws: CancellationError.self) {
-                try await initSend.value
-            }
-            #expect(await transport.sessionID == nil)
+            @Test(
+                "Cancellation during resumed SSE delivery throws CancellationError without yielding or committing session",
+                .timeLimit(.minutes(2)))
+            func cancellationDuringResumedSSEEventThrowsCancellationError() async throws {
+                final class CancelOnNthStoredEventIDHandler: LogHandler, Sendable {
+                    private let state: Mutex<(count: Int, target: Int, metadata: Logger.Metadata, logLevel: Logger.Level)>
 
-            // 2. Resumed non-initialize SSE cancelled on the resumed GET's event must also
-            // propagate CancellationError instead of returning normally with no delivered response.
-            logHandler.reset(target: 2)
-            await IsolatedMockURLProtocol.setHandler(key: key) { request in
-                if request.httpMethod == "POST" {
+                    init(target: Int) {
+                        self.state = Mutex((0, target, [:], .debug))
+                    }
+
+                    func reset(target: Int) {
+                        state.withLock {
+                            $0.count = 0
+                            $0.target = target
+                        }
+                    }
+
+                    var metadata: Logger.Metadata {
+                        get { state.withLock { $0.metadata } }
+                        set { state.withLock { $0.metadata = newValue } }
+                    }
+                    var logLevel: Logger.Level {
+                        get { state.withLock { $0.logLevel } }
+                        set { state.withLock { $0.logLevel = newValue } }
+                    }
+                    subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+                        get { state.withLock { $0.metadata[key] } }
+                        set { state.withLock { $0.metadata[key] = newValue } }
+                    }
+                    func log(event: LogEvent) {
+                        guard "\(event.message)" == "Stored event ID for resumability" else { return }
+                        let shouldCancel = state.withLock { s -> Bool in
+                            s.count += 1
+                            return s.count == s.target
+                        }
+                        if shouldCancel {
+                            withUnsafeCurrentTask { $0?.cancel() }
+                        }
+                    }
+                }
+
+                let testURL = URL(string: "http://127.0.0.1:9/mcp")!
+                let key = UUID().uuidString
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+                configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+
+                let logHandler = CancelOnNthStoredEventIDHandler(target: 2)
+                let logger = Logger(label: "mcp.test.resumed.sse.cancel") { _ in logHandler }
+                let transport = HTTPClientTransport(
+                    endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
+                    protocolVersion: Version.v2025_11_25, logger: logger)
+                try await transport.connect()
+
+                let received = Mutex<[Data]>([])
+                let reader = Task {
+                    for try await message in await transport.receive() {
+                        received.withLock { $0.append(message) }
+                    }
+                }
+                defer { reader.cancel() }
+
+                // 1. Resumed initialize SSE cancelled on the resumed GET's event must propagate
+                // CancellationError out of resumeResponseStream without committing sessionID.
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    if request.httpMethod == "POST" {
+                        return (
+                            HTTPURLResponse(
+                                url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                                headerFields: [
+                                    "Content-Type": "text/event-stream",
+                                    HTTPHeaderName.sessionID: "sess-resumed-cancelled",
+                                ])!,
+                            Data("id: e1\nretry: 1\ndata: \n\n".utf8)
+                        )
+                    }
                     return (
                         HTTPURLResponse(
                             url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
                             headerFields: ["Content-Type": "text/event-stream"])!,
-                        Data("id: p1\nretry: 1\ndata: \n\n".utf8)
+                        Data(
+                            "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
+                                .utf8)
                     )
                 }
-                return (
-                    HTTPURLResponse(
-                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
-                        headerFields: ["Content-Type": "text/event-stream"])!,
-                    Data("id: p2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n".utf8)
-                )
-            }
 
-            let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
-            let pingSend = Task { try await transport.send(pingRequest) }
-            await #expect(throws: CancellationError.self) {
-                try await pingSend.value
-            }
+                let initRequest = Data(
+                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                        .utf8)
+                let initSend = Task { try await transport.send(initRequest) }
+                await #expect(throws: CancellationError.self) {
+                    try await initSend.value
+                }
+                #expect(await transport.sessionID == nil)
 
-            await transport.disconnect()
-            _ = try? await reader.value
-            #expect(received.withLock { $0 }.isEmpty)
+                // 2. Resumed non-initialize SSE cancelled on the resumed GET's event must also
+                // propagate CancellationError instead of returning normally with no delivered response.
+                logHandler.reset(target: 2)
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    if request.httpMethod == "POST" {
+                        return (
+                            HTTPURLResponse(
+                                url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                                headerFields: ["Content-Type": "text/event-stream"])!,
+                            Data("id: p1\nretry: 1\ndata: \n\n".utf8)
+                        )
+                    }
+                    return (
+                        HTTPURLResponse(
+                            url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "text/event-stream"])!,
+                        Data("id: p2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n".utf8)
+                    )
+                }
+
+                let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+                let pingSend = Task { try await transport.send(pingRequest) }
+                await #expect(throws: CancellationError.self) {
+                    try await pingSend.value
+                }
+
+                await transport.disconnect()
+                _ = try? await reader.value
+                #expect(received.withLock { $0 }.isEmpty)
+            }
         }
-    }
+    #endif
 #endif

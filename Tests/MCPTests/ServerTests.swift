@@ -826,25 +826,28 @@ struct ServerCompletionTests {
         return false
     }
 
-    @Test("A failed stdio read makes waitUntilFinished throw transportError with the errno")
-    func failedStdioReadThrows() async throws {
-        // A read from a directory fails with EISDIR on Darwin and Linux.
-        let input = try FileDescriptor.open(
-            FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let server = Server(info: .init(name: "s", version: "1"))
-        try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
+    // Windows can't open a directory as a file to read from.
+    #if !os(Windows)
+        @Test("A failed stdio read makes waitUntilFinished throw transportError with the errno")
+        func failedStdioReadThrows() async throws {
+            // A read from a directory fails with EISDIR on Darwin and Linux.
+            let input = try FileDescriptor.open(
+                FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let server = Server(info: .init(name: "s", version: "1"))
+            try await server.start(transport: StdioTransport(input: input, output: output, logger: nil))
 
-        let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
-        // Before the change the wait returned as if standard input had ended.
-        #expect(Self.transportErrno(outcome) == .isDirectory, "Got \(outcome)")
-        await server.stop()
-    }
+            let outcome = await outcome(within: .seconds(30)) { try await server.waitUntilFinished() }
+            // Before the change the wait returned as if standard input had ended.
+            #expect(Self.transportErrno(outcome) == .isDirectory, "Got \(outcome)")
+            await server.stop()
+        }
+    #endif
 
     @Test("The end of standard input makes waitUntilFinished return")
     func endOfInputReturns() async throws {
