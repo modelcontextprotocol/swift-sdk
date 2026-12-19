@@ -31,11 +31,12 @@ import Testing
 ///
 /// Instead of counting process-wide file descriptors (which can fluctuate when other Swift
 /// Testing suites run concurrently in the same process), each network test binds a dedicated
-/// ephemeral loopback port and inspects only descriptors matching that port: `getpeername`
-/// counts client sockets (asserted to return to `0` before and after server shutdown), and
-/// `getsockname` counts accepted server sockets while the `NWListener` still owns its port.
-/// For `StdioTransport` (which never closes caller-owned descriptors), the test verifies
-/// that every transport instance is deallocated after `disconnect()`.
+/// ephemeral loopback port and inspects only descriptors matching that port while the test
+/// server still owns it: `getpeername` counts client sockets (asserted to return to `0`),
+/// and `getsockname` counts accepted server sockets while the `NWListener` still owns its
+/// port. For `StdioTransport` (which never closes caller-owned descriptors), the test
+/// verifies that every transport instance is deallocated after `disconnect()` while the
+/// pipe descriptors are still open.
 @Suite("File Descriptor Leak Regression Tests", .serialized, .timeLimit(.minutes(2)))
 struct FileDescriptorLeakTests {
     private struct WeakBox<T: AnyObject & Sendable>: Sendable {
@@ -182,6 +183,34 @@ struct FileDescriptorLeakTests {
                 }
             }
             return count
+        }
+
+        private static func expectActiveClientSocket(
+            toPort port: Int,
+            message: String,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async {
+            let observed = await eventually(within: .seconds(30)) {
+                openClientSockets(toPort: port) >= 1
+            }
+            #expect(observed, "\(message)", sourceLocation: sourceLocation)
+        }
+
+        @discardableResult
+        private static func expectClientSocketsClosed(
+            toPort port: Int,
+            context: String,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async -> Bool {
+            let closed = await eventually(within: .seconds(30)) {
+                openClientSockets(toPort: port) == 0
+            }
+            let remaining = openClientSockets(toPort: port)
+            #expect(
+                closed,
+                "Expected 0 open client sockets to port \(port) \(context), found \(remaining)",
+                sourceLocation: sourceLocation)
+            return closed
         }
 
         /// Minimal POSIX HTTP/1.1 loopback server answering `2025-11-25` JSON POST requests
@@ -400,56 +429,67 @@ struct FileDescriptorLeakTests {
 
         @Test("StdioTransport releases all transport instances across 80 connect/send/disconnect cycles")
         func stdioPipeCyclesReleaseTransports() async throws {
-            func oneCycle() async throws -> (WeakBox<StdioTransport>, WeakBox<StdioTransport>) {
+            func oneCycle() async throws {
                 let pipeA = try CloseOnExec.makePipe()
                 let pipeB = try CloseOnExec.makePipe()
+                var pipesClosed = (false, false, false, false)
                 defer {
-                    try? pipeA.readEnd.close()
-                    try? pipeA.writeEnd.close()
-                    try? pipeB.readEnd.close()
-                    try? pipeB.writeEnd.close()
+                    if !pipesClosed.0 { try? pipeA.readEnd.close() }
+                    if !pipesClosed.1 { try? pipeA.writeEnd.close() }
+                    if !pipesClosed.2 { try? pipeB.readEnd.close() }
+                    if !pipesClosed.3 { try? pipeB.writeEnd.close() }
                 }
-                let sender = StdioTransport(input: pipeB.readEnd, output: pipeA.writeEnd)
-                let receiver = StdioTransport(input: pipeA.readEnd, output: pipeB.writeEnd)
-                let weakSender = WeakBox(sender)
-                let weakReceiver = WeakBox(receiver)
+
+                let weakSender: WeakBox<StdioTransport>
+                let weakReceiver: WeakBox<StdioTransport>
                 do {
-                    try await sender.connect()
-                    try await receiver.connect()
-                    let stream = await receiver.receive()
-                    var iter = stream.makeAsyncIterator()
-                    for i in 0..<3 {
-                        let frame = Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8)
-                        try await sender.send(frame)
-                        let received = try await iter.next()
-                        #expect(received == frame)
+                    let sender = StdioTransport(input: pipeB.readEnd, output: pipeA.writeEnd)
+                    let receiver = StdioTransport(input: pipeA.readEnd, output: pipeB.writeEnd)
+                    weakSender = WeakBox(sender)
+                    weakReceiver = WeakBox(receiver)
+                    do {
+                        try await sender.connect()
+                        try await receiver.connect()
+                        let stream = await receiver.receive()
+                        var iter = stream.makeAsyncIterator()
+                        for i in 0..<3 {
+                            let frame = Data(#"{"jsonrpc":"2.0","id":\#(i),"method":"ping"}"#.utf8)
+                            try await sender.send(frame)
+                            let received = try await iter.next()
+                            #expect(received == frame)
+                        }
+                    } catch {
+                        await sender.disconnect()
+                        await receiver.disconnect()
+                        throw error
                     }
-                } catch {
                     await sender.disconnect()
                     await receiver.disconnect()
-                    throw error
                 }
-                await sender.disconnect()
-                await receiver.disconnect()
-                return (weakSender, weakReceiver)
+
+                // Verify both transports deallocate while all four pipe ends are still open,
+                // so EOF from closing the pipes cannot mask a readTask disconnect() left running.
+                let released = await eventually(within: .seconds(30)) {
+                    weakSender.object == nil && weakReceiver.object == nil
+                }
+                try #require(
+                    released,
+                    "Expected StdioTransport instances to deallocate after disconnect() while pipes are still open")
+
+                // Close with `try` so accidental closure of caller-owned FDs fails with EBADF.
+                pipesClosed.0 = true
+                try pipeA.readEnd.close()
+                pipesClosed.1 = true
+                try pipeA.writeEnd.close()
+                pipesClosed.2 = true
+                try pipeB.readEnd.close()
+                pipesClosed.3 = true
+                try pipeB.writeEnd.close()
             }
 
-            var weakTransports: [WeakBox<StdioTransport>] = []
-            weakTransports.reserveCapacity(160)
             for _ in 0..<80 {
-                let (s, r) = try await oneCycle()
-                weakTransports.append(s)
-                weakTransports.append(r)
+                try await oneCycle()
             }
-
-            let snapshot = weakTransports
-            let allReleased = await eventually(within: .seconds(30)) {
-                snapshot.allSatisfy { $0.object == nil }
-            }
-            let retained = snapshot.count { $0.object != nil }
-            #expect(
-                allReleased,
-                "Expected all 160 StdioTransport instances to deallocate after disconnect(), \(retained) remained retained")
         }
 
         @Test("HTTPClientTransport closes all sockets across 50 clean disconnect and 50 drop cycles with open GET SSE streams")
@@ -457,7 +497,7 @@ struct FileDescriptorLeakTests {
             let server = try StreamingSSELoopbackServer()
             let endpoint = try #require(URL(string: "\(server.baseURL)/mcp"))
 
-            func oneCleanSSECycle(verifyActiveSocket: Bool = false) async throws {
+            func oneCleanSSECycle(verifyActiveSocket: Bool = false) async throws -> HTTPClientTransport {
                 let beforeGET = server.openedGETStreamCount
                 let transport = HTTPClientTransport(
                     endpoint: endpoint,
@@ -471,12 +511,11 @@ struct FileDescriptorLeakTests {
                     let streamOpened = await eventually(within: .seconds(30)) {
                         server.openedGETStreamCount > beforeGET
                     }
-                    #expect(streamOpened, "Expected HTTPClientTransport to open standalone GET SSE stream")
+                    try #require(streamOpened, "Expected HTTPClientTransport to open standalone GET SSE stream")
                     if verifyActiveSocket {
-                        let observed = await eventually(within: .seconds(30)) {
-                            Self.openClientSockets(toPort: server.port) >= 1
-                        }
-                        #expect(observed, "Expected port-scoped socket counter to observe active SSE client socket")
+                        await Self.expectActiveClientSocket(
+                            toPort: server.port,
+                            message: "Expected port-scoped socket counter to observe active SSE client socket")
                     }
                     try await client.ping()
                 } catch {
@@ -484,6 +523,7 @@ struct FileDescriptorLeakTests {
                     throw error
                 }
                 await client.disconnect()
+                return transport
             }
 
             func oneDropSSECycle() async throws -> WeakBox<HTTPClientTransport> {
@@ -504,15 +544,25 @@ struct FileDescriptorLeakTests {
                 let streamOpened = await eventually(within: .seconds(30)) {
                     server.openedGETStreamCount > beforeGET
                 }
-                #expect(streamOpened, "Expected dropped HTTPClientTransport to have an open GET SSE stream")
+                try #require(streamOpened, "Expected dropped HTTPClientTransport to have an open GET SSE stream")
                 return weakRef
             }
 
             do {
                 let streamsBeforeMeasured = server.openedGETStreamCount
-                try await oneCleanSSECycle(verifyActiveSocket: true)
+                var cleanTransports: [HTTPClientTransport] = []
+                cleanTransports.reserveCapacity(50)
+                for i in 0..<50 {
+                    cleanTransports.append(try await oneCleanSSECycle(verifyActiveSocket: i == 0))
+                }
 
-                for _ in 1..<50 { try await oneCleanSSECycle() }
+                // Keep all 50 clean transports alive across the socket check so teardown is
+                // verified against `disconnect()` itself rather than `HTTPClientTransport.deinit`.
+                await Self.expectClientSocketsClosed(
+                    toPort: server.port,
+                    context: "after 50 clean SSE disconnect cycles (before transport deinit)")
+                cleanTransports.removeAll()
+
                 var dropped: [WeakBox<HTTPClientTransport>] = []
                 dropped.reserveCapacity(50)
                 for _ in 0..<50 {
@@ -529,13 +579,9 @@ struct FileDescriptorLeakTests {
                 }
                 #expect(allReleased, "Dropped HTTPClientTransport instances were not deallocated cleanly")
 
-                let clientSocketsClosed = await eventually(within: .seconds(30)) {
-                    Self.openClientSockets(toPort: server.port) == 0
-                }
-                let remainingClient = Self.openClientSockets(toPort: server.port)
-                #expect(
-                    clientSocketsClosed,
-                    "Expected 0 open client sockets to port \(server.port) after 50 clean + 50 drop SSE cycles, found \(remainingClient)")
+                await Self.expectClientSocketsClosed(
+                    toPort: server.port,
+                    context: "after 50 clean + 50 drop SSE cycles")
             } catch {
                 await server.stopAndWait()
                 throw error
@@ -543,13 +589,6 @@ struct FileDescriptorLeakTests {
 
             let stopped = await server.stopAndWait()
             #expect(stopped, "StreamingSSELoopbackServer did not finish closing within timeout")
-            let postShutdownClosed = await eventually(within: .seconds(30)) {
-                Self.openClientSockets(toPort: server.port) == 0
-            }
-            let remainingPostShutdown = Self.openClientSockets(toPort: server.port)
-            #expect(
-                postShutdownClosed,
-                "Expected 0 open client sockets to port \(server.port) after server shutdown, found \(remainingPostShutdown)")
         }
 
         @Test("OAuthAuthorizer closes all keep-alive sockets across 50 discovery, token, and 401 retry cycles")
@@ -608,10 +647,12 @@ struct FileDescriptorLeakTests {
 
             let endpoint = try #require(URL(string: "\(baseURL)/mcp"))
 
+            typealias ObservedSession = (flag: InvalidationFlag, weakObserver: WeakBox<SessionInvalidationObserver>)
+
             func oneOAuthCycle(
                 index: Int,
                 verifyKeepAliveSocket: Bool = false
-            ) async throws -> (flag: InvalidationFlag, weakObserver: WeakBox<SessionInvalidationObserver>)? {
+            ) async throws -> (transport: HTTPClientTransport, observed: ObservedSession?) {
                 validToken.withLock { $0 = "" }
                 var oauthCfg = OAuthConfiguration.clientCredentials(
                     authentication: .clientSecretBasic(clientID: "fd-client", clientSecret: "fd-secret"))
@@ -619,14 +660,15 @@ struct FileDescriptorLeakTests {
                 let authorizer = OAuthAuthorizer(configuration: oauthCfg)
                 let urlCfg = HTTPClientTransport.defaultConfiguration
                 let transport: HTTPClientTransport
-                let observedInvalidation: (flag: InvalidationFlag, weakObserver: WeakBox<SessionInvalidationObserver>)?
+                let observedInvalidation: ObservedSession?
                 if index.isMultiple(of: 2) {
                     // Pass an unstripped session with an invalidation delegate directly via the
                     // internal initializer so URLSession.withSeparatedCredentials(for:_:) (in
                     // HTTPRedirects.swift) allocates and invalidates its temporary
-                    // ForwardingSessionDelegate and fetchSession on Darwin. Observing
-                    // didBecomeInvalidWithError and delegate release proves invalidation ran
-                    // rather than passing via CFNetwork/libcurl's idle keep-alive timeout.
+                    // ForwardingSessionDelegate and fetchSession on Darwin. `didBecomeInvalidWithError`
+                    // proves the outer session invalidated (ForwardingSessionDelegate does not forward
+                    // it), and `weakObserver` release proves both the outer session and every temporary
+                    // ForwardingSessionDelegate (which retains its target strongly) were released.
                     urlCfg.httpAdditionalHeaders = ["Cookie": "fdtest=1"]
                     let flag = InvalidationFlag()
                     let observer = SessionInvalidationObserver(invalidated: flag)
@@ -648,12 +690,9 @@ struct FileDescriptorLeakTests {
                 do {
                     _ = try await client.connect(transport: transport)
                     if verifyKeepAliveSocket {
-                        let observed = await eventually(within: .seconds(30)) {
-                            Self.openClientSockets(toPort: server.port) >= 1
-                        }
-                        #expect(
-                            observed,
-                            "Expected keep-alive client socket to port \(server.port) to remain open before disconnect")
+                        await Self.expectActiveClientSocket(
+                            toPort: server.port,
+                            message: "Expected keep-alive client socket to port \(server.port) to remain open before disconnect")
                     }
                     validToken.withLock { $0 = "expired-\(index)" }
                     try await client.ping()
@@ -662,21 +701,23 @@ struct FileDescriptorLeakTests {
                     throw error
                 }
                 await client.disconnect()
-                return observedInvalidation
+                return (transport, observedInvalidation)
             }
 
             do {
-                var observedSessions: [(flag: InvalidationFlag, weakObserver: WeakBox<SessionInvalidationObserver>)] = []
+                var retainedTransports: [HTTPClientTransport] = []
+                retainedTransports.reserveCapacity(50)
+                var observedSessions: [ObservedSession] = []
                 observedSessions.reserveCapacity(25)
-                if let first = try await oneOAuthCycle(index: 0, verifyKeepAliveSocket: true) {
-                    observedSessions.append(first)
-                }
-                for i in 1..<50 {
-                    if let observed = try await oneOAuthCycle(index: i) {
-                        observedSessions.append(observed)
-                    }
+
+                for i in 0..<50 {
+                    let cycle = try await oneOAuthCycle(index: i, verifyKeepAliveSocket: i == 0)
+                    retainedTransports.append(cycle.transport)
+                    if let observed = cycle.observed { observedSessions.append(observed) }
                 }
 
+                // Check invalidation while all 50 transports are still alive so `disconnect()`
+                // itself — not `HTTPClientTransport.deinit` — must invalidate every session.
                 let sessionsSnapshot = observedSessions
                 let allInvalidated = await eventually(within: .seconds(30)) {
                     sessionsSnapshot.allSatisfy { $0.flag.isSet && $0.weakObserver.object == nil }
@@ -685,15 +726,23 @@ struct FileDescriptorLeakTests {
                 let retained = sessionsSnapshot.count { $0.weakObserver.object != nil }
                 #expect(
                     allInvalidated,
-                    "Expected all 25 injected OAuth URLSessions and delegates to invalidate and release, uninvalidated=\(uninvalidated), retained=\(retained)")
+                    "Expected all 25 injected OAuth URLSessions and delegates to invalidate and release on disconnect(), uninvalidated=\(uninvalidated), retained=\(retained)")
 
-                let clientSocketsClosed = await eventually(within: .seconds(30)) {
-                    Self.openClientSockets(toPort: server.port) == 0
-                }
-                let remainingClient = Self.openClientSockets(toPort: server.port)
-                #expect(
-                    clientSocketsClosed,
-                    "Expected 0 open keep-alive client sockets to port \(server.port) after 50 OAuth cycles, found \(remainingClient)")
+                #if !canImport(FoundationNetworking)
+                    // On Apple platforms, CFNetwork closes pooled keep-alive sockets immediately
+                    // on `invalidateAndCancel()` even while the transport still holds `session`.
+                    await Self.expectClientSocketsClosed(
+                        toPort: server.port,
+                        context: "after 50 OAuth disconnect cycles (before transport deinit)")
+                    retainedTransports.removeAll()
+                #else
+                    // On swift-corelibs-foundation, libcurl's CURLM keep-alive cache is cleaned up
+                    // in `URLSession.deinit` once the invalidated transport leaves scope.
+                    retainedTransports.removeAll()
+                    await Self.expectClientSocketsClosed(
+                        toPort: server.port,
+                        context: "after 50 OAuth cycles")
+                #endif
             } catch {
                 await server.stopAndWait()
                 throw error
@@ -701,13 +750,6 @@ struct FileDescriptorLeakTests {
 
             let stopped = await server.stopAndWait()
             #expect(stopped, "LoopbackHTTPServer did not finish closing within timeout")
-            let postShutdownClosed = await eventually(within: .seconds(30)) {
-                Self.openClientSockets(toPort: server.port) == 0
-            }
-            let remainingPostShutdown = Self.openClientSockets(toPort: server.port)
-            #expect(
-                postShutdownClosed,
-                "Expected 0 open client sockets to port \(server.port) after server shutdown, found \(remainingPostShutdown)")
         }
     #endif
 
@@ -873,12 +915,7 @@ struct FileDescriptorLeakTests {
                     listener.stateUpdateHandler = nil
                     listener.newConnectionHandler = nil
                     listener.cancel()
-                    let flushed = Atomic<Bool>(false)
-                    queue.async { flushed.store(true, ordering: .releasing) }
-                    _ = await eventually(within: .seconds(30)) { flushed.load(ordering: .acquiring) }
-                    let tasks = tracker.takeAll()
-                    for task in tasks { task.cancel() }
-                    _ = await eventually(within: .seconds(30)) { tracker.activeCount == 0 }
+                    _ = await Self.drain(queue: queue, tracker: tracker, cancel: true, timeout: .seconds(30))
                     throw error
                 }
 
@@ -890,9 +927,12 @@ struct FileDescriptorLeakTests {
                 )
             }
 
-            /// Flushes `queue` and waits up to `timeout` for all tracked connection tasks to finish.
-            @discardableResult
-            func drainTasks(cancel: Bool, timeout: Duration = .seconds(30)) async -> Bool {
+            private static func drain(
+                queue: DispatchQueue,
+                tracker: ConnectionTracker,
+                cancel: Bool,
+                timeout: Duration
+            ) async -> Bool {
                 let flushed = Atomic<Bool>(false)
                 queue.async { flushed.store(true, ordering: .releasing) }
                 guard await eventually(within: timeout, { flushed.load(ordering: .acquiring) }) else {
@@ -902,11 +942,17 @@ struct FileDescriptorLeakTests {
                 if cancel {
                     for task in tasks { task.cancel() }
                 }
-                let drained = await eventually(within: timeout) { self.tracker.activeCount == 0 }
+                let drained = await eventually(within: timeout) { tracker.activeCount == 0 }
                 if !drained && !cancel {
                     for task in tasks { task.cancel() }
                 }
                 return drained
+            }
+
+            /// Flushes `queue` and waits up to `timeout` for all tracked connection tasks to finish.
+            @discardableResult
+            func drainTasks(cancel: Bool, timeout: Duration = .seconds(30)) async -> Bool {
+                await Self.drain(queue: queue, tracker: tracker, cancel: cancel, timeout: timeout)
             }
 
             /// Stops accepting connections, cancels any late callbacks arriving on `queue`,
@@ -1010,16 +1056,13 @@ struct FileDescriptorLeakTests {
                     let accepted = await eventually(within: .seconds(30)) {
                         stalledAcceptor.acceptedCount > beforeAccepted
                     }
-                    #expect(
+                    try #require(
                         accepted,
                         "Expected StalledTCPAcceptor to accept TLS dial TCP socket before cancellation")
                     if i == 0 {
-                        let observed = await eventually(within: .seconds(30)) {
-                            Self.openClientSockets(toPort: stalledAcceptor.port) >= 1
-                        }
-                        #expect(
-                            observed,
-                            "Expected port-scoped socket counter to observe stalled TLS client socket on port \(stalledAcceptor.port)")
+                        await Self.expectActiveClientSocket(
+                            toPort: stalledAcceptor.port,
+                            message: "Expected port-scoped socket counter to observe stalled TLS client socket on port \(stalledAcceptor.port)")
                     }
                     connectTask.cancel()
                     do {
@@ -1033,13 +1076,9 @@ struct FileDescriptorLeakTests {
                     if i.isMultiple(of: 2) {
                         // Verify cancelling connect() alone closes the NWConnection socket before
                         // disconnect() (which also keeps `transport` alive across this check).
-                        let closedOnCancel = await eventually(within: .seconds(30)) {
-                            Self.openClientSockets(toPort: stalledAcceptor.port) == 0
-                        }
-                        let remainingOnCancel = Self.openClientSockets(toPort: stalledAcceptor.port)
-                        #expect(
-                            closedOnCancel,
-                            "Expected cancelling connect() alone to close TLS socket on port \(stalledAcceptor.port) before disconnect(), found \(remainingOnCancel)")
+                        let closedOnCancel = await Self.expectClientSocketsClosed(
+                            toPort: stalledAcceptor.port,
+                            context: "after cancelling TLS connect() (before disconnect())")
                         if !closedOnCancel {
                             await transport.disconnect()
                             break
@@ -1048,13 +1087,9 @@ struct FileDescriptorLeakTests {
                     await transport.disconnect()
                 }
 
-                let tlsClientClosed = await eventually(within: .seconds(30)) {
-                    Self.openClientSockets(toPort: stalledAcceptor.port) == 0
-                }
-                let remainingTLSClient = Self.openClientSockets(toPort: stalledAcceptor.port)
-                #expect(
-                    tlsClientClosed,
-                    "Expected 0 open client sockets to stalled port \(stalledAcceptor.port) after 35 cancelled TLS dials, found \(remainingTLSClient)")
+                await Self.expectClientSocketsClosed(
+                    toPort: stalledAcceptor.port,
+                    context: "after 35 cancelled TLS dials")
             } catch {
                 await stalledAcceptor.stopAndWait()
                 await listener.stop()
@@ -1067,13 +1102,6 @@ struct FileDescriptorLeakTests {
 
             let acceptorStopped = await stalledAcceptor.stopAndWait()
             #expect(acceptorStopped, "StalledTCPAcceptor did not finish closing within timeout")
-            let stalledPostShutdownClosed = await eventually(within: .seconds(30)) {
-                Self.openClientSockets(toPort: stalledAcceptor.port) == 0
-            }
-            let remainingStalled = Self.openClientSockets(toPort: stalledAcceptor.port)
-            #expect(
-                stalledPostShutdownClosed,
-                "Expected 0 open client sockets to stalled port \(stalledAcceptor.port) after acceptor shutdown, found \(remainingStalled)")
 
             let listenerStopped = await listener.stop()
             #expect(listenerStopped, "LoopbackNWListener did not stop cleanly within timeout")
@@ -1081,13 +1109,6 @@ struct FileDescriptorLeakTests {
             #expect(
                 unexpectedServerErrors.isEmpty,
                 "Unexpected server errors in NetworkTransport leak test: \(unexpectedServerErrors)")
-            let listenerPostShutdownClosed = await eventually(within: .seconds(30)) {
-                Self.openClientSockets(toPort: listenerPort) == 0
-            }
-            let remainingListener = Self.openClientSockets(toPort: listenerPort)
-            #expect(
-                listenerPostShutdownClosed,
-                "Expected 0 open client sockets to port \(listenerPort) after listener shutdown, found \(remainingListener)")
         }
     #endif
 }
