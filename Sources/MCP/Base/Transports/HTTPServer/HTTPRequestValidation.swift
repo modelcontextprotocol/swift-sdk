@@ -156,18 +156,12 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
     /// - Returns: A `406 Not Acceptable` response when the `Accept` header lacks a required
     ///   content type, or `nil` to allow the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
-        let accept = request.value(forHeader: HTTPHeaderName.accept) ?? ""
-        let acceptTypes = accept.split(separator: ",").map {
-            $0.trimmingCharacters(in: .whitespaces)
-        }
-
-        let hasJSON = acceptTypes.contains { $0.hasPrefix(ContentType.json) }
-        let hasSSE = acceptTypes.contains { $0.hasPrefix(ContentType.sse) }
-
         switch context.method {
         case "POST":
             switch mode {
             case .requiresEventStream:
+                let (hasJSON, hasSSE) = HTTPMediaType.accepts(
+                    ContentType.json, and: ContentType.sse, in: request)
                 guard hasJSON, hasSSE else {
                     return .error(
                         statusCode: 406,
@@ -178,7 +172,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                     )
                 }
             case .requiresJSON:
-                guard hasJSON else {
+                guard HTTPMediaType.accepts(ContentType.json, in: request) else {
                     return .error(
                         statusCode: 406,
                         .invalidRequest(
@@ -189,7 +183,7 @@ public struct AcceptHeaderValidator: HTTPRequestValidator {
                 }
             }
         case "GET":
-            guard hasSSE else {
+            guard HTTPMediaType.accepts(ContentType.sse, in: request) else {
                 return .error(
                     statusCode: 406,
                     .invalidRequest(
@@ -223,11 +217,7 @@ public struct ContentTypeValidator: HTTPRequestValidator {
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         guard context.method == "POST" else { return nil }
 
-        let contentType = request.value(forHeader: HTTPHeaderName.contentType) ?? ""
-        let mainType = contentType.split(separator: ";").first?
-            .trimmingCharacters(in: .whitespaces) ?? ""
-
-        guard mainType == ContentType.json else {
+        guard HTTPMediaType.matchesContentType(ContentType.json, in: request) else {
             return .error(
                 statusCode: 415,
                 .invalidRequest(
@@ -238,6 +228,389 @@ public struct ContentTypeValidator: HTTPRequestValidator {
         }
 
         return nil
+    }
+}
+
+// MARK: - Media Type & Accept Parsing (RFC 9110 §8.3.1, §12.4.2, §12.5.1)
+
+/// Parses HTTP `Content-Type` media types and `Accept` media ranges per
+/// RFC 9110 §8.3.1, §12.4.2, and §12.5.1.
+enum HTTPMediaType {
+    private enum Quality {
+        case zero
+        case positive
+        case invalid
+    }
+
+    /// Whether `request` carries a single valid `Content-Type` header whose
+    /// `type/subtype` matches `expectedLowercaseASCII` case-insensitively
+    /// (RFC 9110 §8.3.1).
+    static func matchesContentType(_ expectedLowercaseASCII: String, in request: HTTPRequest) -> Bool {
+        var singleValue: String?
+        var matchCount = 0
+        request.forEachHeaderValue(named: HTTPHeaderName.contentType) { value in
+            matchCount += 1
+            if matchCount == 1 {
+                singleValue = value
+                return true
+            }
+            return false
+        }
+        guard matchCount == 1, let raw = singleValue else { return false }
+        return withUTF8Bytes(raw) { bytes in
+            let semiIndex = bytes.firstIndex(of: 0x3B) ?? bytes.endIndex
+            let typeRange = trimOWS(bytes, start: 0, end: semiIndex)
+            guard asciiCaseInsensitiveEquals(bytes, range: typeRange, lowercaseASCII: expectedLowercaseASCII) else {
+                return false
+            }
+            guard semiIndex < bytes.endIndex else { return true }
+            return hasValidContentTypeParameters(bytes, from: semiIndex + 1)
+        }
+    }
+
+    /// Whether `request`'s `Accept` header(s) accept `expectedLowercaseASCII`
+    /// with a positive quality value (RFC 9110 §12.5.1).
+    ///
+    /// Matches exact `type/subtype` tokens case-insensitively (not wildcards),
+    /// matching the MCP Streamable HTTP requirement.
+    static func accepts(_ expectedLowercaseASCII: String, in request: HTTPRequest) -> Bool {
+        acceptsMediaTypes(in: request, checking: expectedLowercaseASCII, second: nil).first
+    }
+
+    /// Checks whether `request`'s `Accept` header(s) accept `firstLowercaseASCII`
+    /// and `secondLowercaseASCII` in a single scan of the `Accept` field lines.
+    ///
+    /// Both targets must be pre-lowercased ASCII `type/subtype` strings.
+    static func accepts(
+        _ firstLowercaseASCII: String, and secondLowercaseASCII: String, in request: HTTPRequest
+    ) -> (first: Bool, second: Bool) {
+        if secondLowercaseASCII == firstLowercaseASCII {
+            let accepted = acceptsMediaTypes(in: request, checking: firstLowercaseASCII, second: nil).first
+            return (accepted, accepted)
+        }
+        return acceptsMediaTypes(in: request, checking: firstLowercaseASCII, second: secondLowercaseASCII)
+    }
+
+    private static func acceptsMediaTypes(
+        in request: HTTPRequest, checking first: String, second: String?
+    ) -> (first: Bool, second: Bool) {
+        var firstPositive = false
+        var firstBareZero = false
+        var secondPositive = false
+        var secondBareZero = false
+
+        request.forEachHeaderValue(named: HTTPHeaderName.accept) { line in
+            withUTF8Bytes(line) { bytes in
+                var pos = 0
+                while pos < bytes.endIndex {
+                    let rangeStart = pos
+                    var inQuotes = false
+                    while pos < bytes.endIndex {
+                        let b = bytes[pos]
+                        if inQuotes {
+                            if b == 0x5C {  // '\'
+                                pos += 1
+                                if pos < bytes.endIndex { pos += 1 }
+                                continue
+                            }
+                            if b == 0x22 {  // '"'
+                                inQuotes = false
+                            }
+                            pos += 1
+                        } else if b == 0x22 {
+                            inQuotes = true
+                            pos += 1
+                        } else if b == 0x2C {  // ','
+                            break
+                        } else {
+                            pos += 1
+                        }
+                    }
+                    let rangeEnd = pos
+                    if pos < bytes.endIndex && bytes[pos] == 0x2C {
+                        pos += 1
+                    }
+                    guard !inQuotes else { continue }
+
+                    var semiIndex = rangeStart
+                    while semiIndex < rangeEnd && bytes[semiIndex] != 0x3B {
+                        semiIndex += 1
+                    }
+                    let typeRange = trimOWS(bytes, start: rangeStart, end: semiIndex)
+                    guard !typeRange.isEmpty else { continue }
+
+                    let matchesFirst = asciiCaseInsensitiveEquals(
+                        bytes, range: typeRange, lowercaseASCII: first)
+                    let matchesSecond =
+                        !matchesFirst
+                        && second.map {
+                            asciiCaseInsensitiveEquals(bytes, range: typeRange, lowercaseASCII: $0)
+                        } ?? false
+                    guard matchesFirst || matchesSecond else { continue }
+
+                    let parsed: (quality: Quality, hasMediaTypeParams: Bool)
+                    if semiIndex < rangeEnd {
+                        parsed = parseAcceptRangeParameters(bytes, from: semiIndex + 1, end: rangeEnd)
+                    } else {
+                        parsed = (.positive, false)
+                    }
+
+                    switch parsed.quality {
+                    case .positive:
+                        if matchesFirst { firstPositive = true } else { secondPositive = true }
+                    case .zero:
+                        if !parsed.hasMediaTypeParams {
+                            if matchesFirst { firstBareZero = true } else { secondBareZero = true }
+                        }
+                    case .invalid:
+                        break
+                    }
+                }
+            }
+            return true
+        }
+
+        return (firstPositive && !firstBareZero, secondPositive && !secondBareZero)
+    }
+
+    private static func withUTF8Bytes<R>(_ string: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+        if let result = string.utf8.withContiguousStorageIfAvailable(body) {
+            return result
+        }
+        return Array(string.utf8).withUnsafeBufferPointer(body)
+    }
+
+    /// Validates `;`-delimited `Content-Type` parameters per RFC 9110 §5.6.6
+    /// (rejecting unquoted commas, unterminated quotes, and malformed tokens).
+    private static func hasValidContentTypeParameters(_ bytes: UnsafeBufferPointer<UInt8>, from start: Int) -> Bool {
+        var i = start
+        while i < bytes.endIndex {
+            while i < bytes.endIndex && isOWS(bytes[i]) { i += 1 }
+            if i == bytes.endIndex { break }
+            if bytes[i] == 0x3B {  // empty parameter (RFC 9110 §5.6.6)
+                i += 1
+                continue
+            }
+
+            let nameStart = i
+            while i < bytes.endIndex && bytes[i] != 0x3D && bytes[i] != 0x3B
+                && bytes[i] != 0x2C && bytes[i] != 0x22
+            {
+                i += 1
+            }
+            guard i < bytes.endIndex, bytes[i] == 0x3D, i > nameStart else { return false }
+            for idx in nameStart..<i {
+                guard isTokenChar(bytes[idx]) else { return false }
+            }
+            i += 1  // skip '='
+
+            guard i < bytes.endIndex else { return false }
+            if bytes[i] == 0x22 {  // quoted-string
+                guard let afterQuote = scanQuotedString(bytes, from: i, end: bytes.endIndex) else {
+                    return false
+                }
+                i = afterQuote
+            } else {
+                let valueStart = i
+                while i < bytes.endIndex && isTokenChar(bytes[i]) {
+                    i += 1
+                }
+                guard i > valueStart else { return false }
+            }
+
+            while i < bytes.endIndex && isOWS(bytes[i]) { i += 1 }
+            if i < bytes.endIndex {
+                guard bytes[i] == 0x3B else { return false }
+                i += 1
+            }
+        }
+        return true
+    }
+
+    /// Parses `;`-delimited parameters on a matching `Accept` media range
+    /// per RFC 9110 §12.5.1 and §12.4.2.
+    private static func parseAcceptRangeParameters(
+        _ bytes: UnsafeBufferPointer<UInt8>, from start: Int, end: Int
+    ) -> (quality: Quality, hasMediaTypeParams: Bool) {
+        var i = start
+        var quality: Quality?
+        var hasMediaTypeParams = false
+
+        while i < end {
+            while i < end && isOWS(bytes[i]) { i += 1 }
+            if i == end { break }
+            if bytes[i] == 0x3B {  // empty parameter (RFC 9110 §5.6.6)
+                i += 1
+                continue
+            }
+
+            let nameStart = i
+            while i < end && bytes[i] != 0x3D && bytes[i] != 0x3B && bytes[i] != 0x22 {
+                i += 1
+            }
+            let nameEnd = i
+            let trimmedName = trimOWS(bytes, start: nameStart, end: nameEnd)
+            let isQName = asciiCaseInsensitiveEquals(bytes, range: trimmedName, lowercaseASCII: "q")
+
+            if i == end || bytes[i] == 0x3B {
+                // Bare tokens without '=' are valid only as accept-ext after weight.
+                guard !isQName, quality != nil, !trimmedName.isEmpty else {
+                    return (.invalid, hasMediaTypeParams)
+                }
+                for idx in trimmedName {
+                    guard isTokenChar(bytes[idx]) else { return (.invalid, hasMediaTypeParams) }
+                }
+                if i < end { i += 1 }
+                continue
+            }
+
+            guard bytes[i] == 0x3D, nameEnd > nameStart else {
+                return (.invalid, hasMediaTypeParams)
+            }
+            for idx in nameStart..<nameEnd {
+                guard isTokenChar(bytes[idx]) else { return (.invalid, hasMediaTypeParams) }
+            }
+            i += 1  // skip '='
+
+            guard i < end else { return (.invalid, hasMediaTypeParams) }
+
+            if isQName {
+                guard quality == nil else { return (.invalid, hasMediaTypeParams) }
+                let valueStart = i
+                while i < end && !isOWS(bytes[i]) && bytes[i] != 0x3B {
+                    i += 1
+                }
+                let parsed = parseQValue(bytes, start: valueStart, end: i)
+                guard parsed != .invalid else { return (.invalid, hasMediaTypeParams) }
+                quality = parsed
+            } else {
+                if quality == nil {
+                    hasMediaTypeParams = true
+                }
+                if bytes[i] == 0x22 {
+                    guard let afterQuote = scanQuotedString(bytes, from: i, end: end) else {
+                        return (.invalid, hasMediaTypeParams)
+                    }
+                    i = afterQuote
+                } else {
+                    let valueStart = i
+                    while i < end && isTokenChar(bytes[i]) {
+                        i += 1
+                    }
+                    guard i > valueStart else { return (.invalid, hasMediaTypeParams) }
+                }
+            }
+
+            while i < end && isOWS(bytes[i]) { i += 1 }
+            if i < end {
+                guard bytes[i] == 0x3B else { return (.invalid, hasMediaTypeParams) }
+                i += 1
+            }
+        }
+
+        return (quality ?? .positive, hasMediaTypeParams)
+    }
+
+    /// Parses an RFC 9110 §12.4.2 `qvalue`:
+    /// `qvalue = ( "0" [ "." 0*3DIGIT ] ) / ( "1" [ "." 0*3("0") ] )`.
+    private static func parseQValue(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Quality {
+        let count = end - start
+        guard count >= 1, count <= 5 else { return .invalid }
+        let first = bytes[start]
+        if first == 0x30 {  // '0'
+            if count == 1 { return .zero }
+            guard bytes[start + 1] == 0x2E else { return .invalid }  // '.'
+            var hasNonZero = false
+            for idx in (start + 2)..<end {
+                let d = bytes[idx]
+                guard d >= 0x30 && d <= 0x39 else { return .invalid }
+                if d != 0x30 { hasNonZero = true }
+            }
+            return hasNonZero ? .positive : .zero
+        }
+        if first == 0x31 {  // '1'
+            if count == 1 { return .positive }
+            guard bytes[start + 1] == 0x2E else { return .invalid }  // '.'
+            for idx in (start + 2)..<end {
+                guard bytes[idx] == 0x30 else { return .invalid }
+            }
+            return .positive
+        }
+        return .invalid
+    }
+
+    /// Scans an RFC 9110 §5.6.4 `quoted-string` starting at `quoteStart`,
+    /// returning the index immediately past the closing `"`, or `nil` if malformed.
+    private static func scanQuotedString(
+        _ bytes: UnsafeBufferPointer<UInt8>, from quoteStart: Int, end: Int
+    ) -> Int? {
+        guard quoteStart < end, bytes[quoteStart] == 0x22 else { return nil }
+        var i = quoteStart + 1
+        while i < end {
+            let b = bytes[i]
+            if b == 0x22 {
+                return i + 1
+            }
+            if b == 0x5C {  // '\' quoted-pair
+                i += 1
+                guard i < end else { return nil }
+                let escaped = bytes[i]
+                guard escaped == 0x09 || escaped == 0x20
+                    || (escaped >= 0x21 && escaped <= 0x7E) || escaped >= 0x80
+                else {
+                    return nil
+                }
+                i += 1
+                continue
+            }
+            guard b == 0x09 || b == 0x20 || (b >= 0x21 && b <= 0x7E) || b >= 0x80 else {
+                return nil
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// HTTP OWS: SP (0x20) or HTAB (0x09) per RFC 9110 §5.6.3.
+    @inline(__always)
+    private static func isOWS(_ byte: UInt8) -> Bool {
+        byte == 0x20 || byte == 0x09
+    }
+
+    /// HTTP `tchar` per RFC 9110 §5.6.2.
+    @inline(__always)
+    private static func isTokenChar(_ byte: UInt8) -> Bool {
+        switch byte {
+        case 0x30...0x39, 0x41...0x5A, 0x61...0x7A,
+            0x21, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2A, 0x2B,
+            0x2D, 0x2E, 0x5E, 0x5F, 0x60, 0x7C, 0x7E:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func trimOWS(_ bytes: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> Range<Int> {
+        var s = start
+        var e = end
+        while s < e && isOWS(bytes[s]) { s += 1 }
+        while e > s && isOWS(bytes[e - 1]) { e -= 1 }
+        return s..<e
+    }
+
+    private static func asciiCaseInsensitiveEquals(
+        _ bytes: UnsafeBufferPointer<UInt8>, range: Range<Int>, lowercaseASCII: String
+    ) -> Bool {
+        let target = lowercaseASCII.utf8
+        guard range.count == target.count else { return false }
+        var i = range.lowerBound
+        for expected in target {
+            var actual = bytes[i]
+            if actual >= 0x41 && actual <= 0x5A { actual &+= 32 }
+            if actual != expected { return false }
+            i += 1
+        }
+        return true
     }
 }
 
