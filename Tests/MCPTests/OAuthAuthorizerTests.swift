@@ -1979,8 +1979,17 @@ struct OAuthAuthorizerTests {
 
     @Test("Authorization code flow preserves authorization_endpoint query parameters end-to-end")
     func testAuthorizationCodeFlowPreservesEndpointQueryParametersEndToEnd() async throws {
+        actor DelegateCapture: OAuthAuthorizationDelegate {
+            var capturedURL: URL?
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                capturedURL = url
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let state = components?.queryItems?.first(where: { $0.name == "state" })?.value ?? ""
+                return try #require(URL(string: "\(redirectURI.absoluteString)?code=b2c-code&state=\(state)"))
+            }
+        }
         let redirectURI = try #require(URL(string: "https://app.example.com/callback"))
-        let delegate = AuthorizationURLCapture(code: "b2c-code")
+        let delegate = DelegateCapture()
         let tokenClient = MockTokenClient()
         let discovery = MockDiscoveryClient()
         discovery.authorizationServerMetadataResult.metadata = OAuthAuthorizationServerMetadata(

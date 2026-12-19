@@ -14,6 +14,28 @@ struct OAuthOfflineAccessTests {
     let challenge = ["WWW-Authenticate": #"Bearer scope="files:read""#]
     let redirectURI = URL(string: "https://app.example.com/callback")!
 
+    /// Records each authorization URL and answers with a code for the URL's own `state`.
+    actor AuthorizationURLCapture: OAuthAuthorizationDelegate {
+        private(set) var capturedURLs: [URL] = []
+
+        /// The last authorization URL presented.
+        var capturedURL: URL? { capturedURLs.last }
+
+        /// The `scope` of the last authorization URL, split into its values.
+        var capturedScopes: Set<String>? {
+            capturedURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?
+                .queryItems?.first(where: { $0.name == "scope" })?.value
+                .map { Set($0.split(separator: " ").map(String.init)) }
+        }
+
+        func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+            capturedURLs.append(url)
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let state = components?.queryItems?.first(where: { $0.name == "state" })?.value ?? ""
+            return try #require(URL(string: "\(redirectURI.absoluteString)?code=the-code&state=\(state)"))
+        }
+    }
+
     /// A discovery client whose authorization server metadata lists `scopesSupported`.
     static func discovery(scopesSupported: [String]?) -> MockDiscoveryClient {
         let discovery = MockDiscoveryClient()
@@ -313,18 +335,6 @@ struct OAuthOfflineAccessTests {
         let metadata = try JSONDecoder().decode(OAuthAuthorizationServerMetadata.self, from: json)
         #expect(metadata.scopesSupported == expected)
         #expect(metadata.issuer == URL(string: "https://auth.example.com"))
-    }
-
-    @Test("A malformed scopes_supported decodes as absent instead of failing discovery")
-    func malformedScopesSupportedIsIgnored() throws {
-        for value in [#""offline_access""#, "42", #"{"a":1}"#, #"["openid",7]"#] {
-            let json = Data(
-                #"{"issuer":"https://auth.example.com","token_endpoint":"https://auth.example.com/token","scopes_supported":\#(value)}"#
-                    .utf8)
-            let metadata = try JSONDecoder().decode(OAuthAuthorizationServerMetadata.self, from: json)
-            #expect(metadata.scopesSupported == nil)
-            #expect(metadata.tokenEndpoint == URL(string: "https://auth.example.com/token"))
-        }
     }
 
     @Test("addingOfflineAccess keeps nil and empty scope sets")

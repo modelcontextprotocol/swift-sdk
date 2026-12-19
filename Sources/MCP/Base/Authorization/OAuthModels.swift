@@ -140,31 +140,6 @@ struct OAuthAuthorizationServerMetadata: Decodable, Sendable, Equatable {
     }
 }
 
-// MARK: - Decoding
-
-extension OAuthAuthorizationServerMetadata {
-    init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        issuer = try container.decodeIfPresent(URL.self, forKey: .issuer)
-        authorizationEndpoint = try container.decodeIfPresent(URL.self, forKey: .authorizationEndpoint)
-        tokenEndpoint = try container.decodeIfPresent(URL.self, forKey: .tokenEndpoint)
-        registrationEndpoint = try container.decodeIfPresent(URL.self, forKey: .registrationEndpoint)
-        codeChallengeMethodsSupported = try container.decodeIfPresent(
-            [String].self, forKey: .codeChallengeMethodsSupported)
-        tokenEndpointAuthMethodsSupported = try container.decodeIfPresent(
-            [String].self, forKey: .tokenEndpointAuthMethodsSupported)
-        clientIDMetadataDocumentSupported = try container.decodeIfPresent(
-            Bool.self, forKey: .clientIDMetadataDocumentSupported)
-        authorizationResponseIssParameterSupported = try container.decodeIfPresent(
-            Bool.self, forKey: .authorizationResponseIssParameterSupported)
-        dpopSigningAlgValuesSupported = try container.decodeIfPresent(
-            [String].self, forKey: .dpopSigningAlgValuesSupported)
-        // Read only for `offline_access`: a malformed value must not fail
-        // discovery, so it decodes as absent.
-        scopesSupported = try? container.decodeIfPresent([String].self, forKey: .scopesSupported)
-    }
-}
-
 /// Issuer identifier comparison (RFC 8414 §3.3, RFC 9207 §2.4).
 enum OAuthIssuer {
     /// Simple string comparison, except that a root issuer with and without
