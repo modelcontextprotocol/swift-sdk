@@ -17,7 +17,8 @@ a `Server` instance.
 ## Ownership and execution
 
 The receive loop reserves the request ID and execution capacity synchronously, before any
-HTTP context lookup. A bounded FIFO holds decoded request values without allocating tasks.
+HTTP context lookup. A bounded FIFO holds compact raw frames or already-decoded values without
+allocating tasks.
 Only admitted work creates a dispatch task and the existing cancellable handler task.
 Cancelled running work retains its execution token until the real handler exits, even when
 ID correlation is released for cancellation. Tokens and connection generations prevent an
@@ -35,13 +36,14 @@ can outlive a stopped connection; the next connection starts fresh accounting.
 
 ## Control traffic and streams
 
-Overload uses `MCPError.internalError("Server overloaded")`, the standard -32603 code on
-both supported protocol eras. Refusals use the existing `ErrorReplyQueue`, including its
-1,024-item and 4-MiB bounds and warning/drop behavior when full. Refusal IDs are released before
-delivery begins, allowing immediate reuse after the peer receives a reply. Ping has a separate
-four-slot pool while admission is enabled, including custom handlers and response delivery;
-it still passes through normal protocol classification and admission checks. Invalid stateless ping remains -32601. Receiving responses and
-cancellation never waits for an application or ping slot.
+Overload uses `MCPError.internalError("Server overloaded")`, the standard -32603 code on both
+supported protocol eras. Refusals use the existing `ErrorReplyQueue`, including its 1,024-item and
+4-MiB bounds and warning/drop behavior when full. Refusal IDs are released before delivery begins,
+allowing immediate reuse after the peer receives a reply. Standalone ping requests and ping-only
+batches have a separate four-slot pool while admission is enabled, including response delivery.
+Mixed application/ping batches use application capacity. Admitted pings retain normal protocol
+classification, admission checks, and custom handlers. Invalid stateless ping remains -32601.
+Receiving responses and cancellation never waits for an application or ping slot.
 
 `subscriptions/listen` occupies an application slot during setup, then releases it once the
 listener is registered. Its long-lived task and ID remain governed by subscription limits.

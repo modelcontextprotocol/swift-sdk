@@ -723,40 +723,60 @@ public actor Server {
         let paramsMaterialized: Bool
         let batchToken: UInt64?
         let batchIndex: Int?
-        var isPing: Bool { request?.method == Ping.name }
+        var requiresApplicationSlot = false
+        var usesPingCapacity: Bool { request?.method == Ping.name && !requiresApplicationSlot }
     }
 
     private struct AdmissionFIFO {
-        var entries: [AdmissionWork?] = []
-        var head = 0
+        private(set) var entries: [AdmissionWork?] = []
+        private var head = 0
+        private var indices: [ID: Int] = [:]
         private(set) var count = 0
-        mutating func append(_ work: AdmissionWork) { entries.append(work); count += 1 }
+        mutating func append(_ work: AdmissionWork) {
+            if let id = work.request?.id { indices[id] = entries.count }
+            entries.append(work)
+            count += 1
+        }
         mutating func popFirst() -> AdmissionWork? {
             while head < entries.count {
                 let value = entries[head]
                 entries[head] = nil
                 head += 1
-                if let value { count -= 1; compact(); return value }
+                if let value {
+                    if let id = value.request?.id { indices.removeValue(forKey: id) }
+                    count -= 1
+                    compact()
+                    return value
+                }
             }
             compact()
             return nil
         }
         mutating func remove(id: ID) -> AdmissionWork? {
-            for index in head..<entries.count where entries[index]?.request?.id == id {
-                let work = entries[index]
-                entries[index] = nil
-                count -= 1
-                compact()
-                return work
-            }
-            return nil
+            guard let index = indices.removeValue(forKey: id) else { return nil }
+            let work = entries[index]
+            entries[index] = nil
+            count -= 1
+            compact()
+            return work
         }
         private mutating func compact() {
-            if count == 0 { entries = []; head = 0 }
-            else if entries.count > 128 && count < entries.count / 2 {
-                entries = entries[head...].compactMap { $0 }.map(Optional.some)
+            if count == 0 {
+                entries = []; indices = [:]; head = 0
+            } else if (entries.count > 128 && count < entries.count / 2)
+                || (head >= 64 && head >= entries.count / 2)
+            {
+                var compacted: [AdmissionWork?] = []
+                compacted.reserveCapacity(count)
+                indices.removeAll(keepingCapacity: true)
+                for index in head..<entries.count {
+                    guard let work = entries[index] else { continue }
+                    if let id = work.request?.id { indices[id] = compacted.count }
+                    compacted.append(work)
+                }
+                entries = compacted
                 head = 0
-            } else if head >= 64 && head >= entries.count / 2 { entries.removeFirst(head); head = 0 }
+            }
         }
     }
 
@@ -764,6 +784,7 @@ public actor Server {
         var replies: [BatchReply?]
         var remaining: Int
         var owners: [ID: UInt64] = [:]
+        var containsApplicationRequests = false
     }
 
     private var admissionFIFO = AdmissionFIFO()
@@ -3003,6 +3024,19 @@ public actor Server {
 
     // MARK: - Opt-in request admission
 
+    private func checkedRequestEra(_ request: AnyRequest) throws -> RequestEra {
+        let era = try StatelessRequests.classify(request.meta, served: configuration.protocolVersions)
+        try StatelessRequests.checkProgressToken(request.meta)
+        if case .handshake = era, handshakeVersions.isEmpty, request.method != Initialize.name {
+            if request.meta?[MetaKey.protocolVersion] == nil {
+                throw StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions)
+            }
+            throw MCPError.unsupportedProtocolVersion(
+                supported: configuration.protocolVersions, requested: request.meta?.protocolVersion)
+        }
+        return era
+    }
+
     private var hasApplicationAdmissionSlot: Bool {
         configuration.maximumConcurrentRequests.map { applicationSlots.count < $0 } ?? true
     }
@@ -3011,12 +3045,16 @@ public actor Server {
         _ request: AnyRequest, rawData: Data? = nil, paramsMaterialized: Bool = true,
         generation: Int, batchToken: UInt64? = nil, batchIndex: Int? = nil
     ) {
-        guard generation == connectionGeneration, activeConnection != nil else { return }
+        guard generation == connectionGeneration, activeConnection != nil else {
+            if generation == connectionGeneration { startingRequests.removeValue(forKey: request.id) }
+            return
+        }
         nextAdmissionToken &+= 1
         var work = AdmissionWork(
             token: nextAdmissionToken, generation: generation, request: request,
             rawData: rawData, paramsMaterialized: paramsMaterialized,
             batchToken: batchToken, batchIndex: batchIndex)
+        work.requiresApplicationSlot = batchToken.flatMap { admissionBatches[$0]?.containsApplicationRequests } ?? false
         admissionOwners[request.id] = work.token
         if let batchToken { admissionBatches[batchToken]?.owners[request.id] = work.token }
         if startingRequests[request.id] == true {
@@ -3029,22 +3067,15 @@ public actor Server {
             }
             return
         }
-        if work.isPing {
+        if work.usesPingCapacity {
             guard pingSlots.count < Self.maximumConcurrentPingRequests else {
                 // Pool saturation must not turn an unavailable stateless ping into
                 // a different wire error. Classification still precedes execution.
                 let refusal: MCPError
                 do {
-                    let era = try StatelessRequests.classify(
-                        request.meta, served: configuration.protocolVersions)
-                    try StatelessRequests.checkProgressToken(request.meta)
+                    let era = try checkedRequestEra(request)
                     if case .stateless(let info) = era {
                         refusal = .methodNotFound("ping is not available at protocol version \(info.protocolVersion)")
-                    } else if handshakeVersions.isEmpty {
-                        refusal = request.meta?[MetaKey.protocolVersion] == nil
-                            ? StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions)
-                            : .unsupportedProtocolVersion(
-                                supported: configuration.protocolVersions, requested: request.meta?.protocolVersion)
                     } else {
                         refusal = .internalError("Server overloaded")
                     }
@@ -3058,22 +3089,14 @@ public actor Server {
         } else if hasApplicationAdmissionSlot {
             runAdmissionWork(work)
         } else if admissionFIFO.count < configuration.maximumQueuedRequests {
-            // Waiting retains a decoded request value, not a handler task or two copies
-            // of the frame. Immediate requests retain the existing raw-data fast path.
-            if !paramsMaterialized, let rawData {
-                do {
-                    let decoded = try decoder.decode(AnyRequest.self, from: rawData)
-                    work = AdmissionWork(
-                        token: work.token, generation: generation, request: decoded,
-                        rawData: nil, paramsMaterialized: true, batchToken: batchToken, batchIndex: batchIndex)
-                } catch {
-                    refuseAdmissionWork(work, error: .invalidRequest("Invalid JSON-RPC message"))
-                    return
-                }
-            } else if rawData != nil {
+            // Keep a compact raw frame until execution, or only the decoded value
+            // when parameters were already materialized. Neither path creates a task.
+            if paramsMaterialized, rawData != nil {
+                let requiresApplicationSlot = work.requiresApplicationSlot
                 work = AdmissionWork(
                     token: work.token, generation: generation, request: request,
                     rawData: nil, paramsMaterialized: true, batchToken: batchToken, batchIndex: batchIndex)
+                work.requiresApplicationSlot = requiresApplicationSlot
             }
             admissionFIFO.append(work)
         } else {
@@ -3082,7 +3105,7 @@ public actor Server {
     }
 
     private func runAdmissionWork(_ work: AdmissionWork) {
-        if work.isPing { pingSlots.insert(work.token) }
+        if work.usesPingCapacity { pingSlots.insert(work.token) }
         else { applicationSlots.insert(work.token) }
         admissionWork[work.token] = work
         let handling = Task { await self.executeAdmissionWork(work) }
@@ -3092,9 +3115,20 @@ public actor Server {
         }
     }
 
+    /// Optional dispatch barrier for deterministic EOF tests.
+    var admissionDispatchBarrier: (@Sendable () async -> Void)?
     private func executeAdmissionWork(_ work: AdmissionWork) async {
+        if let admissionDispatchBarrier { await admissionDispatchBarrier() }
         defer { finishAdmissionWork(work) }
-        guard work.generation == connectionGeneration, admissionWork[work.token] != nil else { return }
+        guard work.generation == connectionGeneration, admissionWork[work.token] != nil else {
+            if work.generation == connectionGeneration, let request = work.request {
+                startingRequests.removeValue(forKey: request.id)
+                if work.batchToken == nil, request.method == OpenSubscriptionStream.name,
+                    !openedListenRequestIDs.contains(request.id)
+                { listenRequests.removeValue(forKey: request.id) }
+            }
+            return
+        }
         guard let request = work.request else {
             if let token = work.batchToken, let batch = admissionBatches.removeValue(forKey: token) {
                 await deliverAdmissionBatch(batch, generation: work.generation)
@@ -3115,15 +3149,18 @@ public actor Server {
         } catch {
             let error = error as? MCPError ?? .internalError(error.localizedDescription)
             if work.batchToken != nil { reply = .response(AnyMethod.response(id: request.id, error: error)) }
-            else { logger?.error("Error processing admitted request", metadata: ["error": "\(error)"]) }
+            else if !Task.isCancelled, work.generation == connectionGeneration {
+                logger?.error("Error processing admitted request", metadata: [
+                    "requestId": "\(request.id)", "method": "\(request.method)", "error": "\(error)",
+                ])
+            }
         }
         guard work.generation == connectionGeneration, admissionWork[work.token] != nil else { return }
-        if let token = work.batchToken, let index = work.batchIndex,
-            let batch = completeAdmissionBatchItem(token, index: index, reply: reply)
-        {
-            // Earlier items release their execution slots; the final item retains its
-            // slot through aggregate delivery, bounding batches blocked on output.
-            await deliverAdmissionBatch(batch, generation: work.generation)
+        if let token = work.batchToken, let index = work.batchIndex {
+            if reply == nil { releaseAdmissionOwner(request.id, token: work.token) }
+            if let batch = completeAdmissionBatchItem(token, index: index, reply: reply) {
+                await deliverAdmissionBatch(batch, generation: work.generation)
+            }
         }
     }
 
@@ -3131,10 +3168,7 @@ public actor Server {
         guard var batch = admissionBatches.removeValue(forKey: token) else { return nil }
         batch.replies[index] = reply
         batch.remaining -= 1
-        if batch.remaining == 0 {
-            admissionBatches.removeValue(forKey: token)
-            return batch
-        }
+        if batch.remaining == 0 { return batch }
         admissionBatches[token] = batch
         return nil
     }
@@ -3201,7 +3235,10 @@ public actor Server {
         for (id, token) in owners { releaseAdmissionOwner(id, token: token) }
     }
 
+    /// Completed dispatches, including stale-generation exits (for tests).
+    private(set) var completedAdmissionDispatchCount = 0
     private func finishAdmissionWork(_ work: AdmissionWork) {
+        completedAdmissionDispatchCount += 1
         guard work.generation == connectionGeneration, admissionWork.removeValue(forKey: work.token) != nil else { return }
         admissionTasks.removeValue(forKey: work.token)
         applicationSlots.remove(work.token)
@@ -3955,8 +3992,8 @@ public actor Server {
             context: context, events: continuation)
         if listenRequests[context.requestID] != nil {
             openedListenRequestIDs.insert(context.requestID)
-            releaseListenAdmissionSlot(context.requestID)
         }
+        releaseListenAdmissionSlot(context.requestID)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
@@ -4770,7 +4807,9 @@ public actor Server {
         if configuration.maximumConcurrentRequests != nil {
             nextBatchToken &+= 1
             let token = nextBatchToken
-            admissionBatches[token] = AdmissionBatch(replies: repliesByIndex, remaining: pendingRequests.count)
+            admissionBatches[token] = AdmissionBatch(
+                replies: repliesByIndex, remaining: pendingRequests.count,
+                containsApplicationRequests: pendingRequests.contains { $0.1.method != Ping.name })
             for (index, request) in pendingRequests {
                 scheduleAdmissionRequest(request, generation: generation, batchToken: token, batchIndex: index)
             }
@@ -4987,9 +5026,7 @@ public actor Server {
 
         let era: RequestEra
         do {
-            era = try StatelessRequests.classify(
-                request.meta, served: configuration.protocolVersions)
-            try StatelessRequests.checkProgressToken(request.meta)
+            era = try checkedRequestEra(request)
         } catch let error as MCPError {
             return try await reject(error)
         } catch {

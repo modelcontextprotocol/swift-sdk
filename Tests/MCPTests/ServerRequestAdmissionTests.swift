@@ -4,17 +4,55 @@ import Testing
 
 @testable import MCP
 
+private enum AdmissionIntegerCall: MCP.Method {
+    static let name = "test/integer"
+    struct Parameters: Codable, Hashable, Sendable { let value: Int }
+    typealias Result = Value
+}
+
+extension Server {
+    fileprivate func pauseAdmissionDispatch(_ barrier: @escaping @Sendable () async -> Void) {
+        admissionDispatchBarrier = barrier
+    }
+}
+
 private enum AdmissionCall: MCP.Method {
     static let name = "test/admission"
     typealias Parameters = Value
     typealias Result = Value
 }
 
-/// Intentionally ignores task cancellation to exercise capacity retained until real exit.
+private actor AdmissionCleanupActions {
+    private var actions: [@Sendable () async -> Void] = []
+    func append(_ action: @escaping @Sendable () async -> Void) { actions.append(action) }
+    func finish() async {
+        let pending = Array(actions.reversed())
+        actions = []
+        for action in pending { await action() }
+    }
+}
+
+private struct AdmissionCleanup: TestTrait, SuiteTrait, TestScoping {
+    @TaskLocal static var actions: AdmissionCleanupActions?
+    var isRecursive: Bool { true }
+    func provideScope(
+        for test: Test, testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        let actions = AdmissionCleanupActions()
+        try await Self.$actions.withValue(actions) {
+            do { try await function() }
+            catch { await actions.finish(); throw error }
+            await actions.finish()
+        }
+    }
+}
+
+/// Intentionally ignores cancellation to exercise capacity retained until real exit.
 private actor AdmissionGate {
     private(set) var names: [String] = []
     private(set) var finished: Set<String> = []
-    private var waiters: [String: CheckedContinuation<Void, Never>] = [:]
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
     private var released: Set<String> = []
     private var isOpen = false
     private var running = 0
@@ -25,7 +63,7 @@ private actor AdmissionGate {
         running += 1
         peak = max(peak, running)
         if !isOpen && !released.contains(name) {
-            await withCheckedContinuation { waiters[name] = $0 }
+            await withCheckedContinuation { waiters[name, default: []].append($0) }
         }
         running -= 1
         finished.insert(name)
@@ -34,12 +72,12 @@ private actor AdmissionGate {
 
     func release(_ name: String) {
         released.insert(name)
-        waiters.removeValue(forKey: name)?.resume()
+        for waiter in waiters.removeValue(forKey: name) ?? [] { waiter.resume() }
     }
 
     func open() {
         isOpen = true
-        let current = waiters.values
+        let current = waiters.values.flatMap { $0 }
         waiters = [:]
         for waiter in current { waiter.resume() }
     }
@@ -127,7 +165,7 @@ private actor AdmissionTransport: Transport {
     func batch() -> [Value]? { messages.compactMap(\.arrayValue).first }
 }
 
-@Suite("Server request admission", .timeLimit(.minutes(2)))
+@Suite("Server request admission", .timeLimit(.minutes(2)), AdmissionCleanup())
 struct ServerRequestAdmissionTests {
     private func request(
         _ id: String, name: String? = nil, method: String = AdmissionCall.name, stateless: Bool = false
@@ -198,7 +236,7 @@ struct ServerRequestAdmissionTests {
     @Test("Four execute, eight wait without handler tasks, and the thirteenth gets -32603")
     func saturation() async throws {
         let (server, transport, gate) = try await fixture(limit: 4, queued: 8)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         for i in 0..<13 { try await transport.feed(request("r\(i)")) }
         let error = try await reply("r12", from: transport)
         expectWire(error, matches: ["id": "r12", "error": ["code": -32603, "message": "Internal error: Server overloaded"]])
@@ -216,6 +254,7 @@ struct ServerRequestAdmissionTests {
     func noImplicitQueue() async throws {
         for limit in [Int?.none, 1] {
             let (server, transport, gate) = try await fixture(limit: limit)
+            await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
             try await transport.feed(request("a"))
             #expect(await eventually { await gate.names == ["a"] })
             try await transport.feed(request("b"))
@@ -229,7 +268,7 @@ struct ServerRequestAdmissionTests {
     @Test("Queued work enters FIFO and queued cancellation never calls its handler")
     func fifoAndCancellation() async throws {
         let (server, transport, gate) = try await fixture(queued: 3)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("a"))
         #expect(await eventually { await gate.names == ["a"] })
         for id in ["b", "cancelled", "c"] { try await transport.feed(request(id)) }
@@ -246,7 +285,7 @@ struct ServerRequestAdmissionTests {
     @Test("Cancellation of an uncooperative active handler retains capacity until exit")
     func cancelledActiveRetainsSlot() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("active"))
         #expect(await eventually { await gate.names == ["active"] })
         try await transport.feed(cancel("active"))
@@ -263,7 +302,7 @@ struct ServerRequestAdmissionTests {
     @Test("Application response backpressure keeps its slot without blocking ping or refusals")
     func blockedOutput() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
         await gate.open(); await transport.block(ids: ["a"])
         try await transport.feed(request("a"))
         #expect(await eventually { await transport.blockedSendCount == 1 })
@@ -280,7 +319,7 @@ struct ServerRequestAdmissionTests {
     func pingSemantics() async throws {
         let checks = Counter(); let pings = Counter()
         let (server, transport, gate) = try await fixture(check: { _ in await checks.increment() })
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         await server.setHandler(for: Ping.self) { _, _ in await pings.increment(); return .init() }
         try await transport.feed(request("a"))
         #expect(await eventually { await gate.names.count == 1 })
@@ -297,7 +336,7 @@ struct ServerRequestAdmissionTests {
     @Test("A blocked refusal burst cannot starve the separately bounded ping pool or cancellation")
     func boundedControlResponses() async throws {
         let (server, transport, gate) = try await fixture()
-        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
         try await transport.feed(request("a"))
         #expect(await eventually { await gate.names.count == 1 })
         await transport.block(allResponses: true)
@@ -315,7 +354,7 @@ struct ServerRequestAdmissionTests {
     @Test("Single and batch requests share capacity; a larger batch completes through fewer slots")
     func batchAdmission() async throws {
         let (server, transport, gate) = try await fixture(limit: 2, queued: 8)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(.array((0..<5).map { request("batch-\($0)") }))
         #expect(await eventually { await gate.names.count == 2 })
         try await transport.feed(request("outside"))
@@ -333,7 +372,7 @@ struct ServerRequestAdmissionTests {
     @Test("Final batch delivery retains capacity while releasing IDs before sending")
     func blockedBatchDelivery() async throws {
         let (server, transport, gate) = try await fixture(queued: 2)
-        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
         await gate.open(); await transport.block(batches: true)
         await transport.publishBeforeSendReturns()
         try await transport.feed(.array([request("b1"), request("b2")]))
@@ -352,8 +391,8 @@ struct ServerRequestAdmissionTests {
           arguments: [false, true])
     func generationCleanup(eof: Bool) async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        defer { Task { await gate.open(); await server.stop() } }
-        try await transport.feed(request("old")); try await transport.feed(request("never"))
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        try await transport.feed(request("same", name: "old")); try await transport.feed(request("never"))
         #expect(await eventually {
             let names = await gate.names
             let queued = await server.queuedApplicationRequestCount
@@ -366,10 +405,15 @@ struct ServerRequestAdmissionTests {
         else { await server.stop() }
         let next = AdmissionTransport()
         try await server.start(transport: next)
-        try await next.feed(request("new"))
+        let completions = await server.completedAdmissionDispatchCount
+        try await next.feed(request("same", name: "new"))
         #expect(await eventually { await gate.names.contains("new") })
         await gate.release("old")
-        #expect(await eventually { await gate.finished.contains("old") })
+        #expect(await eventually { await server.completedAdmissionDispatchCount > completions })
+        try await next.feed(request("probe", method: Ping.name))
+        _ = try await reply("probe", from: next)
+        try await next.feed(request("capacity-probe"))
+        #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
         #expect(await server.activeApplicationRequestCount == 1)
         #expect(await gate.names.contains("never") == false)
     }
@@ -378,7 +422,7 @@ struct ServerRequestAdmissionTests {
     func elicitationUnderSaturation() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
         let calls = Counter()
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         await server.setHandler(for: AdmissionCall.self) { params, context in
             await calls.increment()
             if params.objectValue?["name"] == "waiting" {
@@ -412,7 +456,7 @@ struct ServerRequestAdmissionTests {
             name: "streams", version: "1", capabilities: [.tools(listChanged: true)],
             configuration: .init(maximumSubscriptionStreams: 1, maximumConcurrentRequests: 1))
         let transport = AdmissionTransport(); let gate = AdmissionGate()
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         await server.setHandler(for: AdmissionCall.self) { _, _ in await gate.call("regular") }
         try await server.start(transport: transport)
         let params: Value = ["notifications": ["toolsListChanged": true], "_meta": [
@@ -425,12 +469,21 @@ struct ServerRequestAdmissionTests {
         try await transport.feed(request("ordinary", stateless: true))
         #expect(await eventually { await gate.names == ["regular"] })
         #expect(await server.listenRequestCount == 1)
+        await gate.open(); _ = try await reply("ordinary", from: transport)
+        #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        try await transport.feed(["jsonrpc": "2.0", "id": "second", "method": "subscriptions/listen", "params": params])
+        let second = try await reply("second", from: transport)
+        #expect(second.objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(await server.listenRequestCount == 1)
+        await server.stop()
+        let closing = try #require(await transport.reply("listen"))
+        #expect(closing.objectValue?["result"] != nil)
     }
 
     @Test("Queued cancellation churn releases payloads and bounds cleared FIFO storage")
     func queueCancellationStorage() async throws {
         let (server, transport, gate) = try await fixture(queued: 2)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("busy"))
         #expect(await eventually { await gate.names == ["busy"] })
         try await transport.feed(request("anchor"))
@@ -453,7 +506,7 @@ struct ServerRequestAdmissionTests {
     @Test("Cancelled IDs may be reused without releasing the replacement's execution slot")
     func cancelledIDReuse() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("same", name: "old"))
         #expect(await eventually { await gate.names == ["old"] })
         try await transport.feed(cancel("same"))
@@ -471,7 +524,7 @@ struct ServerRequestAdmissionTests {
     @Test("A full ping pool still rejects stateless ping with -32601")
     func saturatedStatelessPing() async throws {
         let (server, transport, gate) = try await fixture()
-        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
         await transport.block(allResponses: true)
         for i in 0..<Server.maximumConcurrentPingRequests {
             try await transport.feed(request("p-\(i)", method: Ping.name))
@@ -487,21 +540,23 @@ struct ServerRequestAdmissionTests {
     @Test("Cancellation of a batch's last queued item preserves earlier replies for bounded delivery")
     func cancelledBatchDelivery() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        let pings = Counter()
-        defer { Task { await gate.open(); await server.stop() } }
-        await server.setHandler(for: Ping.self) { _, _ in await pings.increment(); return .init() }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("busy"))
         #expect(await eventually { await gate.names == ["busy"] })
-        try await transport.feed(.array([request("p", method: Ping.name), request("cancelled")]))
-        #expect(await eventually { await pings.value == 1 })
-        #expect(await eventually { await server.activePingRequestCount == 0 })
+        try await transport.feed(.array([
+            ["jsonrpc": "2.0", "id": "p", "method": 7], request("cancelled"),
+        ]))
+        #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
         try await transport.feed(cancel("cancelled"))
         try await transport.feed(request("sync", method: Ping.name))
         _ = try await reply("sync", from: transport)
+        #expect(await server.queuedApplicationRequestCount == 1)
+        #expect(await transport.batch() == nil)
         await gate.release("busy")
         #expect(await eventually { await transport.batch()?.count == 1 })
         let response = try #require(await transport.batch())
         #expect(response.first?.objectValue?["id"] == "p")
+        #expect(response.first?.objectValue?["error"]?.objectValue?["code"] == -32600)
         #expect(await gate.names == ["busy"])
     }
 
@@ -509,7 +564,7 @@ struct ServerRequestAdmissionTests {
     @Test("Capacity is reserved before a suspending HTTP context lookup")
     func admissionBeforeContextLookup() async throws {
         let (server, transport, gate) = try await fixture(queued: 1)
-        defer { Task { await transport.unblockContext(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblockContext(); await gate.open(); await server.stop() }
         await gate.open(); await transport.blockContext()
         try await transport.feed(request("a"))
         #expect(await eventually { await transport.contextLookups == 1 })
@@ -528,7 +583,7 @@ struct ServerRequestAdmissionTests {
         let gate = AdmissionGate()
         let server = Server(name: "http", version: "1", configuration: .init(maximumConcurrentRequests: 1))
         let transport = StatelessHTTPServerTransport()
-        defer { Task { await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         await server.setHandler(for: AdmissionCall.self) { params, _ in
             await gate.call(params.objectValue?["name"]?.stringValue ?? "missing")
         }
@@ -559,7 +614,7 @@ struct ServerRequestAdmissionTests {
           arguments: ["normal", "early", "overload"])
     func reuseAfterDelivery(kind: String) async throws {
         let (server, transport, gate) = try await fixture(limit: 2, queued: 2)
-        defer { Task { await transport.unblock(); await gate.open(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
         await transport.publishBeforeSendReturns()
         await transport.block(ids: ["reuse"])
         if kind == "overload" {
@@ -579,16 +634,23 @@ struct ServerRequestAdmissionTests {
 
     @Test("Queued slow-path and initialize requests retain no raw frames")
     func queuedRawFrames() async throws {
-        let (server, transport, gate) = try await fixture(queued: 2)
-        defer { Task { await gate.open(); await server.stop() } }
+        let (server, transport, gate) = try await fixture(queued: 3)
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
         try await transport.feed(request("busy"))
         #expect(await eventually { await gate.names == ["busy"] })
+        let fast = try JSONEncoder().encode(request("fast"))
+        await transport.feedRaw(fast)
+        #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
+        #expect(await server.queuedApplicationRequestRawByteCount == fast.count)
         let data = try JSONEncoder().encode(request("slow"))
         let escaped = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "method", with: "meth\\u006fd")
         await transport.feedRaw(Data(escaped.utf8))
         try await transport.feed(request("init", method: Initialize.name))
-        #expect(await eventually { await server.queuedApplicationRequestCount == 2 })
-        #expect(await server.queuedApplicationRequestRawByteCount == 0)
+        #expect(await eventually { await server.queuedApplicationRequestCount == 3 })
+        #expect(await server.queuedApplicationRequestRawByteCount == fast.count)
+        await gate.open()
+        let slow = try await reply("slow", from: transport)
+        #expect(slow.objectValue?["result"] != nil)
     }
 
     @Test("Saturated ping validates missing version and malformed progress tokens",
@@ -598,7 +660,7 @@ struct ServerRequestAdmissionTests {
             protocolVersions: Version.stateless, maximumConcurrentRequests: 1))
         let transport = AdmissionTransport()
         try await server.start(transport: transport)
-        defer { Task { await transport.unblock(); await server.stop() } }
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await server.stop() }
         await transport.block(ids: Set((0..<4).map { "held-\($0)" }))
         for i in 0..<4 { try await transport.feed(request("held-\(i)", method: Ping.name)) }
         #expect(await eventually { await transport.blockedSendCount == 4 })
@@ -611,6 +673,233 @@ struct ServerRequestAdmissionTests {
         try await transport.feed(probe)
         let response = try await reply("probe", from: transport)
         #expect(response.objectValue?["error"]?.objectValue?["code"] == -32602)
+    }
+
+    @Test("Mixed batches cannot consume standalone ping delivery slots")
+    func mixedBatchPingIsolation() async throws {
+        let (server, transport, gate) = try await fixture(queued: 1)
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        await gate.open(); await transport.block(batches: true)
+        try await transport.feed(.array([request("app"), request("batch-ping", method: Ping.name)]))
+        #expect(await eventually { await transport.blockedSendCount == 1 })
+        #expect(await server.activeApplicationRequestCount == 1)
+        #expect(await server.activePingRequestCount == 0)
+        try await transport.feed(request("health", method: Ping.name))
+        let health = try await reply("health", from: transport)
+        #expect(health.objectValue?["result"] != nil)
+    }
+
+    @Test("Mixed and all-refused batches complete and release refused IDs", arguments: [false, true])
+    func refusedBatches(allRefused: Bool) async throws {
+        let (server, transport, gate) = try await fixture()
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        if allRefused {
+            try await transport.feed(request("busy"))
+            #expect(await eventually { await gate.names == ["busy"] })
+        }
+        try await transport.feed(.array([request("one"), request("two")]))
+        if !allRefused {
+            #expect(await eventually { await gate.names == ["one"] })
+            await gate.open()
+        }
+        #expect(await eventually { await transport.batch()?.count == 2 })
+        let response = try #require(await transport.batch())
+        #expect(response[1].objectValue?["error"]?.objectValue?["code"] == -32603)
+        if allRefused { #expect(response[0].objectValue?["error"]?.objectValue?["code"] == -32603) }
+        else { #expect(response[0].objectValue?["result"] != nil) }
+        try await transport.feed(request("two", method: Ping.name))
+        let reused = try await reply("two", from: transport)
+        #expect(reused.objectValue?["result"] != nil)
+    }
+
+    @Test("Queued and completed batch IDs remain protected before aggregate delivery", arguments: [false, true])
+    func duplicateAdmissionIDs(batch: Bool) async throws {
+        let (server, transport, gate) = try await fixture(limit: batch ? 2 : 1, queued: 1)
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        if batch {
+            try await transport.feed(.array([request("owned"), request("busy")]))
+            #expect(await eventually { await gate.names.count == 2 })
+            await gate.release("owned")
+            #expect(await eventually { await server.completedAdmissionDispatchCount == 1 })
+        } else {
+            try await transport.feed(request("busy")); try await transport.feed(request("owned"))
+            #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
+        }
+        try await transport.feed(request("owned", method: Ping.name))
+        let duplicate = try await reply("owned", from: transport)
+        #expect(duplicate.objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test("IDs queued behind a blocked refusal remain protected")
+    func duplicateRefusalID() async throws {
+        let (server, transport, gate) = try await fixture()
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        try await transport.feed(request("busy"))
+        #expect(await eventually { await gate.names == ["busy"] })
+        await transport.block(ids: ["blocked"])
+        try await transport.feed(request("blocked"))
+        #expect(await eventually { await transport.blockedSendCount == 1 })
+        try await transport.feed(request("owned")); try await transport.feed(request("owned"))
+        try await transport.feed(request("sync", method: Ping.name)); _ = try await reply("sync", from: transport)
+        await transport.unblock()
+        #expect(await eventually {
+            await transport.messages.filter { $0.objectValue?["id"] == "owned" }.count == 2
+        })
+        let codes = await transport.messages.filter { $0.objectValue?["id"] == "owned" }
+            .compactMap { $0.objectValue?["error"]?.objectValue?["code"]?.intValue }
+        #expect(codes == [-32603, -32600])
+    }
+
+    @Test("Dropping an overload reply at queue capacity releases its ID")
+    func droppedRefusalID() async throws {
+        let (server, transport, gate) = try await fixture()
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        try await transport.feed(request("busy"))
+        #expect(await eventually { await gate.names == ["busy"] })
+        await transport.block(ids: ["fill-0"])
+        for i in 0..<Server.errorReplyQueueCapacity { try await transport.feed(request("fill-\(i)")) }
+        #expect(await eventually { await server.inFlightErrorReplyCount == Server.errorReplyQueueCapacity })
+        try await transport.feed(request("dropped"))
+        try await transport.feed(request("sync", method: Ping.name)); _ = try await reply("sync", from: transport)
+        await transport.unblock()
+        #expect(await eventually { await server.inFlightErrorReplyCount == 0 })
+        try await transport.feed(request("dropped", method: Ping.name))
+        let reused = try await reply("dropped", from: transport)
+        #expect(reused.objectValue?["result"] != nil)
+    }
+
+    @Test("All-cancelled batches emit no empty reply and free IDs", arguments: [false, true])
+    func cancelledEntireBatch(sameBatch: Bool) async throws {
+        let (server, transport, gate) = try await fixture(queued: 2)
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        if sameBatch {
+            try await transport.feed(.array([request("one"), cancel("one")]))
+        } else {
+            try await transport.feed(request("busy"))
+            #expect(await eventually { await gate.names == ["busy"] })
+            try await transport.feed(.array([request("one"), request("two")]))
+            #expect(await eventually { await server.queuedApplicationRequestCount == 2 })
+            try await transport.feed(cancel("one")); try await transport.feed(cancel("two"))
+        }
+        try await transport.feed(request("sync", method: Ping.name)); _ = try await reply("sync", from: transport)
+        #expect(await server.queuedApplicationRequestCount == 0)
+        #expect(await transport.batch() == nil)
+        try await transport.feed(request("one", method: Ping.name))
+        let reused = try await reply("one", from: transport)
+        #expect(reused.objectValue?["result"] != nil)
+    }
+
+    @Test("A cancelled pre-handler batch item releases its ID before its sibling finishes")
+    func cancelledStartingBatchItem() async throws {
+        let (server, transport, gate) = try await fixture(limit: 2)
+        await AdmissionCleanup.actions?.append { await transport.unblockContext(); await gate.open(); await server.stop() }
+        await transport.blockContext()
+        try await transport.feed(.array([request("cancelled"), request("sibling")]))
+        #expect(await eventually { await transport.contextLookups == 2 })
+        try await transport.feed(cancel("cancelled"))
+        // This ping's early rejection synchronizes past cancellation without a context lookup.
+        try await transport.feed(request("sync", method: "unknown")); _ = try await reply("sync", from: transport)
+        await transport.unblockContext()
+        #expect(await eventually { await server.completedAdmissionDispatchCount >= 1 })
+        try await transport.feed(request("cancelled", method: Ping.name))
+        let reused = try await reply("cancelled", from: transport)
+        #expect(reused.objectValue?["result"] != nil)
+        #expect(await gate.names == ["sibling"])
+    }
+
+    @Test("Handshake ping overflow returns -32603")
+    func saturatedHandshakePing() async throws {
+        let (server, transport, gate) = try await fixture()
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        await server.setHandler(for: Ping.self) { _, context in
+            _ = await gate.call("ping-\(context.requestID)"); return .init()
+        }
+        for i in 0..<4 { try await transport.feed(request("ping-\(i)", method: Ping.name)) }
+        #expect(await eventually { await server.activePingRequestCount == 4 })
+        try await transport.feed(request("overflow", method: Ping.name))
+        let overflow = try await reply("overflow", from: transport)
+        #expect(overflow.objectValue?["error"]?.objectValue?["code"] == -32603)
+    }
+
+    @Test("EOF before dispatch enters the handler clears starting IDs and unopened listen tasks")
+    func eofBeforeDispatch() async throws {
+        let (server, transport, gate) = try await fixture(limit: 2)
+        let dispatch = AdmissionGate()
+        await AdmissionCleanup.actions?.append { await dispatch.open(); await gate.open(); await server.stop() }
+        await server.pauseAdmissionDispatch { _ = await dispatch.call("paused") }
+        try await transport.feed(request("ordinary"))
+        try await transport.feed(request("listen", method: OpenSubscriptionStream.name))
+        #expect(await eventually { await dispatch.names.count == 2 })
+        await transport.finishInbound(); try await server.waitUntilFinished()
+        await dispatch.open()
+        #expect(await eventually { await server.completedAdmissionDispatchCount == 2 })
+        #expect(await server.startingRequestCount == 0)
+        #expect(await server.listenRequestCount == 0)
+    }
+
+    @Test("Batched listeners release application capacity after registration")
+    func batchedListenCapacity() async throws {
+        let server = Server(name: "batch-listen", version: "1", capabilities: [.tools(listChanged: true)],
+                            configuration: .init(maximumSubscriptionStreams: 1, maximumConcurrentRequests: 1))
+        let transport = AdmissionTransport()
+        await AdmissionCleanup.actions?.append { await server.stop() }
+        await server.setHandler(for: AdmissionCall.self) { _, _ in .null }
+        try await server.start(transport: transport)
+        let params: Value = ["notifications": ["toolsListChanged": true], "_meta": [
+            MetaKey.protocolVersion: "2026-07-28", MetaKey.clientCapabilities: [:],
+        ]]
+        try await transport.feed(.array([["jsonrpc": "2.0", "id": "listen", "method": "subscriptions/listen", "params": params]]))
+        #expect(await eventually { await transport.outgoing(SubscriptionsAcknowledgedNotification.name) != nil })
+        #expect(await server.activeApplicationRequestCount == 0)
+        try await transport.feed(request("ordinary", stateless: true))
+        let ordinary = try await reply("ordinary", from: transport)
+        #expect(ordinary.objectValue?["result"] != nil)
+        #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        try await transport.feed(["jsonrpc": "2.0", "id": "second", "method": "subscriptions/listen", "params": params])
+        let second = try await reply("second", from: transport)
+        #expect(second.objectValue?["error"]?.objectValue?["code"] == -32600)
+    }
+
+    @Test("Malformed fast-path parameters are decoded only after queued work is admitted")
+    func queuedMalformedParameters() async throws {
+        let (server, transport, gate) = try await fixture(queued: 1)
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        await server.setHandler(for: AdmissionIntegerCall.self) { _, _ in .null }
+        try await transport.feed(request("busy"))
+        #expect(await eventually { await gate.names == ["busy"] })
+        try await transport.feed(request("malformed", method: AdmissionIntegerCall.name))
+        #expect(await eventually { await server.queuedApplicationRequestCount == 1 })
+        #expect(await server.queuedApplicationRequestRawByteCount > 0)
+        #expect(await transport.reply("malformed") == nil)
+        await gate.open()
+        let malformed = try await reply("malformed", from: transport)
+        #expect(malformed.objectValue?["error"] != nil)
+        #expect(await server.queuedApplicationRequestCount == 0)
+        let completions = await server.completedAdmissionDispatchCount
+        #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        try await transport.feed(request("malformed", method: Ping.name))
+        #expect(await eventually { await server.completedAdmissionDispatchCount > completions })
+        let replies = await transport.messages.filter { $0.objectValue?["id"] == "malformed" }
+        #expect(replies.last?.objectValue?["result"] != nil)
+    }
+
+    @Test("Indexed cancellation preserves FIFO order through compaction and unknown-ID bursts")
+    func indexedCancellation() async throws {
+        let (server, transport, gate) = try await fixture(queued: 160)
+        await AdmissionCleanup.actions?.append { await gate.open(); await server.stop() }
+        try await transport.feed(request("busy"))
+        #expect(await eventually { await gate.names == ["busy"] })
+        for i in 0..<160 { try await transport.feed(request("q-\(i)")) }
+        #expect(await eventually { await server.queuedApplicationRequestCount == 160 })
+        for i in 0..<160 {
+            try await transport.feed(cancel("missing-\(i)"))
+            if i % 2 == 0 { try await transport.feed(cancel("q-\(i)")) }
+        }
+        try await transport.feed(request("sync", method: Ping.name)); _ = try await reply("sync", from: transport)
+        #expect(await server.queuedApplicationRequestCount == 80)
+        await gate.open()
+        _ = try await reply("q-159", from: transport)
+        #expect(await gate.names == ["busy"] + stride(from: 1, to: 160, by: 2).map { "q-\($0)" })
     }
 
 }

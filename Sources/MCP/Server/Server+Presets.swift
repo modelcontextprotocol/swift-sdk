@@ -77,6 +77,7 @@ extension Server.Configuration: ExpressibleByArrayLiteral {
         }
 
         /// Sets the maximum number of application requests waiting in FIFO order.
+        /// Applies only when ``Server/Configuration/maximumConcurrentRequests`` is non-`nil`.
         ///
         /// - Parameter limit: See ``Server/Configuration/maximumQueuedRequests``.
         /// - Returns: A configuration option setting ``Server/Configuration/maximumQueuedRequests``.
