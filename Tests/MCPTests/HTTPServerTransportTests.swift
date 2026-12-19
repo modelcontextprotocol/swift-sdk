@@ -4047,6 +4047,336 @@ struct HTTPRequestValidatorTests {
         #expect(await validation.value?.statusCode == 403)
         #expect(await log.names == ["first", "second"])
     }
+
+    @Test("ContentTypeValidator matches application/json case-insensitively and rejects malformed values")
+    func contentTypeValidatorMediaTypeParsing() {
+        let validator = ContentTypeValidator()
+        let postContext = HTTPValidationContext(method: "POST")
+
+        let accepted = [
+            "application/json",
+            "Application/JSON",
+            "APPLICATION/JSON; charset=utf-8",
+            "Application/Json;charset=\"utf-8\"",
+            "\tapplication/JSON ; version=\"1,2\"; charset=utf-8",
+            "application/json;",
+            "application/json; ; charset=utf-8",
+            "application/json; ext=\"a\\\"b,c\"",
+            "application/json; ext=\"a\\\\\"",
+        ]
+        for header in accepted {
+            let request = HTTPRequest(method: "POST", headers: [HTTPHeaderName.contentType: header])
+            #expect(validator.validate(request, context: postContext) == nil, "Expected 200/pass for Content-Type: \(header)")
+        }
+
+        let rejected = [
+            "",
+            "text/plain",
+            "application/jsonl",
+            "application/json-seq",
+            "application/json+ld",
+            "application / json",
+            "; application/json",
+            "text/plain; application/json",
+            "application/json; charset=utf-8, text/plain",
+            "application/json; charset=\"utf-8",
+            "application/json; charset=\"utf-8\"trailing",
+            "application/json; ext=\"a\\\"",
+            "application/json; ext=\"a\nb\"",
+            "application/json; ext=\"a\rb\"",
+            "application/json; ext=\"a\0b\"",
+            "application/json; ext=\"a\u{7F}b\"",
+            "application/json; ext=\"a\\\nb\"",
+            "application/json; charset = utf-8",
+            "application/json; charset= utf-8",
+            "application/json; charset",
+            "application/json; =utf-8",
+            "application/json; charset=",
+            "application/json; charset=utf/8",
+            "\u{00A0}application/json",
+        ]
+        for header in rejected {
+            let request = HTTPRequest(method: "POST", headers: [HTTPHeaderName.contentType: header])
+            #expect(
+                validator.validate(request, context: postContext)?.statusCode == 415,
+                "Expected 415 for Content-Type: \(header)")
+        }
+
+        // Missing Content-Type header on POST.
+        #expect(validator.validate(HTTPRequest(method: "POST"), context: postContext)?.statusCode == 415)
+
+        // Repeated Content-Type header field lines and mixed-case duplicate keys (RFC 9110 §5.3).
+        let repeatedMixed = HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.contentType, "application/json; charset=utf-8"),
+                (HTTPHeaderName.contentType, "text/plain"),
+            ])
+        #expect(validator.validate(repeatedMixed, context: postContext)?.statusCode == 415)
+
+        let repeatedSame = HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.contentType, "application/json"),
+                (HTTPHeaderName.contentType, "application/json"),
+            ])
+        #expect(validator.validate(repeatedSame, context: postContext)?.statusCode == 415)
+
+        let repeatedDictionaryKeys = HTTPRequest(
+            method: "POST",
+            headers: ["Content-Type": "application/json", "content-type": "application/json"])
+        #expect(validator.validate(repeatedDictionaryKeys, context: postContext)?.statusCode == 415)
+
+        // Non-POST requests are exempt.
+        #expect(
+            validator.validate(
+                HTTPRequest(method: "GET", headers: [HTTPHeaderName.contentType: "text/plain"]),
+                context: HTTPValidationContext(method: "GET")) == nil)
+    }
+
+    @Test("AcceptHeaderValidator parses media ranges case-insensitively and honors exact match and q=0")
+    func acceptHeaderValidatorMediaRangeParsing() {
+        let sseValidator = AcceptHeaderValidator(mode: .requiresEventStream)
+        let jsonValidator = AcceptHeaderValidator(mode: .requiresJSON)
+        let postContext = HTTPValidationContext(method: "POST")
+        let getContext = HTTPValidationContext(method: "GET")
+
+        // Missing Accept header is rejected for POST (both modes) and GET.
+        #expect(jsonValidator.validate(HTTPRequest(method: "POST"), context: postContext)?.statusCode == 406)
+        #expect(sseValidator.validate(HTTPRequest(method: "POST"), context: postContext)?.statusCode == 406)
+        #expect(sseValidator.validate(HTTPRequest(method: "GET"), context: getContext)?.statusCode == 406)
+        #expect(jsonValidator.validate(HTTPRequest(method: "GET"), context: getContext)?.statusCode == 406)
+
+        // Equal-argument internal helper contract.
+        let jsonOnlyReq = HTTPRequest(method: "POST", headers: [HTTPHeaderName.accept: "Application/JSON"])
+        let equalAccepted = HTTPMediaType.accepts(ContentType.json, and: ContentType.json, in: jsonOnlyReq)
+        #expect(equalAccepted.first && equalAccepted.second)
+        let equalRejected = HTTPMediaType.accepts(ContentType.sse, and: ContentType.sse, in: jsonOnlyReq)
+        #expect(!equalRejected.first && !equalRejected.second)
+
+        let acceptedBoth = [
+            "application/json, text/event-stream",
+            "Application/JSON, Text/Event-Stream",
+            "APPLICATION/JSON; charset=utf-8; q=0.9, TEXT/EVENT-STREAM; Q=0.8",
+            "application/json; ext=\"a;q=0\", text/event-stream; ext=\"b,c\"; q=1.000",
+            "application/json; q=0.001, text/event-stream; q=1.",
+            "application/json; q=0.8; ext, text/event-stream; q=0.5; ext=1; flag",
+            "application/json; q=0.8; ext=\"a;b\", text/event-stream; q=1",
+            ", Application/JSON ; , Text/Event-Stream ;;",
+            "application/json; charset=latin1; q=0, application/json; charset=utf-8; q=1, text/event-stream",
+        ]
+        for header in acceptedBoth {
+            let request = HTTPRequest(method: "POST", headers: [HTTPHeaderName.accept: header])
+            #expect(sseValidator.validate(request, context: postContext) == nil, "Expected pass for Accept: \(header)")
+            #expect(jsonValidator.validate(request, context: postContext) == nil, "Expected pass for Accept: \(header)")
+        }
+
+        // Multiple Accept field lines and mixed-case dictionary keys.
+        let multiLine = HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.accept, "Application/JSON"),
+                (HTTPHeaderName.accept, "Text/Event-Stream"),
+            ])
+        #expect(sseValidator.validate(multiLine, context: postContext) == nil)
+
+        // Bare q=0 on a second Accept field line vetoes an earlier positive line.
+        let multiLineVeto = HTTPRequest(
+            method: "POST",
+            headerFields: [
+                (HTTPHeaderName.accept, "application/json"),
+                (HTTPHeaderName.accept, "application/json; q=0"),
+            ])
+        #expect(jsonValidator.validate(multiLineVeto, context: postContext)?.statusCode == 406)
+
+        let multiCaseKeys = HTTPRequest(
+            method: "POST",
+            headers: ["Accept": "Application/JSON", "accept": "Text/Event-Stream"])
+        #expect(sseValidator.validate(multiCaseKeys, context: postContext) == nil)
+
+        // GET accepts mixed-case text/event-stream.
+        for header in ["Text/Event-Stream", "text/html; q=0.5, TEXT/EVENT-STREAM; Q=0.9"] {
+            let request = HTTPRequest(method: "GET", headers: [HTTPHeaderName.accept: header])
+            #expect(sseValidator.validate(request, context: getContext) == nil, "Expected GET pass for Accept: \(header)")
+            #expect(jsonValidator.validate(request, context: getContext) == nil, "Expected GET pass for Accept: \(header)")
+        }
+
+        // Invalid prefixes, substrings, q=0, malformed q, quoted smuggling, and wildcards -> 406.
+        let rejectedJSON = [
+            "",
+            "application/jsonl",
+            "application/json-seq",
+            "application/json+ld",
+            "application / json",
+            "; application/json",
+            "application/json; q=0",
+            "application/json; q=0.0",
+            "application/json; q=0.00",
+            "application/json; q=0.000",
+            "application/json; q=0.",
+            "Application/JSON; Q=0",
+            "application/json; charset=utf-8; q=0",
+            "application/json; ext=\"a\\\"b\"; q=0",
+            "application/json; q=0.0000",
+            "application/json; q=01",
+            "application/json; q=10",
+            "application/json; q=0.a",
+            "application/json; q=1.a",
+            "application/json; q=1.5",
+            "application/json; q=2",
+            "application/json; q=-0.5",
+            "application/json; q=abc",
+            "application/json; q=",
+            "application/json; q=\"0\"",
+            "application/json; q",
+            "application/json; q = 0",
+            "application/json; q=0; q=1",
+            "application/json; q=1; q=0",
+            "application/json; charset",
+            "application/json; charset; q=0.8",
+            "application/json; q=0.8; q",
+            "application/json; q=0.8; bad/ext",
+            "application/json, application/json; q=0",
+            "application/json; q=0, application/json",
+            "application/json, application/json; q=0; ext=1",
+            "application/json; charset=utf-8; q=1, application/json; q=0",
+            "application/json; ext=\"a\nb\"",
+            "application/json; ext=\"a\u{7F}b\"",
+            "application/json; ext=\"a\\\rb\"",
+            "text/plain; ext=\"foo, application/json\"",
+            "text/plain; ext=\"unterminated, application/json",
+            "application/json; ext=\"unterminated",
+            "*/*",
+            "application/*",
+            "text/*",
+        ]
+        for header in rejectedJSON {
+            let request = HTTPRequest(method: "POST", headers: [HTTPHeaderName.accept: header])
+            #expect(
+                jsonValidator.validate(request, context: postContext)?.statusCode == 406,
+                "Expected 406 (requiresJSON) for Accept: \(header)")
+        }
+
+        let rejectedEventStreamPOST = [
+            "application/json, text/event-stream2",
+            "application/json, text/event-stream-v2",
+            "application/json, text/event-stream; q=0",
+            "application/json, text/event-stream, text/event-stream; q=0",
+            "application/json; q=0, text/event-stream",
+            "application/json, text/plain; ext=\"a, text/event-stream\"",
+            "*/*",
+        ]
+        for header in rejectedEventStreamPOST {
+            let request = HTTPRequest(method: "POST", headers: [HTTPHeaderName.accept: header])
+            #expect(
+                sseValidator.validate(request, context: postContext)?.statusCode == 406,
+                "Expected 406 (requiresEventStream) for Accept: \(header)")
+        }
+
+        let rejectedGET = [
+            "text/event-stream2",
+            "text/event-stream; q=0",
+            "Text/Event-Stream; Q=0.000",
+            "text/event-stream, text/event-stream; q=0",
+            "text/plain; ext=\"a, text/event-stream\"",
+            "text/*",
+            "*/*",
+        ]
+        for header in rejectedGET {
+            let request = HTTPRequest(method: "GET", headers: [HTTPHeaderName.accept: header])
+            #expect(
+                sseValidator.validate(request, context: getContext)?.statusCode == 406,
+                "Expected 406 (GET) for Accept: \(header)")
+        }
+    }
+
+    @Test("StatefulHTTPServerTransport handles mixed-case media types and rejects invalid prefixes and q=0", .timeLimit(.minutes(2)))
+    func statefulTransportMediaTypeAndAcceptValidation() async throws {
+        let transport = StatefulHTTPServerTransport(keepAliveInterval: nil)
+        try await transport.connect()
+        do {
+            let initBody = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#.utf8)
+
+            // Invalid prefix, q=0, and leading semicolon rejected before creating a session.
+            let badPrefix = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        HTTPHeaderName.contentType: "application/json",
+                        HTTPHeaderName.accept: "application/jsonl, text/event-stream",
+                    ],
+                    body: initBody))
+            #expect(badPrefix.statusCode == 406)
+            #expect(badPrefix.headers[HTTPHeaderName.sessionID] == nil)
+
+            let zeroQuality = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        HTTPHeaderName.contentType: "application/json",
+                        HTTPHeaderName.accept: "application/json; q=0, text/event-stream",
+                    ],
+                    body: initBody))
+            #expect(zeroQuality.statusCode == 406)
+            #expect(zeroQuality.headers[HTTPHeaderName.sessionID] == nil)
+
+            let leadingSemicolon = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        HTTPHeaderName.contentType: "; application/json",
+                        HTTPHeaderName.accept: "application/json, text/event-stream",
+                    ],
+                    body: initBody))
+            #expect(leadingSemicolon.statusCode == 415)
+            #expect(leadingSemicolon.headers[HTTPHeaderName.sessionID] == nil)
+
+            // Mixed-case Content-Type and Accept succeed on initialize and GET.
+            let initialized = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        HTTPHeaderName.contentType: "Application/JSON; charset=utf-8",
+                        HTTPHeaderName.accept: "Application/JSON, Text/Event-Stream",
+                    ],
+                    body: initBody))
+            #expect(initialized.statusCode == 200)
+            let sessionID = try #require(initialized.headers[HTTPHeaderName.sessionID])
+
+            // Invalid GET Accept headers are rejected with 406 without disclosing the session ID.
+            for badGetAccept in ["text/event-stream; q=0", "text/event-stream2"] {
+                let badGet = await transport.handleRequest(
+                    HTTPRequest(
+                        method: "GET",
+                        headers: [
+                            HTTPHeaderName.sessionID: sessionID,
+                            HTTPHeaderName.accept: badGetAccept,
+                        ]))
+                #expect(badGet.statusCode == 406, "Expected 406 on GET for Accept: \(badGetAccept)")
+                #expect(badGet.headers[HTTPHeaderName.sessionID] == nil)
+            }
+
+            let getResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "GET",
+                    headers: [
+                        HTTPHeaderName.sessionID: sessionID,
+                        HTTPHeaderName.accept: "Text/Event-Stream; Q=0.8",
+                    ]))
+            #expect(getResponse.statusCode == 200)
+            #expect(getResponse.headers[HTTPHeaderName.contentType] == ContentType.sse)
+            guard case .stream = getResponse.body else {
+                Issue.record("Expected SSE stream on GET, got non-stream body")
+                await transport.disconnect()
+                return
+            }
+        } catch {
+            await transport.disconnect()
+            throw error
+        }
+        await transport.disconnect()
+    }
 }
 
 // MARK: - Suspension Probes

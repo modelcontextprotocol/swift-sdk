@@ -1052,6 +1052,127 @@ struct StatelessHTTPTests {
         #expect(await server.openSubscriptionCount == 0)
     }
 
+    @Test(
+        "Stateless listen and streamed notifications parse Accept and Content-Type per RFC 9110",
+        .timeLimit(.minutes(2)))
+    func testStatelessMediaTypeAndAcceptValidation() async throws {
+        let server = Server(
+            info: .init(name: "media-type", version: "1.0"),
+            capabilities: .init(tools: .init(listChanged: true)))
+        await server.setHandler(for: CallTool.self) { _, context in
+            try await context.reportProgress(1, total: 2)
+            return .init(content: [.text("done")])
+        }
+        let transport = try await start(server)
+        do {
+            let listenBody =
+                #"{"jsonrpc":"2.0","id":"L-case","method":"subscriptions/listen","params":\#(statelessParams(#""notifications":{"toolsListChanged":true}"#))}"#
+
+            // Invalid SSE prefix, q=0, and quoted smuggling must be rejected with 406 on subscriptions/listen.
+            for badAccept in [
+                "application/json, text/event-stream-v2",
+                "application/json, text/event-stream; q=0",
+                "application/json, Text/Event-Stream; Q=0.000",
+                "application/json, text/plain; ext=\"text/event-stream\"",
+            ] {
+                let rejected = await transport.handleRequest(statelessRequest(listenBody, accept: badAccept))
+                #expect(rejected.statusCode == 406, "Expected 406 on listen for Accept: \(badAccept)")
+                expectWire(
+                    try bodyJSON(rejected),
+                    matches: try wireJSON(#"{"id":"L-case","error":{"code":-32600}}"#))
+            }
+            #expect(await server.openSubscriptionCount == 0)
+
+            // Malformed and repeated Content-Type headers are rejected with 415 and echo the request id.
+            let pingBody = #"{"jsonrpc":"2.0","id":"ct-415","method":"ping"}"#
+            for badType in ["; application/json", "application/json; charset=utf-8, text/plain"] {
+                let rejected = await transport.handleRequest(
+                    statelessRequest(pingBody, extraHeaders: [HTTPHeaderName.contentType: badType]))
+                #expect(rejected.statusCode == 415, "Expected 415 for Content-Type: \(badType)")
+                expectWire(
+                    try bodyJSON(rejected),
+                    matches: try wireJSON(#"{"id":"ct-415","error":{"code":-32600}}"#))
+            }
+            let repeatedCT = HTTPRequest(
+                method: "POST",
+                headerFields: [
+                    (HTTPHeaderName.contentType, "application/json; charset=utf-8"),
+                    (HTTPHeaderName.contentType, "text/plain"),
+                    (HTTPHeaderName.accept, "application/json"),
+                ],
+                body: Data(pingBody.utf8),
+                path: "/mcp")
+            let repeatedCTResponse = await transport.handleRequest(repeatedCT)
+            #expect(repeatedCTResponse.statusCode == 415)
+            expectWire(
+                try bodyJSON(repeatedCTResponse),
+                matches: try wireJSON(#"{"id":"ct-415","error":{"code":-32600}}"#))
+
+            // Mixed-case Content-Type and Accept succeed on subscriptions/listen.
+            do {
+                let listenResponse = await transport.handleRequest(
+                    statelessRequest(
+                        listenBody,
+                        accept: "Application/JSON, Text/Event-Stream",
+                        extraHeaders: [HTTPHeaderName.contentType: "Application/JSON; charset=utf-8"]))
+                #expect(listenResponse.statusCode == 200)
+                #expect(listenResponse.headers[HTTPHeaderName.contentType] == "text/event-stream")
+                guard case .stream(let listenStream) = listenResponse.body else {
+                    Issue.record("Expected SSE stream for mixed-case listen, got \(listenResponse.statusCode)")
+                    await server.stop()
+                    return
+                }
+                var sawAck = false
+                for try await chunk in listenStream {
+                    if String(decoding: chunk, as: UTF8.self).contains("notifications/subscriptions/acknowledged") {
+                        sawAck = true
+                        break
+                    }
+                }
+                #expect(sawAck)
+            }
+
+            // Mixed-case Accept on normal POST preserves streamed progress notifications (not dropped).
+            let callBody =
+                #"{"jsonrpc":"2.0","id":"p-case","method":"tools/call","params":{"name":"echo","_meta":{"progressToken":"t","io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#
+            let mixedCaseCall = await transport.handleRequest(
+                statelessRequest(
+                    callBody,
+                    accept: "Application/JSON; q=0.9, Text/Event-Stream; Q=0.8",
+                    extraHeaders: [HTTPHeaderName.contentType: "Application/JSON; charset=utf-8"]))
+            guard case .stream(let callStream) = mixedCaseCall.body else {
+                Issue.record("Expected SSE stream for mixed-case Accept, got \(mixedCaseCall.statusCode)")
+                await server.stop()
+                return
+            }
+            #expect(mixedCaseCall.headers[HTTPHeaderName.contentType] == "text/event-stream")
+            var streamText = ""
+            for try await chunk in callStream { streamText += String(decoding: chunk, as: UTF8.self) }
+            #expect(streamText.contains("notifications/progress"))
+            #expect(streamText.contains(#""id":"p-case""#))
+
+            // q=0 or unrelated SSE prefix on normal POST must not open an SSE stream.
+            for noSSEAccept in [
+                "application/json, text/event-stream; q=0",
+                "application/json, text/event-stream2",
+                "application/json, text/plain; ext=\"text/event-stream\"",
+            ] {
+                let jsonResponse = await transport.handleRequest(statelessRequest(callBody, accept: noSSEAccept))
+                #expect(jsonResponse.statusCode == 200, "Expected JSON 200 for Accept: \(noSSEAccept)")
+                #expect(
+                    jsonResponse.headers[HTTPHeaderName.contentType] == "application/json",
+                    "Expected application/json response (no SSE) for Accept: \(noSSEAccept)")
+                expectWire(
+                    try bodyJSON(jsonResponse),
+                    matches: try wireJSON(#"{"id":"p-case","result":{"content":[{"text":"done"}]}}"#))
+            }
+        } catch {
+            await server.stop()
+            throw error
+        }
+        await server.stop()
+    }
+
     @Test("subscriptions/listen honors resource URIs when resources.subscribe is derived from handlers")
     func testListenHonorsDerivedResourceSubscribe() async throws {
         let server = Server(name: "listen-derived", version: "1.0")

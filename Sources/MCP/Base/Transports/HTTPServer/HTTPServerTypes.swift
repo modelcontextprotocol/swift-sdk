@@ -203,6 +203,38 @@ public struct HTTPRequest: Sendable {
             .map(\.value)
     }
 
+    /// Invokes `body` with each header value whose field name matches `name`
+    /// case-insensitively without allocating an intermediate array.
+    ///
+    /// Return `false` from `body` to stop iterating early. Order is unspecified
+    /// for dictionary-backed requests; callers must only rely on order-independent
+    /// aggregation.
+    func forEachHeaderValue(named name: String, _ body: (String) -> Bool) {
+        let fastASCII = hasOnlyASCIIHeaderNames && Self.isASCII(name)
+        let lowercasedName = fastASCII ? "" : name.lowercased()
+        if let fieldLines {
+            for line in fieldLines {
+                let matched =
+                    fastASCII
+                    ? Self.asciiCaseInsensitiveEquals(line.name, name)
+                    : line.name.lowercased() == lowercasedName
+                if matched, !body(line.value) {
+                    return
+                }
+            }
+            return
+        }
+        for (key, value) in headers {
+            let matched =
+                fastASCII
+                ? Self.asciiCaseInsensitiveEquals(key, name)
+                : key.lowercased() == lowercasedName
+            if matched, !body(value) {
+                return
+            }
+        }
+    }
+
     @inline(__always)
     private static func isASCII(_ s: String) -> Bool {
         if let fast = s.utf8.withContiguousStorageIfAvailable({ buf -> Bool in

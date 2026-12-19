@@ -656,9 +656,8 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 return .error(statusCode: 400, mismatch, id: requestID)
             }
             let isSubscriptionStream = method == OpenSubscriptionStream.name
-            if isSubscriptionStream,
-                !(request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
-            {
+            let acceptsSSE = HTTPMediaType.accepts(ContentType.sse, in: request)
+            if isSubscriptionStream, !acceptsSSE {
                 return .error(
                     statusCode: 406,
                     .invalidRequest("\(OpenSubscriptionStream.name) requires Accept: \(ContentType.sse)"),
@@ -670,6 +669,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
                 idValueRange: scannedIDRange,
                 isSubscriptionStream: isSubscriptionStream,
                 isStateless: request.statelessProtocolVersion != nil || !servesHandshake,
+                acceptsSSE: acceptsSSE,
                 request: request
             )
         }
@@ -745,6 +745,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         idValueRange: Range<Int>?,
         isSubscriptionStream: Bool,
         isStateless: Bool,
+        acceptsSSE: Bool,
         request: HTTPRequest
     ) async -> HTTPResponse {
         let internalID = ID.string("mcp-http-\(UUID().uuidString)")
@@ -769,7 +770,6 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
             outgoing: continuation)
         incomingContinuation.yield(rewritten)
 
-        let acceptsSSE = (request.value(forHeader: HTTPHeaderName.accept) ?? "").contains(ContentType.sse)
         let logger = self.logger
         let keepAliveInterval = self.keepAliveInterval
         // The adapter cancels this task when the client goes away before the
