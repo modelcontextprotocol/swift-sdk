@@ -1736,10 +1736,12 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             return false
         }
 
-        // SEP-2207: a refresh that names scopes keeps `offline_access`, so
-        // the new token can still be refreshed and its stored scopes keep it.
+        // SEP-2207 / RFC 6749 §6: a refresh that names scopes keeps `offline_access`
+        // only when the token already holds it, without escalating beyond the grant.
         let requestedScopes = Self.addingOfflineAccess(
-            to: requestedScopes, if: requestsOfflineAccess, asMetadata: asMetadata)
+            to: requestedScopes,
+            if: requestsOfflineAccess && token.scopes.contains(OAuthScopeValue.offlineAccess),
+            asMetadata: asMetadata)
         var bodyParameters: [String: String] = configuration.additionalTokenRequestParameters
         bodyParameters[OAuthParameterName.grantType] = OAuthGrantTypeValue.refreshToken
         bodyParameters[OAuthParameterName.refreshToken] = refreshToken
