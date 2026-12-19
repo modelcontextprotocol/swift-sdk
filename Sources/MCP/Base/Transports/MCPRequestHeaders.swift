@@ -104,9 +104,12 @@ enum MCPRequestHeaders {
     /// The most `x-mcp-header` annotations of one tool.
     static let maxAnnotations = 64
 
-    /// The deepest `properties` nesting searched for annotations, and the
-    /// deepest subschema nesting inspected for misplaced ones: a subschema
-    /// nested deeper is not read, so an annotation there is ignored.
+    /// The deepest `properties` nesting where `x-mcp-header` annotations are
+    /// accepted, and the deepest total subschema nesting inspected for misplaced
+    /// ones: an `x-mcp-header` annotation on a `properties` chain deeper than
+    /// this is rejected, deeper unannotated `properties` stay valid, and any
+    /// subschema off the root `properties` chain nested deeper than this total
+    /// depth is not read.
     static let maxSchemaDepth = 32
 
     /// The mirrored arguments of a tool input schema.
@@ -116,8 +119,8 @@ enum MCPRequestHeaders {
         func walk(_ schema: Value, path: [String]) throws {
             guard let properties = schema.objectValue?["properties"]?.objectValue else { return }
             guard path.count < maxSchemaDepth else {
-                throw Tool.HeaderParameter.AnnotationError(
-                    "\(describe(path)): properties nested deeper than \(maxSchemaDepth)")
+                try rejectDeepAnnotations(in: properties, prefix: path)
+                return
             }
             for key in properties.keys.sorted() {
                 guard let property = properties[key]?.objectValue else { continue }
@@ -157,6 +160,46 @@ enum MCPRequestHeaders {
         try walk(schema, path: [])
         try rejectUnreachableAnnotations(in: schema)
         return found
+    }
+
+    /// Walks `properties` nested past ``maxSchemaDepth`` iteratively and throws
+    /// if any descendant property carries ``schemaKeyword``.
+    private static func rejectDeepAnnotations(
+        in rootProperties: [String: Value],
+        prefix: [String]
+    ) throws {
+        guard !rootProperties.isEmpty else { return }
+        struct Frame {
+            let properties: [String: Value]
+            let keys: [String]
+            var nextIndex: Int
+        }
+        var path = prefix
+        var stack: [Frame] = [
+            Frame(properties: rootProperties, keys: rootProperties.keys.sorted(), nextIndex: 0)
+        ]
+        while !stack.isEmpty {
+            let frameIndex = stack.count - 1
+            if stack[frameIndex].nextIndex >= stack[frameIndex].keys.count {
+                stack.removeLast()
+                if !stack.isEmpty {
+                    path.removeLast()
+                }
+                continue
+            }
+            let key = stack[frameIndex].keys[stack[frameIndex].nextIndex]
+            stack[frameIndex].nextIndex += 1
+            guard let property = stack[frameIndex].properties[key]?.objectValue else { continue }
+            if property[schemaKeyword] != nil {
+                path.append(key)
+                throw Tool.HeaderParameter.AnnotationError(
+                    "\(describe(path)): \(schemaKeyword) nested deeper than \(maxSchemaDepth)")
+            }
+            if let nested = property["properties"]?.objectValue, !nested.isEmpty {
+                path.append(key)
+                stack.append(Frame(properties: nested, keys: nested.keys.sorted(), nextIndex: 0))
+            }
+        }
     }
 
     /// Keywords whose value is one subschema (JSON Schema 2020-12 and draft-07).
@@ -211,7 +254,30 @@ enum MCPRequestHeaders {
     /// A property path for messages: control and non-ASCII characters
     /// escaped, at most 128 characters.
     static func describe(_ path: [String]) -> String {
-        sanitized(path.isEmpty ? "(root)" : path.joined(separator: "."))
+        guard !path.isEmpty else { return "(root)" }
+        let limit = 128
+        var scalars = String.UnicodeScalarView()
+        scalars.reserveCapacity(limit)
+        var exceeded = false
+        for (index, segment) in path.enumerated() {
+            if index > 0 {
+                if scalars.count == limit {
+                    exceeded = true
+                    break
+                }
+                scalars.append(".")
+            }
+            for scalar in segment.unicodeScalars {
+                if scalars.count == limit {
+                    exceeded = true
+                    break
+                }
+                scalars.append((0x20...0x7E).contains(scalar.value) ? scalar : "?")
+            }
+            if exceeded { break }
+        }
+        let result = String(scalars)
+        return exceeded ? result + "..." : result
     }
 
     /// Peer text for logs and errors: characters outside printable ASCII
