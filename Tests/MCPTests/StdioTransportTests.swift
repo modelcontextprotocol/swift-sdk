@@ -22,8 +22,14 @@ import Testing
 struct StdioTransportTests {
     @Test("Connection")
     func testStdioTransportConnection() async throws {
-        let (input, _) = try CloseOnExec.makePipe()
-        let (_, output) = try CloseOnExec.makePipe()
+        let (input, inputWriter) = try CloseOnExec.makePipe()
+        let (outputReader, output) = try CloseOnExec.makePipe()
+        defer {
+            try? input.close()
+            try? inputWriter.close()
+            try? outputReader.close()
+            try? output.close()
+        }
         let transport = StdioTransport(input: input, output: output, logger: nil)
         try await transport.connect()
         await transport.disconnect()
@@ -439,22 +445,33 @@ struct StdioTransportTests {
     @Test("Send Message")
     func testStdioTransportSendMessage() async throws {
         let (reader, output) = try CloseOnExec.makePipe()
-        let (input, _) = try CloseOnExec.makePipe()
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-
-        // Test sending a simple message
-        let message = #"{"key":"value"}"#
-        try await transport.send(message.data(using: .utf8)!)
-
-        // Read and verify the output
-        var buffer = [UInt8](repeating: 0, count: 1024)
-        let bytesRead = try buffer.withUnsafeMutableBufferPointer { pointer in
-            try reader.read(into: UnsafeMutableRawBufferPointer(pointer))
+        let (input, inputWriter) = try CloseOnExec.makePipe()
+        defer {
+            try? reader.close()
+            try? output.close()
+            try? input.close()
+            try? inputWriter.close()
         }
-        let data = Data(buffer[..<bytesRead])
-        let expectedOutput = message.data(using: .utf8)! + "\n".data(using: .utf8)!
-        #expect(data == expectedOutput)
+        let transport = StdioTransport(input: input, output: output, logger: nil)
+        do {
+            try await transport.connect()
+
+            // Test sending a simple message
+            let message = #"{"key":"value"}"#
+            try await transport.send(message.data(using: .utf8)!)
+
+            // Read and verify the output
+            var buffer = [UInt8](repeating: 0, count: 1024)
+            let bytesRead = try buffer.withUnsafeMutableBufferPointer { pointer in
+                try reader.read(into: UnsafeMutableRawBufferPointer(pointer))
+            }
+            let data = Data(buffer[..<bytesRead])
+            let expectedOutput = message.data(using: .utf8)! + "\n".data(using: .utf8)!
+            #expect(data == expectedOutput)
+        } catch {
+            await transport.disconnect()
+            throw error
+        }
 
         await transport.disconnect()
     }
@@ -462,23 +479,36 @@ struct StdioTransportTests {
     @Test("Receive Message")
     func testStdioTransportReceiveMessage() async throws {
         let (input, writer) = try CloseOnExec.makePipe()
-        let (_, output) = try CloseOnExec.makePipe()
+        let (outputReader, output) = try CloseOnExec.makePipe()
+        var writerOpen = true
+        defer {
+            try? input.close()
+            if writerOpen { try? writer.close() }
+            try? outputReader.close()
+            try? output.close()
+        }
         let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
+        do {
+            try await transport.connect()
 
-        // Write test message to input pipe
-        let message = ["key": "value"]
-        let messageData = try JSONEncoder().encode(message) + "\n".data(using: .utf8)!
-        try writer.writeAll(messageData)
-        try writer.close()
+            // Write test message to input pipe
+            let message = ["key": "value"]
+            let messageData = try JSONEncoder().encode(message) + "\n".data(using: .utf8)!
+            try writer.writeAll(messageData)
+            writerOpen = false
+            try writer.close()
 
-        // Start receiving messages
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var iterator = stream.makeAsyncIterator()
+            // Start receiving messages
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
 
-        // Get first message
-        let received = try await iterator.next()
-        #expect(received == #"{"key":"value"}"#.data(using: .utf8)!)
+            // Get first message
+            let received = try await iterator.next()
+            #expect(received == #"{"key":"value"}"#.data(using: .utf8)!)
+        } catch {
+            await transport.disconnect()
+            throw error
+        }
 
         await transport.disconnect()
     }
@@ -761,26 +791,43 @@ struct StdioTransportTests {
     @Test("Invalid JSON")
     func testStdioTransportInvalidJSON() async throws {
         let (input, writer) = try CloseOnExec.makePipe()
-        let (_, output) = try CloseOnExec.makePipe()
+        let (outputReader, output) = try CloseOnExec.makePipe()
+        var writerOpen = true
+        defer {
+            try? input.close()
+            if writerOpen { try? writer.close() }
+            try? outputReader.close()
+            try? output.close()
+        }
         let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
+        do {
+            try await transport.connect()
 
-        // Write invalid JSON to input pipe
-        let invalidJSON = #"{ invalid json }"#
-        try writer.writeAll(invalidJSON.data(using: .utf8)!)
-        try writer.close()
+            // Write invalid JSON to input pipe
+            let invalidJSON = #"{ invalid json }"#
+            try writer.writeAll(invalidJSON.data(using: .utf8)!)
+            writerOpen = false
+            try writer.close()
 
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var iterator = stream.makeAsyncIterator()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
 
-        _ = try await iterator.next()
+            _ = try await iterator.next()
+        } catch {
+            await transport.disconnect()
+            throw error
+        }
 
         await transport.disconnect()
     }
 
     @Test("Send Error")
     func testStdioTransportSendError() async throws {
-        let (input, _) = try CloseOnExec.makePipe()
+        let (input, inputWriter) = try CloseOnExec.makePipe()
+        defer {
+            try? input.close()
+            try? inputWriter.close()
+        }
         let transport = StdioTransport(
             input: input,
             output: FileDescriptor(rawValue: -1),  // Invalid fd
@@ -799,7 +846,11 @@ struct StdioTransportTests {
 
     @Test("Receive Error")
     func testStdioTransportReceiveError() async throws {
-        let (_, output) = try CloseOnExec.makePipe()
+        let (outputReader, output) = try CloseOnExec.makePipe()
+        defer {
+            try? outputReader.close()
+            try? output.close()
+        }
         let transport = StdioTransport(
             input: FileDescriptor(rawValue: -1),  // Invalid fd
             output: output,
