@@ -241,6 +241,84 @@ struct OAuthOfflineAccessTests {
         #expect(result.stored?.scopes == ["files:read"])
     }
 
+    @Test("A refresh does not add offline_access when the stored token was never granted it")
+    func refreshDoesNotEscalateWithoutOfflineAccess() async throws {
+        let result = try await refresh(requestsOfflineAccess: true, storedScopes: ["files:read"])
+        #expect(result.requested == ["files:read"])
+        #expect(result.stored?.scopes == ["files:read"])
+    }
+
+    @Test(
+        "Proactive renewal preserves offline_access only when the stored token holds it",
+        arguments: [
+            (["files:read", "offline_access"], ["files:read", "offline_access"]),
+            (["files:read"], ["files:read"]),
+        ] as [(Set<String>, Set<String>)]
+    )
+    func proactiveRenewalRespectsGrantedOfflineAccess(
+        storedScopes: Set<String>, expectedRefreshScopes: Set<String>
+    ) async throws {
+        let tokenClient = MockTokenClient()
+        let storage = InMemoryOAuthTokenStorage()
+        let authorizer = authorizer(
+            authorizationCode(AuthorizationURLCapture(), requestsOfflineAccess: true),
+            discovery: Self.discovery(scopesSupported: ["files:read", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+        // Initial 401 populates cached authorization server metadata.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: challenge, endpoint: endpoint, operationKey: nil, session: .shared))
+
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "due-for-renewal",
+                expiresAt: Date().addingTimeInterval(10),
+                scopes: storedScopes,
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-proactive",
+                clientID: "my-client"),
+            for: resource)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "renewed-access-token", tokenType: "Bearer", expiresIn: 3600,
+            scope: nil, refreshToken: nil)
+        try await authorizer.prepare(for: endpoint, session: .shared)
+
+        #expect(tokenClient.capturedParameters?["grant_type"] == "refresh_token")
+        #expect(Self.scopes(tokenClient.capturedParameters?["scope"]) == expectedRefreshScopes)
+        #expect(storage.load(for: resource)?.scopes == expectedRefreshScopes)
+    }
+
+    @Test("A client credentials refresh ignores requestsOfflineAccess even when the token holds offline_access")
+    func clientCredentialsRefreshIgnoresOption() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "rejected-cc-token",
+                expiresAt: Date().addingTimeInterval(-60),
+                scopes: ["files:read", "offline_access"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-cc",
+                clientID: "client"),
+            for: resource)
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "refreshed-cc-token", tokenType: "Bearer", expiresIn: 3600, scope: nil, refreshToken: nil)
+        var config = OAuthConfiguration.clientCredentials(
+            authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret"))
+        config.requestsOfflineAccess = true
+        let authorizer = authorizer(
+            config, discovery: Self.discovery(scopesSupported: ["files:read", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: challenge, endpoint: endpoint, operationKey: nil, session: .shared))
+        #expect(tokenClient.capturedParameters?["grant_type"] == "refresh_token")
+        #expect(Self.scopes(tokenClient.capturedParameters?["scope"]) == ["files:read"])
+    }
+
     // MARK: - Step-up (403 insufficient_scope)
 
     @Test("A step-up adds offline_access and does not get an extra attempt for it")

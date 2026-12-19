@@ -775,8 +775,11 @@ public struct OAuthConfiguration: Sendable {
     /// token requests only when the authorization server lists
     /// `offline_access` in its metadata's `scopes_supported` and the request
     /// already carries scopes: a request without a `scope` parameter keeps
-    /// the authorization server's default scopes. The authorization server
-    /// may still issue no refresh token. Other grants ignore it.
+    /// the authorization server's default scopes. A refresh of such a token
+    /// that names scopes keeps `offline_access`, and `offline_access` added
+    /// this way does not count as a new scope step-up attempt. The
+    /// authorization server may still issue no refresh token. Other grants
+    /// ignore it.
     public var requestsOfflineAccess: Bool = false
 
     /// The `client_name` sent during dynamic client registration (RFC 7591).
