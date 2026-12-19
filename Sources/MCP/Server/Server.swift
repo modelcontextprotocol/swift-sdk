@@ -72,6 +72,23 @@ public actor Server {
             didSet { maximumSubscriptionsPerStream = max(0, maximumSubscriptionsPerStream) }
         }
 
+        /// The most application requests executing or delivering responses at once.
+        /// `nil` (the default) keeps unlimited admission. Non-`nil` values clamp to at
+        /// least one. Requests beyond this limit wait in ``maximumQueuedRequests`` or
+        /// are refused with `MCPError.internalError("Server overloaded")` (-32603).
+        /// Ping uses a separate bounded pool. Open subscription streams have their own limits.
+        public var maximumConcurrentRequests: Int? {
+            didSet { maximumConcurrentRequests = maximumConcurrentRequests.map { max(1, $0) } }
+        }
+
+        /// The most application request values waiting for execution, in FIFO order.
+        /// Defaults to zero (refuse immediately at capacity); negative values clamp to
+        /// zero. No handler task is created while a request waits. Applies only when
+        /// ``maximumConcurrentRequests`` is non-`nil`.
+        public var maximumQueuedRequests: Int {
+            didSet { maximumQueuedRequests = max(0, maximumQueuedRequests) }
+        }
+
         /// Creates a server configuration with default settings.
         public init() {
             self.isStrict = false
@@ -81,6 +98,8 @@ public actor Server {
             self.maximumSubscriptionStreams = 1000
             self.maximumSubscriptionStreamsPerPrincipal = 100
             self.maximumSubscriptionsPerStream = 256
+            self.maximumConcurrentRequests = nil
+            self.maximumQueuedRequests = 0
         }
 
         /// Creates a server configuration.
@@ -102,6 +121,40 @@ public actor Server {
             maximumSubscriptionStreamsPerPrincipal: Int = 100,
             maximumSubscriptionsPerStream: Int = 256
         ) {
+            self.init(
+                isStrict: isStrict,
+                protocolVersions: protocolVersions,
+                cacheHints: cacheHints,
+                defaultCacheHint: defaultCacheHint,
+                maximumSubscriptionStreams: maximumSubscriptionStreams,
+                maximumSubscriptionStreamsPerPrincipal: maximumSubscriptionStreamsPerPrincipal,
+                maximumSubscriptionsPerStream: maximumSubscriptionsPerStream,
+                maximumConcurrentRequests: nil)
+        }
+
+        /// Creates a server configuration with explicit request admission settings.
+        ///
+        /// - Parameters:
+        ///   - isStrict: See ``isStrict``.
+        ///   - protocolVersions: See ``protocolVersions``.
+        ///   - cacheHints: See ``cacheHints``.
+        ///   - defaultCacheHint: See ``defaultCacheHint``.
+        ///   - maximumSubscriptionStreams: See ``maximumSubscriptionStreams``.
+        ///   - maximumSubscriptionStreamsPerPrincipal: See ``maximumSubscriptionStreamsPerPrincipal``.
+        ///   - maximumSubscriptionsPerStream: See ``maximumSubscriptionsPerStream``.
+        ///   - maximumConcurrentRequests: See ``maximumConcurrentRequests``.
+        ///   - maximumQueuedRequests: See ``maximumQueuedRequests``.
+        public init(
+            isStrict: Bool = false,
+            protocolVersions: [String] = Version.stateless + Version.handshake,
+            cacheHints: [String: CacheHint] = [:],
+            defaultCacheHint: CacheHint = .uncached,
+            maximumSubscriptionStreams: Int = 1000,
+            maximumSubscriptionStreamsPerPrincipal: Int = 100,
+            maximumSubscriptionsPerStream: Int = 256,
+            maximumConcurrentRequests: Int?,
+            maximumQueuedRequests: Int = 0
+        ) {
             self.isStrict = isStrict
             self.protocolVersions = protocolVersions
             self.cacheHints = cacheHints
@@ -109,6 +162,8 @@ public actor Server {
             self.maximumSubscriptionStreams = max(0, maximumSubscriptionStreams)
             self.maximumSubscriptionStreamsPerPrincipal = max(0, maximumSubscriptionStreamsPerPrincipal)
             self.maximumSubscriptionsPerStream = max(0, maximumSubscriptionsPerStream)
+            self.maximumConcurrentRequests = maximumConcurrentRequests.map { max(1, $0) }
+            self.maximumQueuedRequests = max(0, maximumQueuedRequests)
         }
 
         private enum CodingKeys: String, CodingKey {
@@ -117,10 +172,11 @@ public actor Server {
             case maximumSubscriptionStreams
             case maximumSubscriptionStreamsPerPrincipal
             case maximumSubscriptionsPerStream
+            case maximumConcurrentRequests, maximumQueuedRequests
         }
 
         /// Decodes a saved configuration, keeping the 0.12 `strict` key.
-        /// Missing keys take their Swift defaults. Negative subscription counts
+        /// Missing keys take their Swift defaults. Invalid subscription or request counts
         /// throw `DecodingError.dataCorrupted`.
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -143,6 +199,14 @@ public actor Server {
                 try container.decodeConfigurationCount(
                     forKey: .maximumSubscriptionsPerStream,
                     defaultValue: defaults.maximumSubscriptionsPerStream, minimumValue: 0)
+            maximumConcurrentRequests = try container.decodeIfPresent(Int.self, forKey: .maximumConcurrentRequests)
+            if let limit = maximumConcurrentRequests, limit < 1 {
+                throw DecodingError.dataCorruptedError(
+                    forKey: .maximumConcurrentRequests, in: container,
+                    debugDescription: "maximumConcurrentRequests must be at least one")
+            }
+            maximumQueuedRequests = try container.decodeConfigurationCount(
+                forKey: .maximumQueuedRequests, defaultValue: 0, minimumValue: 0)
         }
     }
 
@@ -530,6 +594,7 @@ public actor Server {
         struct Item: Sendable {
             let data: Data
             let requestID: ID?
+            let admissionOwners: [ID: UInt64]
         }
 
         private var buffer: [Item?] = []
@@ -618,6 +683,7 @@ public actor Server {
     var errorReplyDrainTimeout: Duration = .seconds(5)
     /// Per-connection bounded FIFO queue of out-of-band error replies.
     private var errorReplyQueue = ErrorReplyQueue()
+    private var refusedRequestOwners: [ID: UInt64] = [:]
     /// Active plus queued out-of-band error replies (for tests).
     var inFlightErrorReplyCount: Int { errorReplyQueue.pendingCount }
     /// Active plus queued out-of-band error reply bytes (for tests).
@@ -649,6 +715,100 @@ public actor Server {
     /// Requests received whose handler task is not registered yet, and
     /// whether `notifications/cancelled` arrived for them meanwhile.
     private var startingRequests: [ID: Bool] = [:]
+    private struct AdmissionWork: Sendable {
+        let token: UInt64
+        let generation: Int
+        let request: AnyRequest?
+        let rawData: Data?
+        let paramsMaterialized: Bool
+        let batchToken: UInt64?
+        let batchIndex: Int?
+        var requiresApplicationSlot = false
+        var usesPingCapacity: Bool { request?.method == Ping.name && !requiresApplicationSlot }
+    }
+
+    private struct AdmissionFIFO {
+        private(set) var entries: [AdmissionWork?] = []
+        private var head = 0
+        private var indices: [ID: Int] = [:]
+        private(set) var count = 0
+        mutating func append(_ work: AdmissionWork) {
+            if let id = work.request?.id { indices[id] = entries.count }
+            entries.append(work)
+            count += 1
+        }
+        mutating func popFirst() -> AdmissionWork? {
+            while head < entries.count {
+                let value = entries[head]
+                entries[head] = nil
+                head += 1
+                if let value {
+                    if let id = value.request?.id { indices.removeValue(forKey: id) }
+                    count -= 1
+                    compact()
+                    return value
+                }
+            }
+            compact()
+            return nil
+        }
+        mutating func remove(id: ID) -> AdmissionWork? {
+            guard let index = indices.removeValue(forKey: id) else { return nil }
+            let work = entries[index]
+            entries[index] = nil
+            count -= 1
+            compact()
+            return work
+        }
+        private mutating func compact() {
+            if count == 0 {
+                entries = []; indices = [:]; head = 0
+            } else if (entries.count > 128 && count < entries.count / 2)
+                || (head >= 64 && head >= entries.count / 2)
+            {
+                var compacted: [AdmissionWork?] = []
+                compacted.reserveCapacity(count)
+                indices.removeAll(keepingCapacity: true)
+                for index in head..<entries.count {
+                    guard let work = entries[index] else { continue }
+                    if let id = work.request?.id { indices[id] = compacted.count }
+                    compacted.append(work)
+                }
+                entries = compacted
+                head = 0
+            }
+        }
+    }
+
+    private struct AdmissionBatch {
+        var replies: [BatchReply?]
+        var remaining: Int
+        var owners: [ID: UInt64] = [:]
+        var containsApplicationRequests = false
+    }
+
+    private var admissionFIFO = AdmissionFIFO()
+    private var admissionOwners: [ID: UInt64] = [:]
+    private var admissionWork: [UInt64: AdmissionWork] = [:]
+    private var admissionTasks: [UInt64: Task<Void, Never>] = [:]
+    private var applicationSlots: Set<UInt64> = []
+    private var pingSlots: Set<UInt64> = []
+    private var admissionBatches: [UInt64: AdmissionBatch] = [:]
+    private var nextAdmissionToken: UInt64 = 0
+    static let maximumConcurrentPingRequests = 4
+    /// Running application work, including responses still being delivered (for tests).
+    var activeApplicationRequestCount: Int { applicationSlots.count }
+    /// Raw frame bytes retained by queued requests (for tests).
+    var queuedApplicationRequestRawByteCount: Int {
+        admissionFIFO.entries.compactMap { $0?.rawData?.count }.reduce(0, +)
+    }
+    /// Decoded application requests awaiting execution, without handler tasks (for tests).
+    var queuedApplicationRequestCount: Int { admissionFIFO.count }
+    /// Queue storage includes a bounded number of cleared slots (for tests).
+    var queuedApplicationRequestStorageCount: Int { admissionFIFO.entries.count }
+    /// Ping handlers and replies in progress in the separate pool (for tests).
+    var activePingRequestCount: Int { pingSlots.count }
+
     /// The methods of requests sent while no client request was handled,
     /// each logged once per connection (SEP-2260).
     private var unassociatedRequestMethods: Set<String> = []
@@ -1005,7 +1165,9 @@ public actor Server {
         pendingHandshakeListChanged.removeAll()
         handshakeListChangedDrainTask?.cancel()
         handshakeListChangedDrainTask = nil
+        resetRequestAdmission()
         errorReplyQueue.reset()
+        refusedRequestOwners.removeAll()
         let staleBatchTasks = activeBatchTasks
         activeBatchTasks = [:]
         for batchTask in staleBatchTasks.values {
@@ -1215,6 +1377,7 @@ public actor Server {
 
         let failure = Self.loopFailureError(for: error)
         endingLoop = (run: run, failure: failure)
+        resetRequestAdmission(keepingOpenListeners: true)
         defer {
             if endingLoop?.run == run, !isStopping {
                 endingLoop = nil
@@ -1269,6 +1432,7 @@ public actor Server {
             }
         }
         errorReplyQueue.reset()
+        refusedRequestOwners.removeAll()
 
         // Detach any registered or in-flight task observer in a loop until the state
         // settles at `.idle` without further suspension, so an observer registered while
@@ -1367,6 +1531,7 @@ public actor Server {
         }
         isStopping = true
         isDrainingStopWaiters = false
+        resetRequestAdmission(keepingOpenListeners: true)
         defer {
             isStopping = false
             resumeNextStopWaiter()
@@ -1419,6 +1584,7 @@ public actor Server {
     /// from ``start(transport:)`` when restarting after a
     /// run whose receive stream ended without ``stop()``.
     private func tearDownConnection() async {
+        resetRequestAdmission(keepingOpenListeners: true)
         closeSubscriptions()
         // The handlers resume only once this suspends: closing the
         // transport first loses their results. Bound the wait so a stalled
@@ -1456,6 +1622,7 @@ public actor Server {
         notificationTask?.cancel()
         notificationTask = nil
         errorReplyQueue.reset()
+        refusedRequestOwners.removeAll()
         let batchTasksToCancel = activeBatchTasks
         activeBatchTasks = [:]
         for batchTask in batchTasksToCancel.values {
@@ -2838,6 +3005,12 @@ public actor Server {
                 requestID: request.id)
             return
         }
+        if configuration.maximumConcurrentRequests != nil {
+            scheduleAdmissionRequest(
+                request, rawData: rawData, paramsMaterialized: paramsMaterialized,
+                generation: generation)
+            return
+        }
         // Handle request in a separate task to avoid blocking the receive loop
         let isListen = request.method == OpenSubscriptionStream.name
         let handling = Task {
@@ -2847,6 +3020,261 @@ public actor Server {
         }
         // Before the task runs; handleRequest removes it.
         if isListen { listenRequests[request.id] = handling }
+    }
+
+    // MARK: - Opt-in request admission
+
+    private func checkedRequestEra(_ request: AnyRequest) throws -> RequestEra {
+        let era = try StatelessRequests.classify(request.meta, served: configuration.protocolVersions)
+        try StatelessRequests.checkProgressToken(request.meta)
+        if case .handshake = era, handshakeVersions.isEmpty, request.method != Initialize.name {
+            if request.meta?[MetaKey.protocolVersion] == nil {
+                throw StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions)
+            }
+            throw MCPError.unsupportedProtocolVersion(
+                supported: configuration.protocolVersions, requested: request.meta?.protocolVersion)
+        }
+        return era
+    }
+
+    private var hasApplicationAdmissionSlot: Bool {
+        configuration.maximumConcurrentRequests.map { applicationSlots.count < $0 } ?? true
+    }
+
+    private func scheduleAdmissionRequest(
+        _ request: AnyRequest, rawData: Data? = nil, paramsMaterialized: Bool = true,
+        generation: Int, batchToken: UInt64? = nil, batchIndex: Int? = nil
+    ) {
+        guard generation == connectionGeneration, activeConnection != nil else {
+            if generation == connectionGeneration { startingRequests.removeValue(forKey: request.id) }
+            return
+        }
+        nextAdmissionToken &+= 1
+        var work = AdmissionWork(
+            token: nextAdmissionToken, generation: generation, request: request,
+            rawData: rawData, paramsMaterialized: paramsMaterialized,
+            batchToken: batchToken, batchIndex: batchIndex)
+        work.requiresApplicationSlot = batchToken.flatMap { admissionBatches[$0]?.containsApplicationRequests } ?? false
+        admissionOwners[request.id] = work.token
+        if let batchToken { admissionBatches[batchToken]?.owners[request.id] = work.token }
+        if startingRequests[request.id] == true {
+            startingRequests.removeValue(forKey: request.id)
+            releaseAdmissionOwner(request.id, token: work.token)
+            if let batchToken, let batchIndex,
+                let batch = completeAdmissionBatchItem(batchToken, index: batchIndex, reply: nil)
+            {
+                enqueueCompletedAdmissionBatch(batch, generation: generation)
+            }
+            return
+        }
+        if work.usesPingCapacity {
+            guard pingSlots.count < Self.maximumConcurrentPingRequests else {
+                // Pool saturation must not turn an unavailable stateless ping into
+                // a different wire error. Classification still precedes execution.
+                let refusal: MCPError
+                do {
+                    let era = try checkedRequestEra(request)
+                    if case .stateless(let info) = era {
+                        refusal = .methodNotFound("ping is not available at protocol version \(info.protocolVersion)")
+                    } else {
+                        refusal = .internalError("Server overloaded")
+                    }
+                } catch {
+                    refusal = error as? MCPError ?? .internalError(error.localizedDescription)
+                }
+                refuseAdmissionWork(work, error: refusal)
+                return
+            }
+            runAdmissionWork(work)
+        } else if hasApplicationAdmissionSlot {
+            runAdmissionWork(work)
+        } else if admissionFIFO.count < configuration.maximumQueuedRequests {
+            // Keep a compact raw frame until execution, or only the decoded value
+            // when parameters were already materialized. Neither path creates a task.
+            if paramsMaterialized, rawData != nil {
+                let requiresApplicationSlot = work.requiresApplicationSlot
+                work = AdmissionWork(
+                    token: work.token, generation: generation, request: request,
+                    rawData: nil, paramsMaterialized: true, batchToken: batchToken, batchIndex: batchIndex)
+                work.requiresApplicationSlot = requiresApplicationSlot
+            }
+            admissionFIFO.append(work)
+        } else {
+            refuseAdmissionWork(work, error: .internalError("Server overloaded"))
+        }
+    }
+
+    private func runAdmissionWork(_ work: AdmissionWork) {
+        if work.usesPingCapacity { pingSlots.insert(work.token) }
+        else { applicationSlots.insert(work.token) }
+        admissionWork[work.token] = work
+        let handling = Task { await self.executeAdmissionWork(work) }
+        admissionTasks[work.token] = handling
+        if let request = work.request, work.batchToken == nil, request.method == OpenSubscriptionStream.name {
+            listenRequests[request.id] = handling
+        }
+    }
+
+    /// Optional dispatch barrier for deterministic EOF tests.
+    var admissionDispatchBarrier: (@Sendable () async -> Void)?
+    private func executeAdmissionWork(_ work: AdmissionWork) async {
+        if let admissionDispatchBarrier { await admissionDispatchBarrier() }
+        defer { finishAdmissionWork(work) }
+        guard work.generation == connectionGeneration, admissionWork[work.token] != nil else {
+            if work.generation == connectionGeneration, let request = work.request {
+                startingRequests.removeValue(forKey: request.id)
+                if work.batchToken == nil, request.method == OpenSubscriptionStream.name,
+                    !openedListenRequestIDs.contains(request.id)
+                { listenRequests.removeValue(forKey: request.id) }
+            }
+            return
+        }
+        guard let request = work.request else {
+            if let token = work.batchToken, let batch = admissionBatches.removeValue(forKey: token) {
+                await deliverAdmissionBatch(batch, generation: work.generation)
+            }
+            return
+        }
+        var reply: BatchReply?
+        do {
+            if let response = try await handleRequest(
+                request, rawData: work.rawData, paramsMaterialized: work.paramsMaterialized,
+                sendResponse: work.batchToken == nil, generation: work.generation,
+                admissionToken: work.batchToken == nil ? work.token : nil)
+            {
+                reply = .response(response)
+            }
+        } catch is CancellationError {
+            reply = nil
+        } catch {
+            let error = error as? MCPError ?? .internalError(error.localizedDescription)
+            if work.batchToken != nil { reply = .response(AnyMethod.response(id: request.id, error: error)) }
+            else if !Task.isCancelled, work.generation == connectionGeneration {
+                logger?.error("Error processing admitted request", metadata: [
+                    "requestId": "\(request.id)", "method": "\(request.method)", "error": "\(error)",
+                ])
+            }
+        }
+        guard work.generation == connectionGeneration, admissionWork[work.token] != nil else { return }
+        if let token = work.batchToken, let index = work.batchIndex {
+            if reply == nil { releaseAdmissionOwner(request.id, token: work.token) }
+            if let batch = completeAdmissionBatchItem(token, index: index, reply: reply) {
+                await deliverAdmissionBatch(batch, generation: work.generation)
+            }
+        }
+    }
+
+    private func completeAdmissionBatchItem(_ token: UInt64, index: Int, reply: BatchReply?) -> AdmissionBatch? {
+        guard var batch = admissionBatches.removeValue(forKey: token) else { return nil }
+        batch.replies[index] = reply
+        batch.remaining -= 1
+        if batch.remaining == 0 { return batch }
+        admissionBatches[token] = batch
+        return nil
+    }
+
+    private func deliverAdmissionBatch(_ batch: AdmissionBatch, generation: Int) async {
+        defer { if generation == connectionGeneration { releaseAdmissionOwners(batch.owners) } }
+        guard generation == connectionGeneration, !Task.isCancelled, let connection = activeConnection else { return }
+        let replies = batch.replies.compactMap { $0 }
+        guard !replies.isEmpty else { return }
+        releaseAdmissionOwners(batch.owners)
+        do { try await connection.send(encoder.encode(replies)) }
+        catch {
+            if !Task.isCancelled { logger?.error("Error delivering admitted batch", metadata: ["error": "\(error)"]) }
+        }
+    }
+
+    private func refuseAdmissionWork(_ work: AdmissionWork, error: MCPError) {
+        guard let request = work.request else { return }
+        startingRequests.removeValue(forKey: request.id)
+        let reply = BatchReply.response(AnyMethod.response(id: request.id, error: error))
+        if let token = work.batchToken, let index = work.batchIndex {
+            if let batch = completeAdmissionBatchItem(token, index: index, reply: reply) {
+                enqueueCompletedAdmissionBatch(batch, generation: work.generation)
+            }
+        } else {
+            transferAdmissionOwnersToRefusals([request.id: work.token])
+            if !enqueueErrorReply(
+                reply, generation: work.generation, requestID: request.id,
+                admissionOwners: [request.id: work.token])
+            {
+                releaseRefusedAdmissionOwners([request.id: work.token], generation: work.generation)
+            }
+        }
+    }
+
+    private func enqueueCompletedAdmissionBatch(_ batch: AdmissionBatch, generation: Int) {
+        let replies = batch.replies.compactMap { $0 }
+        transferAdmissionOwnersToRefusals(batch.owners)
+        if replies.isEmpty || !enqueueErrorReply(replies, generation: generation, admissionOwners: batch.owners) {
+            releaseRefusedAdmissionOwners(batch.owners, generation: generation)
+        }
+    }
+
+    private func transferAdmissionOwnersToRefusals(_ owners: [ID: UInt64]) {
+        for (id, token) in owners where admissionOwners[id] == token {
+            admissionOwners.removeValue(forKey: id)
+            refusedRequestOwners[id] = token
+        }
+    }
+
+    private func releaseRefusedAdmissionOwners(_ owners: [ID: UInt64], generation: Int) {
+        guard generation == connectionGeneration else { return }
+        for (id, token) in owners where refusedRequestOwners[id] == token {
+            refusedRequestOwners.removeValue(forKey: id)
+        }
+    }
+
+    private func releaseAdmissionOwner(_ id: ID, token: UInt64) {
+        guard admissionOwners[id] == token else { return }
+        admissionOwners.removeValue(forKey: id)
+    }
+
+    private func releaseAdmissionOwners(_ owners: [ID: UInt64]) {
+        for (id, token) in owners { releaseAdmissionOwner(id, token: token) }
+    }
+
+    /// Completed dispatches, including stale-generation exits (for tests).
+    private(set) var completedAdmissionDispatchCount = 0
+    private func finishAdmissionWork(_ work: AdmissionWork) {
+        completedAdmissionDispatchCount += 1
+        guard work.generation == connectionGeneration, admissionWork.removeValue(forKey: work.token) != nil else { return }
+        admissionTasks.removeValue(forKey: work.token)
+        applicationSlots.remove(work.token)
+        pingSlots.remove(work.token)
+        if work.batchToken == nil, let request = work.request { releaseAdmissionOwner(request.id, token: work.token) }
+        drainAdmissionFIFO()
+    }
+
+    private func drainAdmissionFIFO() {
+        guard activeConnection != nil else { return }
+        while hasApplicationAdmissionSlot, let work = admissionFIFO.popFirst() {
+            guard work.generation == connectionGeneration else { continue }
+            runAdmissionWork(work)
+        }
+    }
+
+    private func releaseListenAdmissionSlot(_ id: ID) {
+        guard let token = admissionOwners[id], applicationSlots.remove(token) != nil else { return }
+        drainAdmissionFIFO()
+    }
+
+    private func resetRequestAdmission(keepingOpenListeners: Bool = false) {
+        for (token, task) in admissionTasks {
+            let isOpenListener = admissionWork[token]?.request.map { openedListenRequestIDs.contains($0.id) } ?? false
+            if !keepingOpenListeners || !isOpenListener { task.cancel() }
+        }
+        while let queued = admissionFIFO.popFirst() {
+            if let id = queued.request?.id { startingRequests.removeValue(forKey: id) }
+        }
+        admissionFIFO = AdmissionFIFO()
+        admissionOwners = [:]
+        admissionWork = [:]
+        admissionTasks = [:]
+        applicationSlots = []
+        pingSlots = []
+        admissionBatches = [:]
     }
 
     /// Fallback dispatch path for messages that did not match the clean `TopLevelJSONScanner` fast path.
@@ -3565,6 +3993,7 @@ public actor Server {
         if listenRequests[context.requestID] != nil {
             openedListenRequestIDs.insert(context.requestID)
         }
+        releaseListenAdmissionSlot(context.requestID)
         defer { listeners[token] = nil }
 
         let ack = Message<SubscriptionsAcknowledgedNotification>(
@@ -4375,6 +4804,17 @@ public actor Server {
             return
         }
 
+        if configuration.maximumConcurrentRequests != nil {
+            nextBatchToken &+= 1
+            let token = nextBatchToken
+            admissionBatches[token] = AdmissionBatch(
+                replies: repliesByIndex, remaining: pendingRequests.count,
+                containsApplicationRequests: pendingRequests.contains { $0.1.method != Ping.name })
+            for (index, request) in pendingRequests {
+                scheduleAdmissionRequest(request, generation: generation, batchToken: token, batchIndex: index)
+            }
+            return
+        }
         nextBatchToken &+= 1
         let token = nextBatchToken
         let initialReplies = repliesByIndex
@@ -4529,7 +4969,8 @@ public actor Server {
         rawData: Data? = nil,
         paramsMaterialized: Bool = true,
         sendResponse: Bool = true,
-        generation: Int
+        generation: Int,
+        admissionToken: UInt64? = nil
     ) async throws -> Response<AnyMethod>? {
         // While the request is tracked, a request that reuses its id is
         // refused (`admit(_:)`): in `startingRequests` until its handler task
@@ -4543,6 +4984,7 @@ public actor Server {
         // Each return before the handler task is registered calls this once.
         func untrackStarting() {
             if generation == connectionGeneration {
+                if let admissionToken { releaseAdmissionOwner(request.id, token: admissionToken) }
                 if isListenStream {
                     listenRequests.removeValue(forKey: request.id)
                     openedListenRequestIDs.remove(request.id)
@@ -4584,9 +5026,7 @@ public actor Server {
 
         let era: RequestEra
         do {
-            era = try StatelessRequests.classify(
-                request.meta, served: configuration.protocolVersions)
-            try StatelessRequests.checkProgressToken(request.meta)
+            era = try checkedRequestEra(request)
         } catch let error as MCPError {
             return try await reject(error)
         } catch {
@@ -4596,25 +5036,14 @@ public actor Server {
 
         switch era {
         case .handshake:
-            // A server that serves no handshake revision serves only requests
-            // that name their version: one that names none is missing a
-            // required `_meta` field (-32602), not at an unsupported version.
-            if handshakeVersions.isEmpty, request.method != Initialize.name,
-                request.meta?[MetaKey.protocolVersion] == nil
-            {
-                return try await reject(
-                    StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions))
-            }
+            // checkedRequestEra rejects non-initialize requests when no handshake revision is served.
             if StatelessRequests.statelessOnlyMethods.contains(request.method) {
                 return try await reject(
                     .methodNotFound("\(request.method) requires protocol version 2026-07-28 or later"))
             }
             // A server that lists no handshake revision serves no handshake request.
             if handshakeVersions.isEmpty {
-                let requested =
-                    request.method == Initialize.name
-                    ? request.params.objectValue?["protocolVersion"]?.stringValue
-                    : request.meta?.protocolVersion
+                let requested = request.params.objectValue?["protocolVersion"]?.stringValue
                 return try await reject(
                     .unsupportedProtocolVersion(
                         supported: configuration.protocolVersions, requested: requested))
@@ -4935,6 +5364,7 @@ public actor Server {
             guard isTracked else { return }
             isTracked = false
             if generation == connectionGeneration {
+                if let admissionToken { releaseAdmissionOwner(request.id, token: admissionToken) }
                 if isListenStream {
                     listenRequests.removeValue(forKey: request.id)
                     openedListenRequestIDs.remove(request.id)
@@ -5379,11 +5809,13 @@ public actor Server {
     /// error, or invalid-only batch array) off the receive loop through a bounded per-connection
     /// FIFO queue drained by a single serial task, so pipelined bursts on healthy transports are
     /// never dropped while stalled peers cannot block subsequent requests or exhaust memory.
+    @discardableResult
     private func enqueueErrorReply<T: ErrorReplyPayload>(
         _ payload: T,
         generation: Int,
-        requestID: ID? = nil
-    ) {
+        requestID: ID? = nil,
+        admissionOwners: [ID: UInt64] = [:]
+    ) -> Bool {
         guard generation == connectionGeneration,
             !isStopping,
             !isEndingLoop,
@@ -5391,11 +5823,11 @@ public actor Server {
             !errorReplyQueue.isClosed,
             connection != nil
         else {
-            return
+            return false
         }
         if payload.minimumEncodedBytes(exceeding: errorReplyQueueByteCapacity) {
             logOversizedErrorReplyDropped()
-            return
+            return false
         }
         let remainingBytes = max(0, errorReplyQueueByteCapacity - errorReplyQueue.totalBytes)
         guard
@@ -5403,7 +5835,7 @@ public actor Server {
             !payload.minimumEncodedBytes(exceeding: remainingBytes)
         else {
             logErrorReplyDropped()
-            return
+            return false
         }
 
         let data: Data
@@ -5412,22 +5844,22 @@ public actor Server {
             data = try encoder.encode(payload)
         } catch {
             logErrorReplySendFailure(error, requestID: requestID)
-            return
+            return false
         }
 
         if data.count > errorReplyQueueByteCapacity {
             logOversizedErrorReplyDropped(payloadBytes: data.count)
-            return
+            return false
         }
 
         guard
             errorReplyQueue.enqueue(
-                .init(data: data, requestID: requestID),
+                .init(data: data, requestID: requestID, admissionOwners: admissionOwners),
                 capacity: Self.errorReplyQueueCapacity,
                 byteCapacity: errorReplyQueueByteCapacity)
         else {
             logErrorReplyDropped(payloadBytes: data.count)
-            return
+            return false
         }
 
         if errorReplyQueue.drainTask == nil {
@@ -5437,6 +5869,7 @@ public actor Server {
                 await self?.drainErrorReplies(generation: generation, drainID: drainID)
             }
         }
+        return true
     }
 
     private func logErrorReplyDropped(payloadBytes: Int? = nil) {
@@ -5490,6 +5923,7 @@ public actor Server {
             let connection,
             let next = errorReplyQueue.dequeue()
         {
+            releaseRefusedAdmissionOwners(next.admissionOwners, generation: generation)
             do {
                 try await connection.send(next.data)
             } catch {
@@ -5499,10 +5933,12 @@ public actor Server {
                 }
                 if case .connectionClosed = error as? MCPError {
                     errorReplyQueue.reset()
+                    refusedRequestOwners.removeAll()
                     return
                 }
                 if case .notConnected = error as? MCPError {
                     errorReplyQueue.reset()
+                    refusedRequestOwners.removeAll()
                     return
                 }
             }
@@ -5705,7 +6141,9 @@ public actor Server {
         // sender has issued and not yet received a response for (2026-07-28
         // basic, Requests). 2025-11-25 forbids any reuse within the session;
         // only the reuse of an id in flight is refused, under either revision.
-        guard startingRequests[id] == nil, pendingRequestTasks[id] == nil, listenRequests[id] == nil else {
+        guard startingRequests[id] == nil, pendingRequestTasks[id] == nil, listenRequests[id] == nil,
+            admissionOwners[id] == nil, refusedRequestOwners[id] == nil
+        else {
             return false
         }
         startingRequests[id] = false
@@ -5732,7 +6170,31 @@ public actor Server {
     /// request whose handler task is not registered yet is cancelled when it
     /// registers. Returns `false` for a request that is unknown or complete.
     private func cancelRequestHandler(id: ID) -> Bool {
+        if let queued = admissionFIFO.remove(id: id) {
+            startingRequests.removeValue(forKey: id)
+            releaseAdmissionOwner(id, token: queued.token)
+            if let batchToken = queued.batchToken, let index = queued.batchIndex,
+                let batch = completeAdmissionBatchItem(batchToken, index: index, reply: nil)
+            {
+                // Reuse the queue position just freed by cancellation for final delivery.
+                // No handler task is allocated while that delivery waits for a slot.
+                if batch.replies.allSatisfy({ $0 == nil }) {
+                    releaseAdmissionOwners(batch.owners)
+                } else {
+                    admissionBatches[batchToken] = batch
+                    nextAdmissionToken &+= 1
+                    let delivery = AdmissionWork(
+                        token: nextAdmissionToken, generation: queued.generation, request: nil,
+                        rawData: nil, paramsMaterialized: true, batchToken: batchToken, batchIndex: nil)
+                    admissionFIFO.append(delivery)
+                }
+            }
+            drainAdmissionFIFO()
+            return true
+        }
         if let task = pendingRequestTasks.removeValue(forKey: id) {
+            // Cancellation releases correlation, but not the execution/delivery slot.
+            admissionOwners.removeValue(forKey: id)
             if let lifetime = pendingRequestLifetimes.removeValue(forKey: id) {
                 lifetime.cancel()
                 clearContextSends(for: lifetime, generation: connectionGeneration)

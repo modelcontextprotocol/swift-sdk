@@ -39,12 +39,16 @@ The parameters of `Server.init`:
 | `isStrict` | `false` | Handshake era only: requests other than `initialize` and `ping` before `initialize` fail with -32600 "Server is not initialized", and notifications before it are ignored. Server-to-client requests check the client's declared capabilities. No effect behind a `StatelessHTTPServerTransport`. |
 | `protocolVersions` | `Version.stateless + Version.handshake` | The revisions the server serves, newest first. `initialize` negotiates among the handshake revisions in this list. With no handshake revision, `initialize` and every handshake-era request fail with -32022. |
 | `cacheHints`, `defaultCacheHint` | `[:]`, `.uncached` | See [Cacheable results](#cacheable-results). |
+| `maximumConcurrentRequests` | `nil` (unlimited) | Concurrent application requests, including response delivery. Values below one clamp to one; invalid saved JSON counts are rejected. |
+| `maximumQueuedRequests` | `0` | FIFO capacity for waiting request values when a concurrency limit is configured. Negative values clamp to zero; invalid saved JSON counts are rejected. |
 
 Saved configurations keep `strict` as their JSON key, as in 0.12. The prerelease subscription keys
 are now `maximumSubscriptionStreams`, `maximumSubscriptionStreamsPerPrincipal`, and
 `maximumSubscriptionsPerStream`. Missing keys take defaults; negative counts throw
 `DecodingError.dataCorrupted`. Constructing or mutating a configuration instead clamps negative
-counts to zero. A zero `maximumSubscriptionStreams` refuses every listen stream. A zero
+counts to zero, except `maximumConcurrentRequests`, whose non-`nil` values clamp to at least one.
+Saved JSON rejects `maximumConcurrentRequests` below one and `maximumQueuedRequests` below zero.
+A zero `maximumSubscriptionStreams` refuses every listen stream. A zero
 `maximumSubscriptionStreamsPerPrincipal` does so only when a principal resolver is configured,
 before resolving the caller. A zero `maximumSubscriptionsPerStream` permits no resource URIs or
 task IDs, while still allowing list-change streams.
@@ -53,7 +57,7 @@ The per-stream cap applies separately to resource URIs and task IDs in `subscrip
 `serveTasks`, `serveSkills`, and `serveAppResources` must be called before `start(transport:)`.
 Each always advertises its extension, even when you pass explicit `capabilities:` to `Server.init`.
 
-`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumSubscriptionsPerStream(...)`). A strict server for handshake clients only:
+`Server.Configuration` accepts presets (`.default`, `.strict`, `.handshake`) or an array literal of options (`.strict`, `.handshake`, `.protocolVersions(...)`, `.cacheHints(...)`, `.defaultCacheHint(...)`, `.maximumSubscriptionStreams(...)`, `.maximumSubscriptionStreamsPerPrincipal(...)`, `.maximumSubscriptionsPerStream(...)`, `.maximumConcurrentRequests(...)`, `.maximumQueuedRequests(...)`). A strict server for handshake clients only:
 
 ```swift
 /// A server for `initialize` clients only, that rejects requests sent
@@ -66,6 +70,30 @@ func makeHandshakeOnlyServer() -> Server {
         configuration: [.strict, .handshake])
 }
 ```
+
+### Request admission
+
+Admission is unlimited by default. To opt in, set `maximumConcurrentRequests`; `maximumQueuedRequests` defaults to zero, so configuring a limit alone refuses excess work immediately. Queued requests retain either a compact raw frame or already-decoded parameters, without handler tasks, and are admitted in FIFO order when capacity becomes available. The same limits cover single requests and items from every batch on that server connection, across both protocol eras and every transport.
+
+```swift
+/// Limits application work while leaving responses, cancellation, and ping responsive.
+func makeBoundedServer() -> Server {
+    Server(
+        name: "bounded", version: "1.0.0",
+        configuration: [
+            .maximumConcurrentRequests(4),
+            .maximumQueuedRequests(8),
+        ])
+}
+```
+
+Capacity is reserved before asynchronous HTTP context lookup or `admissionCheck`. Admitted requests still run the usual protocol checks, admission hook, and application handler. When both execution and queue capacity are exhausted, the server returns `MCPError.internalError("Server overloaded")` (-32603) through its existing bounded refusal queue, independently of application work. That queue retains at most 1,024 queued or actively sending payloads and 4 MiB; excess refusals are dropped with a warning rather than blocking reception.
+
+With admission enabled, standalone ping requests and ping-only batches use a separate pool of four slots; mixed application/ping batches share application capacity, so application saturation or refusal bursts cannot consume ping capacity. Ping keeps the normal `admissionCheck` and custom handler behavior; at 2026-07-28 it remains unavailable and is rejected with -32601. The receive loop continues processing responses and cancellation notifications independently of all these pools. Admission does not limit notification handlers.
+
+Cancelling a queued request removes it before its handler starts. Cancelling running work suppresses its response but retains its execution slot until the handler actually exits. A single response blocked on output also retains its slot. Completed batch items release their execution slots so a batch larger than the concurrency limit can finish; the final delivery retains a slot until its aggregate response is sent. Ordinary request and batch IDs are released before response sending begins, so a client can reuse an ID as soon as it receives the response; execution slots remain held until sending finishes.
+
+An open `subscriptions/listen` stream releases its application slot after setup and continues under `maximumSubscriptionStreams` and `maximumSubscriptionStreamsPerPrincipal`. Stop, EOF, and restart discard queued work and isolate the old connection's completions from the new connection. Cancellation is cooperative: transport receive buffers, arbitrary handler allocations, batch response sizes, and host process deadlines are outside these limits. Non-cooperative handlers can outlive a stopped connection; a new connection starts fresh accounting. Batch item and response-byte budgets are deferred to a follow-up change.
 
 ### How the server tells the eras apart
 

@@ -45,7 +45,7 @@ struct ConfigurationValidationTests {
         #expect(try decode(Server.Configuration.self, #"{"strict":true}"#) == .strict)
         let config = Server.Configuration(isStrict: true, protocolVersions: ["2025-11-25"])
         #expect(try wireString(config) ==
-            #"{"cacheHints":{},"defaultCacheHint":{"scope":"private","ttlMs":0},"maximumSubscriptionStreams":1000,"maximumSubscriptionStreamsPerPrincipal":100,"maximumSubscriptionsPerStream":256,"protocolVersions":["2025-11-25"],"strict":true}"#)
+            #"{"cacheHints":{},"defaultCacheHint":{"scope":"private","ttlMs":0},"maximumQueuedRequests":0,"maximumSubscriptionStreams":1000,"maximumSubscriptionStreamsPerPrincipal":100,"maximumSubscriptionsPerStream":256,"protocolVersions":["2025-11-25"],"strict":true}"#)
         for key in ["maximumSubscriptionStreams", "maximumSubscriptionStreamsPerPrincipal", "maximumSubscriptionsPerStream"] {
             rejects(Server.Configuration.self, key, "-1")
         }
