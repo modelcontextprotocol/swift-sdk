@@ -797,14 +797,14 @@ struct ServerRequestAdmissionTests {
         try await transport.feed(.array([request("cancelled"), request("sibling")]))
         #expect(await eventually { await transport.contextLookups == 2 })
         try await transport.feed(cancel("cancelled"))
-        // This ping's early rejection synchronizes past cancellation without a context lookup.
+        // This unknown method's early rejection synchronizes past cancellation without a context lookup.
         try await transport.feed(request("sync", method: "unknown")); _ = try await reply("sync", from: transport)
         await transport.unblockContext()
         #expect(await eventually { await server.completedAdmissionDispatchCount >= 1 })
         try await transport.feed(request("cancelled", method: Ping.name))
         let reused = try await reply("cancelled", from: transport)
         #expect(reused.objectValue?["result"] != nil)
-        #expect(await gate.names == ["sibling"])
+        #expect(await eventually { await gate.names == ["sibling"] })
     }
 
     @Test("Handshake ping overflow returns -32603")
@@ -875,8 +875,8 @@ struct ServerRequestAdmissionTests {
         let malformed = try await reply("malformed", from: transport)
         #expect(malformed.objectValue?["error"] != nil)
         #expect(await server.queuedApplicationRequestCount == 0)
-        let completions = await server.completedAdmissionDispatchCount
         #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        let completions = await server.completedAdmissionDispatchCount
         try await transport.feed(request("malformed", method: Ping.name))
         #expect(await eventually { await server.completedAdmissionDispatchCount > completions })
         let replies = await transport.messages.filter { $0.objectValue?["id"] == "malformed" }

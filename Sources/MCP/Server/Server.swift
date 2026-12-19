@@ -5036,25 +5036,14 @@ public actor Server {
 
         switch era {
         case .handshake:
-            // A server that serves no handshake revision serves only requests
-            // that name their version: one that names none is missing a
-            // required `_meta` field (-32602), not at an unsupported version.
-            if handshakeVersions.isEmpty, request.method != Initialize.name,
-                request.meta?[MetaKey.protocolVersion] == nil
-            {
-                return try await reject(
-                    StatelessRequests.missingProtocolVersion(served: configuration.protocolVersions))
-            }
+            // checkedRequestEra rejects non-initialize requests when no handshake revision is served.
             if StatelessRequests.statelessOnlyMethods.contains(request.method) {
                 return try await reject(
                     .methodNotFound("\(request.method) requires protocol version 2026-07-28 or later"))
             }
             // A server that lists no handshake revision serves no handshake request.
             if handshakeVersions.isEmpty {
-                let requested =
-                    request.method == Initialize.name
-                    ? request.params.objectValue?["protocolVersion"]?.stringValue
-                    : request.meta?.protocolVersion
+                let requested = request.params.objectValue?["protocolVersion"]?.stringValue
                 return try await reject(
                     .unsupportedProtocolVersion(
                         supported: configuration.protocolVersions, requested: requested))
