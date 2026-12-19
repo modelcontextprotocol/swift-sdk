@@ -560,6 +560,44 @@ struct ServerBatchAndErrorTests {
         await server.stop()
     }
 
+    @Test("Batched subscriptions/listen is rejected with -32600 without hanging sibling requests")
+    func batchedSubscriptionsListenRejectedImmediately() async throws {
+        let (peerTransport, serverTransport) = InMemoryTransport.makePair()
+        let server = Server(
+            info: .init(name: "batch-listen", version: "1.0"),
+            capabilities: .init(tools: .init(listChanged: true)))
+        await server.setHandler(for: CallTool.self) { params, _ in
+            .init(content: [.text("ok:\(params.name)")])
+        }
+        try await server.start(transport: serverTransport)
+        let peer = RawPeer(peerTransport)
+        try await peer.start()
+        defer {
+            Task {
+                await peer.stop()
+                await server.stop()
+            }
+        }
+
+        let meta = #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        let batch = """
+        [
+          {"jsonrpc":"2.0","id":"l-1","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},\(meta)}},
+          {"jsonrpc":"2.0","id":"t-1","method":"tools/call","params":{"name":"echo",\(meta)}}
+        ]
+        """
+        try await peer.send(batch)
+
+        let decoded = try #require(await peer.first { $0.arrayValue != nil }?.arrayValue)
+        try #require(decoded.count == 2)
+        #expect(decoded[0].objectValue?["id"] == "l-1")
+        #expect(decoded[0].objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(decoded[1].objectValue?["id"] == "t-1")
+        #expect(decoded[1].objectValue?["result"] != nil)
+        #expect(await server.openSubscriptionCount == 0)
+        #expect(await server.listenRequestCount == 0)
+    }
+
     // MARK: - Non-blocking receive-loop error replies
 
     @Test("Stalled -32700 parse error send does not block subsequent ping replies")

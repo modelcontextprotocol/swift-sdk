@@ -284,6 +284,9 @@ public enum Complete: Method {
     }
 }
 
+extension Complete.Parameters: PlainObjectMetaParameters {}
+extension Complete.Result: SimpleStatelessResult {}
+
 // MARK: - Presets
 
 extension Complete.Result: ExpressibleByArrayLiteral {

@@ -603,7 +603,7 @@ public enum CallTool: Method {
             self.task = task
         }
 
-        private enum CodingKeys: String, CodingKey {
+        enum CodingKeys: String, CodingKey, CaseIterable {
             case meta = "_meta"
             case name
             case arguments
@@ -634,7 +634,22 @@ public enum CallTool: Method {
     }
 }
 
+extension ListTools.Parameters: PlainObjectMetaParameters {}
+extension ListTools.Result: CacheableStatelessResult {}
+
+extension CallTool: RawJSONRequestDecodable {
+    static func decodeRequestFromRawJSON(_ data: Data) -> Request<CallTool>? {
+        MCPJSON.parseCallToolRequest(data)
+    }
+}
+
 extension CallTool.Parameters: MutableMetaParameters {}
+
+extension CallTool.Result: RawJSONDecodable {
+    static func decodeFromRawJSON(_ data: Data, using decoder: JSONDecoder) -> CallTool.Result? {
+        MCPJSON.parseCallToolResult(data, using: decoder, enclosingDepth: 1)
+    }
+}
 
 extension CallTool.Result: StatelessDirectEncodable {
     private enum StatelessAnnotationKeys: String, CodingKey {
@@ -644,16 +659,11 @@ extension CallTool.Result: StatelessDirectEncodable {
     func encodeWithStatelessAnnotation(
         to encoder: any Encoder,
         serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
         cacheHint: CacheHint?
     ) throws {
         var copy = self
-        if let serverInfoValue {
-            var fields = copy.meta?.fields ?? [:]
-            if fields[MetaKey.serverInfo] == nil {
-                fields[MetaKey.serverInfo] = serverInfoValue
-                copy.meta = Metadata(fields: fields)
-            }
-        }
+        applyStatelessServerInfo(value: serverInfoValue, cachedMeta: serverInfoMeta, to: &copy.meta)
         try copy.encode(to: encoder)
         let alreadyWroteResultType = (copy.task?.generation == .v2) || (copy.task == nil && copy.resultType == .inputRequired)
         if !alreadyWroteResultType {
@@ -787,7 +797,7 @@ extension CallTool {
                 declared: declaredResultType, inputRequirement: inputRequirement)
         }
 
-        private enum CodingKeys: String, CodingKey, CaseIterable {
+        enum CodingKeys: String, CodingKey, CaseIterable {
             case content, structuredContent, isError
             case meta = "_meta"
             case resultType, inputRequests, requestState, task

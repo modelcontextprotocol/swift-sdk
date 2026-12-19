@@ -392,3 +392,12 @@ public enum ReadResourceDirectory: Method {
         }
     }
 }
+
+extension ListSkills.Parameters: PlainObjectMetaParameters {}
+extension ListSkills.Result: CacheableStatelessResult {}
+
+extension GetSkill.Parameters: PlainObjectMetaParameters {}
+extension GetSkill.Result: CacheableStatelessResult {}
+
+extension ReadResourceDirectory.Parameters: PlainObjectMetaParameters {}
+extension ReadResourceDirectory.Result: SimpleStatelessResult {}

@@ -192,7 +192,8 @@ struct ResourceListingCursor: Equatable {
     /// The position a cursor of ``encoded`` names; `nil` for any other string.
     init?(_ cursor: String) {
         guard cursor.hasPrefix(Self.prefix), let data = Data(base64Encoded: String(cursor.dropFirst(Self.prefix.count))),
-            let value = try? JSONDecoder().decode([String: Value].self, from: data)
+            let value = MCPJSON.parseValue(data)?.objectValue
+                ?? (try? MCPJSON.makeDecoder().decode([String: Value].self, from: data))
         else { return nil }
         let known = Set([Self.applicationKey] + BuiltInResourceSource.Key.allCases.map(\.rawValue))
         guard value.keys.allSatisfy(known.contains) else { return nil }

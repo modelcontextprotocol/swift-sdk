@@ -3,7 +3,7 @@ import Testing
 
 @testable import MCP
 
-@Suite("Performance Optimizations")
+@Suite("Performance Optimizations", .timeLimit(.minutes(2)))
 struct PerformanceOptimizationTests {
     // MARK: - TopLevelJSONScanner & Byte Scan
 
@@ -626,5 +626,465 @@ struct PerformanceOptimizationTests {
 
         let emptyDecoded = Data(lenientBase64Encoded: spaces)
         #expect(emptyDecoded == Data())
+    }
+
+    // MARK: - Wave C: MetaMergingParameters & StatelessDirectEncodable Golden Parity
+
+    @Test("Every MetaMergingParameters conformance encodes byte-identically to Value-based _meta merging")
+    func metaMergingParametersGoldenWireParity() throws {
+        let sortedEncoder = MCPJSON.makeSortedEncoder()
+        let unsortedEncoder = MCPJSON.makeEncoder()
+        let outerMeta = Metadata(fields: [
+            MetaKey.protocolVersion: .string("2026-07-28"),
+            "vendor.example/outer": .string("from-outer"),
+            "vendor.example/shared": .string("outer-value"),
+        ])
+
+        struct FastBox<T: MetaMergingParameters>: Encodable {
+            let params: T
+            let meta: Metadata
+            func encode(to encoder: any Encoder) throws {
+                try params.encode(to: encoder, mergingMeta: meta)
+            }
+        }
+
+        func assertMatchesReference<P: MetaMergingParameters & Encodable>(_ params: P, label: String) throws {
+            let fastBytes = try sortedEncoder.encode(FastBox(params: params, meta: outerMeta))
+            let unsortedFastBytes = try unsortedEncoder.encode(FastBox(params: params, meta: outerMeta))
+
+            // Reference implementation matching Messages.swift `mergingMeta(_:into:)`.
+            var object: [String: Value]
+            switch try Value(encoding: params) {
+            case .object(let fields): object = fields
+            case .null: object = [:]
+            default:
+                Issue.record("Expected object encoding for \(label)")
+                return
+            }
+            if params is any PlainObjectMetaParameters {
+                #expect(
+                    object["_meta"] == nil,
+                    "\(label) conforms to PlainObjectMetaParameters but encodes its own _meta; use MutableMetaParameters")
+            }
+            var merged = outerMeta.fields
+            if case .object(let own) = object["_meta"] {
+                merged.merge(own) { _, own in own }
+            }
+            object["_meta"] = .object(merged)
+            let expectedValue = Value.object(object)
+            let refBytes = try sortedEncoder.encode(expectedValue)
+
+            #expect(
+                String(decoding: fastBytes, as: UTF8.self) == String(decoding: refBytes, as: UTF8.self),
+                "Wire mismatch for \(label)")
+            // Also verify unsorted MCPJSON.makeEncoder() (used by Client in production) emits valid,
+            // duplicate-free JSON decoding to the identical Value.
+            #expect(
+                MCPJSON.parseValue(unsortedFastBytes) == expectedValue,
+                "Unsorted wire mismatch for \(label)")
+        }
+
+        try assertMatchesReference(Empty(), label: "Empty")
+        try assertMatchesReference(ListTools.Parameters(), label: "ListTools.Parameters(nil)")
+        try assertMatchesReference(ListTools.Parameters(cursor: "c1"), label: "ListTools.Parameters(cursor)")
+        try assertMatchesReference(ListResources.Parameters(), label: "ListResources.Parameters(nil)")
+        try assertMatchesReference(ListResources.Parameters(cursor: "c2"), label: "ListResources.Parameters(cursor)")
+        try assertMatchesReference(ListResourceTemplates.Parameters(), label: "ListResourceTemplates.Parameters(nil)")
+        try assertMatchesReference(
+            ListResourceTemplates.Parameters(cursor: "c3"), label: "ListResourceTemplates.Parameters(cursor)")
+        try assertMatchesReference(ListPrompts.Parameters(), label: "ListPrompts.Parameters(nil)")
+        try assertMatchesReference(ListPrompts.Parameters(cursor: "c4"), label: "ListPrompts.Parameters(cursor)")
+        let sampleInputResponses: [String: InputResponse] = [
+            "r1": .roots(ListRoots.Result(roots: [Root(uri: "file:///workspace", name: "w")])),
+        ]
+        try assertMatchesReference(
+            GetPrompt.Parameters(
+                name: "greet",
+                arguments: ["who": "world"],
+                inputResponses: sampleInputResponses,
+                requestState: "st-1"),
+            label: "GetPrompt.Parameters")
+        try assertMatchesReference(
+            Complete.Parameters(
+                reference: .prompt(named: "greet"),
+                argument: .init(name: "who", value: "w"),
+                context: .init(arguments: ["lang": "en"])),
+            label: "Complete.Parameters(full)")
+        try assertMatchesReference(
+            Complete.Parameters(reference: .resource(uri: "file:///a"), argument: .init(name: "p", value: "")),
+            label: "Complete.Parameters(minimal)")
+        try assertMatchesReference(
+            SubscribeToResource.Parameters(
+                uri: "file:///x",
+                meta: Metadata(fields: ["vendor.example/shared": .string("own-wins")])),
+            label: "SubscribeToResource.Parameters(conflict)")
+        try assertMatchesReference(
+            UnsubscribeFromResource.Parameters(uri: "file:///x"), label: "UnsubscribeFromResource.Parameters")
+        try assertMatchesReference(ListSkills.Parameters(cursor: "s1"), label: "ListSkills.Parameters")
+        try assertMatchesReference(GetSkill.Parameters(uri: "skill://a/SKILL.md"), label: "GetSkill.Parameters")
+        try assertMatchesReference(
+            ReadResourceDirectory.Parameters(uri: "skill://a", cursor: "d1"),
+            label: "ReadResourceDirectory.Parameters")
+        try assertMatchesReference(GetTask.Parameters(taskID: "task-1"), label: "GetTask.Parameters")
+        try assertMatchesReference(CancelTask.Parameters(taskID: "task-2"), label: "CancelTask.Parameters")
+        try assertMatchesReference(
+            ReadResource.Parameters(
+                uri: "file:///r",
+                inputResponses: sampleInputResponses,
+                requestState: "st-r"),
+            label: "ReadResource.Parameters")
+        try assertMatchesReference(
+            CallTool.Parameters(
+                name: "compute",
+                arguments: ["x": .int(7)],
+                meta: Metadata(fields: ["vendor.example/shared": .string("own-wins")]),
+                inputResponses: sampleInputResponses,
+                requestState: "st-c"),
+            label: "CallTool.Parameters")
+        try assertMatchesReference(
+            UpdateTask.Parameters(taskID: "task-3", inputResponses: sampleInputResponses),
+            label: "UpdateTask.Parameters")
+
+        // Verify production Request<M>.encode(to:) via unsorted MCPJSON.makeEncoder() across
+        // PlainObjectMetaParameters (ListTools), MutableMetaParameters (CallTool), and Empty (Ping).
+        let listReqData = try unsortedEncoder.encode(
+            Request<ListTools>(
+                id: .number(1), method: ListTools.name, params: ListTools.Parameters(cursor: "c1"), meta: outerMeta))
+        let listScanned = try #require(TopLevelJSONScanner.scan(listReqData, inspectParams: true))
+        #expect(listScanned.method == ListTools.name)
+        #expect(listScanned.metaProtocolVersion == "2026-07-28")
+        #expect(try JSONDecoder().decode(Request<ListTools>.self, from: listReqData).params.cursor == "c1")
+
+        let callReqData = try unsortedEncoder.encode(
+            Request<CallTool>(
+                id: .number(2),
+                method: CallTool.name,
+                params: CallTool.Parameters(
+                    name: "compute",
+                    arguments: ["x": .int(7)],
+                    meta: Metadata(fields: ["vendor.example/shared": .string("own-wins")])),
+                meta: outerMeta))
+        let callScanned = try #require(TopLevelJSONScanner.scan(callReqData, inspectParams: true))
+        #expect(callScanned.paramsName == "compute")
+        #expect(callScanned.metaProtocolVersion == "2026-07-28")
+        let decodedCall = try #require(MCPJSON.parseCallToolRequest(callReqData))
+        #expect(decodedCall.params.meta?["vendor.example/shared"] == Value.string("own-wins"))
+        #expect(decodedCall.params.meta?["vendor.example/outer"] == Value.string("from-outer"))
+
+        let pingReqData = try unsortedEncoder.encode(
+            Request<Ping>(id: .number(3), method: Ping.name, params: Empty(), meta: outerMeta))
+        let pingScanned = try #require(TopLevelJSONScanner.scan(pingReqData, inspectParams: true))
+        #expect(pingScanned.method == Ping.name)
+        #expect(pingScanned.metaProtocolVersion == "2026-07-28")
+    }
+
+    @Test("Every StatelessDirectEncodable conformance encodes byte-identically to StatelessRequests.annotate")
+    func statelessDirectEncodableGoldenWireParity() throws {
+        let sortedEncoder = MCPJSON.makeSortedEncoder()
+        let serverInfo = Implementation(name: "parity-server", version: "1.0.0")
+        let serverInfoValue = try Value(encoding: serverInfo)
+        let serverInfoMeta = Metadata(fields: [MetaKey.serverInfo: serverInfoValue])
+        let defaultHint = CacheHint(timeToLive: .seconds(60), scope: .public)
+        let customMeta = Metadata(fields: ["vendor.example/tag": .string("abc")])
+        let overrideInfoMeta = Metadata(fields: [
+            MetaKey.serverInfo: try Value(encoding: Implementation(name: "custom", version: "2.0"))
+        ])
+
+        struct DirectBox<R: StatelessDirectEncodable>: Encodable {
+            let result: R
+            let serverInfoValue: Value?
+            let serverInfoMeta: Metadata?
+            let cacheHint: CacheHint?
+            func encode(to encoder: any Encoder) throws {
+                try result.encodeWithStatelessAnnotation(
+                    to: encoder,
+                    serverInfoValue: serverInfoValue,
+                    serverInfoMeta: serverInfoMeta,
+                    cacheHint: cacheHint)
+            }
+        }
+
+        func assertParity<R: StatelessDirectEncodable>(
+            _ result: R, method: String, label: String
+        ) throws {
+            let isCacheable = StatelessRequests.cacheableMethods.contains(method)
+            let directBytes = try sortedEncoder.encode(
+                DirectBox(
+                    result: result,
+                    serverInfoValue: serverInfoValue,
+                    serverInfoMeta: serverInfoMeta,
+                    cacheHint: isCacheable ? defaultHint : nil))
+            let refValue = StatelessRequests.annotate(
+                try Value(encoding: result),
+                method: method,
+                serverInfo: serverInfo,
+                serverInfoValue: serverInfoValue,
+                cacheHint: defaultHint)
+            let refBytes = try sortedEncoder.encode(refValue)
+            #expect(
+                String(decoding: directBytes, as: UTF8.self) == String(decoding: refBytes, as: UTF8.self),
+                "Stateless annotation mismatch for \(label)")
+        }
+
+        try assertParity(Empty(), method: "custom/empty", label: "Empty")
+        for (tag, meta) in [("nilMeta", nil as Metadata?), ("customMeta", customMeta), ("overrideInfo", overrideInfoMeta)] {
+            try assertParity(
+                CallTool.Result(content: [.text("ok")], meta: meta),
+                method: CallTool.name, label: "CallTool.Result(\(tag))")
+            try assertParity(
+                ListTools.Result(tools: [Tool(name: "t", inputSchema: ["type": "object"])], meta: meta),
+                method: ListTools.name, label: "ListTools.Result(\(tag))")
+            try assertParity(
+                ListTools.Result(tools: [], meta: meta, timeToLive: .seconds(5), cacheScope: .private),
+                method: ListTools.name, label: "ListTools.Result(explicitCache,\(tag))")
+            try assertParity(
+                ListTools.Result(tools: [], meta: meta, timeToLive: .seconds(5), cacheScope: nil),
+                method: ListTools.name, label: "ListTools.Result(ttlOnly,\(tag))")
+            try assertParity(
+                ListTools.Result(tools: [], meta: meta, timeToLive: nil, cacheScope: .private),
+                method: ListTools.name, label: "ListTools.Result(scopeOnly,\(tag))")
+            try assertParity(
+                ListResources.Result(resources: [Resource(name: "r", uri: "file:///r")], meta: meta),
+                method: ListResources.name, label: "ListResources.Result(\(tag))")
+            try assertParity(
+                ListResourceTemplates.Result(
+                    templates: [Resource.Template(uriTemplate: "file:///{id}", name: "tpl")], meta: meta),
+                method: ListResourceTemplates.name, label: "ListResourceTemplates.Result(\(tag))")
+            try assertParity(
+                ReadResource.Result(contents: [.text("hi", uri: "file:///r")], meta: meta),
+                method: ReadResource.name, label: "ReadResource.Result(\(tag))")
+            try assertParity(
+                ListPrompts.Result(prompts: [Prompt(name: "p")], meta: meta),
+                method: ListPrompts.name, label: "ListPrompts.Result(\(tag))")
+            try assertParity(
+                GetPrompt.Result(messages: [.user("hi")], meta: meta),
+                method: GetPrompt.name, label: "GetPrompt.Result(\(tag))")
+            try assertParity(
+                Complete.Result(completion: .init(values: ["a", "b"], total: 2, hasMore: false), meta: meta),
+                method: Complete.name, label: "Complete.Result(\(tag))")
+            try assertParity(
+                DiscoverServer.Result(
+                    supportedVersions: ["2026-07-28"], capabilities: .init(), instructions: "hi", meta: meta),
+                method: DiscoverServer.name, label: "DiscoverServer.Result(\(tag))")
+            try assertParity(
+                ListSkills.Result(skills: [], nextCursor: "n", meta: meta),
+                method: ListSkills.name, label: "ListSkills.Result(\(tag))")
+            try assertParity(
+                GetSkill.Result(
+                    skill: Skill(
+                        uri: "skill://a/SKILL.md",
+                        frontmatter: ["name": "a", "description": "desc"],
+                        resources: .manifest([])),
+                    meta: meta),
+                method: GetSkill.name, label: "GetSkill.Result(\(tag))")
+            try assertParity(
+                ReadResourceDirectory.Result(resources: [], meta: meta),
+                method: ReadResourceDirectory.name, label: "ReadResourceDirectory.Result(\(tag))")
+            try assertParity(
+                UpdateTask.Result(meta: meta), method: UpdateTask.name, label: "UpdateTask.Result(\(tag))")
+            try assertParity(
+                SubscribeToResource.Result(meta: meta),
+                method: SubscribeToResource.name, label: "SubscribeToResource.Result(\(tag))")
+            try assertParity(
+                UnsubscribeFromResource.Result(meta: meta),
+                method: UnsubscribeFromResource.name, label: "UnsubscribeFromResource.Result(\(tag))")
+        }
+
+        // Cover `.inputRequired` branches on `GetPrompt.Result` and `ReadResource.Result`
+        // plus `serverInfoMeta: nil` fallback path in `applyStatelessServerInfo`.
+        let inputRequests: [String: InputRequest] = [
+            "r1": .listRoots(),
+        ]
+        try assertParity(
+            GetPrompt.Result.inputRequired(.requests(inputRequests, requestState: "st-p")),
+            method: GetPrompt.name, label: "GetPrompt.Result(inputRequired)")
+        try assertParity(
+            ReadResource.Result.inputRequired(.requests(inputRequests, requestState: "st-r")),
+            method: ReadResource.name, label: "ReadResource.Result(inputRequired)")
+
+        // Cover `CallTool.Result.creating(...)` task-creation branches (v2 and v1).
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        let v2Snapshot = TaskSnapshot(taskID: "task-v2", status: .working, createdAt: now, timeToLive: .seconds(30))
+        try assertParity(
+            CallTool.Result.creating(v2Snapshot),
+            method: CallTool.name, label: "CallTool.Result(creating v2)")
+        var v1Snapshot = TaskSnapshot(taskID: "task-v1", status: .working, createdAt: now, timeToLive: .seconds(30))
+        v1Snapshot.generation = .v1
+        try assertParity(
+            CallTool.Result.creating(v1Snapshot),
+            method: CallTool.name, label: "CallTool.Result(creating v1)")
+
+        let uncachedMetaBytes = try sortedEncoder.encode(
+            DirectBox(
+                result: Empty(),
+                serverInfoValue: serverInfoValue,
+                serverInfoMeta: nil,
+                cacheHint: nil))
+        let refEmptyBytes = try sortedEncoder.encode(
+            StatelessRequests.annotate(
+                try Value(encoding: Empty()),
+                method: "custom/empty",
+                serverInfo: serverInfo,
+                serverInfoValue: serverInfoValue,
+                cacheHint: defaultHint))
+        #expect(String(decoding: uncachedMetaBytes, as: UTF8.self) == String(decoding: refEmptyBytes, as: UTF8.self))
+
+        var nilMeta: Metadata?
+        applyStatelessServerInfo(value: nil, cachedMeta: nil, to: &nilMeta)
+        #expect(nilMeta == nil)
+    }
+
+    @Test("HeaderlessTransport skips HTTP headers on bare InMemoryTransport but preserves them on TransportWrapper")
+    func headerlessTransportVsWrapper() async throws {
+        actor RecordingHeaderlessTransport: TransportWrapper, HeaderlessTransport {
+            nonisolated let wrapped: any Transport
+            private(set) var recordedHeaders: [[String: String]] = []
+
+            init(_ wrapped: InMemoryTransport) {
+                self.wrapped = wrapped
+            }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                recordedHeaders.append(options.headers)
+                try await wrapped.send(data, options: options)
+            }
+        }
+
+        actor RecordingWrapper: TransportWrapper {
+            nonisolated let wrapped: any Transport
+            private(set) var recordedHeaders: [[String: String]] = []
+
+            init(_ wrapped: InMemoryTransport) {
+                self.wrapped = wrapped
+            }
+
+            func send(_ data: Data, options: TransportSendOptions) async throws {
+                recordedHeaders.append(options.headers)
+                try await wrapped.send(data, options: options)
+            }
+        }
+
+        // 1. Connect Client to a HeaderlessTransport and verify outgoing HTTP headers are empty.
+        let (ct1, st1) = InMemoryTransport.makePair()
+        #expect(!ct1.consumesHTTPHeaders)
+        let headerlessSpy = RecordingHeaderlessTransport(ct1)
+        #expect(!headerlessSpy.consumesHTTPHeaders)
+
+        let server1 = Server(info: .init(name: "hdr-srv-1", version: "1.0"), capabilities: .init(tools: .init()))
+        await server1.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(params.name)]) }
+        try await server1.start(transport: st1)
+
+        let client = Client(info: .init(name: "hdr-cli", version: "1.0"))
+        defer {
+            Task {
+                await client.disconnect()
+                await server1.stop()
+            }
+        }
+
+        _ = try await client.connect(transport: headerlessSpy)
+        _ = try await client.callTool(name: "echo")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(999), reason: "test")))
+        let headerlessRecorded = await headerlessSpy.recordedHeaders
+        #expect(!headerlessRecorded.isEmpty)
+        #expect(headerlessRecorded.allSatisfy { $0.isEmpty })
+
+        // 2. Disconnect and reconnect the same Client to a TransportWrapper and verify SEP-2243 headers resume.
+        await client.disconnect()
+        await server1.stop()
+
+        let (ct2, st2) = InMemoryTransport.makePair()
+        let wrapper = RecordingWrapper(ct2)
+        #expect(wrapper.consumesHTTPHeaders)
+        let server2 = Server(info: .init(name: "hdr-srv-2", version: "1.0"), capabilities: .init(tools: .init()))
+        await server2.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(params.name)]) }
+        try await server2.start(transport: st2)
+        defer { Task { await server2.stop() } }
+
+        _ = try await client.connect(transport: wrapper)
+        _ = try await client.callTool(name: "echo")
+        try await client.notify(CancelledNotification.message(.init(requestID: .number(999), reason: "test")))
+
+        let wrapperRecorded = await wrapper.recordedHeaders
+        #expect(wrapperRecorded.contains {
+            $0[HTTPHeaderName.mcpMethod] == CallTool.name && $0[HTTPHeaderName.mcpName] == "echo"
+        })
+        #expect(wrapperRecorded.contains {
+            $0[HTTPHeaderName.mcpMethod] == CancelledNotification.name
+        })
+    }
+
+    @available(*, deprecated)
+    @Test("Client caches stateless base _meta and invalidates when logLevel, custom _meta, or reconnect change")
+    func clientRequestMetaCacheInvalidation() async throws {
+        actor MetaRecorder {
+            var seen: [(logLevel: LogLevel?, custom: String?)] = []
+            func record(logLevel: LogLevel?, custom: String?) {
+                seen.append((logLevel, custom))
+            }
+        }
+        let recorder = MetaRecorder()
+        let (ct, st) = InMemoryTransport.makePair()
+        let server = Server(
+            info: .init(name: "meta-srv", version: "1.0"),
+            capabilities: .init(logging: .init(), tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, context in
+            await recorder.record(
+                logLevel: context.logLevel,
+                custom: context.meta?["vendor.example/custom"]?.stringValue)
+            return .init(content: [.text("ok")])
+        }
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "meta-cli", version: "1.0"))
+        defer {
+            Task {
+                await client.disconnect()
+                await server.stop()
+            }
+        }
+        _ = try await client.connect(transport: ct)
+
+        _ = try await client.callTool(name: "ping")
+        _ = try await client.callTool(name: "ping")
+        try await client.setLoggingLevel(.debug)
+        _ = try await client.callTool(name: "ping")
+        try await client.setLoggingLevel(.error)
+        _ = try await client.callTool(
+            name: "ping",
+            meta: Metadata(fields: ["vendor.example/custom": .string("kept")]))
+        // Follow-up request with nil custom _meta confirms cached base _meta was not polluted.
+        _ = try await client.callTool(name: "ping")
+        // Caller-supplied _meta overrides a cached base key.
+        _ = try await client.callTool(
+            name: "ping",
+            meta: Metadata(fields: [MetaKey.logLevel: .string(LogLevel.warning.rawValue)]))
+
+        // Reconnect resets logLevel to configuration default (nil) and invalidates cached base _meta.
+        await client.disconnect()
+        await server.stop()
+        let (ct2, st2) = InMemoryTransport.makePair()
+        let server2 = Server(
+            info: .init(name: "meta-srv-2", version: "1.0"),
+            capabilities: .init(logging: .init(), tools: .init()))
+        await server2.setHandler(for: CallTool.self) { _, context in
+            await recorder.record(
+                logLevel: context.logLevel,
+                custom: context.meta?["vendor.example/custom"]?.stringValue)
+            return .init(content: [.text("ok")])
+        }
+        try await server2.start(transport: st2)
+        defer { Task { await server2.stop() } }
+        _ = try await client.connect(transport: ct2)
+        _ = try await client.callTool(name: "ping")
+
+        let seen = await recorder.seen
+        try #require(seen.count == 7)
+        #expect(seen[0].logLevel == nil && seen[0].custom == nil)
+        #expect(seen[1].logLevel == nil && seen[1].custom == nil)
+        #expect(seen[2].logLevel == .debug && seen[2].custom == nil)
+        #expect(seen[3].logLevel == .error && seen[3].custom == "kept")
+        #expect(seen[4].logLevel == .error && seen[4].custom == nil)
+        #expect(seen[5].logLevel == .warning && seen[5].custom == nil)
+        #expect(seen[6].logLevel == nil && seen[6].custom == nil)
     }
 }

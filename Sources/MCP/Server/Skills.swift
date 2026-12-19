@@ -462,9 +462,28 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// The skills, in listing order.
     public private(set) var skills: [SkillPackage] = []
 
+    private struct IndexedFile: Sendable {
+        let rootPrefix: String
+        let data: Data
+        let mimeType: String
+    }
+
+    private struct IndexState: Sendable {
+        let bySkillURI: [String: SkillPackage]
+        let directories: [String: [Resource]]
+        let filesByURI: [String: IndexedFile]
+        let filesByDecodedURI: [String: IndexedFile]
+        let schemes: Set<String>
+        let hasNonASCIIPaths: Bool
+    }
+
     private let pageSize: Int
     private var bySkillURI: [String: SkillPackage] = [:]
     private var directories: [String: [Resource]] = [:]
+    private var filesByURI: [String: IndexedFile] = [:]
+    private var filesByDecodedURI: [String: IndexedFile] = [:]
+    private var schemes: Set<String> = []
+    private var hasNonASCIIPaths: Bool = false
 
     /// Creates a catalog of `skills`, listed `pageSize` at a time.
     ///
@@ -477,10 +496,14 @@ public actor InMemorySkillCatalog: SkillCatalog {
     public init(_ skills: [SkillPackage] = [], pageSize: Int = 100) {
         self.pageSize = max(1, pageSize)
         let skills = Self.deduplicated(skills)
-        let (bySkillURI, directories) = Self.index(skills)
+        let state = Self.index(skills)
         self.skills = skills
-        self.bySkillURI = bySkillURI
-        self.directories = directories
+        self.bySkillURI = state.bySkillURI
+        self.directories = state.directories
+        self.filesByURI = state.filesByURI
+        self.filesByDecodedURI = state.filesByDecodedURI
+        self.schemes = state.schemes
+        self.hasNonASCIIPaths = state.hasNonASCIIPaths
     }
 
     /// Replaces the catalog's skills.
@@ -490,7 +513,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// - Parameter skills: The replacement skill packages in listing order.
     public func replaceSkills(with skills: [SkillPackage]) {
         self.skills = Self.deduplicated(skills)
-        (bySkillURI, directories) = Self.index(self.skills)
+        applyIndex(Self.index(self.skills))
     }
 
     /// Adds `skill` to the catalog, replacing any existing package with the
@@ -509,7 +532,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
         } else {
             skills.append(skill)
         }
-        (bySkillURI, directories) = Self.index(skills)
+        applyIndex(Self.index(skills))
     }
 
     /// Removes the skill package whose manifest URI equals `uri`.
@@ -526,8 +549,17 @@ public actor InMemorySkillCatalog: SkillCatalog {
             return false
         }
         skills.remove(at: index)
-        (bySkillURI, directories) = Self.index(skills)
+        applyIndex(Self.index(skills))
         return true
+    }
+
+    private func applyIndex(_ state: IndexState) {
+        bySkillURI = state.bySkillURI
+        directories = state.directories
+        filesByURI = state.filesByURI
+        filesByDecodedURI = state.filesByDecodedURI
+        schemes = state.schemes
+        hasNonASCIIPaths = state.hasNonASCIIPaths
     }
 
     /// The last package of each skill URI, in the order of the last ones.
@@ -567,9 +599,29 @@ public actor InMemorySkillCatalog: SkillCatalog {
     ///   - context: The context of the incoming `resources/read` request.
     /// - Returns: The file contents, or `nil` if no skill in this catalog owns `uri`.
     public func readResource(uri: String, context: Server.HandlerContext) async -> ReadResource.Result? {
+        if let file = filesByURI[uri] {
+            return ReadResource.Result(
+                contents: [SkillPackage.contents(file.data, uri: uri, mimeType: file.mimeType)])
+        }
+        guard let delimiter = uri.range(of: "://") else { return nil }
+        let scheme = uri[..<delimiter.lowerBound]
+        guard schemes.contains(where: { $0 == scheme }) else { return nil }
+        let rest = uri[delimiter.upperBound...]
+        // Alternate percent-encodings (e.g. `%61` for `a`), unencoded sub-delims/spaces/UTF-8
+        // (e.g. `v1+beta.md`, `café.md`), and Unicode canonical equivalents (NFC/NFD, U+212A/K)
+        // resolve in O(1) via `filesByDecodedURI` while enforcing that the skill root prefix
+        // itself was not percent-encoded.
+        guard let decoded = Self.decodeURI(scheme: scheme, rest: rest, allowAllASCII: hasNonASCIIPaths),
+            let file = filesByDecodedURI[decoded]
+        else { return nil }
+        if uri.hasPrefix(file.rootPrefix) {
+            return ReadResource.Result(
+                contents: [SkillPackage.contents(file.data, uri: uri, mimeType: file.mimeType)])
+        }
         for package in skills {
             if let (data, mimeType) = package.file(at: uri) {
-                return ReadResource.Result(contents: [SkillPackage.contents(data, uri: uri, mimeType: mimeType)])
+                return ReadResource.Result(
+                    contents: [SkillPackage.contents(data, uri: uri, mimeType: mimeType)])
             }
         }
         return nil
@@ -601,21 +653,43 @@ public actor InMemorySkillCatalog: SkillCatalog {
         return offset
     }
 
-    private static func index(_ skills: [SkillPackage]) -> ([String: SkillPackage], [String: [Resource]]) {
+    private static func index(_ skills: [SkillPackage]) -> IndexState {
         var bySkillURI: [String: SkillPackage] = [:]
         var children: [String: [String: Resource]] = [:]
+        var filesByURI: [String: IndexedFile] = [:]
+        var filesByDecodedURI: [String: IndexedFile] = [:]
+        var schemes: Set<String> = []
+        var hasNonASCIIPaths = false
         for package in skills {
+            schemes.insert(package.scheme)
+            if !hasNonASCIIPaths, package.path.utf8.contains(where: { $0 >= 0x80 }) {
+                hasNonASCIIPaths = true
+            }
             bySkillURI[package.skill.uri] = package
+            let rootPrefix = package.skill.rootURI.map { $0 + "/" } ?? ""
             let base = package.path.split(separator: "/").map(String.init)
             for (relative, data) in package.files {
+                if !hasNonASCIIPaths, relative.utf8.contains(where: { $0 >= 0x80 }) {
+                    hasNonASCIIPaths = true
+                }
                 let components = base + relative.split(separator: "/").map(String.init)
+                let mimeType = SkillPackage.mimeType(of: relative)
+                let fileURI = uri(package.scheme, components[...])
+                let decodedURI = "\(package.scheme)://" + components.joined(separator: "/")
+                // First package in listing order wins across canonically equivalent Unicode paths;
+                // never index a lower-precedence package's alternate byte encoding into `filesByURI`.
+                if filesByDecodedURI[decodedURI] == nil {
+                    let indexed = IndexedFile(rootPrefix: rootPrefix, data: data, mimeType: mimeType)
+                    filesByDecodedURI[decodedURI] = indexed
+                    filesByURI[fileURI] = indexed
+                }
                 for depth in 1..<components.count {
                     let parent = uri(package.scheme, components[..<depth])
                     let name = components[depth]
                     let child = uri(package.scheme, components[...depth])
                     if depth == components.count - 1 {
                         children[parent, default: [:]][name] = Resource(
-                            name: name, uri: child, mimeType: SkillPackage.mimeType(of: relative), size: data.count)
+                            name: name, uri: child, mimeType: mimeType, size: data.count)
                     } else if children[parent]?[name] == nil {
                         children[parent, default: [:]][name] = Resource(
                             name: name, uri: child, mimeType: ReadResourceDirectory.directoryMIMEType)
@@ -624,7 +698,57 @@ public actor InMemorySkillCatalog: SkillCatalog {
             }
         }
         let directories = children.mapValues { $0.values.sorted { $0.name < $1.name } }
-        return (bySkillURI, directories)
+        return IndexState(
+            bySkillURI: bySkillURI,
+            directories: directories,
+            filesByURI: filesByURI,
+            filesByDecodedURI: filesByDecodedURI,
+            schemes: schemes,
+            hasNonASCIIPaths: hasNonASCIIPaths)
+    }
+
+    @inline(__always)
+    private static func isRFC3986UnreservedByte(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) // A-Z
+            || (b >= 0x61 && b <= 0x7A) // a-z
+            || (b >= 0x30 && b <= 0x39) // 0-9
+            || b == 0x2D || b == 0x2E || b == 0x5F || b == 0x7E // - . _ ~
+    }
+
+    private static func decodeURI(
+        scheme: Substring,
+        rest: Substring,
+        allowAllASCII: Bool
+    ) -> String? {
+        guard !rest.isEmpty else { return nil }
+        // Fast reject: when the catalog has only ASCII paths and every byte in `rest` is already
+        // canonical RFC 3986 unreserved or `/`, the URI cannot match any canonically equivalent
+        // entry after `filesByURI[uri]` already missed. When the catalog contains non-ASCII paths
+        // (e.g. U+212A KELVIN SIGN canonically equivalent to ASCII `K`), check `filesByDecodedURI`.
+        var needsDecoding = false
+        for b in rest.utf8 {
+            if b != 0x2F && !isRFC3986UnreservedByte(b) {
+                needsDecoding = true
+                break
+            }
+        }
+        if !needsDecoding {
+            return allowAllASCII ? "\(scheme)://\(rest)" : nil
+        }
+
+        var decodedSegments: [String] = []
+        for segment in rest.split(separator: "/", omittingEmptySubsequences: false) {
+            guard !segment.isEmpty else { return nil }
+            if segment.utf8.allSatisfy(isRFC3986UnreservedByte) {
+                decodedSegments.append(String(segment))
+                continue
+            }
+            guard let decoded = segment.removingPercentEncoding, !decoded.contains("/") else {
+                return nil
+            }
+            decodedSegments.append(decoded)
+        }
+        return "\(scheme)://" + decodedSegments.joined(separator: "/")
     }
 
     private static func uri(_ scheme: String, _ components: ArraySlice<String>) -> String {

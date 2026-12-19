@@ -350,6 +350,8 @@ public enum GetTask: Method {
     public typealias Result = TaskSnapshot
 }
 
+extension GetTask.Parameters: PlainObjectMetaParameters {}
+
 /// Answers the input requests of a task: `tasks/update` (2026-07-28).
 ///
 /// The result is an acknowledgement carrying only optional `_meta`; the task's
@@ -415,6 +417,10 @@ public enum UpdateTask: Method {
         Response(id: id, result: Result(meta: meta))
     }
 }
+
+extension UpdateTask.Parameters: PlainObjectMetaParameters {}
+
+extension UpdateTask.Result: SimpleStatelessResult {}
 
 /// Asks the server to cancel a task: `tasks/cancel`.
 ///
@@ -535,6 +541,8 @@ public enum CancelTask: Method {
         }
     }
 }
+
+extension CancelTask.Parameters: PlainObjectMetaParameters {}
 
 /// Waits for a task to finish and returns the result of its request:
 /// `tasks/result` (2025-11-25).
