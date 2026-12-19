@@ -218,7 +218,7 @@ struct RequestHeadersTests {
         }
     }
 
-    @Test("properties nested deeper than the limit are rejected")
+    @Test("x-mcp-header annotations on properties nested deeper than the limit are rejected")
     func testDepthLimit() throws {
         func schema(depth: Int) -> Value {
             var schema: Value = ["type": "object", "properties": ["leaf": ["type": "string", "x-mcp-header": "Leaf"]]]
@@ -273,6 +273,293 @@ struct RequestHeadersTests {
         await server.stop()
     }
 
+    private static func nestedPropertiesSchema(levels: Int, leaf: Value) -> Value {
+        precondition(levels >= 1)
+        var schema: Value = ["type": "object", "properties": ["leaf": leaf]]
+        for _ in 1..<levels {
+            schema = ["type": "object", "properties": ["next": schema]]
+        }
+        return schema
+    }
+
+    @Test("Unannotated properties nested deeper than maxSchemaDepth stay valid")
+    func testDeepPropertiesWithoutAnnotations() throws {
+        let plainLeaf: Value = ["type": "string"]
+        #expect(try MCPRequestHeaders.parameters(in: Self.nestedPropertiesSchema(levels: 32, leaf: plainLeaf)).isEmpty)
+        #expect(try MCPRequestHeaders.parameters(in: Self.nestedPropertiesSchema(levels: 33, leaf: plainLeaf)).isEmpty)
+        #expect(try MCPRequestHeaders.parameters(in: Self.nestedPropertiesSchema(levels: 200, leaf: plainLeaf)).isEmpty)
+
+        // Empty or non-object properties maps at and past maxSchemaDepth carry no annotations.
+        let emptyAtLimit = Self.nestedPropertiesSchema(
+            levels: MCPRequestHeaders.maxSchemaDepth,
+            leaf: ["type": "object", "properties": [:]])
+        #expect(try MCPRequestHeaders.parameters(in: emptyAtLimit).isEmpty)
+        let emptyBelowLimit = Self.nestedPropertiesSchema(
+            levels: MCPRequestHeaders.maxSchemaDepth + 2,
+            leaf: [
+                "type": "object",
+                "properties": [
+                    "empty": ["type": "object", "properties": [:]],
+                    "nonObject": ["type": "object", "properties": "not-an-object"],
+                ],
+            ])
+        #expect(try MCPRequestHeaders.parameters(in: emptyBelowLimit).isEmpty)
+
+        // A shallow annotation alongside a deep unannotated sibling stays intact.
+        let mixed: Value = [
+            "type": "object",
+            "properties": [
+                "region": ["type": "string", "x-mcp-header": "Region"],
+                "tree": Self.nestedPropertiesSchema(levels: 35, leaf: plainLeaf),
+            ],
+        ]
+        #expect(try MCPRequestHeaders.parameters(in: mixed).map(\.headerName) == ["Mcp-Param-Region"])
+
+        // Non-schema values, non-object property entries, and a property literally named x-mcp-header stay valid.
+        let nonSchemaLeaf: Value = [
+            "type": "object",
+            "properties": [
+                "bad": .bool(true),
+                "x-mcp-header": ["type": "string"],
+                "value": [
+                    "type": "string",
+                    "default": ["x-mcp-header": "Default"],
+                    "enum": [["x-mcp-header": "Enum"]],
+                ],
+            ],
+        ]
+        #expect(
+            try MCPRequestHeaders.parameters(in: Self.nestedPropertiesSchema(levels: 35, leaf: nonSchemaLeaf)).isEmpty)
+
+        // A deep unannotated properties chain does not suppress unreachable-annotation rejection elsewhere.
+        let withUnreachable: Value = [
+            "type": "object",
+            "properties": [
+                "tree": Self.nestedPropertiesSchema(levels: 35, leaf: plainLeaf),
+                "items": ["type": "array", "items": ["type": "string", "x-mcp-header": "Item"]],
+            ],
+        ]
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
+            try MCPRequestHeaders.parameters(in: withUnreachable)
+        }
+
+        // Mixed properties + non-properties boundary: a misplaced annotation under items at subschema
+        // depth maxSchemaDepth (31 properties + items) is rejected, while one at depth maxSchemaDepth + 1
+        // (32 properties + items) is not read by either rejectDeepAnnotations or rejectUnreachableAnnotations.
+        let misplacedUnderItems: Value = ["type": "array", "items": ["type": "string", "x-mcp-header": "Item"]]
+        #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
+            try MCPRequestHeaders.parameters(
+                in: Self.nestedPropertiesSchema(levels: MCPRequestHeaders.maxSchemaDepth - 1, leaf: misplacedUnderItems))
+        }
+        #expect(
+            try MCPRequestHeaders.parameters(
+                in: Self.nestedPropertiesSchema(levels: MCPRequestHeaders.maxSchemaDepth, leaf: misplacedUnderItems)
+            ).isEmpty)
+    }
+
+    @Test("x-mcp-header annotations on properties are accepted through maxSchemaDepth and rejected deeper")
+    func testDeepAnnotatedPropertiesBoundary() throws {
+        let annotatedLeaf: Value = ["type": "string", "x-mcp-header": "Leaf"]
+
+        let atLimit = try MCPRequestHeaders.parameters(
+            in: Self.nestedPropertiesSchema(levels: MCPRequestHeaders.maxSchemaDepth, leaf: annotatedLeaf))
+        #expect(atLimit.count == 1)
+        #expect(atLimit[0].path.count == MCPRequestHeaders.maxSchemaDepth)
+        #expect(atLimit[0].headerName == "Mcp-Param-Leaf")
+
+        // An annotated leaf at maxSchemaDepth whose schema also carries unannotated child properties stays valid.
+        let annotatedWithUnannotatedChild: Value = [
+            "type": "string",
+            "x-mcp-header": "Leaf",
+            "properties": ["child": ["type": "string"]],
+        ]
+        let atLimitWithChild = try MCPRequestHeaders.parameters(
+            in: Self.nestedPropertiesSchema(levels: MCPRequestHeaders.maxSchemaDepth, leaf: annotatedWithUnannotatedChild))
+        #expect(atLimitWithChild.count == 1)
+        #expect(atLimitWithChild[0].headerName == "Mcp-Param-Leaf")
+
+        // One level past maxSchemaDepth is rejected, even for malformed or null annotation values.
+        for badLeaf: Value in [
+            annotatedLeaf,
+            ["type": "string", "x-mcp-header": .null],
+            ["type": "object", "x-mcp-header": "Obj"],
+        ] {
+            #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
+                try MCPRequestHeaders.parameters(
+                    in: Self.nestedPropertiesSchema(levels: MCPRequestHeaders.maxSchemaDepth + 1, leaf: badLeaf))
+            }
+        }
+
+        // Backtracking past an unannotated sibling branch reports only the offending branch's path.
+        var multiBranch: Value = [
+            "type": "object",
+            "properties": [
+                "a": Self.nestedPropertiesSchema(levels: 4, leaf: ["type": "string"]),
+                "b": [
+                    "type": "object",
+                    "properties": [
+                        "c": annotatedLeaf
+                    ],
+                ],
+            ],
+        ]
+        for _ in 0..<MCPRequestHeaders.maxSchemaDepth {
+            multiBranch = ["type": "object", "properties": ["p": multiBranch]]
+        }
+        do {
+            _ = try MCPRequestHeaders.parameters(in: multiBranch)
+            Issue.record("expected an error")
+        } catch let error as Tool.HeaderParameter.AnnotationError {
+            let expectedPrefix = Array(repeating: "p", count: MCPRequestHeaders.maxSchemaDepth).joined(separator: ".")
+            #expect(error.message == "\(expectedPrefix).b.c: x-mcp-header nested deeper than \(MCPRequestHeaders.maxSchemaDepth)")
+            #expect(!error.message.contains(".a."))
+        }
+
+        // A deep annotated sibling still rejects the tool whether it sorts before or after a valid shallow annotation.
+        for siblingKey in ["a_deep", "tree"] {
+            let mixedInvalid: Value = [
+                "type": "object",
+                "properties": [
+                    "region": ["type": "string", "x-mcp-header": "Region"],
+                    siblingKey: Self.nestedPropertiesSchema(levels: 35, leaf: annotatedLeaf),
+                ],
+            ]
+            #expect(throws: Tool.HeaderParameter.AnnotationError.self) {
+                try MCPRequestHeaders.parameters(in: mixedInvalid)
+            }
+        }
+
+        // Very deep annotated properties reject iteratively with a bounded, sanitized error message.
+        let forgedLeaf: Value = ["type": "string", "x-mcp-header": "X\r\nInjected: yes"]
+        do {
+            _ = try MCPRequestHeaders.parameters(in: Self.nestedPropertiesSchema(levels: 200, leaf: forgedLeaf))
+            Issue.record("expected an error")
+        } catch let error as Tool.HeaderParameter.AnnotationError {
+            let description = "\(error)"
+            #expect(description.hasSuffix("...: x-mcp-header nested deeper than \(MCPRequestHeaders.maxSchemaDepth)"))
+            #expect(!description.contains("Injected"))
+            #expect(!description.contains("\r"))
+            #expect(!description.unicodeScalars.contains { $0.value < 0x20 })
+            #expect(description.count < 220)
+        }
+    }
+
+    @Test("Tools with 34-level unannotated properties stay listed and callable at 2026-07-28 and 2025-11-25")
+    func testDeepUnannotatedPropertiesToolListedAndCallable() async throws {
+        let schema = Self.nestedPropertiesSchema(levels: 34, leaf: ["type": "string"])
+        let deepTool = Tool(name: "deep", description: nil, inputSchema: schema)
+        let deepAnnotatedTool = Tool(
+            name: "deep_annotated",
+            description: nil,
+            inputSchema: Self.nestedPropertiesSchema(levels: 34, leaf: ["type": "string", "x-mcp-header": "Deep"]))
+
+        // Default 2026-07-28 stateless client/server over InMemoryTransport:
+        // unannotated deep tool stays listed and callable; annotated deep tool is dropped.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "deep", version: "1"), capabilities: .init(tools: .init()))
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [deepTool, deepAnnotatedTool]) }
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"))
+            _ = try await client.connect(transport: clientTransport)
+            #expect(try await client.listTools().tools.map(\.name) == ["deep"])
+            let callResult = try await client.callTool(name: "deep", arguments: ["x": "ok"])
+            #expect(callResult.isError != true)
+            await client.disconnect()
+            await server.stop()
+        }
+
+        // 2025-11-25 handshake control: both tools remain listed and callable.
+        do {
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            let server = Server(info: .init(name: "deep", version: "1"), capabilities: .init(tools: .init()))
+            await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [deepTool, deepAnnotatedTool]) }
+            await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .handshake)
+            _ = try await client.connect(transport: clientTransport)
+            #expect(try await client.listTools().tools.map(\.name) == ["deep", "deep_annotated"])
+            let callResult = try await client.callTool(name: "deep", arguments: ["x": "ok"])
+            #expect(callResult.isError != true)
+            await client.disconnect()
+            await server.stop()
+        }
+
+        // Stateless HTTP with both high-level addTool and low-level setHandler:
+        // unannotated "deep" stays listed and callable; annotated "deep_annotated" is dropped and gets -32020.
+        let meta =
+            #""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        let listBody = #"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{\#(meta)}}"#
+        let callBody =
+            #"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deep","arguments":{"x":"ok"},\#(meta)}}"#
+        let badCallBody =
+            #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"deep_annotated","arguments":{"x":"ok"},\#(meta)}}"#
+        for useHighLevel in [true, false] {
+            let server = Server(info: .init(name: "deep", version: "1"), capabilities: .init(tools: .init()))
+            if useHighLevel {
+                await server.addTool(deepTool) { _, _ in .text("ok") }
+                await server.addTool(deepAnnotatedTool) { _, _ in .text("ok") }
+            } else {
+                await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [deepTool, deepAnnotatedTool]) }
+                await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
+            }
+            let transport = StatelessHTTPServerTransport()
+            try await server.start(transport: transport)
+
+            let listResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        HTTPHeaderName.protocolVersion: "2026-07-28",
+                        MCPRequestHeaders.method: "tools/list",
+                    ],
+                    body: Data(listBody.utf8),
+                    path: "/mcp"))
+            #expect(listResponse.statusCode == 200)
+            let listJSON = try JSONDecoder().decode(Value.self, from: try #require(listResponse.bodyData))
+            let listedNames =
+                listJSON.objectValue?["result"]?.objectValue?["tools"]?.arrayValue?
+                .compactMap { $0.objectValue?["name"]?.stringValue } ?? []
+            #expect(listedNames == ["deep"])
+
+            let callResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        HTTPHeaderName.protocolVersion: "2026-07-28",
+                        MCPRequestHeaders.method: "tools/call",
+                        MCPRequestHeaders.name: "deep",
+                    ],
+                    body: Data(callBody.utf8),
+                    path: "/mcp"))
+            #expect(callResponse.statusCode == 200)
+            let callJSON = try JSONDecoder().decode(Value.self, from: try #require(callResponse.bodyData))
+            #expect(callJSON.objectValue?["error"] == nil)
+
+            let badCallResponse = await transport.handleRequest(
+                HTTPRequest(
+                    method: "POST",
+                    headers: [
+                        "Content-Type": "application/json",
+                        "Accept": "application/json",
+                        HTTPHeaderName.protocolVersion: "2026-07-28",
+                        MCPRequestHeaders.method: "tools/call",
+                        MCPRequestHeaders.name: "deep_annotated",
+                    ],
+                    body: Data(badCallBody.utf8),
+                    path: "/mcp"))
+            #expect(badCallResponse.statusCode == 400)
+            let badCallJSON = try JSONDecoder().decode(Value.self, from: try #require(badCallResponse.bodyData))
+            #expect(badCallJSON.objectValue?["error"]?.objectValue?["code"] == -32020)
+            await server.stop()
+        }
+    }
+
     @Test("Errors name the property path, escaped and truncated, not the annotation")
     func testErrorDescriptions() {
         let forged = "X\r\nInjected: yes"
@@ -292,6 +579,18 @@ struct RequestHeadersTests {
         }
         #expect(MCPRequestHeaders.sanitized("a\nb\u{1F600}") == "a?b?")
         #expect(MCPRequestHeaders.sanitized(String(repeating: "x", count: 200)).count == 131)
+        #expect(MCPRequestHeaders.describe([]) == "(root)")
+        #expect(MCPRequestHeaders.describe(["a\nb", "c\u{1F600}"]) == "a?b.c?")
+        #expect(MCPRequestHeaders.describe([String(repeating: "x", count: 128)]) == String(repeating: "x", count: 128))
+        #expect(
+            MCPRequestHeaders.describe([String(repeating: "x", count: 128), ""])
+                == String(repeating: "x", count: 128) + "...")
+        #expect(
+            MCPRequestHeaders.describe([String(repeating: "x", count: 127), ""])
+                == String(repeating: "x", count: 127) + ".")
+        #expect(
+            MCPRequestHeaders.describe([String(repeating: "x", count: 127), "y"])
+                == String(repeating: "x", count: 127) + "....")
     }
 
     @Test("Mcp-Param headers mirror present, non-null arguments")
