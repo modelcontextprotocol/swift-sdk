@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 264" width="380" height="418" role="img" aria-label="Native Apple XPC connecting an MCP Client and Server across kernel-isolated processes">
+  <defs>
+    <linearGradient id="cx-bg-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0A84FF" stop-opacity="0.30"/>
+      <stop offset="50%" stop-color="#5E5CE6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#30D158" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="cx-shield-d" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2997FF"/>
+      <stop offset="100%" stop-color="#30D158"/>
+    </linearGradient>
+    <linearGradient id="cx-card-d" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#303034"/>
+      <stop offset="100%" stop-color="#202024"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="1" y="1" width="238" height="262" rx="34" fill="url(#cx-bg-d)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+
+  <!-- Hero Kernel XPC Shield Medallion -->
+  <circle cx="120" cy="86" r="58" fill="#232328" stroke="url(#cx-shield-d)" stroke-width="4"/>
+  <path d="M120 48 L152 61 V88 C152 108 138 122 120 128 C102 122 88 108 88 88 V61 Z" fill="#0A84FF" fill-opacity="0.18" stroke="url(#cx-shield-d)" stroke-width="3.2" stroke-linejoin="round"/>
+  <text x="120" y="93" text-anchor="middle" font-family="'SF Mono', SFMono-Regular, ui-monospace, Menlo, monospace" font-size="18" font-weight="700" fill="#F5F5F7">XPC</text>
+
+  <!-- Mach IPC Connectors -->
+  <g fill="none" stroke="url(#cx-shield-d)" stroke-width="3.2" stroke-linecap="round" stroke-opacity="0.85">
+    <path d="M84 134 C72 146, 64 156, 64 172"/>
+    <path d="M156 134 C168 146, 176 156, 176 172"/>
+    <line x1="112" y1="210" x2="128" y2="210"/>
+  </g>
+
+  <!-- Host App Client Card -->
+  <rect x="16" y="172" width="96" height="76" rx="20" fill="url(#cx-card-d)" stroke="#2997FF" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="44" y="185" width="40" height="28" rx="7" fill="#0A84FF" fill-opacity="0.20" stroke="#2997FF" stroke-width="2.2"/>
+  <path d="M56 196 L62 200 L56 204" fill="none" stroke="#64D2FF" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="64" y="236" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="13.5" font-weight="600" fill="#F5F5F7">Client</text>
+
+  <!-- Isolated XPC Service Card -->
+  <rect x="128" y="172" width="96" height="76" rx="20" fill="url(#cx-card-d)" stroke="#30D158" stroke-opacity="0.45" stroke-width="1.5"/>
+  <g stroke="#30D158" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="156" y="185" width="40" height="12" rx="3.5"/>
+    <rect x="156" y="201" width="40" height="12" rx="3.5"/>
+    <circle cx="163" cy="191" r="2" fill="#30D158" stroke="none"/>
+    <circle cx="163" cy="207" r="2" fill="#30D158" stroke="none"/>
+  </g>
+  <text x="176" y="236" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', Helvetica, sans-serif" font-size="13.5" font-weight="600" fill="#F5F5F7">Service</text>
+</svg>

@@ -141,6 +141,13 @@ check_group "resources-server-02" resources-server-02.swift
 check_group "resources-client-01" resources-server-02.swift resources-client-01.swift
 check_group "resources-client-02" resources-server-02.swift resources-client-02.swift
 
+# 8. XPC Server & Client
+check_group "xpc-server-01" xpc-server-01.swift
+check_group "xpc-server-02" xpc-server-01.swift xpc-server-02.swift
+check_group "xpc-client-01" xpc-server-01.swift xpc-client-01.swift
+check_group "xpc-client-02" xpc-client-02.swift
+check_group "xpc-service-01" xpc-server-01.swift xpc-service-01.swift
+
 # Ensure every *.swift listing in Sources/MCP/MCP.docc/Resources/ was checked.
 missing=0
 while IFS= read -r path; do
