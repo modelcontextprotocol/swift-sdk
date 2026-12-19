@@ -282,29 +282,11 @@ import Foundation
             as type: Arguments.Type,
             toolName: String
         ) throws -> DecodedToolArguments<Arguments> {
-            let root = Value.object(params.arguments ?? [:])
-            if let failure = CallTool.Parameters.firstUnrepresentableNumber(in: root) {
-                let safeName = MCPRequestHeaders.sanitized(toolName)
-                switch failure {
-                case .integerExceedsDoublePrecision:
-                    return .failure(
-                        .error("Invalid arguments for tool '\(safeName)': integer exceeds exact Double precision.")
-                    )
-                case .nonFiniteNumber:
-                    return .failure(
-                        .error("Invalid arguments for tool '\(safeName)': non-finite number is not valid JSON.")
-                    )
-                }
-            }
-            do {
-                return .success(try type.init(GeneratedContent(root)))
-            } catch let error as MCPError {
-                throw error
-            } catch let error as CancellationError {
-                throw error
-            } catch {
-                let safeName = MCPRequestHeaders.sanitized(toolName)
-                return .failure(.error("Invalid arguments for tool '\(safeName)'."))
+            switch try params.decodeFoundationModelsArguments(as: type, toolName: toolName) {
+            case .success(let decoded):
+                return .success(decoded)
+            case .invalid(let message):
+                return .failure(.error(message))
             }
         }
     }
