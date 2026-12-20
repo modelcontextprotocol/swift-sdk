@@ -293,14 +293,20 @@ enum LogRedaction {
                 return peerText("\(nwError)", limit: 256)
             }
         #endif
+        if type(of: error) is NSError.Type, let nsError = (error as Any) as? NSError {
+            if nsError.domain == NSPOSIXErrorDomain {
+                return "POSIXError(\(nsError.code))"
+            }
+            if nsError.domain == NSCocoaErrorDomain {
+                return "CocoaError(\(nsError.code))"
+            }
+            return "NSError(domain: \(peerText(nsError.domain, limit: 128)), code: \(nsError.code))"
+        }
         if let posix = error as? POSIXError {
             return "POSIXError(\(posix.code.rawValue))"
         }
         if let cocoa = error as? CocoaError {
             return "CocoaError(\(cocoa.code.rawValue))"
-        }
-        if type(of: error) is NSError.Type, let nsError = (error as Any) as? NSError {
-            return "NSError(domain: \(peerText(nsError.domain, limit: 128)), code: \(nsError.code))"
         }
         return String(describing: type(of: error))
     }

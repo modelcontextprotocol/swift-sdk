@@ -185,7 +185,9 @@ struct LogRedactionTests {
                 #expect(!text.contains("minimal-secret"), "\(text)")
                 #expect(text.contains("plain-client"), "\(text)")
                 #expect(!text.contains("expiresAt: ,"), "\(text)")
+                #expect(text.contains("\(extremeInterval)"), "\(text)")
             }
+            #expect(extremeToken.description.contains("expiresAt: \(extremeInterval),"))
             #expect(extremeToken.description.contains("refreshToken: nil"))
             #expect(extremeToken.description.contains("authorizationServer: nil"))
         }
@@ -961,11 +963,17 @@ struct LogRedactionTests {
         let oauthTimeout = OAuthFetchLimits.timedOutError(after: .seconds(5))
         #expect(LogRedaction.error(oauthTimeout).contains("timed out"))
 
-        // Genuine NSError logs domain and code without userInfo.
+        // Genuine NSError logs domain and code without userInfo, and Cocoa/POSIX domains map consistently.
         let nsError = NSError(domain: "com.example.net", code: 503, userInfo: ["token": "ns-secret"])
         let formattedNS = LogRedaction.error(nsError)
         #expect(formattedNS == "NSError(domain: com.example.net, code: 503)")
         #expect(!formattedNS.contains("ns-secret"))
+
+        let nsCocoaError = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileNoSuchFile.rawValue, userInfo: ["token": "nscocoa-secret"])
+        #expect(LogRedaction.error(nsCocoaError) == "CocoaError(\(CocoaError.fileNoSuchFile.rawValue))")
+
+        let nsPosixError = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNRESET.rawValue), userInfo: ["token": "nsposix-secret"])
+        #expect(LogRedaction.error(nsPosixError) == "POSIXError(\(POSIXErrorCode.ECONNRESET.rawValue))")
 
         // POSIXError and CocoaError preserve numeric error codes without leaking userInfo.
         let posixErr = POSIXError(.ECONNRESET, userInfo: ["token": "posix-secret"])

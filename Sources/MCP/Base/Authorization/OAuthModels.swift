@@ -423,16 +423,18 @@ extension OAuthAccessToken: CustomStringConvertible, CustomDebugStringConvertibl
     /// is non-finite or outside `Date.distantPast...Date.distantFuture`.
     fileprivate static func safeDateDescription(_ date: Date?) -> String {
         guard let date else { return "nil" }
-        return (Date.distantPast...Date.distantFuture).contains(date)
+        let interval = date.timeIntervalSinceReferenceDate
+        return interval.isFinite && (Date.distantPast...Date.distantFuture).contains(date)
             ? "\(date)"
-            : "\(date.timeIntervalSinceReferenceDate)"
+            : "\(interval)"
     }
 
     fileprivate var safeExpiresAtForMirror: Any {
         guard let expiresAt else { return Optional<Date>.none as Any }
-        return (Date.distantPast...Date.distantFuture).contains(expiresAt)
+        let interval = expiresAt.timeIntervalSinceReferenceDate
+        return interval.isFinite && (Date.distantPast...Date.distantFuture).contains(expiresAt)
             ? (expiresAt as Any)
-            : ("\(expiresAt.timeIntervalSinceReferenceDate)" as Any)
+            : ("\(interval)" as Any)
     }
 }
 
