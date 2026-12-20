@@ -61,8 +61,8 @@ scripts/ci-linux.sh fuzz
     skipped subtrees, and `Value.maximumCodingDepth = 80` including `enclosingDepth` for decoded
     `Value` trees, returning `nil` on duplicate known keys, escaped keys, or numeric edge cases so
     callers fall back to Foundation). When adding new top-level, `params`, `error`, or `CallTool`
-    fields, update `MCPJSON.swift` and `Tests/MCPTests/MCPJSONTests.swift` (differential parity
-    against Foundation).
+    fields, update `MCPJSON.swift`, `Tests/MCPTests/MCPJSONTests.swift` (differential parity
+    against Foundation), and `fuzz/FuzzMCPJSON`.
   - Coupled fast paths to keep in lockstep with their reference implementations:
     `StatelessDirectEncodable` (`SimpleStatelessResult`, `CacheableStatelessResult`, and `Empty` in
     `Messages.swift`, `Tools.swift`, `Resources.swift`, `Prompts.swift`, `Completion.swift`,

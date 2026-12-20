@@ -18,6 +18,7 @@ let package = Package(
     dependencies: [.package(name: "mcp-swift-sdk", path: "..")],
     targets: [
         .executableTarget(name: "FuzzDecode", dependencies: [mcp]),
+        .executableTarget(name: "FuzzMCPJSON", dependencies: [mcp]),
         .executableTarget(name: "FuzzSSE", dependencies: [mcp]),
         .executableTarget(name: "FuzzStatelessHTTP", dependencies: [mcp]),
         .executableTarget(name: "FuzzStatefulHTTP", dependencies: [mcp]),
