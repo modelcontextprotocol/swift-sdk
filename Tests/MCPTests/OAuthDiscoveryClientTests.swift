@@ -189,6 +189,41 @@ import Testing
             #expect(metadata == expectedMetadata)
         }
 
+        @Test("Fetches metadata for an issuer with percent-encoded reserved path characters (RFC 8414 §3.1)")
+        func testFetchAuthorizationServerMetadataPreservesPercentEncodedIssuerPath() async throws {
+            let issuerString = "https://auth.example.com/realms/a%2Fb/t%3Bx"
+            let issuer = URL(string: issuerString)!
+            let expectedCandidates = [
+                "https://auth.example.com/.well-known/oauth-authorization-server/realms/a%2Fb/t%3Bx",
+                "https://auth.example.com/.well-known/openid-configuration/realms/a%2Fb/t%3Bx",
+                "https://auth.example.com/realms/a%2Fb/t%3Bx/.well-known/openid-configuration",
+            ]
+            let body = try makeASMetadataBody(issuer: issuerString)
+            let requested = RequestedURLs()
+            let (session, key) = makeIsolatedSession()
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = request.url!
+                await requested.append(url)
+                if url.absoluteString == expectedCandidates[2] {
+                    return (
+                        HTTPURLResponse(
+                            url: url, statusCode: 200, httpVersion: nil,
+                            headerFields: ["Content-Type": "application/json"])!,
+                        body
+                    )
+                }
+                return (HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data())
+            }
+
+            let (server, metadata) = try await makeClient().fetchAuthorizationServerMetadata(
+                candidates: [issuer],
+                session: session
+            )
+            #expect(server == issuer)
+            #expect(metadata.issuer == issuer)
+            #expect(await requested.urls.map(\.absoluteString) == expectedCandidates)
+        }
+
         @Test("Rejects metadata whose issuer differs from the candidate URL (RFC 8414 §3.3)")
         func testFetchAuthorizationServerMetadataRejectsOtherIssuer() async throws {
             let body = try makeASMetadataBody(issuer: "https://other.example.com")

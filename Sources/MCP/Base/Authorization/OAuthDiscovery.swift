@@ -291,26 +291,26 @@ public struct DefaultOAuthMetadataDiscovery: OAuthMetadataDiscovering {
         components.query = nil
         components.fragment = nil
 
-        let path = components.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let path = components.percentEncodedPath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let hasPath = !path.isEmpty
 
         var urls: [URL] = []
 
         if hasPath {
             var oauthInserted = components
-            oauthInserted.path = "\(OAuthWellKnownPath.authorizationServer)/\(path)"
+            oauthInserted.percentEncodedPath = "\(OAuthWellKnownPath.authorizationServer)/\(path)"
             if let url = oauthInserted.url {
                 urls.append(url)
             }
 
             var oidcInserted = components
-            oidcInserted.path = "\(OAuthWellKnownPath.openIDConfiguration)/\(path)"
+            oidcInserted.percentEncodedPath = "\(OAuthWellKnownPath.openIDConfiguration)/\(path)"
             if let url = oidcInserted.url {
                 urls.append(url)
             }
 
             var oidcAppended = components
-            oidcAppended.path = "/\(path)\(OAuthWellKnownPath.openIDConfiguration)"
+            oidcAppended.percentEncodedPath = "/\(path)\(OAuthWellKnownPath.openIDConfiguration)"
             if let url = oidcAppended.url {
                 urls.append(url)
             }
