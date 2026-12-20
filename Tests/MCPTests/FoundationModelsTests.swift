@@ -808,6 +808,359 @@ import Testing
             #expect(property("anything", of: schema)?.objectValue?["items"] == ["$ref": "#/$defs/GeneratedContent"])
         }
 
+        private static let hugeCountBounds: [Value] = {
+            var values: [Value] = [
+                .int(Int.max),
+                .double(1e20),
+                .double(Double(Int32.max) + 1),
+                .double(Double.greatestFiniteMagnitude),
+            ]
+            #if _pointerBitWidth(_64)
+                values.append(.int(Int.max - 511))
+                values.append(.double(0x1p63.nextDown))
+                values.append(.double(0x1p63))
+            #endif
+            return values
+        }()
+
+        private static let contradictoryArrayCountCases: [(Value, Value)] = {
+            var cases: [(Value, Value)] = [
+                (.int(Int.max), .int(2)),
+                (.double(1e20), .int(2)),
+                (.double(Double(Int32.max) + 1), .int(2)),
+                (.double(Double(Int32.max) + 2), .double(Double(Int32.max) + 1)),
+                (.double(1e21), .double(1e20)),
+                (.double(Double.greatestFiniteMagnitude), .double(1e20)),
+                (.double(1e20), .int(Int.max)),
+                (.int(1), .int(0)),
+                (.int(1), .double(0.0)),
+                (.int(1), .double(-0.0)),
+                (.int(1), .int(-1)),
+                (.int(1), .int(Int.min)),
+                (.int(1), .double(-1.0)),
+                (.int(1), .double(-1e20)),
+            ]
+            #if _pointerBitWidth(_64)
+                cases.append((.int(Int.max - 511), .int(2)))
+                cases.append((.int((1 << 53) + 1), .int(1 << 53)))
+                cases.append((.int(Int.max), .int(Int.max - 1)))
+                cases.append((.double(0x1p63), .int(Int.max)))
+                cases.append((.int(Int.max), .double(0x1p63.nextDown)))
+            #endif
+            return cases
+        }()
+
+        private static let orderedHugeArrayCountCases: [(Value, Value)] = {
+            var cases: [(Value, Value)] = [
+                (.double(1e20), .double(1e21)),
+                (.double(1e20), .double(1e20)),
+                (.int(Int.max), .double(1e20)),
+            ]
+            #if _pointerBitWidth(_64)
+                cases.append((.int(Int.max), .double(0x1p63)))
+                cases.append((.double(0x1p63.nextDown), .int(Int.max)))
+            #endif
+            return cases
+        }()
+
+        @Test(
+            "Root and root-choice minProperties reject large Int and huge Double bounds",
+            arguments: Self.hugeCountBounds + [.double(1.0)])
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func rootMinPropertiesRejectLargeBounds(value: Value) throws {
+            let rootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted(["type": "object", "minProperties": value])
+            }
+            #expect(rootErr?.reason == .invalidRoot)
+            #expect(rootErr?.pointer == "/minProperties")
+
+            let anyOfErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted(["anyOf": [["type": "object", "minProperties": value]]])
+            }
+            #expect(anyOfErr?.reason == .invalidRoot)
+            #expect(anyOfErr?.pointer == "/anyOf/0/minProperties")
+
+            let oneOfErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted(["oneOf": [["type": "object", "minProperties": value]]])
+            }
+            #expect(oneOfErr?.reason == .invalidRoot)
+            #expect(oneOfErr?.pointer == "/oneOf/0/minProperties")
+        }
+
+        @Test(
+            "Contradictory array minItems > maxItems throw invalidBounds across representations",
+            arguments: Self.contradictoryArrayCountCases)
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func contradictoryArrayCountBoundsThrow(minValue: Value, maxValue: Value) throws {
+            let err = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted([
+                    "type": "object",
+                    "properties": [
+                        "a": ["type": "array", "items": ["type": "string"], "minItems": minValue, "maxItems": maxValue]
+                    ],
+                ])
+            }
+            #expect(err?.reason == .invalidBounds)
+            #expect(err?.pointer == "/properties/a")
+            #expect(err?.message == "minItems is greater than maxItems")
+        }
+
+        @Test(
+            "Oversized array minItems throw invalidBounds for unbounded and items:false schemas",
+            arguments: Self.hugeCountBounds + [.int(1_001), .double(1_001.0)])
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func oversizedArrayMinItemsThrow(minValue: Value) throws {
+            let exceedsErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted([
+                    "type": "object",
+                    "properties": ["a": ["type": "array", "items": ["type": "string"], "minItems": minValue]],
+                ])
+            }
+            #expect(exceedsErr?.reason == .invalidBounds)
+            #expect(exceedsErr?.pointer == "/properties/a/minItems")
+            #expect(exceedsErr?.message == "minItems exceeds 1000")
+
+            let closedErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted([
+                    "type": "object",
+                    "properties": ["a": ["type": "array", "items": false, "minItems": minValue]],
+                ])
+            }
+            #expect(closedErr?.reason == .invalidBounds)
+            #expect(closedErr?.pointer == "/properties/a")
+            #expect(closedErr?.message == "minItems is greater than maxItems")
+        }
+
+        @Test(
+            "Ordered huge array minItems <= maxItems above 1000 report minItems pointer",
+            arguments: Self.orderedHugeArrayCountCases)
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func orderedHugeArrayCountBoundsThrowAtMinItems(minValue: Value, maxValue: Value) throws {
+            let orderedErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted([
+                    "type": "object",
+                    "properties": [
+                        "a": ["type": "array", "items": ["type": "string"], "minItems": minValue, "maxItems": maxValue]
+                    ],
+                ])
+            }
+            #expect(orderedErr?.reason == .invalidBounds)
+            #expect(orderedErr?.pointer == "/properties/a/minItems")
+            #expect(orderedErr?.message == "minItems exceeds 1000")
+        }
+
+        @Test(
+            "Non-positive, fractional, non-finite, and non-numeric minProperties are accepted",
+            arguments: [
+                .int(0), .int(-1), .int(Int.min),
+                .double(0.0), .double(-0.0), .double(-1.0), .double(-1e20),
+                .double(1.5), .double(-1.5),
+                .double(Double.leastNonzeroMagnitude), .double(-Double.leastNonzeroMagnitude),
+                .double(.nan), .double(.infinity), .double(-.infinity),
+                .string("5"), .bool(true), .null, .array([]), .object([:]),
+            ] as [Value])
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func acceptedRootMinProperties(value: Value) throws {
+            let root = try converted(["type": "object", "minProperties": value])
+            #expect(root.objectValue?["type"] == "object")
+        }
+
+        @Test(
+            "Array count controls keep valid limits, clamp negative bounds, and ignore non-integral values",
+            arguments: [
+                (
+                    "intMaxCap",
+                    ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": .int(Int.max)],
+                    ["type": "array", "items": ["type": "string"], "minItems": 1]
+                ),
+                (
+                    "doubleHugeCap",
+                    ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": .double(1e20)],
+                    ["type": "array", "items": ["type": "string"], "minItems": 1]
+                ),
+                (
+                    "closedHugeCap",
+                    [
+                        "type": "array",
+                        "prefixItems": [["type": "string"], ["type": "integer"]],
+                        "items": false,
+                        "maxItems": .double(1e20),
+                    ],
+                    ["type": "array", "items": ["$ref": "#/$defs/GeneratedContent"], "maxItems": 2]
+                ),
+                (
+                    "closedSmallerCap",
+                    [
+                        "type": "array",
+                        "prefixItems": [["type": "string"], ["type": "integer"]],
+                        "items": false,
+                        "maxItems": .double(1.0),
+                    ],
+                    ["type": "array", "items": ["$ref": "#/$defs/GeneratedContent"], "maxItems": 1]
+                ),
+                (
+                    "closedNegativeCap",
+                    [
+                        "type": "array",
+                        "prefixItems": [["type": "string"], ["type": "integer"]],
+                        "items": false,
+                        "maxItems": .double(-1.0),
+                    ],
+                    ["type": "array", "items": ["$ref": "#/$defs/GeneratedContent"], "maxItems": 0]
+                ),
+                (
+                    "exactDoubles",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(2.0), "maxItems": .double(4.0)],
+                    ["type": "array", "items": ["type": "string"], "minItems": 2, "maxItems": 4]
+                ),
+                (
+                    "limitInt",
+                    ["type": "array", "items": ["type": "string"], "minItems": 1_000, "maxItems": 10_000],
+                    ["type": "array", "items": ["type": "string"], "minItems": 1_000, "maxItems": 10_000]
+                ),
+                (
+                    "limitDouble",
+                    [
+                        "type": "array", "items": ["type": "string"],
+                        "minItems": .double(1_000.0), "maxItems": .double(10_000.0),
+                    ],
+                    ["type": "array", "items": ["type": "string"], "minItems": 1_000, "maxItems": 10_000]
+                ),
+                (
+                    "overMaxInt",
+                    ["type": "array", "items": ["type": "string"], "maxItems": 10_001],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "overMaxDouble",
+                    ["type": "array", "items": ["type": "string"], "maxItems": .double(10_001.0)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "zeroIntMax",
+                    ["type": "array", "items": ["type": "string"], "maxItems": .int(0)],
+                    ["type": "array", "items": ["type": "string"], "maxItems": 0]
+                ),
+                (
+                    "zeroDoubleMax",
+                    ["type": "array", "items": ["type": "string"], "maxItems": .double(0.0)],
+                    ["type": "array", "items": ["type": "string"], "maxItems": 0]
+                ),
+                (
+                    "negZeroMax",
+                    ["type": "array", "items": ["type": "string"], "maxItems": .double(-0.0)],
+                    ["type": "array", "items": ["type": "string"], "maxItems": 0]
+                ),
+                (
+                    "negMax",
+                    ["type": "array", "items": ["type": "string"], "maxItems": .double(-1e20)],
+                    ["type": "array", "items": ["type": "string"], "maxItems": 0]
+                ),
+                (
+                    "fractional",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(1.5), "maxItems": .double(2.5)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "negFractionalWithMin",
+                    ["type": "array", "items": ["type": "string"], "minItems": 1, "maxItems": .double(-0.5)],
+                    ["type": "array", "items": ["type": "string"], "minItems": 1]
+                ),
+                (
+                    "negFractional",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(-0.5), "maxItems": .double(-1.5)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "subnormals",
+                    [
+                        "type": "array", "items": ["type": "string"],
+                        "minItems": .double(Double.leastNonzeroMagnitude),
+                        "maxItems": .double(-Double.leastNonzeroMagnitude),
+                    ],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "posInfMin",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(.infinity), "maxItems": .double(.nan)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "nanMin",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(.nan), "maxItems": .double(.infinity)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "negInf",
+                    ["type": "array", "items": ["type": "string"], "minItems": .double(-.infinity), "maxItems": .double(-.infinity)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "nonNumeric",
+                    ["type": "array", "items": ["type": "string"], "minItems": .string("5"), "maxItems": .bool(true)],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "nullAndContainers",
+                    ["type": "array", "items": ["type": "string"], "minItems": .null, "maxItems": .array([])],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+                (
+                    "objectCount",
+                    ["type": "array", "items": ["type": "string"], "minItems": .object([:])],
+                    ["type": "array", "items": ["type": "string"]]
+                ),
+            ] as [(String, Value, Value)])
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func arrayCountBoundControls(name: String, propertySchema: Value, expected: Value) throws {
+            let schema = try converted(["type": "object", "properties": [name: propertySchema]])
+            #expect(property(name, of: schema) == expected)
+        }
+
+        @Test("Wire-decoded JSON schemas and items:false capping enforce exact count bounds")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func wireDecodedAndItemsFalseCountBounds() throws {
+            // items: false caps huge rawMax to prefixItems.count before comparing rawMin > rawMax.
+            let closedCappedErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted([
+                    "type": "object",
+                    "properties": [
+                        "a": [
+                            "type": "array",
+                            "prefixItems": [["type": "string"], ["type": "integer"]],
+                            "items": false,
+                            "minItems": 3,
+                            "maxItems": .double(1e20),
+                        ]
+                    ],
+                ])
+            }
+            #expect(closedCappedErr?.reason == .invalidBounds)
+            #expect(closedCappedErr?.pointer == "/properties/a")
+            #expect(closedCappedErr?.message == "minItems is greater than maxItems")
+
+            // Wire-decoded JSON schemas with huge integer / scientific-notation counts must also reject.
+            let wireRoot = try JSONDecoder().decode(
+                Value.self, from: Data(#"{"type":"object","minProperties":9223372036854775807}"#.utf8))
+            let wireRootErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted(wireRoot)
+            }
+            #expect(wireRootErr?.reason == .invalidRoot)
+            #expect(wireRootErr?.pointer == "/minProperties")
+
+            let wireArray = try JSONDecoder().decode(
+                Value.self,
+                from: Data(
+                    #"{"type":"object","properties":{"a":{"type":"array","minItems":1e20,"maxItems":2}}}"#.utf8
+                ))
+            let wireArrayErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                try converted(wireArray)
+            }
+            #expect(wireArrayErr?.reason == .invalidBounds)
+            #expect(wireArrayErr?.pointer == "/properties/a")
+            #expect(wireArrayErr?.message == "minItems is greater than maxItems")
+        }
+
         @Test("anyOf, oneOf, sibling object properties, and deduplicated type lists convert")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func choices() throws {
