@@ -678,17 +678,12 @@ extension OAuthAuthorizationError {
         Self(code: .invalidRedirectURI, url: url)
     }
 
-    static func makeAuthorizationRequestFailed(
-        statusCode: Int? = nil,
-        oauthError: String? = nil,
-        detail: String? = nil
-    ) -> Self {
-        Self(
-            code: .authorizationRequestFailed,
-            statusCode: statusCode,
-            oauthError: oauthError,
-            detail: detail
-        )
+    static func makeAuthorizationRequestFailed(statusCode: Int) -> Self {
+        Self(code: .authorizationRequestFailed, statusCode: statusCode)
+    }
+
+    static func makeAuthorizationErrorRedirect(oauthError: String, detail: String?) -> Self {
+        Self(code: .authorizationRequestFailed, oauthError: oauthError, detail: detail)
     }
 
     static func makeAuthorizationResponseRedirectMismatch(expected: String, actual: String) -> Self {

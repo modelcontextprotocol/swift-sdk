@@ -304,7 +304,7 @@ struct AuthorizationCodeFlow: Sendable {
             ).map {
                 MCPRequestHeaders.sanitized($0, limit: OAuthAuthorizationError.maxDetailLength)
             }
-            throw OAuthAuthorizationError.makeAuthorizationRequestFailed(
+            throw OAuthAuthorizationError.makeAuthorizationErrorRedirect(
                 oauthError: oauthError,
                 detail: detail
             )
@@ -335,18 +335,10 @@ struct AuthorizationCodeFlow: Sendable {
         }
         for item in encodedItems where matchesQueryParameterName(item.name, expected: name) {
             guard let rawValue = item.value, !rawValue.isEmpty else { continue }
-            if let decoded = percentDecodeFormUTF8(rawValue[...]) {
-                if !decoded.isEmpty {
-                    return decoded
-                }
-                continue
-            }
             // Malformed percent-escape or non-UTF-8 bytes in peer text: fall back to
             // raw text with `+` decoded as space so error redirects are still surfaced.
-            let fallback = rawValue.replacingOccurrences(of: "+", with: " ")
-            if !fallback.isEmpty {
-                return fallback
-            }
+            return percentDecodeFormUTF8(rawValue[...])
+                ?? rawValue.replacingOccurrences(of: "+", with: " ")
         }
         return nil
     }

@@ -121,14 +121,15 @@ struct OAuthAuthorizationErrorTests {
         let empty = OAuthAuthorizationError(code: .authorizationRequestFailed)
         #expect(empty.errorDescription == "Authorization request failed with status unknown")
 
-        let redirectOnly = OAuthAuthorizationError.makeAuthorizationRequestFailed(oauthError: "access_denied")
+        let redirectOnly = OAuthAuthorizationError.makeAuthorizationErrorRedirect(
+            oauthError: "access_denied", detail: nil)
         #expect(redirectOnly.statusCode == nil)
         #expect(redirectOnly.oauthError == "access_denied")
         #expect(redirectOnly.detail == nil)
         #expect(redirectOnly.errorDescription == "Authorization request failed (oauth_error: access_denied)")
         #expect(OAuthAuthorizationError.authorizationRequestFailed ~= redirectOnly)
 
-        let redirectWithDetail = OAuthAuthorizationError.makeAuthorizationRequestFailed(
+        let redirectWithDetail = OAuthAuthorizationError.makeAuthorizationErrorRedirect(
             oauthError: "invalid_scope", detail: "Scope write is not allowed")
         #expect(
             redirectWithDetail.errorDescription
