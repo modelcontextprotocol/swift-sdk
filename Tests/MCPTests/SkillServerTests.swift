@@ -68,6 +68,12 @@ struct SkillPackageTests {
             ("pdf", ["SKILL.md": manifest("pdf"), "../escape": data("x")]),
             ("pdf", ["SKILL.md": manifest("pdf"), "a//b": data("x")]),
             ("pdf", ["SKILL.md": manifest("pdf"), "a\\b": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "a\\\u{0301}b": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "a\u{0}b": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "a\nb": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "Icon\r": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "a\tb": data("x")]),
+            ("pdf", ["SKILL.md": manifest("pdf"), "a\u{7F}b": data("x")]),
             ("pdf", ["SKILL.md": Data([0xFF, 0xFE])]),
             ("pdf", ["SKILL.md": data("---\nname: pdf\ndescription: d\nx: .inf\n---\n")]),
             ("pdf", ["SKILL.md": manifest("pdf"), "a": data("x"), "a/b": data("y")]),
@@ -140,6 +146,42 @@ struct SkillPackageTests {
         #expect(package.files.keys.sorted() == ["SKILL.md", "forms.md", "references/FORMS.md"])
     }
 
+    @Test("A directory skips files and directories whose names contain ASCII control characters")
+    func directorySkipsControlCharacterNames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-ctrl-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let skillDir = root.appendingPathComponent("pdf")
+        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: skillDir.appendingPathComponent("bad\ndir"), withIntermediateDirectories: true)
+        try manifest("pdf").write(to: skillDir.appendingPathComponent("SKILL.md"))
+        try data("ok").write(to: skillDir.appendingPathComponent("guide.md"))
+        try data("icon").write(to: skillDir.appendingPathComponent("Icon\r"))
+        try data("skip").write(to: skillDir.appendingPathComponent("bad\ndir/inside.md"))
+        try data("dot").write(to: skillDir.appendingPathComponent(".\u{0301}env"))
+        try FileManager.default.createSymbolicLink(
+            atPath: skillDir.appendingPathComponent("icon-link.md").path,
+            withDestinationPath: "Icon\r")
+        try FileManager.default.createSymbolicLink(
+            atPath: skillDir.appendingPathComponent("dot-link.md").path,
+            withDestinationPath: ".\u{0301}env")
+
+        let built = try SkillPackage(path: "pdf", directory: skillDir)
+        #expect(built.files.keys.sorted() == ["SKILL.md", "guide.md"])
+
+        // Confirm the built package loads cleanly through the SDK client.
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
+        await server.serveSkills([built])
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+        try await server.start(transport: serverTransport)
+        let client = Client(info: .init(name: "c", version: "1"))
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let loaded = try await client.loadSkill(uri: "skill://pdf/SKILL.md")
+        #expect(try await loaded.read(path: "guide.md") == data("ok"))
+    }
+
     @Test("A directory: links to dotfiles inside it are skipped as the dotfiles are")
     func hiddenLinks() async throws {
         // A hidden directory above the skill hides nothing in it.
@@ -183,14 +225,15 @@ struct SkillPackageTests {
         for uri in [
             "skill://pdf/references%2FFORMS.md", "skill://pdf/references%2fFORMS.md", "skill://pdf/references//FORMS.md",
             "skill://pdf//references/FORMS.md", "skill://pdf/references/FORMS.md/", "skill://pdf/a%20b%2Fc%25.md",
-            "skill://pdf/references/%E0.md",
+            "skill://pdf/references/%E0.md", "skill://pdf/references/FORMS.md\n", "skill://pdf/references/FORMS%0A.md",
+            "skill://pdf/references/%00FORMS.md",
         ] {
             #expect(await catalog.readResource(uri: uri, context: readContext) == nil, "\(uri)")
         }
     }
 
     @Test("Contents: UTF-8 text as text, other bytes and binary types as blobs")
-    func contents() throws {
+    func contents() async throws {
         let text = SkillPackage.contents(data("é"), uri: "u", mimeType: "text/markdown")
         #expect(text.body == .text("é"))
         let invalid = SkillPackage.contents(Data([0xC3]), uri: "u", mimeType: "text/plain")
@@ -202,6 +245,15 @@ struct SkillPackageTests {
         #expect(SkillPackage.mimeType(of: "templates/a.MD") == "text/markdown")
         #expect(SkillPackage.mimeType(of: "LICENSE") == "text/plain")
         #expect(SkillPackage.mimeType(of: "archive.bin") == "application/octet-stream")
+        #expect(SkillPackage.mimeType(of: "dir.v1/\u{0301}README") == "text/plain")
+        #expect(SkillPackage.mimeType(of: "dir.v1/\u{0301}doc.md") == "text/markdown")
+        #expect(SkillPackage.mimeType(of: "foo.\u{0301}md") == "application/octet-stream")
+        let catalog = InMemorySkillCatalog([try package("pdf", ["dir.v1/\u{0301}README": data("hello")])])
+        let readContext = Server.HandlerContext(requestID: 1, method: ReadResource.name)
+        let served = try #require(
+            await catalog.readResource(uri: "skill://pdf/dir.v1/%CC%81README", context: readContext)?.contents.first)
+        #expect(served.mimeType == "text/plain")
+        #expect(served.body == .text("hello"))
     }
 }
 

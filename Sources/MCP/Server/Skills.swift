@@ -223,7 +223,8 @@ public struct SkillPackage: Sendable {
     /// Creates a skill package from the files in `directory` at `path`.
     ///
     /// Reads every regular file under the directory. Names that start with
-    /// `.` (`.git`, `.DS_Store`) are skipped, and so is a symbolic link that
+    /// `.` (`.git`, `.DS_Store`) or contain an ASCII control character (such
+    /// as macOS `Icon\r`) are skipped, and so is a symbolic link that
     /// leads out of the directory, or to a file under such a name inside it
     /// (`config -> .git/config`). With `enforcesLimits`, the file count and
     /// sizes are checked before any file is read.
@@ -283,11 +284,13 @@ public struct SkillPackage: Sendable {
 
     /// The components of a relative file path that stays inside the skill.
     private static func fileComponents(_ relative: String, in path: String) throws -> [String] {
+        let hasControl = Client.containsASCIIControl(relative)
         let components = splitUTF8Path(relative[...]).map(String.init)
-        guard !relative.utf8.contains(UInt8(ascii: "\\")), !relative.utf8.contains(0),
+        guard !hasControl, !relative.utf8.contains(UInt8(ascii: "\\")),
             components.allSatisfy({ !$0.isEmpty && !$0.isExactly(".") && !$0.isExactly("..") })
         else {
-            throw ValidationError("\(path): \(relative) is not a relative path inside the skill")
+            let label = hasControl ? "a file name containing control characters" : relative
+            throw ValidationError("\(path): \(label) is not a relative path inside the skill")
         }
         return components
     }
@@ -382,7 +385,7 @@ public struct SkillPackage: Sendable {
     /// Whether a path below the skill directory has a component that starts
     /// with `.`.
     private static func isHidden(_ relative: Substring) -> Bool {
-        relative.split(separator: "/").contains { $0.hasPrefix(".") }
+        splitUTF8Path(relative).contains { $0.utf8.first == UInt8(ascii: ".") }
     }
 
     private static func readFiles(in directory: URL, path: String, enforcesLimits: Bool) throws -> [String: Data] {
@@ -418,7 +421,9 @@ public struct SkillPackage: Sendable {
             visitedCount += 1
             let entryValues = try? entry.resourceValues(forKeys: Set(keys))
             let isRealDirectory = entryValues?.isDirectory == true && entryValues?.isSymbolicLink != true
-            if entry.lastPathComponent.hasPrefix(".") {
+            if entry.lastPathComponent.utf8.first == UInt8(ascii: ".")
+                || Client.containsASCIIControl(entry.lastPathComponent)
+            {
                 if isRealDirectory {
                     enumerator.skipDescendants()
                 }
@@ -436,13 +441,15 @@ public struct SkillPackage: Sendable {
             let entryPath = normalizedEntry.path
             guard entryPath.hasPrefix(rootPath) else { continue }
             let relative = String(entryPath.dropFirst(rootPath.count))
-            guard !relative.isEmpty, !isHidden(relative[...]) else { continue }
+            guard !relative.isEmpty, !isHidden(relative[...]), !Client.containsASCIIControl(relative) else { continue }
             // A link is followed only when it stays in the directory and its
-            // target is not hidden either: `env -> .env` is skipped as `.env`
-            // is.
+            // target is not hidden or control-named either: `env -> .env` is
+            // skipped as `.env` is.
             let resolved = root.appendingPathComponent(relative).resolvingSymlinksInPath()
             let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            guard resolved.path.hasPrefix(rootPath), !isHidden(resolved.path.dropFirst(rootPath.count)),
+            let resolvedRelative = resolved.path.dropFirst(rootPath.count)
+            guard resolved.path.hasPrefix(rootPath), !isHidden(resolvedRelative),
+                !Client.containsASCIIControl(resolvedRelative),
                 values?.isRegularFile == true
             else { continue }
             found.append((relative, resolved))
