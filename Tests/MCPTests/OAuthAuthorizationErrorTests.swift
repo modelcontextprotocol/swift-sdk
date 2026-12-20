@@ -109,6 +109,94 @@ struct OAuthAuthorizationErrorTests {
                 == "Authorization endpoint cannot be made into an authorization request URL: https://as.example/authorize")
     }
 
+    @Test("authorizationRequestFailed formats HTTP status, oauthError, and sanitized detail")
+    func authorizationRequestFailedDescriptions() {
+        let httpOnly = OAuthAuthorizationError.makeAuthorizationRequestFailed(statusCode: 500)
+        #expect(httpOnly.code == .authorizationRequestFailed)
+        #expect(httpOnly.statusCode == 500)
+        #expect(httpOnly.oauthError == nil)
+        #expect(httpOnly.detail == nil)
+        #expect(httpOnly.errorDescription == "Authorization request failed with status 500")
+
+        let empty = OAuthAuthorizationError(code: .authorizationRequestFailed)
+        #expect(empty.errorDescription == "Authorization request failed with status unknown")
+
+        let redirectOnly = OAuthAuthorizationError.makeAuthorizationRequestFailed(oauthError: "access_denied")
+        #expect(redirectOnly.statusCode == nil)
+        #expect(redirectOnly.oauthError == "access_denied")
+        #expect(redirectOnly.detail == nil)
+        #expect(redirectOnly.errorDescription == "Authorization request failed (oauth_error: access_denied)")
+        #expect(OAuthAuthorizationError.authorizationRequestFailed ~= redirectOnly)
+
+        let redirectWithDetail = OAuthAuthorizationError.makeAuthorizationRequestFailed(
+            oauthError: "invalid_scope", detail: "Scope write is not allowed")
+        #expect(
+            redirectWithDetail.errorDescription
+                == "Authorization request failed (oauth_error: invalid_scope): Scope write is not allowed")
+
+        let statusAndOAuthErrorOnly = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            statusCode: 400,
+            oauthError: "invalid_request"
+        )
+        #expect(
+            statusAndOAuthErrorOnly.errorDescription
+                == "Authorization request failed with status 400 (oauth_error: invalid_request)"
+        )
+
+        let statusAndOAuthError = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            statusCode: 400,
+            oauthError: "invalid_request",
+            detail: "Missing redirect_uri"
+        )
+        #expect(
+            statusAndOAuthError.errorDescription
+                == "Authorization request failed with status 400 (oauth_error: invalid_request): Missing redirect_uri"
+        )
+
+        let statusAndDetail = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            statusCode: 503,
+            detail: "Maintenance"
+        )
+        #expect(statusAndDetail.errorDescription == "Authorization request failed with status 503: Maintenance")
+
+        let detailOnly = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            detail: "Rejected"
+        )
+        #expect(detailOnly.errorDescription == "Authorization request failed with status unknown: Rejected")
+
+        // Empty-string oauthError and detail are treated as absent.
+        let emptyStringsWithStatus = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            statusCode: 502,
+            oauthError: "",
+            detail: ""
+        )
+        #expect(emptyStringsWithStatus.errorDescription == "Authorization request failed with status 502")
+
+        let emptyStringsWithoutStatus = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            oauthError: "",
+            detail: ""
+        )
+        #expect(emptyStringsWithoutStatus.errorDescription == "Authorization request failed with status unknown")
+
+        // Direct construction with control characters or oversized values still sanitizes errorDescription.
+        let unsafe = OAuthAuthorizationError(
+            code: .authorizationRequestFailed,
+            oauthError: "err\r\n" + String(repeating: "x", count: 140),
+            detail: "bad\u{1B}[31m" + String(repeating: "y", count: 270)
+        )
+        let expectedErr = "err??" + String(repeating: "x", count: 123) + "..."
+        let expectedDetail = "bad?[31m" + String(repeating: "y", count: 248) + "..."
+        #expect(
+            unsafe.errorDescription
+                == "Authorization request failed (oauth_error: \(expectedErr)): \(expectedDetail)")
+    }
+
     @Test("A code the SDK does not know has a description")
     func unknownCode() {
         let error = OAuthAuthorizationError(code: .init(rawValue: "deviceCodeExpired"))

@@ -223,7 +223,11 @@ struct AuthorizationCodeFlow: Sendable {
     ///
     /// An `iss` parameter must appear once and equal the expected issuer
     /// exactly, without URL normalization; a missing `iss` is rejected when
-    /// the server advertised it.
+    /// the server advertised it. After validating the redirect URI, `state`
+    /// (RFC 6749 §10.12), and `iss` (RFC 9207 §2.4), a non-empty `error`
+    /// parameter throws ``OAuthAuthorizationError/authorizationRequestFailed``
+    /// with ``OAuthAuthorizationError/oauthError`` and optional sanitized
+    /// ``OAuthAuthorizationError/detail`` (RFC 6749 §4.1.2.1).
     ///
     /// - Parameters:
     ///   - redirectURL: The redirect URL received from the authorization server.
@@ -288,6 +292,24 @@ struct AuthorizationCodeFlow: Sendable {
             }
         }
 
+        // RFC 6749 §4.1.2.1: after redirect URI, `state` (CSRF), and `iss` (RFC 9207 §2.4)
+        // pass, surface a non-empty `error` redirect before requiring `code`.
+        if let rawError = Self.formDecodedQueryValue(
+            named: OAuthParameterName.error, in: redirectComponents)
+        {
+            let oauthError = MCPRequestHeaders.sanitized(
+                rawError, limit: OAuthAuthorizationError.maxOAuthErrorLength)
+            let detail = Self.formDecodedQueryValue(
+                named: OAuthParameterName.errorDescription, in: redirectComponents
+            ).map {
+                MCPRequestHeaders.sanitized($0, limit: OAuthAuthorizationError.maxDetailLength)
+            }
+            throw OAuthAuthorizationError.makeAuthorizationRequestFailed(
+                oauthError: oauthError,
+                detail: detail
+            )
+        }
+
         guard
             let code = redirectComponents.queryItems?.first(where: {
                 $0.name == OAuthParameterName.code
@@ -301,6 +323,43 @@ struct AuthorizationCodeFlow: Sendable {
     }
 
     // MARK: - Private Helpers
+
+    /// Returns the first non-empty `application/x-www-form-urlencoded` query value
+    /// for `name` (RFC 6749 §3.1, §4.1.2.1, Appendix B).
+    private static func formDecodedQueryValue(
+        named name: String,
+        in components: URLComponents
+    ) -> String? {
+        guard let encodedItems = components.percentEncodedQueryItems else {
+            return nil
+        }
+        for item in encodedItems where matchesQueryParameterName(item.name, expected: name) {
+            guard let rawValue = item.value, !rawValue.isEmpty else { continue }
+            if let decoded = percentDecodeFormUTF8(rawValue[...]) {
+                if !decoded.isEmpty {
+                    return decoded
+                }
+                continue
+            }
+            // Malformed percent-escape or non-UTF-8 bytes in peer text: fall back to
+            // raw text with `+` decoded as space so error redirects are still surfaced.
+            let fallback = rawValue.replacingOccurrences(of: "+", with: " ")
+            if !fallback.isEmpty {
+                return fallback
+            }
+        }
+        return nil
+    }
+
+    private static func matchesQueryParameterName(_ rawName: String, expected: String) -> Bool {
+        if rawName == expected {
+            return true
+        }
+        guard rawName.utf8.contains(UInt8(ascii: "%")) else {
+            return false
+        }
+        return percentDecodeFormUTF8(rawName[...]) == expected
+    }
 
     /// Returns whether a pre-existing percent-encoded query item from
     /// `authorizationEndpoint` should be retained ahead of the SDK's parameters.

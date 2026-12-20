@@ -932,7 +932,9 @@ Its `code` says what failed, and properties carry the details: `statusCode`,
   `authorizationEndpointMissing`, `authorizationEndpointInvalid`,
   `registrationRequestFailed`, `registrationResponseInvalid`, and
   `metadataUnavailable`).
-- `statusCode` is `Int?` (`nil` when the response is not an HTTP response).
+- `statusCode` is `Int?` (`nil` when the response is not an HTTP error response,
+  such as a non-HTTP response or an RFC 6749 §4.1.2.1 authorization error
+  redirect where `oauthError` carries the error code).
   Error descriptions and messages redact URL user information, queries, and
   fragments. `HTTPClientTransport` throws `OAuthAuthorizationError` wrapped in
   `MCPError.transportError(_:)` ([HTTP client errors](#http-client-errors)).

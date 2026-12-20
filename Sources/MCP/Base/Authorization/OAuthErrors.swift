@@ -24,9 +24,11 @@ import Foundation
 /// }
 /// ```
 ///
-/// Token endpoint error responses carry the OAuth `error` code in ``oauthError`` (RFC 6749 §5.2).
+/// Authorization, token, and registration error responses carry the OAuth `error` code in
+/// ``oauthError`` (RFC 6749 §4.1.2.1, §5.2; RFC 7591 §3.2.2).
 ///
 /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization#error-handling
+/// - SeeAlso: [RFC 6749 §4.1.2.1](https://www.rfc-editor.org/rfc/rfc6749.html#section-4.1.2.1)
 /// - SeeAlso: [RFC 6749 §5.2](https://www.rfc-editor.org/rfc/rfc6749.html#section-5.2)
 public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, Hashable, Sendable {
     /// What failed.
@@ -114,7 +116,9 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
             rawValue: "insecureAuthorizationServerEndpoint")
         /// The redirect URI is neither HTTPS nor loopback HTTP, or has a fragment: ``url``.
         public static let invalidRedirectURI = Code(rawValue: "invalidRedirectURI")
-        /// The authorization endpoint returned an HTTP error: ``statusCode``.
+        /// The authorization endpoint returned an HTTP error or an OAuth error redirect
+        /// (RFC 6749 §4.1.2.1): ``statusCode`` (`nil` for a redirect error), ``oauthError``,
+        /// and optional ``detail`` for `error_description`.
         public static let authorizationRequestFailed = Code(rawValue: "authorizationRequestFailed")
         /// The authorization response has no `Location` redirect header.
         public static let authorizationResponseMissingRedirectLocation = Code(
@@ -182,11 +186,11 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
 
     /// The HTTP status code of the response that failed, for ``Code/tokenRequestFailed``,
     /// ``Code/registrationRequestFailed`` and ``Code/authorizationRequestFailed``; `nil` when
-    /// the response was not an HTTP response.
+    /// the response was not an HTTP error response (for example, an OAuth error redirect).
     public let statusCode: Int?
 
-    /// The `error` field of the OAuth error response, for ``Code/tokenRequestFailed`` and
-    /// ``Code/registrationRequestFailed``.
+    /// The `error` field of the OAuth error response, for ``Code/authorizationRequestFailed``,
+    /// ``Code/tokenRequestFailed``, and ``Code/registrationRequestFailed``.
     public let oauthError: String?
 
     /// Which URL or endpoint failed, for example `"Token endpoint"`.
@@ -199,8 +203,8 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
     public let clientID: String?
 
     /// Why the value or request failed, for ``Code/invalidResourceURI``,
-    /// ``Code/metadataUnavailable``, and optionally ``Code/protectedResourceMismatch``
-    /// and ``Code/registrationResponseInvalid``.
+    /// ``Code/metadataUnavailable``, and optionally ``Code/authorizationRequestFailed``,
+    /// ``Code/protectedResourceMismatch``, and ``Code/registrationResponseInvalid``.
     public let detail: String?
 
     /// What the SDK required: one value for most codes, several for
@@ -336,7 +340,27 @@ public struct OAuthAuthorizationError: LocalizedError, CustomStringConvertible, 
         case .invalidRedirectURI:
             return "Redirect URI must use https or loopback http and must not include fragments: \(url)"
         case .authorizationRequestFailed:
-            return "Authorization request failed with status \(statusCode.map(String.init) ?? "unknown")"
+            let safeOAuthError = oauthError.flatMap {
+                $0.isEmpty ? nil : MCPRequestHeaders.sanitized($0, limit: Self.maxOAuthErrorLength)
+            }
+            let safeDetail = detail.flatMap {
+                $0.isEmpty ? nil : MCPRequestHeaders.sanitized($0, limit: Self.maxDetailLength)
+            }
+            var message: String
+            if let statusCode {
+                message = "Authorization request failed with status \(statusCode)"
+                if let safeOAuthError {
+                    message += " (oauth_error: \(safeOAuthError))"
+                }
+            } else if let safeOAuthError {
+                message = "Authorization request failed (oauth_error: \(safeOAuthError))"
+            } else {
+                message = "Authorization request failed with status unknown"
+            }
+            if let safeDetail {
+                message += ": \(safeDetail)"
+            }
+            return message
         case .authorizationResponseMissingRedirectLocation:
             return "Authorization response is missing redirect location"
         case .authorizationResponseRedirectMismatch:
@@ -563,7 +587,7 @@ extension OAuthAuthorizationError {
     @available(
         *, unavailable,
         message:
-            "Use OAuthAuthorizationError(code: .authorizationRequestFailed, statusCode:); to match, catch .authorizationRequestFailed and read statusCode"
+            "Use OAuthAuthorizationError(code: .authorizationRequestFailed, statusCode:oauthError:detail:); to match, catch .authorizationRequestFailed and read statusCode, oauthError, or detail"
     )
     public static func authorizationRequestFailed(statusCode: Int) -> Self { fatalError() }
 
@@ -603,6 +627,9 @@ extension OAuthAuthorizationError {
 // MARK: - Internal factories
 
 extension OAuthAuthorizationError {
+    static let maxOAuthErrorLength = 128
+    static let maxDetailLength = 256
+
     static func makeTokenRequestFailed(statusCode: Int?, oauthError: String?) -> Self {
         Self(code: .tokenRequestFailed, statusCode: statusCode, oauthError: oauthError)
     }
@@ -651,8 +678,17 @@ extension OAuthAuthorizationError {
         Self(code: .invalidRedirectURI, url: url)
     }
 
-    static func makeAuthorizationRequestFailed(statusCode: Int) -> Self {
-        Self(code: .authorizationRequestFailed, statusCode: statusCode)
+    static func makeAuthorizationRequestFailed(
+        statusCode: Int? = nil,
+        oauthError: String? = nil,
+        detail: String? = nil
+    ) -> Self {
+        Self(
+            code: .authorizationRequestFailed,
+            statusCode: statusCode,
+            oauthError: oauthError,
+            detail: detail
+        )
     }
 
     static func makeAuthorizationResponseRedirectMismatch(expected: String, actual: String) -> Self {
