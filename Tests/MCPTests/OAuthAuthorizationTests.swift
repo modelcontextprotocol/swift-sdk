@@ -144,13 +144,44 @@ struct OAuthAuthorizationTests {
 
     @Test("Authorization server metadata discovery URLs for issuer without path")
     func testAuthorizationServerMetadataURLsWithoutPath() {
-        let issuer = URL(string: "https://auth.example.com")!
-        let urls = metadataDiscovery.authorizationServerMetadataURLs(for: issuer)
+        for issuerString in ["https://auth.example.com", "https://auth.example.com/", "https://auth.example.com///"] {
+            let issuer = URL(string: issuerString)!
+            let urls = metadataDiscovery.authorizationServerMetadataURLs(for: issuer)
+
+            #expect(
+                urls == [
+                    URL(string: "https://auth.example.com/.well-known/oauth-authorization-server")!,
+                    URL(string: "https://auth.example.com/.well-known/openid-configuration")!,
+                ])
+        }
+    }
+
+    @Test(
+        "Authorization server metadata discovery URLs preserve percent-encoded issuer paths (RFC 8414 §3.1)",
+        arguments: [
+            ("https://as.example/realms/a%2Fb", "realms/a%2Fb"),
+            ("https://as.example/t%3Bx", "t%3Bx"),
+            ("https://as.example/a%3Db/c%40d/e%3Af/g%2Ch/i%2Bj/k%26l", "a%3Db/c%40d/e%3Af/g%2Ch/i%2Bj/k%26l"),
+            ("https://as.example/realms/a%2fb", "realms/a%2fb"),
+            ("https://as.example/realms/a%2F", "realms/a%2F"),
+            ("https://as.example/%2F", "%2F"),
+            ("https://as.example/realms/a%2Fb/", "realms/a%2Fb"),
+            ("https://as.example/realms/%7Euser/a%3fb%23c", "realms/%7Euser/a%3fb%23c"),
+            ("https://as.example/a%20b/caf%C3%A9/c%252Fd", "a%20b/caf%C3%A9/c%252Fd"),
+            ("https://user:pw-secret@as.example/realms/a%2Fb?q=1#f", "realms/a%2Fb"),
+        ])
+    func testAuthorizationServerMetadataURLsPreservePercentEncodedPath(
+        issuerString: String,
+        expectedPath: String
+    ) {
+        let issuer = URL(string: issuerString)!
+        let urls = metadataDiscovery.authorizationServerMetadataURLs(for: issuer).map(\.absoluteString)
 
         #expect(
             urls == [
-                URL(string: "https://auth.example.com/.well-known/oauth-authorization-server")!,
-                URL(string: "https://auth.example.com/.well-known/openid-configuration")!,
+                "https://as.example/.well-known/oauth-authorization-server/\(expectedPath)",
+                "https://as.example/.well-known/openid-configuration/\(expectedPath)",
+                "https://as.example/\(expectedPath)/.well-known/openid-configuration",
             ])
     }
 
