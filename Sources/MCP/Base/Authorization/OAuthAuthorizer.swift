@@ -241,9 +241,95 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         /// cached per issuer until `expiresAt` so repeated challenges do not create orphaned
         /// clients while still allowing recovery once the cooldown elapses.
         var rejectedRegistration: (issuer: URL, error: OAuthAuthorizationError, expiresAt: ContinuousClock.Instant)?
+        struct RefreshedEmptyGrant {
+            static let maxConfirmedRejectedScopeSets = 64
+            static let maxTrackedResources = 4
+
+            let tokenValue: String
+            let isDPoPBound: Bool
+            let authorizationServer: URL?
+            let keyThumbprint: String?
+            /// Monotonic deadline until which an explicit-scope 401 rejecting
+            /// `tokenValue` itself skips another refresh (preventing immediate
+            /// refresh loops on empty-scoped grants without blocking later
+            /// silent refreshes of tokens that omit `expires_in`). `nil` when
+            /// only carrying forward `confirmedRejectedScopes` from a scopeless
+            /// or proactive refresh of the same grant.
+            let immediateRetryDeadline: ContinuousClock.Instant?
+            /// Bounded minimal antichain of resource scope sets for which the
+            /// resource server has already rejected this empty-scoped grant,
+            /// consulted for the lifetime of the grant until replaced by a new
+            /// authorization grant (RFC 6749 §6).
+            var confirmedRejectedScopes: [Set<String>] = []
+
+            func matches(_ token: OAuthAccessToken) -> Bool {
+                tokenValue == token.value
+                    && isDPoPBound == token.isDPoPBound
+                    && keyThumbprint == token.keyThumbprint
+                    && Self.issuersMatch(authorizationServer, token.authorizationServer)
+            }
+
+            static func issuersMatch(_ lhs: URL?, _ rhs: URL?) -> Bool {
+                switch (lhs, rhs) {
+                case (nil, nil):
+                    true
+                case let (left?, right?):
+                    OAuthAuthorizer.authorizationServersMatch(left, right)
+                default:
+                    false
+                }
+            }
+        }
         var refreshedTokenValue: String?
+        /// Tracks empty-scoped access tokens per canonical resource key in
+        /// recency order (bounded to `maxTrackedResources`, always protecting
+        /// live and pending-superseded keys) so explicit-scope 401/403
+        /// rejections break refresh loops without cross-key clobbering, while
+        /// later expiry still refreshes silently.
+        var refreshedEmptyGrants: [(resource: URL, grant: RefreshedEmptyGrant)] = []
+
+        func refreshedEmptyGrant(for resource: URL) -> RefreshedEmptyGrant? {
+            refreshedEmptyGrants.first(where: { $0.resource == resource })?.grant
+        }
+
+        mutating func setRefreshedEmptyGrant(
+            _ grant: RefreshedEmptyGrant?, for resource: URL, preserving activeResource: URL? = nil
+        ) {
+            refreshedEmptyGrants.removeAll { $0.resource == resource }
+            guard let grant else { return }
+            if refreshedEmptyGrants.count >= RefreshedEmptyGrant.maxTrackedResources {
+                let protected = Set(
+                    [pendingSuperseded?.key, pendingKeyChangeResource, activeResource].compactMap { $0 })
+                if let index = refreshedEmptyGrants.firstIndex(where: { !protected.contains($0.resource) }) {
+                    refreshedEmptyGrants.remove(at: index)
+                } else {
+                    refreshedEmptyGrants.removeFirst()
+                }
+            }
+            refreshedEmptyGrants.append((resource: resource, grant: grant))
+        }
+
+        mutating func removeRefreshedEmptyGrant(matching token: OAuthAccessToken, for resource: URL) {
+            refreshedEmptyGrants.removeAll { entry in
+                entry.resource == resource && entry.grant.matches(token)
+            }
+        }
         var completedChallenges = 0
         var lastChallengeError: (any Error)?
+        /// Whether the leader wave's `lastChallengeError` came from a scope-upgrade
+        /// acquisition (`403 insufficient_scope` or a `401` that skipped refresh for
+        /// `.insufficientScope`) without a subsequent token replacement or thrown
+        /// transient refresh error.
+        var lastChallengeFailureWasScopeUpgradeOnly = false
+        /// Whether queued 401 waiters may still attempt a silent refresh behind
+        /// `lastChallengeError`; cleared once a waiter's refresh succeeds, fails,
+        /// or throws.
+        var lastChallengeAllowsWaiterRefresh = false
+        /// Coalesces callers that arrive while a waiter's silent `POST /token`
+        /// throws a transient error (e.g. 503/429) without altering `lastChallengeError`
+        /// for waiters from the leader's wave.
+        var waiterRefreshFailures = 0
+        var lastWaiterRefreshError: (any Error)?
         var storedTokenLifetime: (value: String, lifetime: Duration)?
         var proactivelyRenewedToken: String?
         /// The MCP endpoint of the last `prepare(for:session:)` or challenge.
@@ -286,19 +372,45 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// it, the next challenge reads the resource metadata again before
     /// refreshing at the same server.
     private var refreshedTokenValue: String? {
-        get { state.withLock { $0.refreshedTokenValue } }
-        set { state.withLock { $0.refreshedTokenValue = newValue } }
+        state.withLock { $0.refreshedTokenValue }
     }
-    /// The number of challenges handled to the end, and the error the last
-    /// one ended with (`nil` when it succeeded). Cancelled ones are not
-    /// counted.
-    private var lastChallenge: (count: Int, error: (any Error)?) {
-        state.withLock { ($0.completedChallenges, $0.lastChallengeError) }
+    /// Snapshot of challenge completion and waiter-coalescing state. `count`
+    /// counts completed leader challenges and waiter silent-refresh outcomes
+    /// (cancelled challenges are not counted). `error` is the leader error
+    /// (`nil` on leader success), preserved when a waiter's silent refresh
+    /// increments `count` on `.refreshed` or `.failed` so co-queued wider
+    /// waiters still inherit it. `scopeUpgradeOnly` and `allowsWaiterRefresh`
+    /// track whether a failed leader preserved a narrower token for sibling
+    /// rejection recording and single-shot silent waiter refresh.
+    /// `waiterRefreshFailures` and `waiterRefreshError` coalesce transient
+    /// thrown errors from a waiter's silent refresh for wave-1 callers without
+    /// altering `count` or `error`.
+    private var lastChallenge: (
+        count: Int, error: (any Error)?, scopeUpgradeOnly: Bool, allowsWaiterRefresh: Bool,
+        waiterRefreshFailures: Int, waiterRefreshError: (any Error)?
+    ) {
+        state.withLock {
+            (
+                $0.completedChallenges,
+                $0.lastChallengeError,
+                $0.lastChallengeFailureWasScopeUpgradeOnly,
+                $0.lastChallengeAllowsWaiterRefresh,
+                $0.waiterRefreshFailures,
+                $0.lastWaiterRefreshError
+            )
+        }
     }
-    private func recordChallenge(error: (any Error)?) {
+    private func recordChallenge(
+        error: (any Error)?,
+        scopeUpgradeOnly: Bool = false,
+        allowsWaiterRefresh: Bool? = nil
+    ) {
         state.withLock {
             $0.completedChallenges += 1
             $0.lastChallengeError = error
+            $0.lastChallengeFailureWasScopeUpgradeOnly = error != nil && scopeUpgradeOnly
+            $0.lastChallengeAllowsWaiterRefresh = error != nil && (allowsWaiterRefresh ?? scopeUpgradeOnly)
+            $0.lastWaiterRefreshError = nil
         }
     }
     /// The `expires_in` of the token this authorizer stored last.
@@ -342,11 +454,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     private let authCodeFlow: any OAuthAuthorizationCodeFlowing
     /// Signs DPoP proofs when ``OAuthConfiguration/dpop`` is set.
     private let dpopSigner: DPoPProofSigner?
-    /// Monotonic clock for bounding cached registration rejections.
+    /// Monotonic clock for bounding cached registration rejections and
+    /// unconfirmed empty-grant explicit-scope 401 loop detection.
     private let monotonicNow: @Sendable () -> ContinuousClock.Instant
     /// How long a post-creation 2xx registration rejection is remembered before refreshing
     /// authorization server metadata and retrying registration.
     private let rejectedRegistrationCooldown: Duration
+    /// Retry window bounding unconfirmed empty-grant explicit-scope 401 loop detection.
+    private let emptyGrantRetryWindow: Duration
 
     static let defaultRejectedRegistrationCooldown: Duration = .seconds(60)
 
@@ -410,7 +525,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         clientRegistrar: any OAuthClientRegistering,
         authCodeFlow: any OAuthAuthorizationCodeFlowing,
         monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now },
-        rejectedRegistrationCooldown: Duration = OAuthAuthorizer.defaultRejectedRegistrationCooldown
+        rejectedRegistrationCooldown: Duration = OAuthAuthorizer.defaultRejectedRegistrationCooldown,
+        emptyGrantRetryWindow: Duration = .seconds(30)
     ) {
         self.state = Mutex(State(configuration: configuration))
         self.configuredAuthentication = configuration.authentication
@@ -425,6 +541,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         self.dpopSigner = configuration.dpop.map(DPoPProofSigner.init)
         self.monotonicNow = monotonicNow
         self.rejectedRegistrationCooldown = rejectedRegistrationCooldown
+        self.emptyGrantRetryWindow = emptyGrantRetryWindow
     }
 
     // MARK: - HTTPClientAuthorizer
@@ -467,8 +584,16 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         // A DPoP-bound token, expired or not, is usable only with the key it
         // is bound to, and so is its refresh token (RFC 9449 §5).
         if isFromAnotherAuthorizationServer(accessToken) || isBoundToAnotherKey(accessToken) {
-            try await tokens.clear(accessToken, for: resource) { [self] current in
+            let cleared = try await tokens.clear(accessToken, for: resource) { [self] current in
                 isFromAnotherAuthorizationServer(current) || isBoundToAnotherKey(current)
+            }
+            if cleared {
+                let wrongKey = isBoundToAnotherKey(accessToken)
+                state.withLock { state in
+                    if wrongKey || Self.isFromAnotherAuthorizationServer(accessToken, in: state) {
+                        state.removeRefreshedEmptyGrant(matching: accessToken, for: resource)
+                    }
+                }
             }
             return [:]
         }
@@ -500,17 +625,20 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// constraint (selected server, configured override, or discovered
     /// protected resource metadata).
     private func isFromAnotherAuthorizationServer(_ token: OAuthAccessToken) -> Bool {
+        state.withLock { Self.isFromAnotherAuthorizationServer(token, in: $0) }
+    }
+
+    private static func isFromAnotherAuthorizationServer(_ token: OAuthAccessToken, in state: State) -> Bool {
         guard let issuer = token.authorizationServer else { return false }
-        let (selected, configured, metadata) = state.withLock {
-            (
-                $0.selectedAuthorizationServer,
-                $0.configuration.endpointOverrides.authorizationServer,
-                $0.protectedResourceMetadata
-            )
+        if let selected = state.selectedAuthorizationServer {
+            return !authorizationServersMatch(issuer, selected)
         }
-        if let selected { return !authorizationServersMatch(issuer, selected) }
-        if let configured { return !authorizationServersMatch(issuer, configured) }
-        if let metadata { return !metadata.authorizationServers.contains { authorizationServersMatch(issuer, $0) } }
+        if let configured = state.configuration.endpointOverrides.authorizationServer {
+            return !authorizationServersMatch(issuer, configured)
+        }
+        if let metadata = state.protectedResourceMetadata {
+            return !metadata.authorizationServers.contains { authorizationServersMatch(issuer, $0) }
+        }
         return false
     }
 
@@ -559,6 +687,25 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         return !isUsableAfterKeyChange(token, metadata: metadata)
     }
 
+    /// Whether `token` loaded under `resource` has not been issued by a server
+    /// listed in the newly discovered metadata during a pending key change
+    /// (without rejecting Bearer tokens solely because DPoP just flipped on).
+    private func isUnissuedAfterKeyChange(_ token: OAuthAccessToken, for resource: URL) -> Bool {
+        let (pendingResource, metadata) = state.withLock {
+            ($0.pendingKeyChangeResource, $0.protectedResourceMetadata)
+        }
+        guard pendingResource == resource, let metadata else { return false }
+        return !isIssued(token, byServerOf: metadata)
+    }
+
+    /// Whether `token` matches both the opaque value and auth scheme (Bearer vs.
+    /// DPoP) carried by the rejected request.
+    private static func matchesSent(
+        _ token: OAuthAccessToken, sentToken: String?, sentDPoP: Bool
+    ) -> Bool {
+        token.value == sentToken && token.isDPoPBound == sentDPoP
+    }
+
     /// Marks any unfinished resource key migration to `resource` complete.
     private func clearPendingKeyChange(for resource: URL) {
         state.withLock { state in
@@ -583,7 +730,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            // A storage error on the old key must not break every later challenge.
+            // A storage error on the old key must not break every later challenge,
+            // while leaving any live empty-grant tracking intact until storage is cleared.
             state.withLock { state in
                 if state.pendingSuperseded?.key == pending.key,
                     state.pendingSuperseded?.token.value == pending.token.value
@@ -601,6 +749,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 state.pendingSuperseded?.token.value == pending.token.value
             {
                 state.pendingSuperseded = nil
+                state.removeRefreshedEmptyGrant(matching: pending.token, for: pending.key)
             }
         }
         return nil
@@ -622,9 +771,77 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             }
         }
         do {
-            try await tokens.clear(token, for: resource) { $0.value == value }
+            let cleared = try await tokens.clear(token, for: resource) { $0.value == value }
+            if cleared {
+                state.withLock { state in
+                    state.removeRefreshedEmptyGrant(matching: token, for: resource)
+                }
+            }
         } catch {
             // Left for a later challenge; see above.
+        }
+    }
+
+    /// Clears any pending superseded token stored under a different key than
+    /// `resource`.
+    private func clearPendingSuperseded(excluding resource: URL) async {
+        if let pending = pendingSuperseded, pending.key != resource {
+            await clearSuperseded(pending.token, for: pending.key)
+        }
+    }
+
+    /// Resolves the superseded token after protected resource metadata discovery,
+    /// recording `pendingKeyChangeResource` and `pendingSuperseded` on a key change
+    /// or reloading an existing `pendingSuperseded` token otherwise.
+    private func resolveSuperseded(
+        keyBefore: URL,
+        resource: URL,
+        previousToken: () async throws -> OAuthAccessToken?
+    ) async throws -> (key: URL, token: OAuthAccessToken)? {
+        if resource != keyBefore {
+            pendingKeyChangeResource = resource
+            if let previous = try await previousToken(), isEligibleSuperseded(previous) {
+                pendingSuperseded = (keyBefore, previous)
+                return (keyBefore, previous)
+            }
+            state.withLock { state in
+                if state.pendingSuperseded?.key == resource {
+                    state.pendingSuperseded = nil
+                }
+            }
+            return try await loadPendingSuperseded(excluding: resource)
+        }
+        return try await loadPendingSuperseded(excluding: resource)
+    }
+
+    /// Records confirmed empty-grant rejections for an explicit
+    /// `403 insufficient_scope` challenge (RFC 6750 §3.1) against the active
+    /// resource token first (synchronously) and then any superseded token
+    /// independently so both keys retain per-resource rejections without
+    /// clobbering each other or losing `storedToken` on cancellation.
+    private func recordExplicit403EmptyGrantRejections(
+        _ explicit403Scopes: Set<String>,
+        storedToken: OAuthAccessToken?,
+        storedTokenAllowed: Bool,
+        superseded: () async throws -> (key: URL, token: OAuthAccessToken)?,
+        resource: URL,
+        sentToken: String?,
+        sentDPoP: Bool
+    ) async throws {
+        if let storedToken, storedTokenAllowed,
+            Self.matchesSent(storedToken, sentToken: sentToken, sentDPoP: sentDPoP),
+            isEligibleSuperseded(storedToken)
+        {
+            recordConfirmedRejectedEmptyGrantScopes(
+                explicit403Scopes, for: storedToken, resource: resource, createIfMissing: true)
+        }
+        if let superseded = try await superseded(),
+            Self.matchesSent(superseded.token, sentToken: sentToken, sentDPoP: sentDPoP),
+            isEligibleSuperseded(superseded.token)
+        {
+            recordConfirmedRejectedEmptyGrantScopes(
+                explicit403Scopes, for: superseded.token, resource: superseded.key,
+                preserving: resource, createIfMissing: true)
         }
     }
 
@@ -644,6 +861,15 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ///   - url: The URL that answered, after any redirects.
     public func didReceiveResponse(headers: [String: String], for url: URL) async {
         dpopSigner?.recordNonce(from: headers, for: url, server: .resourceServer)
+    }
+
+    /// Extracts the auth scheme and credential token from an `Authorization` header.
+    private static func parseAuthorizationHeader(_ value: String?) -> (scheme: String, token: String)? {
+        value.map { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard let space = trimmed.firstIndex(of: " ") else { return ("", trimmed) }
+            return (String(trimmed[..<space]), trimmed[space...].trimmingCharacters(in: .whitespaces))
+        }
     }
 
     /// Answers a `401` by refreshing or acquiring an access token, and a `403`
@@ -703,12 +929,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         sentAuthorization: String?,
         session: URLSession
     ) async throws -> HTTPChallengeResult {
-        // The scheme and the credentials after it ("Bearer <token>").
-        let sent = sentAuthorization.map { value -> (scheme: String, token: String) in
-            let trimmed = value.trimmingCharacters(in: .whitespaces)
-            guard let space = trimmed.firstIndex(of: " ") else { return ("", trimmed) }
-            return (String(trimmed[..<space]), trimmed[space...].trimmingCharacters(in: .whitespaces))
-        }
+        let sent = Self.parseAuthorizationHeader(sentAuthorization)
         return try await handleChallenge(
             statusCode: statusCode, headers: headers, endpoint: endpoint, operationKey: operationKey,
             sentToken: sent?.token,
@@ -727,73 +948,221 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     ) async throws -> HTTPChallengeResult {
         try validateEndpoint(endpoint)
         servedEndpoint = endpoint
-        let completedBefore = lastChallenge.count
+        let before = lastChallenge
         return try await gate.run {
-            // A challenge that ended while this one waited failed (a user who
-            // cancelled the authorization, a refused grant) and left no
-            // token other than the one this request carried, which the
-            // resource rejected: fail with it instead of starting the same
-            // flow again.
-            let last = lastChallenge
-            if last.count > completedBefore, let error = last.error {
-                let resource = try canonicalResource(for: endpoint)
-                if try await tokens.load(for: resource)
-                    .map({ $0.isExpired() || $0.value == sentToken || isUnvalidatedAfterKeyChange($0, for: resource) })
-                    ?? true
-                {
-                    throw error
+            let (selectedChallenge, dpopChallenge) = resolveChallenges(from: headers, sentDPoP: sentDPoP)
+            if let dpopSigner {
+                let nonce = dpopSigner.recordNonce(from: headers, for: endpoint, server: .resourceServer)
+                // RFC 9449 §9: the token is valid; retry with the server's nonce
+                // without inheriting an unrelated prior challenge failure.
+                if statusCode == 401, dpopChallenge?.error == OAuthErrorCode.useDPoPNonce, nonce != nil {
+                    let resource = try canonicalResource(for: endpoint)
+                    if let token = try await tokens.load(for: resource), token.isDPoPBound,
+                        token.keyThumbprint == dpopSigner.thumbprint, !token.isExpired(),
+                        !isFromAnotherAuthorizationServer(token), !isUnvalidatedAfterKeyChange(token, for: resource)
+                    {
+                        return .retryWithDPoPNonce
+                    }
                 }
             }
+            // Non-OAuth challenges (e.g. plain 403 Forbidden) stay unhandled
+            // rather than inheriting an unrelated OAuth failure.
+            guard statusCode == 401
+                || (statusCode == 403 && selectedChallenge?.error?.lowercased() == "insufficient_scope")
+            else {
+                return .unhandled
+            }
+
+            // A challenge that ended while this one waited failed (a user who
+            // cancelled the authorization, a refused grant, or a waiter's
+            // silent refresh that threw) and left no usable token covering this
+            // request: fail with it instead of starting the same flow again.
+            let last = lastChallenge
+            let inheritedError: (any Error)?
+            let inheritedScopeUpgradeOnly: Bool
+            if last.count > before.count, let error = last.error {
+                inheritedError = error
+                inheritedScopeUpgradeOnly = last.scopeUpgradeOnly
+            } else if last.waiterRefreshFailures > before.waiterRefreshFailures,
+                let error = last.waiterRefreshError
+            {
+                inheritedError = error
+                inheritedScopeUpgradeOnly = false
+            } else {
+                inheritedError = nil
+                inheritedScopeUpgradeOnly = false
+            }
+            if let error = inheritedError {
+                let resource = try canonicalResource(for: endpoint)
+                let required401Scopes: Set<String>? =
+                    statusCode == 401
+                    ? requiredRefreshScopes(
+                        for: selectedChallenge, scopesSupported: protectedResourceMetadata?.scopesSupported)
+                    : nil
+                let required403Scopes: Set<String>? =
+                    statusCode == 403
+                    ? (selectScopes(for: selectedChallenge, scopesSupported: protectedResourceMetadata?.scopesSupported)
+                        ?? [])
+                    : nil
+                let movedMetadata =
+                    selectedChallenge?.resourceMetadataURL.map { $0 != cachedProtectedResourceMetadataURL } ?? false
+                let storedToken = try await tokens.load(for: resource)
+                let canReuseStored = !movedMetadata
+                    && (storedToken.map { token in
+                        !token.isExpired()
+                            && !Self.matchesSent(token, sentToken: sentToken, sentDPoP: sentDPoP)
+                            && isUsableToken(token)
+                            && !isUnvalidatedAfterKeyChange(token, for: resource)
+                            && !lacksRequiredScopes(
+                                token, for: resource, requiredScopes: required401Scopes,
+                                emptyGrantCheck: .confirmedRejectedOnly)
+                            && !lacks403Scopes(token, requiredScopes: required403Scopes)
+                    } ?? false)
+                if canReuseStored {
+                    // Recover this waiter without calling `recordChallenge(error: nil)`,
+                    // so any wider waiters still queued behind the same failure inherit `error`.
+                    clearPendingKeyChange(for: resource)
+                    await clearPendingSuperseded(excluding: resource)
+                    return .retry
+                }
+                // Inside a scope-upgrade leader wave, record confirmed empty-grant
+                // rejections for this `sentToken` even if an earlier waiter already
+                // cleared `allowsWaiterRefresh`, so stale-token siblings see the
+                // rejection via `.confirmedRejectedOnly`.
+                if statusCode == 401, inheritedScopeUpgradeOnly, !movedMetadata,
+                    let storedToken, Self.matchesSent(storedToken, sentToken: sentToken, sentDPoP: sentDPoP),
+                    lacksRequiredScopes(
+                        storedToken, for: resource, requiredScopes: required401Scopes,
+                        emptyGrantCheck: .refreshOrConfirmedRejected)
+                {
+                    recordConfirmedRejectedEmptyGrantScopes(required401Scopes, for: storedToken, resource: resource)
+                } else if statusCode == 403, !movedMetadata,
+                    let explicit403Scopes = requiredRefreshScopes(
+                        for: selectedChallenge, scopesSupported: protectedResourceMetadata?.scopesSupported)
+                {
+                    try await recordExplicit403EmptyGrantRejections(
+                        explicit403Scopes,
+                        storedToken: storedToken,
+                        storedTokenAllowed: storedToken.map { !isUnissuedAfterKeyChange($0, for: resource) } ?? false,
+                        superseded: { try await loadPendingSuperseded(excluding: resource) },
+                        resource: resource,
+                        sentToken: sentToken,
+                        sentDPoP: sentDPoP)
+                }
+                if statusCode == 401, last.allowsWaiterRefresh, !movedMetadata,
+                    let asMetadata = authorizationServerMetadata
+                {
+                    let refreshCandidate: (token: OAuthAccessToken, supersededKey: URL?)?
+                    if let storedToken, storedToken.refreshToken != nil,
+                        isEligibleSuperseded(storedToken),
+                        !isUnvalidatedAfterKeyChange(storedToken, for: resource),
+                        resolveRefreshAuthentication(for: storedToken, asMetadata: asMetadata) != nil
+                    {
+                        refreshCandidate = (storedToken, nil)
+                    } else if let pending = try await loadPendingSuperseded(excluding: resource),
+                        pending.token.refreshToken != nil,
+                        resolveRefreshAuthentication(for: pending.token, asMetadata: asMetadata) != nil
+                    {
+                        refreshCandidate = (pending.token, pending.key)
+                    } else {
+                        refreshCandidate = nil
+                    }
+                    if let (candidate, supersededKey) = refreshCandidate,
+                        let refreshToken = candidate.refreshToken
+                    {
+                        // Perform only a silent refresh here (never falling through to
+                        // `acquireToken`), and keep `lastChallengeError` intact for any
+                        // co-queued wider waiters from the same wave. `refreshAccessToken`
+                        // checks eligibility and scopes before making any network call and
+                        // records `confirmedRejectedScopes` when an empty-scoped `sentToken`
+                        // is rejected.
+                        let outcome: RefreshResult
+                        do {
+                            outcome = try await refreshAccessToken(
+                                candidate, refreshToken: refreshToken, resource: resource,
+                                sourceResource: supersededKey,
+                                requiredScopes: required401Scopes, sentToken: sentToken,
+                                sentDPoP: sentDPoP, asMetadata: asMetadata, session: session)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch let refreshError {
+                            state.withLock {
+                                $0.lastChallengeFailureWasScopeUpgradeOnly = false
+                                $0.lastChallengeAllowsWaiterRefresh = false
+                                $0.waiterRefreshFailures += 1
+                                $0.lastWaiterRefreshError = refreshError
+                            }
+                            throw refreshError
+                        }
+                        switch outcome {
+                        case .refreshed:
+                            // Coalesce both sibling waiters and wave-1 callers arriving during
+                            // this refresh: covered callers recover via `canReuseStored`, while
+                            // short-TTL (`<= 30s`), idempotent same-value, and wider-scope
+                            // callers avoid amplification, scope poisoning, or re-prompting.
+                            state.withLock {
+                                $0.completedChallenges += 1
+                                $0.lastChallengeFailureWasScopeUpgradeOnly = false
+                                $0.lastChallengeAllowsWaiterRefresh = false
+                            }
+                            if let supersededKey {
+                                await clearSuperseded(candidate, for: supersededKey)
+                            } else {
+                                await clearPendingSuperseded(excluding: resource)
+                            }
+                            return .retry
+                        case .failed:
+                            // Coalesce both sibling waiters and callers arriving during
+                            // this refresh without clearing `lastChallengeError`. Leave
+                            // `lastChallengeFailureWasScopeUpgradeOnly` intact because the
+                            // unexpired token was not replaced, so siblings rejecting it
+                            // still record `confirmedRejectedScopes` for stale-token peers.
+                            state.withLock {
+                                $0.completedChallenges += 1
+                                $0.lastChallengeAllowsWaiterRefresh = false
+                            }
+                        case .ineligible, .insufficientScope:
+                            break
+                        }
+                    }
+                }
+                throw error
+            }
+            var scopeUpgradeFailure = false
+            var allowsWaiterRefresh = false
             do {
-                let handled = try await handleChallengeAlone(
-                    statusCode: statusCode, headers: headers, endpoint: endpoint, operationKey: operationKey,
-                    sentToken: sentToken, sentDPoP: sentDPoP, session: session)
+                let handled = try await answerChallenge(
+                    statusCode: statusCode, challenge: selectedChallenge, endpoint: endpoint,
+                    operationKey: operationKey, sentToken: sentToken, sentDPoP: sentDPoP,
+                    scopeUpgradeFailure: &scopeUpgradeFailure,
+                    allowsWaiterRefresh: &allowsWaiterRefresh,
+                    session: session)
                 recordChallenge(error: nil)
-                return handled
+                return handled ? .retry : .unhandled
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                recordChallenge(error: error)
+                recordChallenge(
+                    error: error,
+                    scopeUpgradeOnly: scopeUpgradeFailure,
+                    allowsWaiterRefresh: allowsWaiterRefresh)
                 throw error
             }
         }
     }
 
-    private func handleChallengeAlone(
-        statusCode: Int,
-        headers: [String: String],
-        endpoint: URL,
-        operationKey: String?,
-        sentToken: String?,
-        sentDPoP: Bool,
-        session: URLSession
-    ) async throws -> HTTPChallengeResult {
+    private func resolveChallenges(
+        from headers: [String: String],
+        sentDPoP: Bool
+    ) -> (selected: OAuthChallenge?, dpop: OAuthChallenge?) {
         let bearerChallenge = challengeParser.parseBearer(from: headers)
         let dpopChallenge = challengeParser.parseChallenge(scheme: OAuthTokenType.dpop, from: headers)
         // RFC 9449 §7.2: a resource that offers both schemes reports the error
         // in the challenge of the scheme the request used.
-        let challenge = Self.challenge(
+        let selected = Self.challenge(
             preferring: sentDPoP ? dpopChallenge : bearerChallenge,
             other: sentDPoP ? bearerChallenge : dpopChallenge)
-
-        if let dpopSigner {
-            let nonce = dpopSigner.recordNonce(from: headers, for: endpoint, server: .resourceServer)
-            // RFC 9449 §9: the token is valid; retry with the server's nonce.
-            if statusCode == 401, dpopChallenge?.error == OAuthErrorCode.useDPoPNonce, nonce != nil {
-                let resource = try canonicalResource(for: endpoint)
-                if let token = try await tokens.load(for: resource), token.isDPoPBound,
-                    token.keyThumbprint == dpopSigner.thumbprint, !token.isExpired(),
-                    !isFromAnotherAuthorizationServer(token), !isUnvalidatedAfterKeyChange(token, for: resource)
-                {
-                    return .retryWithDPoPNonce
-                }
-            }
-        }
-
-        let handled = try await answerChallenge(
-            statusCode: statusCode, challenge: challenge, endpoint: endpoint, operationKey: operationKey,
-            sentToken: sentToken, session: session)
-        return handled ? .retry : .unhandled
+        return (selected, dpopChallenge)
     }
 
     /// The `preferred` challenge, or `other` when there is none. The
@@ -819,19 +1188,30 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         endpoint: URL,
         operationKey: String?,
         sentToken: String?,
+        sentDPoP: Bool,
+        scopeUpgradeFailure: inout Bool,
+        allowsWaiterRefresh: inout Bool,
         session: URLSession
     ) async throws -> Bool {
         switch statusCode {
         case 401:
             let keyBefore = try canonicalResource(for: endpoint)
-            // Another challenge replaced the token meanwhile: retry with it.
-            if let current = try await tokens.load(for: keyBefore), current.value != sentToken, !current.isExpired(),
-                isUsableToken(current), !isUnvalidatedAfterKeyChange(current, for: keyBefore)
-            {
-                return true
-            }
             let movedMetadata =
                 challenge?.resourceMetadataURL.map { $0 != cachedProtectedResourceMetadataURL } ?? false
+            let cachedRequiredScopes = requiredRefreshScopes(
+                for: challenge, scopesSupported: protectedResourceMetadata?.scopesSupported)
+            // Another challenge replaced the token meanwhile: retry with it
+            // (unless `resource_metadata` moved, which must be fetched first).
+            if !movedMetadata, let current = try await tokens.load(for: keyBefore),
+                !Self.matchesSent(current, sentToken: sentToken, sentDPoP: sentDPoP),
+                !current.isExpired(),
+                isUsableToken(current), !isUnvalidatedAfterKeyChange(current, for: keyBefore),
+                !lacksRequiredScopes(current, for: keyBefore, requiredScopes: cachedRequiredScopes)
+            {
+                clearPendingKeyChange(for: keyBefore)
+                await clearPendingSuperseded(excluding: keyBefore)
+                return true
+            }
             // The token and resource whose refresh this challenge has tried.
             var triedRefresh: (value: String, resource: URL)?
             if let rejected = try await tokens.load(for: keyBefore), let refreshToken = rejected.refreshToken,
@@ -839,18 +1219,22 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 !isUnvalidatedAfterKeyChange(rejected, for: keyBefore),
                 let asMetadata = authorizationServerMetadata
             {
-                triedRefresh = (rejected.value, keyBefore)
                 // Refresh first, at the server that issued the token; read the
                 // resource metadata again only when that does not help.
-                let requestedScopes = selectScopes(
-                    for: challenge,
-                    scopesSupported: protectedResourceMetadata?.scopesSupported
-                )
-                if try await refreshAccessToken(
-                    rejected, refreshToken: refreshToken, resource: keyBefore, requestedScopes: requestedScopes,
-                    asMetadata: asMetadata, session: session)
-                {
+                let outcome = try await refreshAccessToken(
+                    rejected, refreshToken: refreshToken, resource: keyBefore,
+                    requiredScopes: cachedRequiredScopes, sentToken: sentToken,
+                    sentDPoP: sentDPoP, asMetadata: asMetadata, session: session)
+                switch outcome {
+                case .refreshed:
+                    await clearPendingSuperseded(excluding: keyBefore)
                     return true
+                case .failed:
+                    triedRefresh = (rejected.value, keyBefore)
+                case .insufficientScope, .ineligible:
+                    // Do not latch `triedRefresh`: fresh PRM metadata fetched below
+                    // may change the selected scopes, DPoP requirement, or authorization server.
+                    break
                 }
             }
             // A rejected token: the resource may have moved to another
@@ -859,9 +1243,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             // throws and the token is kept. A refreshed token is refreshed
             // again only after this read.
             var rejected = try await tokens.load(for: keyBefore)
+            let hasPendingSuperseded = state.withLock { $0.pendingSuperseded != nil }
             let current = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint, challenge: challenge,
-                refresh: rejected != nil || shouldRefreshPRMForRegistrationState, session: session)
+                refresh: rejected != nil || shouldRefreshPRMForRegistrationState || hasPendingSuperseded,
+                session: session)
+            // Reload after discovery so a SEP-2352 server-switch clear (or an
+            // external token update) is reflected before reuse or refresh.
+            rejected = try await tokens.load(for: keyBefore)
             // The metadata can name another resource than the endpoint, and so
             // another storage key: a token saved under it, for example in an
             // earlier launch, is used before a new sign-in, if a server the
@@ -869,22 +1258,22 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             // request reads any more, is cleared once the challenge is
             // answered; its refresh token is tried when the new key has none.
             let resource = try canonicalResource(for: endpoint)
-            var supersededKey = keyBefore
-            var superseded: OAuthAccessToken?
-            if resource != keyBefore {
-                pendingKeyChangeResource = resource
-                if let rejected, isEligibleSuperseded(rejected) {
-                    superseded = rejected
-                    pendingSuperseded = (keyBefore, rejected)
-                }
-            } else if let pending = try await loadPendingSuperseded(excluding: resource) {
-                supersededKey = pending.key
-                superseded = pending.token
-            }
+            let resolvedSuperseded = try await resolveSuperseded(
+                keyBefore: keyBefore, resource: resource, previousToken: { rejected })
+            let supersededKey = resolvedSuperseded?.key ?? keyBefore
+            let superseded = resolvedSuperseded?.token
+            let discoveredRequiredScopes = requiredRefreshScopes(
+                for: challenge, scopesSupported: current.scopesSupported)
+            var rejectedIsUnderResource = true
+            let usableTokenUnderResource: OAuthAccessToken?
             if resource != keyBefore || superseded != nil || pendingKeyChangeResource == resource {
                 let stored = try await tokens.load(for: resource)
                 let usableStored = stored.flatMap { isUsableAfterKeyChange($0, metadata: current) ? $0 : nil }
-                if let usableStored, usableStored.value != sentToken, !usableStored.isExpired() {
+                usableTokenUnderResource = usableStored
+                if let usableStored, !Self.matchesSent(usableStored, sentToken: sentToken, sentDPoP: sentDPoP),
+                    !usableStored.isExpired(),
+                    !lacksRequiredScopes(usableStored, for: resource, requiredScopes: discoveredRequiredScopes)
+                {
                     clearPendingKeyChange(for: resource)
                     await clearSuperseded(superseded, for: supersededKey)
                     return true
@@ -892,12 +1281,26 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 // Refresh the usable token under the new key, or the superseded one
                 // when only it has a refresh token; either is saved under the
                 // new key.
-                rejected =
-                    usableStored?.refreshToken == nil && superseded?.refreshToken != nil ? superseded : usableStored
+                let usingSuperseded = usableStored?.refreshToken == nil && superseded?.refreshToken != nil
+                rejected = usingSuperseded ? superseded : usableStored
+                rejectedIsUnderResource = !usingSuperseded
+            } else {
+                usableTokenUnderResource = rejected.flatMap { isUsableToken($0) ? $0 : nil }
+                if let usable = usableTokenUnderResource,
+                    !Self.matchesSent(usable, sentToken: sentToken, sentDPoP: sentDPoP),
+                    !usable.isExpired(),
+                    !lacksRequiredScopes(usable, for: resource, requiredScopes: discoveredRequiredScopes)
+                {
+                    return true
+                }
             }
             // A refresh this challenge tried already for the same resource is
             // not tried again; a different token or a newly discovered resource
             // is tried.
+            var preserveResourceToken = false
+            var preserveSupersededToken = false
+            var refreshSkippedForInsufficientScope = false
+            var preservedUnexpiredForScopeUpgrade = false
             if let rejected,
                 triedRefresh.map({ $0.value != rejected.value || $0.resource != resource }) ?? true,
                 let refreshToken = rejected.refreshToken
@@ -915,18 +1318,59 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 } catch {
                     asMetadata = nil
                 }
-                if let asMetadata,
-                    try await refreshAccessToken(
+                if let asMetadata {
+                    let outcome = try await refreshAccessToken(
                         rejected, refreshToken: refreshToken, resource: resource,
-                        requestedScopes: selectScopes(for: challenge, scopesSupported: current.scopesSupported),
-                        asMetadata: asMetadata, session: session)
-                {
-                    await clearSuperseded(superseded, for: supersededKey)
-                    return true
+                        sourceResource: rejectedIsUnderResource ? nil : supersededKey,
+                        requiredScopes: discoveredRequiredScopes, sentToken: sentToken,
+                        sentDPoP: sentDPoP, asMetadata: asMetadata, session: session)
+                    switch outcome {
+                    case .refreshed:
+                        await clearSuperseded(superseded, for: supersededKey)
+                        return true
+                    case .insufficientScope:
+                        refreshSkippedForInsufficientScope = true
+                        if rejectedIsUnderResource {
+                            preserveResourceToken = true
+                        } else {
+                            preserveSupersededToken = true
+                        }
+                    case .failed, .ineligible:
+                        break
+                    }
                 }
             }
-            await clearSuperseded(superseded, for: supersededKey)
-            try await tokens.clear(for: canonicalResource(for: endpoint))
+            // Keep an unexpired, usable token under `resource` until acquisition
+            // succeeds when it only lacks explicit 401 scopes, even without a
+            // usable refresh token (e.g. default authorization_code without
+            // offline_access, or a key-change where `resource` holds an access
+            // token without a refresh token).
+            if !preserveResourceToken,
+                let usable = usableTokenUnderResource,
+                !usable.isExpired(),
+                isUsableToken(usable),
+                lacksRequiredScopes(
+                    usable, for: resource, requiredScopes: discoveredRequiredScopes,
+                    emptyGrantCheck: Self.matchesSent(usable, sentToken: sentToken, sentDPoP: sentDPoP)
+                        ? .refreshOrConfirmedRejected : .confirmedRejectedOnly)
+            {
+                if Self.matchesSent(usable, sentToken: sentToken, sentDPoP: sentDPoP) {
+                    recordConfirmedRejectedEmptyGrantScopes(discoveredRequiredScopes, for: usable, resource: resource)
+                }
+                preserveResourceToken = true
+                preservedUnexpiredForScopeUpgrade = true
+            }
+            if !preserveSupersededToken {
+                await clearSuperseded(superseded, for: supersededKey)
+            }
+            if !preserveResourceToken {
+                try await tokens.clear(for: resource)
+                state.withLock { state in
+                    state.setRefreshedEmptyGrant(nil, for: resource)
+                }
+            }
+            scopeUpgradeFailure = refreshSkippedForInsufficientScope || preservedUnexpiredForScopeUpgrade
+            allowsWaiterRefresh = refreshSkippedForInsufficientScope
 
             let metadata = try await discoverProtectedResourceMetadata(
                 endpoint: endpoint,
@@ -956,6 +1400,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                     authorizationServer: providerContext.authorizationServer,
                     for: providerContext.resource
                 )
+                if preserveSupersededToken {
+                    await clearSuperseded(superseded, for: supersededKey)
+                }
                 return true
             }
 
@@ -965,6 +1412,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 requestedScopes: requestedScopes,
                 session: session
             )
+            if preserveSupersededToken {
+                await clearSuperseded(superseded, for: supersededKey)
+            }
             return true
 
         case 403:
@@ -989,20 +1439,14 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             // key gives its scopes to the step-up and is then cleared.
             let resource = try canonicalResource(for: endpoint)
             let keyChanged = resource != keyBefore
-            var supersededKey = keyBefore
-            var superseded: OAuthAccessToken?
-            if keyChanged {
-                pendingKeyChangeResource = resource
-                if let previous = try await tokens.load(for: keyBefore), isEligibleSuperseded(previous) {
-                    superseded = previous
-                    pendingSuperseded = (keyBefore, previous)
-                }
-            } else if let pending = try await loadPendingSuperseded(excluding: resource) {
-                supersededKey = pending.key
-                superseded = pending.token
-            }
+            let resolvedSuperseded = try await resolveSuperseded(
+                keyBefore: keyBefore, resource: resource,
+                previousToken: { try await tokens.load(for: keyBefore) })
+            let supersededKey = resolvedSuperseded?.key ?? keyBefore
+            let superseded = resolvedSuperseded?.token
             let pendingKeyChange = keyChanged || superseded != nil || pendingKeyChangeResource == resource
-            let stored = try await tokens.load(for: resource).flatMap { token in
+            let rawStored = try await tokens.load(for: resource)
+            let stored = rawStored.flatMap { token in
                 if pendingKeyChange {
                     return isUsableAfterKeyChange(token, metadata: metadata) ? token : nil
                 }
@@ -1010,8 +1454,9 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             }
 
             // Another challenge obtained a token with these scopes meanwhile: retry with it.
-            if let current = stored, current.value != sentToken, !current.isExpired(),
-                current.scopes.isSuperset(of: requiredScopes),
+            if let current = stored, !Self.matchesSent(current, sentToken: sentToken, sentDPoP: sentDPoP),
+                !current.isExpired(),
+                !lacks403Scopes(current, requiredScopes: requiredScopes),
                 isUsableToken(current)
             {
                 clearPendingKeyChange(for: resource)
@@ -1019,7 +1464,25 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                 return true
             }
 
-            let existingScopes = (stored ?? superseded)?.scopes ?? []
+            // RFC 6750 §3.1: record explicit `403 insufficient_scope` rejections
+            // on the sent empty-scoped token (even if step-up attempt budget is
+            // exhausted or PRM just changed `resource` / `dpop_bound_access_tokens_required`)
+            // so concurrent/subsequent 401s neither retry nor burn its refresh token.
+            if let explicit403Scopes = requiredRefreshScopes(
+                for: challenge, scopesSupported: metadata.scopesSupported)
+            {
+                try await recordExplicit403EmptyGrantRejections(
+                    explicit403Scopes,
+                    storedToken: rawStored,
+                    storedTokenAllowed: rawStored.map { !pendingKeyChange || isIssued($0, byServerOf: metadata) }
+                        ?? false,
+                    superseded: { resolvedSuperseded },
+                    resource: resource,
+                    sentToken: sentToken,
+                    sentDPoP: sentDPoP)
+            }
+
+            let existingScopes = Set(((stored ?? superseded)?.scopes ?? []).flatMap(scopeSelector.parseScopeString))
             let upgradedScopes = existingScopes.union(requiredScopes)
             let resourceKey = try discoveryClient.metadataDiscovery.canonicalResourceURI(
                 from: endpoint
@@ -1041,6 +1504,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             guard allowed else { return false }
 
             let providerRequestedScopes = upgradedScopes.isEmpty ? nil : upgradedScopes
+            scopeUpgradeFailure = true
+            allowsWaiterRefresh = true
             let providerContext = try await makeAccessTokenProviderContext(
                 statusCode: statusCode,
                 endpoint: endpoint,
@@ -1129,6 +1594,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                             authorizationServer: providerContext.authorizationServer,
                             for: providerContext.resource
                         )
+                        await clearPendingSuperseded(excluding: providerContext.resource)
                     } else {
                         shouldFallThrough = true
                     }
@@ -1149,21 +1615,22 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
                     try await acquireToken(
                         endpoint: endpoint, metadata: metadata,
                         requestedScopes: token.scopes.isEmpty ? nil : token.scopes, session: session)
+                    await clearPendingSuperseded(excluding: resource)
                 }
                 return
             }
 
-            let requestedScopes = token.scopes.isEmpty ? nil : token.scopes
             proactivelyRenewedToken = token.value
             try await ignoringRenewalFailure {
-                _ = try await refreshAccessToken(
+                if case .refreshed = try await refreshAccessToken(
                     token,
                     refreshToken: refreshToken,
                     resource: resource,
-                    requestedScopes: requestedScopes,
                     asMetadata: asMeta,
                     session: session
-                )
+                ) {
+                    await clearPendingSuperseded(excluding: resource)
+                }
             }
         }
     }
@@ -1278,6 +1745,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             // the old server, and a clear that fails leaves the state as it
             // was, so the next challenge makes the switch again.
             try await tokens.clear(for: resourceBefore)
+            await clearPendingSuperseded(excluding: resourceBefore)
             switchedServer = true
         }
         // Publish metadata and any resource-key change atomically so no
@@ -1285,8 +1753,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         // resourceAfter before pendingKeyChangeResource guards it.
         state.withLock { state in
             if switchedServer {
+                state.pendingSuperseded = nil
                 state.selectedAuthorizationServer = nil
                 state.authorizationServerMetadata = nil
+                state.refreshedTokenValue = nil
+                state.refreshedEmptyGrants.removeAll()
                 resetDynamicRegistrationLocked(&state)
             }
             state.protectedResourceMetadata = metadata
@@ -1396,14 +1867,23 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         }
         let switchedServer: Bool
         if let previous = selectedAuthorizationServer, !authorizationServersMatch(previous, server) {
-            try await tokens.clear(for: canonicalResource(for: endpoint))
+            let resource = try canonicalResource(for: endpoint)
+            try await tokens.clear(for: resource)
+            await clearPendingSuperseded(excluding: resource)
             switchedServer = true
         } else {
             switchedServer = false
         }
         state.withLock { state in
             if switchedServer {
+                state.pendingSuperseded = nil
+                state.refreshedTokenValue = nil
+                state.refreshedEmptyGrants.removeAll()
                 resetDynamicRegistrationLocked(&state)
+            } else if state.selectedAuthorizationServer == nil {
+                state.refreshedEmptyGrants.removeAll { entry in
+                    entry.grant.authorizationServer.map { !Self.authorizationServersMatch($0, server) } ?? false
+                }
             }
             state.selectedAuthorizationServer = server
             state.authorizationServerMetadata = asMetadata
@@ -1625,8 +2105,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         try await storeTokenResponse(decoded, requestedScopes: requestedScopes, for: resource)
     }
 
-    /// SEP-2207: whether token requests add `offline_access`. Only the
-    /// authorization code grant, and the refreshes of its tokens, do.
+    /// SEP-2207: whether authorization code requests add `offline_access`.
     private var requestsOfflineAccess: Bool {
         let configuration = configuration
         return configuration.requestsOfflineAccess && configuration.grantType == .authorizationCode
@@ -1669,46 +2148,59 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
 
     // MARK: - Token Refresh
 
-    /// Refreshes `token` at the selected server, only if that server issued
-    /// it. A token without a recorded server is refreshed only at a
-    /// configured server or token endpoint. Returns `false` when the refresh
-    /// is not possible, when the server refuses it with a 4xx, or when it
-    /// answers with a `Bearer` token for a resource that requires DPoP-bound
-    /// tokens, which is not stored: the challenge goes on to a full grant.
-    private func refreshAccessToken(
-        _ token: OAuthAccessToken,
-        refreshToken: String,
-        resource: URL,
-        requestedScopes: Set<String>?,
-        asMetadata: OAuthAuthorizationServerMetadata,
-        session: URLSession
-    ) async throws -> Bool {
+    private enum RefreshResult {
+        case refreshed
+        case insufficientScope
+        case ineligible
+        case failed
+    }
+
+    /// Returns the token-endpoint authentication and issuer eligibility for
+    /// refreshing `token` at `asMetadata`, or `nil` when refresh cannot run
+    /// (DPoP key mismatch, DPoP-required resource without a signer, unsupported
+    /// DPoP proof algorithm, expired/foreign DCR credentials, issuer mismatch,
+    /// missing stored `client_id` after relaunch, or unresolvable token endpoint).
+    private func resolveRefreshAuthentication(
+        for token: OAuthAccessToken,
+        asMetadata: OAuthAuthorizationServerMetadata
+    ) -> (authentication: OAuthConfiguration.TokenEndpointAuthentication, tokenEndpoint: URL, selectedServer: URL?)? {
         // RFC 9449 §5: a public client presents a DPoP proof of the key the
         // refresh token was obtained with; the authorizer does not hold it.
-        guard !isBoundToAnotherKey(token) else { return false }
-        // RFC 7591 §3.2.1 & SEP-2352: do not refresh with an expired or foreign credential.
-        let (secretExpiry, registrationIssuer, auth, selectedServer) = state.withLock {
+        guard !isBoundToAnotherKey(token) else { return nil }
+        // RFC 9449 §5.1 & RFC 9728 §2: do not spend a refresh token when DPoP
+        // is required without a signer or the server rejects our proof algorithm.
+        let (requiresDPoP, secretExpiry, registrationIssuer, auth, selectedServer) = state.withLock {
             (
+                $0.protectedResourceMetadata?.dpopBoundAccessTokensRequired == true,
                 $0.clientSecretExpiresAt,
                 $0.registrationIssuer,
                 $0.configuration.authentication,
                 $0.selectedAuthorizationServer
             )
         }
+        if requiresDPoP, dpopSigner == nil {
+            return nil
+        }
+        if dpopSigner != nil,
+            let algorithms = asMetadata.dpopSigningAlgValuesSupported,
+            !algorithms.contains(DPoPProofSigner.algorithm)
+        {
+            return nil
+        }
         if let secretExpiry, Date() >= secretExpiry {
-            return false
+            return nil
         }
         if let registrationIssuer,
             selectedServer.map({ !authorizationServersMatch(registrationIssuer, $0) }) ?? true
         {
-            return false
+            return nil
         }
         if let issuer = token.authorizationServer {
             guard let selectedServer, authorizationServersMatch(issuer, selectedServer)
-            else { return false }
+            else { return nil }
         } else {
             let overrides = configuration.endpointOverrides
-            guard overrides.authorizationServer != nil || overrides.tokenEndpoint != nil else { return false }
+            guard overrides.authorizationServer != nil || overrides.tokenEndpoint != nil else { return nil }
         }
         // After a relaunch, dynamically registered credentials are not in memory;
         // refresh as a public client using the stored client_id (issuer or endpoint
@@ -1719,11 +2211,11 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         case .dynamicRegistration,
             .publicClient where auth.clientID.isEmpty,
             .clientIDMetadataDocument where asMetadata.clientIDMetadataDocumentSupported != true:
-            guard let storedClientID = token.clientID, !storedClientID.isEmpty else { return false }
+            guard let storedClientID = token.clientID, !storedClientID.isEmpty else { return nil }
             if let supported = asMetadata.tokenEndpointAuthMethodsSupported, !supported.isEmpty,
                 !supported.contains(OAuthTokenEndpointAuthMethod.none)
             {
-                return false
+                return nil
             }
             refreshAuthentication = .publicClient(clientID: storedClientID)
         default:
@@ -1733,21 +2225,88 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         do {
             tokenEndpoint = try resolveTokenEndpoint(asMetadata: asMetadata)
         } catch {
-            return false
+            return nil
+        }
+        return (refreshAuthentication, tokenEndpoint, selectedServer)
+    }
+
+    /// Refreshes `token` at the selected server, only if that server issued
+    /// it. A token without a recorded server is refreshed only at a
+    /// configured server or token endpoint. Returns `.insufficientScope` when
+    /// `requiredScopes` names resource scopes absent from a known grant or
+    /// re-challenges an empty-scoped grant inside its immediate retry window
+    /// or confirmed-rejected scope set (RFC 6749 §6) without calling the token
+    /// endpoint, `.ineligible` when local credential/issuer/DPoP prechecks
+    /// prevent refreshing without contacting the token endpoint, and `.failed`
+    /// when the server refuses the refresh with a 4xx or answers with a
+    /// `Bearer` token for a resource that requires DPoP-bound tokens, which is
+    /// not stored: the challenge goes on to a full grant.
+    private func refreshAccessToken(
+        _ token: OAuthAccessToken,
+        refreshToken: String,
+        resource: URL,
+        sourceResource: URL? = nil,
+        requiredScopes: Set<String>? = nil,
+        sentToken: String? = nil,
+        sentDPoP: Bool = false,
+        asMetadata: OAuthAuthorizationServerMetadata,
+        session: URLSession
+    ) async throws -> RefreshResult {
+        guard let resolved = resolveRefreshAuthentication(for: token, asMetadata: asMetadata) else {
+            return .ineligible
+        }
+        let refreshAuthentication = resolved.authentication
+        let tokenEndpoint = resolved.tokenEndpoint
+        let selectedServer = resolved.selectedServer
+
+        // Normalize stored scopes so untrimmed, multi-token, or whitespace-only
+        // entries neither trigger false subset mismatches nor serialize illegal
+        // whitespace scope parameters on the wire.
+        let grantedScopes = Set(token.scopes.flatMap(scopeSelector.parseScopeString))
+        let requiredResourceScopes: Set<String> =
+            requiredScopes.map(normalizedResourceScopes) ?? []
+        // RFC 6749 §6: a refresh request MUST NOT include any scope not
+        // originally granted. When a 401 explicitly requires resource scopes
+        // outside a known grant (or re-challenges an empty-scoped token whose
+        // grant was confirmed rejected or is inside its immediate post-refresh
+        // retry window), skip refresh without calling the token endpoint so the
+        // challenge acquires a new token while keeping the working refresh
+        // token until acquisition succeeds.
+        let matchesSentToken = Self.matchesSent(token, sentToken: sentToken, sentDPoP: sentDPoP)
+        let emptyGrantCheck: EmptyGrantScopeCheck =
+            matchesSentToken ? .refreshOrConfirmedRejected : .confirmedRejectedOnly
+        if lacksRequiredScopes(
+            token, for: resource, sourceResource: sourceResource, requiredScopes: requiredScopes,
+            emptyGrantCheck: emptyGrantCheck)
+        {
+            if matchesSentToken {
+                recordConfirmedRejectedEmptyGrantScopes(
+                    requiredScopes, for: token, resource: sourceResource ?? resource)
+            }
+            return .insufficientScope
         }
 
-        // SEP-2207 / RFC 6749 §6: a refresh that names scopes keeps `offline_access`
-        // only when the token already holds it, without escalating beyond the grant.
-        let requestedScopes = Self.addingOfflineAccess(
-            to: requestedScopes,
-            if: requestsOfflineAccess && token.scopes.contains(OAuthScopeValue.offlineAccess),
-            asMetadata: asMetadata)
+        // RFC 6749 §6 & SEP-2207: refresh with the scopes originally granted to
+        // `token` (omitting `scope` when none were recorded), so reactive 401
+        // and proactive renewals keep stepped-up scopes and granted
+        // `offline_access` without ever requesting an ungranted scope.
+        let requestedScopes = grantedScopes.isEmpty ? nil : grantedScopes
         var bodyParameters: [String: String] = configuration.additionalTokenRequestParameters
         bodyParameters[OAuthParameterName.grantType] = OAuthGrantTypeValue.refreshToken
         bodyParameters[OAuthParameterName.refreshToken] = refreshToken
         bodyParameters[OAuthParameterName.resource] = resource.absoluteString
-        if let scope = requestedScopes.flatMap(scopeSelector.serialize) {
+        let sentScopes: Set<String>?
+        if let scope = requestedScopes.flatMap(scopeSelector.serialize),
+            !scope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        {
             bodyParameters[OAuthParameterName.scope] = scope
+            sentScopes = requestedScopes
+        } else {
+            bodyParameters.removeValue(forKey: OAuthParameterName.scope)
+            // Pass normalized `grantedScopes` when `token.scopes` was non-empty
+            // so omitted response scopes keep granted scopes (including
+            // `offline_access`) while cleaning untrimmed or whitespace entries.
+            sentScopes = token.scopes.isEmpty ? nil : grantedScopes
         }
 
         do {
@@ -1762,20 +2321,21 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             let refreshClientID = refreshAuthentication.clientID.isEmpty ? nil : refreshAuthentication.clientID
             guard
                 try await storeTokenResponse(
-                    decoded, requestedScopes: requestedScopes, refreshing: token,
+                    decoded, requestedScopes: sentScopes, refreshing: token,
+                    sourceResource: sourceResource,
+                    markExplicitScope401Refresh: !requiredResourceScopes.isEmpty,
                     clientID: refreshClientID, for: resource)
             else {
-                return false
+                return .failed
             }
-            refreshedTokenValue = decoded.accessToken
-            return true
+            return .refreshed
         } catch let error as OAuthAuthorizationError {
             if error.code == .tokenRequestFailed, let statusCode = error.statusCode,
                 (400..<500).contains(statusCode),
                 // Timed out or rate limited: the refresh token may still be good.
                 statusCode != 408, statusCode != 429
             {
-                return false
+                return .failed
             }
             throw error
         }
@@ -1975,6 +2535,8 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         _ decoded: OAuthTokenResponse,
         requestedScopes: Set<String>?,
         refreshing previous: OAuthAccessToken? = nil,
+        sourceResource: URL? = nil,
+        markExplicitScope401Refresh: Bool = false,
         clientID: String? = nil,
         for resource: URL
     ) async throws -> Bool {
@@ -2008,8 +2570,38 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
             keyThumbprint: boundKey
         )
         try await tokens.save(token, for: resource)
+        let immediateRetryDeadline = AsyncSleeper.advance(monotonicNow(), by: emptyGrantRetryWindow)
         state.withLock { state in
             state.storedTokenLifetime = decoded.expiresIn.map { (decoded.accessToken, Duration.seconds($0)) }
+            state.refreshedTokenValue = previous != nil ? decoded.accessToken : nil
+            // RFC 6749 §6: a refresh of the same empty-scoped grant cannot widen
+            // scopes, so carry forward any confirmed rejections across silent or
+            // proactive refreshes until a new authorization grant replaces it.
+            let inheritedConfirmed: [Set<String>]
+            let previousResource = sourceResource ?? resource
+            if scopeSet.isEmpty, let previous, let existing = state.refreshedEmptyGrant(for: previousResource),
+                existing.matches(previous)
+            {
+                inheritedConfirmed = existing.confirmedRejectedScopes
+            } else {
+                inheritedConfirmed = []
+            }
+            state.setRefreshedEmptyGrant(
+                scopeSet.isEmpty && (markExplicitScope401Refresh || !inheritedConfirmed.isEmpty)
+                    ? State.RefreshedEmptyGrant(
+                        tokenValue: decoded.accessToken,
+                        isDPoPBound: token.isDPoPBound,
+                        authorizationServer: token.authorizationServer,
+                        keyThumbprint: boundKey,
+                        immediateRetryDeadline: markExplicitScope401Refresh ? immediateRetryDeadline : nil,
+                        confirmedRejectedScopes: inheritedConfirmed)
+                    : nil,
+                for: resource,
+                preserving: resource)
+            // A freshly stored token supersedes any earlier scope-upgrade wave flags
+            // (including proactive renewals running ahead of queued 401 waiters).
+            state.lastChallengeFailureWasScopeUpgradeOnly = false
+            state.lastChallengeAllowsWaiterRefresh = false
             // A stored token is new, even with the value of the one tried.
             state.proactivelyRenewedToken = nil
             if state.pendingKeyChangeResource == resource {
@@ -2105,6 +2697,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     }
 
     private func authorizationServersMatch(_ lhs: URL, _ rhs: URL) -> Bool {
+        Self.authorizationServersMatch(lhs, rhs)
+    }
+
+    private static func authorizationServersMatch(_ lhs: URL, _ rhs: URL) -> Bool {
         guard let lhs = normalizedAuthorizationServer(lhs),
             let rhs = normalizedAuthorizationServer(rhs)
         else {
@@ -2113,7 +2709,7 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         return lhs == rhs
     }
 
-    private func normalizedAuthorizationServer(_ url: URL) -> URL? {
+    private static func normalizedAuthorizationServer(_ url: URL) -> URL? {
         guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false),
             let scheme = components.scheme?.lowercased(),
             let host = components.host?.lowercased(),
@@ -2161,6 +2757,10 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
         try await tokens.save(accessToken, for: resource)
         state.withLock { state in
             state.storedTokenLifetime = nil
+            state.refreshedTokenValue = nil
+            state.setRefreshedEmptyGrant(nil, for: resource)
+            state.lastChallengeFailureWasScopeUpgradeOnly = false
+            state.lastChallengeAllowsWaiterRefresh = false
             if state.proactivelyRenewedToken != accessToken.value {
                 state.proactivelyRenewedToken = nil
             }
@@ -2210,6 +2810,136 @@ public final class OAuthAuthorizer: HTTPClientAuthorizer, Sendable {
     /// `nil` (absent) vs. `[]` (explicit empty `scope=""`).
     private func parsedChallengeScopes(for challenge: OAuthChallenge?) -> Set<String>? {
         challenge?.parameters["scope"].map(scopeSelector.parseScopeString)
+    }
+
+    private enum EmptyGrantScopeCheck {
+        case confirmedRejectedOnly
+        case refreshOrConfirmedRejected
+    }
+
+    private func normalizedResourceScopes(_ scopes: Set<String>) -> Set<String> {
+        Set(scopes.flatMap(scopeSelector.parseScopeString)).subtracting([OAuthScopeValue.offlineAccess])
+    }
+
+    /// Whether `token`'s normalized grant lacks any resource scope named by a
+    /// `403 insufficient_scope` challenge (excluding `offline_access`).
+    private func lacks403Scopes(
+        _ token: OAuthAccessToken,
+        requiredScopes: Set<String>?
+    ) -> Bool {
+        guard let requiredScopes else { return false }
+        let requiredResourceScopes = normalizedResourceScopes(requiredScopes)
+        guard !requiredResourceScopes.isEmpty else { return false }
+        let grantedResourceScopes = normalizedResourceScopes(token.scopes)
+        return !requiredResourceScopes.isSubset(of: grantedResourceScopes)
+    }
+
+    /// Records `requiredScopes` as confirmed rejected for an active empty-scoped
+    /// grant matching `token` and `resource`, keeping a bounded minimal antichain.
+    /// Pass `createIfMissing: true` when a `403 insufficient_scope` directly
+    /// confirms an initial empty-scoped token lacks those scopes.
+    private func recordConfirmedRejectedEmptyGrantScopes(
+        _ requiredScopes: Set<String>?,
+        for token: OAuthAccessToken,
+        resource: URL,
+        preserving activeResource: URL? = nil,
+        createIfMissing: Bool = false
+    ) {
+        guard let requiredScopes else { return }
+        let requiredResourceScopes = normalizedResourceScopes(requiredScopes)
+        guard !requiredResourceScopes.isEmpty else { return }
+        let grantedScopes = Set(token.scopes.flatMap(scopeSelector.parseScopeString))
+        guard grantedScopes.isEmpty else { return }
+        state.withLock { state in
+            if var existing = state.refreshedEmptyGrant(for: resource),
+                existing.matches(token)
+            {
+                guard !existing.confirmedRejectedScopes.contains(where: { $0.isSubset(of: requiredResourceScopes) })
+                else { return }
+                var pruned = existing.confirmedRejectedScopes.filter {
+                    !requiredResourceScopes.isSubset(of: $0)
+                }
+                if pruned.count >= State.RefreshedEmptyGrant.maxConfirmedRejectedScopeSets {
+                    pruned.removeFirst(
+                        pruned.count - State.RefreshedEmptyGrant.maxConfirmedRejectedScopeSets + 1)
+                }
+                pruned.append(requiredResourceScopes)
+                existing.confirmedRejectedScopes = pruned
+                state.setRefreshedEmptyGrant(existing, for: resource, preserving: activeResource ?? resource)
+            } else if createIfMissing {
+                state.setRefreshedEmptyGrant(
+                    State.RefreshedEmptyGrant(
+                        tokenValue: token.value,
+                        isDPoPBound: token.isDPoPBound,
+                        authorizationServer: token.authorizationServer,
+                        keyThumbprint: token.keyThumbprint,
+                        immediateRetryDeadline: nil,
+                        confirmedRejectedScopes: [requiredResourceScopes]),
+                    for: resource,
+                    preserving: activeResource ?? resource)
+            }
+        }
+    }
+
+    /// Whether `token`'s normalized grant lacks any resource scope named by
+    /// `requiredScopes` (excluding `offline_access`) for `resource`.
+    ///
+    /// When `token` recorded no scopes, returns `false` unless `token` is a
+    /// usable empty-scoped token under `resource` whose `confirmedRejectedScopes`
+    /// includes a subset of the required resource scopes (for the lifetime of
+    /// the grant, matching non-empty grants under RFC 6749 §6), or (under
+    /// `.refreshOrConfirmedRejected`) the token is not actually expired
+    /// (`!isExpired(skew: .zero)`) and its immediate post-refresh retry window
+    /// has not yet elapsed.
+    private func lacksRequiredScopes(
+        _ token: OAuthAccessToken,
+        for resource: URL,
+        sourceResource: URL? = nil,
+        requiredScopes: Set<String>?,
+        emptyGrantCheck: EmptyGrantScopeCheck = .confirmedRejectedOnly
+    ) -> Bool {
+        guard let requiredScopes else { return false }
+        let requiredResourceScopes = normalizedResourceScopes(requiredScopes)
+        guard !requiredResourceScopes.isEmpty else { return false }
+        let grantedScopes = Set(token.scopes.flatMap(scopeSelector.parseScopeString))
+        if grantedScopes.isEmpty {
+            let tokenResource = sourceResource ?? resource
+            guard let refreshed = state.withLock({ $0.refreshedEmptyGrant(for: tokenResource) }),
+                refreshed.matches(token),
+                isEligibleSuperseded(token)
+            else { return false }
+            if refreshed.confirmedRejectedScopes.contains(where: { $0.isSubset(of: requiredResourceScopes) }) {
+                return true
+            }
+            switch emptyGrantCheck {
+            case .confirmedRejectedOnly:
+                return false
+            case .refreshOrConfirmedRejected:
+                guard tokenResource == resource,
+                    isUsableToken(token),
+                    !token.isExpired(skew: .zero),
+                    let deadline = refreshed.immediateRetryDeadline
+                else { return false }
+                return monotonicNow() < deadline
+            }
+        }
+        return !requiredResourceScopes.isSubset(of: grantedScopes)
+    }
+
+    /// Resolves explicit 401 challenge scopes through `scopeSelector` without
+    /// falling back to Protected Resource Metadata `scopes_supported` when the
+    /// challenge omits `scope` or specifies an explicit empty `scope=""`.
+    private func requiredRefreshScopes(
+        for challenge: OAuthChallenge?,
+        scopesSupported: [String]?
+    ) -> Set<String>? {
+        guard let challenged = parsedChallengeScopes(for: challenge), !challenged.isEmpty else {
+            return nil
+        }
+        return scopeSelector.selectScopes(
+            challengeScopes: challenged,
+            scopesSupported: scopesSupported
+        )
     }
 
     /// Selects scopes from `challenge` (preserving an explicit empty `scope`
@@ -2264,15 +2994,17 @@ struct TokenStore: Sendable {
     /// Clears the token stored for `resource` if it is still `token` and
     /// `shouldClear` still holds for it: compare-then-clear, with no write
     /// between the compare and the clear.
+    @discardableResult
     func clear(
         _ token: OAuthAccessToken, for resource: URL,
         if shouldClear: @Sendable (OAuthAccessToken) -> Bool
-    ) async throws {
+    ) async throws -> Bool {
         try await writes.run {
             guard let current = try await storage.load(for: resource),
                 current.value == token.value, shouldClear(current)
-            else { return }
+            else { return false }
             try await storage.clear(for: resource)
+            return true
         }
     }
 }

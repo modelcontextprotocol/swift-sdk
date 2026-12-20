@@ -368,8 +368,8 @@ struct OAuthAuthorizerStateTests {
         #expect(try await challenge(authorizer, sent: "Bearer token-1"))  // refresh
         #expect(storage.load(for: endpoint)?.value == "token-2")
         #expect(storage.load(for: endpoint)?.refreshToken == "refresh-1")
-        // Neither the refresh request nor the response names a scope: the
-        // token keeps the scopes granted before.
+        // The refresh request carries the previously granted scopes and the
+        // response omits `scope`: the token keeps the scopes granted before.
         #expect(storage.load(for: endpoint)?.scopes == previous.scopes)
 
         // The kept refresh token refreshes again instead of a new grant.
@@ -2204,6 +2204,884 @@ struct OAuthAuthorizerStateTests {
             session: .shared)
         #expect(firstB == .retry)
         #expect(tokens.calls.count == 3)
+    }
+
+    @Test(
+        "prepare clears pendingSuperseded on external-provider renewal",
+        .timeLimit(.minutes(2)))
+    func prepareClearsPendingSupersededOnExternalProviderRenewal() async throws {
+        actor SwitchingProvider {
+            var tokenToReturn: OAuthAccessToken?
+            func setToken(_ token: OAuthAccessToken?) { tokenToReturn = token }
+        }
+
+        let storage = InMemoryOAuthTokenStorage()
+        let oldResource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let newResource = URL(string: "https://mcp.example.com")!
+        storage.save(
+            OAuthAccessToken(
+                value: "at-old", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-old", clientID: "my-client"),
+            for: oldResource)
+        // Expiring soon under `newResource` so `prepare` triggers proactive provider renewal.
+        storage.save(
+            OAuthAccessToken(
+                value: "at-new", expiresAt: Date().addingTimeInterval(10), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: nil, clientID: "my-client"),
+            for: newResource)
+        let delegate = OAuthGatedCancellingDelegate()
+        let provider = SwitchingProvider()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: newResource.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"])
+        var config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate)
+        config.accessTokenProvider = { _, _ in await provider.tokenToReturn }
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: MockTokenClient(), storage: storage)
+
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        var entered = delegate.entered.makeAsyncIterator()
+        let leader = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-new", session: .shared)
+        }
+        _ = try #require(await entered.next())
+        await delegate.release()
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await leader.value }
+        #expect(storage.load(for: oldResource)?.value == "at-old")
+
+        await provider.setToken(
+            OAuthAccessToken(
+                value: "at-external", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!))
+        try await authorizer.prepare(for: OAuthTestFixtures.endpoint, session: .shared)
+        #expect(storage.load(for: newResource)?.value == "at-external")
+        #expect(storage.load(for: oldResource) == nil)
+    }
+
+    @Test(
+        "Waiters skip foreign-issuer stored tokens without burning allowsWaiterRefresh",
+        .timeLimit(.minutes(2)))
+    func waitersSkipForeignIssuerStoredTokensWithoutBurningAllowsWaiterRefresh() async throws {
+        // A foreign-issuer refreshable token in shared storage under `resource` must be skipped by
+        // Waiter 1 without clearing `allowsWaiterRefresh`, so Waiter 2 can still silently refresh
+        // once an authentic token is present (or via `pendingSuperseded`).
+        let storage = OAuthSwappingStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let authenticToken = OAuthAccessToken(
+            value: "at-good", expiresAt: Date().addingTimeInterval(-60), scopes: ["files:read"],
+            authorizationServer: URL(string: "https://auth.example.com")!,
+            refreshToken: "rt-good", clientID: "my-client")
+        try await storage.save(authenticToken, for: resource)
+
+        let delegate = OAuthGatedCancellingDelegate()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-refreshed", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:read", refreshToken: "rt-2")
+        let config = OAuthTestFixtures.authorizationCode(delegate)
+        let authorizer = OAuthTestFixtures.authorizer(
+            config,
+            discovery: OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        var entered = delegate.entered.makeAsyncIterator()
+        let leader = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-good", session: .shared)
+        }
+        _ = try #require(await entered.next())
+
+        // Shared storage temporarily holds a foreign-issuer refreshable token when Waiter 1 loads,
+        // then swaps back to `authenticToken` before Waiter 2 loads.
+        try await storage.save(
+            OAuthAccessToken(
+                value: "at-foreign", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://foreign.example.com")!,
+                refreshToken: "rt-foreign", clientID: "my-client"),
+            for: resource)
+        await storage.armSwap(afterLoad: 1, resource: resource, replacement: authenticToken)
+
+        let waiter1 = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read1", sentAuthorization: "Bearer at-good", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        let waiter2 = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read2", sentAuthorization: "Bearer at-good", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 2 })
+        await delegate.release()
+
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await leader.value }
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await waiter1.value }
+        #expect(try await waiter2.value == .retry)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["refresh_token"] } == ["rt-good"])
+    }
+
+    @Test(
+        "Proactive renewal clears waiter refresh flags so queued waiters do not amplify refreshes",
+        .timeLimit(.minutes(2)))
+    func proactiveRenewalClearsWaiterRefreshFlags() async throws {
+        // Proactive renewal via `prepare` returning a short-TTL (`expiresIn: 10`) token queued
+        // between a cancelled `403` leader and a `401` waiter clears `allowsWaiterRefresh`, so the
+        // waiter does NOT amplify a second `POST /token` refresh.
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        // 40s remaining: unexpired past 30s skew, but inside 60s `proactiveRefreshWindow`.
+        storage.save(
+            OAuthAccessToken(
+                value: "at-1", expiresAt: Date().addingTimeInterval(40), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1", clientID: "my-client"),
+            for: resource)
+        let delegate = OAuthGatedCancellingDelegate()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-short", tokenType: "Bearer", expiresIn: 10,
+            scope: "files:read", refreshToken: "rt-2")
+        let config = OAuthTestFixtures.authorizationCode(delegate)
+        let authorizer = OAuthTestFixtures.authorizer(
+            config,
+            discovery: OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        var entered = delegate.entered.makeAsyncIterator()
+        let leader = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        _ = try #require(await entered.next())
+
+        // FIFO: `prepare` runs first (proactively renews to short-TTL `at-short`), then `readWaiter`.
+        let prepareTask = Task {
+            try await authorizer.prepare(for: OAuthTestFixtures.endpoint, session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        let readWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 2 })
+        await delegate.release()
+
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await leader.value }
+        try await prepareTask.value
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await readWaiter.value }
+        #expect(tokenClient.capturedRequests.count == 1)
+    }
+
+    @Test(
+        "Preserved resource token tracks sibling confirmedRejectedScopes after superseded refresh failure",
+        .timeLimit(.minutes(2)))
+    func preservedResourceTokenTracksSiblingRejectionAfterSupersededRefreshFailure() async throws {
+        // When `superseded` (`at-old`) fails refresh with 400 while unexpired non-refreshable `at-new`
+        // under `newResource` is preserved, a queued sibling carrying `at-new` for `mail:read` still
+        // records `confirmedRejectedScopes` so a stale-token sibling carrying `at-old` does not reuse `at-new`.
+        actor ModeDelegate: OAuthAuthorizationDelegate {
+            struct Cancelled: Error {}
+            enum Mode { case cancelImmediately, gateAndCancel }
+            var mode: Mode = .cancelImmediately
+            let entered: AsyncStream<Void>
+            private let enteredContinuation: AsyncStream<Void>.Continuation
+            private let releaseStream: AsyncStream<Void>
+            private let releaseContinuation: AsyncStream<Void>.Continuation
+
+            init() {
+                let (eStream, eCont) = AsyncStream<Void>.makeStream()
+                let (rStream, rCont) = AsyncStream<Void>.makeStream()
+                self.entered = eStream
+                self.enteredContinuation = eCont
+                self.releaseStream = rStream
+                self.releaseContinuation = rCont
+            }
+
+            func setMode(_ newMode: Mode) { mode = newMode }
+            func release() {
+                releaseContinuation.yield()
+                releaseContinuation.finish()
+            }
+            func finishEntered() { enteredContinuation.finish() }
+
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                switch mode {
+                case .cancelImmediately:
+                    throw Cancelled()
+                case .gateAndCancel:
+                    enteredContinuation.yield()
+                    var iterator = releaseStream.makeAsyncIterator()
+                    _ = await iterator.next()
+                    throw Cancelled()
+                }
+            }
+        }
+
+        let storage = InMemoryOAuthTokenStorage()
+        let oldResource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let newResource = URL(string: "https://mcp.example.com")!
+        storage.save(
+            OAuthAccessToken(
+                value: "at-0", expiresAt: Date().addingTimeInterval(3600), scopes: [],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-0", clientID: "my-client"),
+            for: newResource)
+        let delegate = ModeDelegate()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-new", tokenType: "Bearer", expiresIn: 3600, scope: "", refreshToken: nil)
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["admin", "mail:read", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: newResource.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["admin", "mail:read"])
+        let clock = OAuthFakeClock()
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthConfiguration.authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate),
+            discovery: discovery, tokenClient: tokenClient, storage: storage,
+            monotonicNow: { clock.now() })
+
+        let admin401 = ["WWW-Authenticate": #"Bearer scope="admin""#]
+        let mail401 = ["WWW-Authenticate": #"Bearer scope="mail:read""#]
+        // 1. Arm `immediateRetryDeadline` on `at-new` under `newResource`, then re-save `at-new`
+        //    with `refreshToken: nil` (RFC 6749 §6 otherwise retains `rt-0`) so Step 3 genuinely
+        //    takes `usingSuperseded == true` and runs `rt-old` against the 400 `invalid_grant` path.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: admin401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call prime", sentAuthorization: "Bearer at-0", session: .shared) == .retry)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-new", expiresAt: Date().addingTimeInterval(3600), scopes: [],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: nil, clientID: "my-client"),
+            for: newResource)
+        #expect(storage.load(for: newResource)?.refreshToken == nil)
+        // 2. Record `["admin"]` confirmed rejected on `at-new` while migrating to `oldResource`.
+        storage.save(
+            OAuthAccessToken(
+                value: "at-old", expiresAt: Date().addingTimeInterval(3600), scopes: [],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-old", clientID: "my-client"),
+            for: oldResource)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: oldResource.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["admin", "mail:read"])
+        let toOld403 = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="admin", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=old""#,
+        ]
+        await #expect(throws: ModeDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: toOld403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call move1", sentAuthorization: "Bearer at-new", session: .shared)
+        }
+
+        // 3. Migrate `oldResource -> newResource` on Leader `401 scope="admin"` carrying `at-old`:
+        //    `rt-old` genuinely attempts refresh and fails with 400 (`refreshFailed = true`), `at-old`
+        //    is cleared, `at-new` is preserved, scopeless waiter proves `allowsWaiterRefresh == false`,
+        //    and Waiter 1 (`mail:read`, `at-new`) records `mail:read` so stale Waiter 2 (`at-old`) throws `Cancelled`.
+        tokenClient.onRequest = { _, _ in
+            throw OAuthAuthorizationError.makeTokenRequestFailed(statusCode: 400, oauthError: "invalid_grant")
+        }
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: newResource.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["admin", "mail:read"])
+        await delegate.setMode(.gateAndCancel)
+        var entered = delegate.entered.makeAsyncIterator()
+        let backToNew401 = [
+            "WWW-Authenticate": #"Bearer scope="admin", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=new""#,
+        ]
+        let leader = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 401, headers: backToNew401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call admin", sentAuthorization: "Bearer at-old", session: .shared)
+        }
+        _ = try #require(await entered.next())
+
+        // Populate `rt-late` on `at-new` in shared storage while `leader` is parked in the delegate so
+        // `scopelessWaiter` genuinely has an eligible `refreshCandidate` and would send `POST /token`
+        // if `allowsWaiterRefresh` were erroneously `true`.
+        storage.save(
+            OAuthAccessToken(
+                value: "at-new", expiresAt: Date().addingTimeInterval(3600), scopes: [],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-late", clientID: "my-client"),
+            for: newResource)
+
+        let scopelessWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: ["WWW-Authenticate": "Bearer"], endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call ping", sentAuthorization: "Bearer at-new", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        let mailWaiter1 = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: mail401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call mail1", sentAuthorization: "Bearer at-new", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 2 })
+        let mailWaiter2 = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: mail401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call mail2", sentAuthorization: "Bearer at-old", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 3 })
+        await delegate.release()
+
+        await #expect(throws: ModeDelegate.Cancelled.self) { _ = try await leader.value }
+        await #expect(throws: ModeDelegate.Cancelled.self) { _ = try await scopelessWaiter.value }
+        await #expect(throws: ModeDelegate.Cancelled.self) { _ = try await mailWaiter1.value }
+        await #expect(throws: ModeDelegate.Cancelled.self) { _ = try await mailWaiter2.value }
+        #expect(tokenClient.capturedRequests.map { $0.parameters["refresh_token"] } == ["rt-0", "rt-old"])
+        #expect(storage.load(for: oldResource) == nil)
+        #expect(storage.load(for: newResource)?.value == "at-new")
+    }
+
+    @Test(
+        "Multi-hop PRM migrations clear earlier pendingSuperseded tokens",
+        .timeLimit(.minutes(2)))
+    func multiHopPRMMigrationsClearEarlierPendingSuperseded() async throws {
+        // Multi-hop PRM migration `R1 -> R2 -> R3` where `R1` holds `at-1` (`rt-1`), `R1 -> R2` cancels
+        // with `storage[R2] == nil`, and `R2 -> R3` succeeds storing non-refreshable `at-3` under `R3`:
+        // `storage[R1]` must be cleared so a later `R3` expiry never resurrects `rt-1`.
+        let deepEndpoint = URL(string: "https://mcp.example.com/a/b/mcp")!
+        let r1 = URL(string: "https://mcp.example.com/a/b/mcp")!
+        let r2 = URL(string: "https://mcp.example.com/a/b")!
+        let r3 = URL(string: "https://mcp.example.com/a")!
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(
+            OAuthAccessToken(
+                value: "at-1", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1", clientID: "my-client"),
+            for: r1)
+        let delegate = OAuthToggleDelegate()
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthConfiguration.authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate),
+            discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        // Hop 1: `R1 -> R2` fails/cancels with `storage[R2] == nil` -> sets `pendingSuperseded = (R1, at-1)`.
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r2.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"])
+        let write403Hop1 = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=1""#,
+        ]
+        await #expect(throws: OAuthToggleDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403Hop1, endpoint: deepEndpoint, operationKey: "tools/call write",
+                sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        #expect(storage.load(for: r1)?.value == "at-1")
+
+        // Hop 2: `R2 -> R3` succeeds storing non-refreshable `at-3` under `R3`.
+        await delegate.setShouldCancel(false)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r3.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"])
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-3", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:write", refreshToken: nil)
+        let write403Hop2 = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=2""#,
+        ]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403Hop2, endpoint: deepEndpoint, operationKey: "tools/call write2",
+                sentAuthorization: "Bearer at-1", session: .shared) == .retry)
+        #expect(storage.load(for: r3)?.value == "at-3")
+        #expect(storage.load(for: r1) == nil)
+    }
+
+    @Test(
+        "Moved resource_metadata URL skips pre-discovery early reuse and preserves pendingSuperseded in leader",
+        .timeLimit(.minutes(2)))
+    func movedResourceMetadataSkipsPreDiscoveryEarlyReuseInLeader() async throws {
+        // Leader `answerChallenge` 401: PRM migrated `R1 -> R2` (`v1`, leaving `pendingSuperseded = (R1, at-1)`
+        // and unexpired `at-2` under `R2`); when PRM rolls back to `R1` via a moved `resource_metadata`
+        // URL (`v2`), a 401 carrying `at-1` for `admin` must NOT early-reuse `at-2` or wipe `storage[R1]`.
+        // Instead it fetches `v2`, discovers `R1`, and silently refreshes `rt-1`.
+        let storage = InMemoryOAuthTokenStorage()
+        let r1 = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let r2 = URL(string: "https://mcp.example.com")!
+        storage.save(
+            OAuthAccessToken(
+                value: "at-1", expiresAt: Date().addingTimeInterval(3600), scopes: [],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1", clientID: "my-client"),
+            for: r1)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-2", expiresAt: Date().addingTimeInterval(3600), scopes: ["admin"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-2", clientID: "my-client"),
+            for: r2)
+        let delegate = OAuthToggleDelegate()
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["admin", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r2.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["admin", "files:write"])
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthConfiguration.authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate),
+            discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        // Cancelled 403 for `admin files:write` on `at-1` migrates `R1 -> R2` (`v1`), keeping
+        // `pendingSuperseded = (R1, at-1)` while `storage[R2]` still holds unexpired `at-2` (`scopes: ["admin"]`).
+        let write403V1 = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="admin files:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=1""#,
+        ]
+        await #expect(throws: OAuthToggleDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403V1, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        #expect(storage.load(for: r1)?.refreshToken == "rt-1")
+        #expect(storage.load(for: r2)?.value == "at-2")
+
+        // PRM rolls back to `R1` via moved `resource_metadata` URL (`v2`). `storage[R2]` STILL holds
+        // unexpired `at-2` with `scopes: ["admin"]` (matching `rollback401V2`'s `scope="admin"`!).
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["admin", "files:write"])
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-1-refreshed", tokenType: "Bearer", expiresIn: 3600,
+            scope: "admin", refreshToken: "rt-1-new")
+        let rollback401V2 = [
+            "WWW-Authenticate": #"Bearer scope="admin", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=2""#,
+        ]
+        // Must NOT early-reuse stale `at-2` (from `R2`) or wipe `storage[R1]`; must fetch `v2`,
+        // discover `R1`, and silently refresh `rt-1` (NOT returning early with 0 token calls and deleting `r1`)!
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: rollback401V2, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-1", session: .shared) == .retry)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["refresh_token"] } == ["rt-1"])
+        #expect(storage.load(for: r1)?.value == "at-1-refreshed")
+    }
+
+    @Test(
+        "Moved resource_metadata URL skips stale reuse and preserves pendingSuperseded in waiters",
+        .timeLimit(.minutes(2)))
+    func movedResourceMetadataPreservesPendingSupersededInWaiter() async throws {
+        // Waiter `handleChallenge`: co-queued waiter carrying a moved `resource_metadata` URL (`v2`)
+        // must NOT enter `canReuseStored` against stale `v1` metadata or wipe `pendingSuperseded` (`storage[R1]`).
+        let storage = InMemoryOAuthTokenStorage()
+        let r1 = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let r2 = URL(string: "https://mcp.example.com")!
+        storage.save(
+            OAuthAccessToken(
+                value: "at-1", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1", clientID: "my-client"),
+            for: r1)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-2", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-2", clientID: "my-client"),
+            for: r2)
+        let delegate = OAuthGatedCancellingDelegate()
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r2.absoluteString,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"])
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthConfiguration.authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate),
+            discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        let write403V1 = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=1""#,
+        ]
+        let read401V2 = [
+            "WWW-Authenticate": #"Bearer scope="files:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=2""#,
+        ]
+        var entered = delegate.entered.makeAsyncIterator()
+        let leader = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403V1, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        _ = try #require(await entered.next())
+
+        let movedWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401V2, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        await delegate.release()
+
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await leader.value }
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await movedWaiter.value }
+        #expect(storage.load(for: r1)?.refreshToken == "rt-1")
+    }
+
+    @Test(
+        "Post-discovery 401 reuses Bearer token made usable by an in-place PRM DPoP rollback",
+        .timeLimit(.minutes(2)))
+    func postDiscovery401ReusesTokenAfterInPlacePRMRollback() async throws {
+        // In-place PRM rollback (`movedMetadata == false`, same PRM URL) flips `dpopBoundAccessTokensRequired`
+        // from `true` back to `false`: a stale-token `401` must reuse the unexpired non-refreshable Bearer token
+        // `at-2` after discovery instead of clearing it and forcing interactive re-auth.
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-2", tokenType: .bearer, expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"], authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: nil, clientID: "my-client"),
+            for: resource)
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: true)
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthConfiguration.authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: OAuthTestFixtures.redirectURI, delegate: OAuthImmediateCancelDelegate()),
+            discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        // Cache PRM with `dpopBoundAccessTokensRequired: true` (no DPoP configured -> throws `.dpopRequired`).
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-1", session: .shared)
+        }
+
+        // PRM rolls back in-place (`dpopBoundAccessTokensRequired: false`, same URL -> `movedMetadata == false`).
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: false)
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-1", session: .shared) == .retry)
+        #expect(tokenClient.capturedRequests.isEmpty)
+        #expect(storage.load(for: resource)?.value == "at-2")
+    }
+
+    @Test(
+        "Post-discovery 401 reloads cleared storage on same-URL server switches",
+        .timeLimit(.minutes(2)))
+    func postDiscovery401ReloadsClearedStorageOnSameURLServerSwitch() async throws {
+        // Same-URL SEP-2352 server switch (`movedMetadata == false`, `AS1 -> AS2`) clears storage before
+        // post-discovery refresh: reloading `rejected` ensures an unattributed token cleared during discovery
+        // cannot still be refreshed even when `endpointOverrides.tokenEndpoint` is configured.
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let as1 = URL(string: "https://auth.example.com")!
+        let as2 = URL(string: "https://auth2.example.com")!
+        storage.save(
+            OAuthAccessToken(
+                value: "at-0", expiresAt: Date().addingTimeInterval(-60), scopes: ["files:read"],
+                authorizationServer: as1, refreshToken: "rt-0", clientID: "my-client"),
+            for: resource)
+        let delegate = OAuthAuthorizationURLCapture()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-1", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:read", refreshToken: "rt-1")
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "offline_access"])
+        var config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate)
+        config.endpointOverrides.tokenEndpoint = URL(string: "https://override.example.com/token")!
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        // Prime `selectedAuthorizationServer = as1` and `refreshedTokenValue = "at-1"`.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-0", session: .shared) == .retry)
+
+        // Replace storage with an unattributed token sharing `"at-1"` (`value == refreshedTokenValue`,
+        // so pre-discovery skips refresh) and switch PRM in-place to `as2`.
+        storage.save(
+            OAuthAccessToken(
+                value: "at-1", expiresAt: Date().addingTimeInterval(3600), scopes: ["files:read"],
+                authorizationServer: nil, refreshToken: "rt-stale", clientID: "my-client"),
+            for: resource)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil, authorizationServers: [as2], scopesSupported: ["files:read"])
+        discovery.authorizationServerMetadataResult = (
+            server: as2,
+            metadata: OAuthAuthorizationServerMetadata(
+                issuer: as2,
+                authorizationEndpoint: URL(string: "https://auth2.example.com/authorize"),
+                tokenEndpoint: URL(string: "https://auth2.example.com/token")!,
+                registrationEndpoint: nil,
+                codeChallengeMethodsSupported: ["S256"],
+                tokenEndpointAuthMethodsSupported: nil,
+                clientIDMetadataDocumentSupported: nil,
+                scopesSupported: ["files:read", "offline_access"])
+        )
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-as2", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:read", refreshToken: "rt-as2")
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-1", session: .shared) == .retry)
+        #expect(
+            tokenClient.capturedRequests.map { $0.parameters["grant_type"] }
+                == ["refresh_token", "authorization_code"])
+    }
+
+    @Test(
+        "SEP-2352 server switch on 401 clears unattributed pendingSuperseded tokens instead of refreshing at AS2",
+        .timeLimit(.minutes(2)))
+    func serverSwitchOn401ClearsPendingSupersededTokens() async throws {
+        // 401 path with `endpointOverrides.tokenEndpoint`: an unattributed `pendingSuperseded`
+        // token from AS1 must be cleared on an AS1 -> AS2 switch rather than refreshed at AS2.
+        let endpointKey = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let r1 = URL(string: "https://mcp.example.com")!
+        let as1 = URL(string: "https://auth.example.com")!
+        let as2 = URL(string: "https://auth2.example.com")!
+        let as2Metadata = OAuthAuthorizationServerMetadata(
+            issuer: as2,
+            authorizationEndpoint: URL(string: "https://auth2.example.com/authorize"),
+            tokenEndpoint: URL(string: "https://auth2.example.com/token")!,
+            registrationEndpoint: nil,
+            codeChallengeMethodsSupported: ["S256"],
+            tokenEndpointAuthMethodsSupported: nil,
+            clientIDMetadataDocumentSupported: nil,
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(
+            OAuthAccessToken(
+                value: "at-legacy", expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"], authorizationServer: nil,
+                refreshToken: "rt-as1", clientID: "my-client"),
+            for: endpointKey)
+        let delegate = OAuthToggleDelegate(shouldCancel: true)
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as1],
+            scopesSupported: ["files:read", "files:write"])
+        var config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate)
+        config.endpointOverrides.tokenEndpoint = URL(string: "https://override.example.com/token")!
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        // Challenge 1: PRM1 moves resource `endpointKey -> r1` (`[as1]`), sets `pendingSuperseded`,
+        // selects `as1`, skips refresh (`.insufficientScope`), and interactive sign-in cancels.
+        let write401 = ["WWW-Authenticate": #"Bearer scope="files:write""#]
+        await #expect(throws: OAuthToggleDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: write401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-legacy", session: .shared)
+        }
+        #expect(tokenClient.capturedRequests.isEmpty)
+
+        // Challenge 2: PRM2 switches `[as1] -> [as2]` at `r1`. Must clear `pendingSuperseded`
+        // (and its old-key storage) and run `authorization_code` at AS2 instead of refreshing `"rt-as1"`.
+        await delegate.setShouldCancel(false)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as2],
+            scopesSupported: ["files:read", "files:write"])
+        discovery.authorizationServerMetadataResult = (server: as2, metadata: as2Metadata)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-as2", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:read", refreshToken: "rt-as2")
+        let read401Moved = [
+            "WWW-Authenticate":
+                #"Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/v2", scope="files:read""#
+        ]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401Moved, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-legacy", session: .shared) == .retry)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["grant_type"] } == ["authorization_code"])
+        #expect(storage.load(for: endpointKey) == nil)
+    }
+
+    @Test(
+        "SEP-2352 server switch on 403 clears unattributed pendingSuperseded scopes so they do not leak into AS2",
+        .timeLimit(.minutes(2)))
+    func serverSwitchOn403ClearsPendingSupersededScopes() async throws {
+        // 403 path with default config (no endpointOverrides): an unattributed `pendingSuperseded`
+        // token from AS1 must be cleared on an AS1 -> AS2 switch so its old scopes are not unioned into AS2.
+        let endpointKey = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let r1 = URL(string: "https://mcp.example.com")!
+        let as1 = URL(string: "https://auth.example.com")!
+        let as2 = URL(string: "https://auth2.example.com")!
+        let as2Metadata = OAuthAuthorizationServerMetadata(
+            issuer: as2,
+            authorizationEndpoint: URL(string: "https://auth2.example.com/authorize"),
+            tokenEndpoint: URL(string: "https://auth2.example.com/token")!,
+            registrationEndpoint: nil,
+            codeChallengeMethodsSupported: ["S256"],
+            tokenEndpointAuthMethodsSupported: nil,
+            clientIDMetadataDocumentSupported: nil,
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(
+            OAuthAccessToken(
+                value: "at-legacy", expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["as1:legacy"], authorizationServer: nil,
+                refreshToken: nil, clientID: "my-client"),
+            for: endpointKey)
+        let delegate = OAuthToggleDelegate(shouldCancel: true)
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as1],
+            scopesSupported: ["files:read", "files:write"])
+        let config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate)
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        await #expect(throws: OAuthToggleDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-legacy", session: .shared)
+        }
+
+        // Switch PRM to `[as2]` via moved `resource_metadata`: `as1:legacy` must NOT leak into AS2 scopes.
+        await delegate.setShouldCancel(false)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as2],
+            scopesSupported: ["files:read", "files:write"])
+        discovery.authorizationServerMetadataResult = (server: as2, metadata: as2Metadata)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-as2", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:write", refreshToken: nil)
+        let write403Moved = [
+            "WWW-Authenticate":
+                #"Bearer error="insufficient_scope", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/v2", scope="files:write""#
+        ]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403Moved, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write2", sentAuthorization: "Bearer at-legacy", session: .shared) == .retry)
+        let capturedScopes = try #require(await delegate.capture.capturedScopes)
+        #expect(!capturedScopes.contains("as1:legacy"))
+        #expect(capturedScopes.contains("files:write"))
+        #expect(storage.load(for: endpointKey) == nil)
+    }
+
+    @Test(
+        "Same-URL 401 server switch refetches PRM and clears pendingSuperseded when new-key storage is empty",
+        .timeLimit(.minutes(2)))
+    func sameURLServerSwitchOn401ClearsPendingSuperseded() async throws {
+        // Same-URL (`movedMetadata == false`) 401 server switch when the preserved token lives
+        // in `pendingSuperseded` (`storage[r1] == nil`): discovery must still refetch PRM (`refresh: true`)
+        // so an in-place AS1 -> AS2 switch clears `pendingSuperseded` instead of wedging on AS1.
+        let endpointKey = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        let r1 = URL(string: "https://mcp.example.com")!
+        let as1 = URL(string: "https://auth.example.com")!
+        let as2 = URL(string: "https://auth2.example.com")!
+        let as2Metadata = OAuthAuthorizationServerMetadata(
+            issuer: as2,
+            authorizationEndpoint: URL(string: "https://auth2.example.com/authorize"),
+            tokenEndpoint: URL(string: "https://auth2.example.com/token")!,
+            registrationEndpoint: nil,
+            codeChallengeMethodsSupported: ["S256"],
+            tokenEndpointAuthMethodsSupported: nil,
+            clientIDMetadataDocumentSupported: nil,
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+
+        let storage = InMemoryOAuthTokenStorage()
+        storage.save(
+            OAuthAccessToken(
+                value: "at-legacy", expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"], authorizationServer: nil,
+                refreshToken: "rt-as1", clientID: "my-client"),
+            for: endpointKey)
+        let delegate = OAuthToggleDelegate(shouldCancel: true)
+        let tokenClient = MockTokenClient()
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as1],
+            scopesSupported: ["files:read", "files:write"])
+        var config = OAuthConfiguration.authorizationCode(
+            authentication: .publicClient(clientID: "my-client"),
+            redirectURI: OAuthTestFixtures.redirectURI, delegate: delegate)
+        config.endpointOverrides.tokenEndpoint = URL(string: "https://override.example.com/token")!
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        let write401 = ["WWW-Authenticate": #"Bearer scope="files:write""#]
+        await #expect(throws: OAuthToggleDelegate.Cancelled.self) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 401, headers: write401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-legacy", session: .shared)
+        }
+        #expect(storage.load(for: r1) == nil)
+
+        // In-place PRM switch (`[as1] -> [as2]` at the same PRM URL, no `resource_metadata` header).
+        await delegate.setShouldCancel(false)
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: r1.absoluteString, authorizationServers: [as2],
+            scopesSupported: ["files:read", "files:write"])
+        discovery.authorizationServerMetadataResult = (server: as2, metadata: as2Metadata)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-as2", tokenType: "Bearer", expiresIn: 3600,
+            scope: "files:read", refreshToken: "rt-as2")
+        let read401SameURL = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401SameURL, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-legacy", session: .shared) == .retry)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["grant_type"] } == ["authorization_code"])
+        #expect(storage.load(for: endpointKey) == nil)
     }
 }
 

@@ -992,6 +992,378 @@ struct DPoPAuthorizerTests {
         }
         #expect(error == .makeDPoPAlgorithmUnsupported(supported: ["RS256"]))
     }
+
+    @Test(
+        "Concurrent DPoP 401 waiters share cancellation when a narrower token is preserved",
+        .timeLimit(.minutes(2)))
+    func concurrentDPoP401WaiterSharesCancellationWhenNarrowerTokenPreserved() async throws {
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-read",
+                tokenType: .dpop,
+                expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1",
+                clientID: "my-client",
+                keyThumbprint: dpop.keyThumbprint),
+            for: resource)
+        let delegate = OAuthGatedCancellingDelegate()
+        let tokenClient = MockTokenClient()
+        var config = OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true)
+        config.dpop = dpop
+        let authorizer = OAuthTestFixtures.authorizer(
+            config,
+            discovery: OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+
+        // Dual-scheme header (RFC 9449 §7.2): Bearer omits scope while DPoP carries the wider scope.
+        let dualSchemeChallenge = [
+            "WWW-Authenticate":
+                #"Bearer error="invalid_token", DPoP error="invalid_token", scope="files:read files:write""#
+        ]
+        var entered = delegate.entered.makeAsyncIterator()
+
+        let first = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 401, headers: dualSchemeChallenge, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: nil, sentAuthorization: "DPoP at-read", session: .shared)
+        }
+        _ = try #require(await entered.next())
+        let waiting = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: dualSchemeChallenge, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: nil, sentAuthorization: "DPoP at-older", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        await delegate.release()
+
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await first.value }
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await waiting.value }
+        #expect(await delegate.callCount == 1)
+        let preserved = try #require(storage.load(for: resource))
+        #expect(preserved.value == "at-read")
+        #expect(preserved.refreshToken == "rt-1")
+    }
+
+    @Test(
+        "A DPoP-required resource failure is shared with narrower 401 waiters without burning the refresh token",
+        .timeLimit(.minutes(2)))
+    func dpopRequiredFailureIsSharedWithoutBurningRefreshToken() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-bearer",
+                expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1",
+                clientID: "my-client"),
+            for: resource)
+        let mockDiscovery = OAuthTestFixtures.discovery(
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+        mockDiscovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: mockDiscovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: true)
+        let gatedDiscovery = OAuthGatedDiscoveryClient(mockDiscovery, gateASMetadataOnce: true)
+        let delegate = OAuthAuthorizationURLCapture()
+        let tokenClient = MockTokenClient()
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true),
+            discovery: gatedDiscovery, tokenClient: tokenClient, storage: storage)
+
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        var entered = gatedDiscovery.entered.makeAsyncIterator()
+
+        // Leader (`403 insufficient_scope`) keeps `at-bearer + rt-1` in storage and fails with `dpopRequired`
+        // (`scopeUpgradeOnly == true`); the narrower 401 waiter must not spend `rt-1` on a doomed refresh.
+        let leader = Task {
+            defer { Task { await gatedDiscovery.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write_file", sentAuthorization: "Bearer at-bearer", session: .shared)
+        }
+        _ = try #require(await entered.next())
+        let narrowerWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read_file", sentAuthorization: "Bearer at-bearer", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        await gatedDiscovery.release()
+
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) { _ = try await leader.value }
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) { _ = try await narrowerWaiter.value }
+        #expect(tokenClient.capturedRequests.isEmpty)
+        #expect(storage.load(for: resource)?.refreshToken == "rt-1")
+    }
+
+    @Test(
+        "A concurrent DPoP use_dpop_nonce waiter still returns retryWithDPoPNonce after an unrelated scope-upgrade cancellation",
+        .timeLimit(.minutes(2)))
+    func concurrentDPoPNonceWaiterRetriesAfterUnrelatedCancellation() async throws {
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-read",
+                tokenType: .dpop,
+                expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1",
+                clientID: "my-client",
+                keyThumbprint: dpop.keyThumbprint),
+            for: resource)
+        let delegate = OAuthGatedCancellingDelegate()
+        let tokenClient = MockTokenClient()
+        var config = OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true)
+        config.dpop = dpop
+        let authorizer = OAuthTestFixtures.authorizer(
+            config,
+            discovery: OAuthTestFixtures.discovery(scopesSupported: ["files:read", "files:write", "offline_access"]),
+            tokenClient: tokenClient, storage: storage)
+
+        let write401 = ["WWW-Authenticate": #"DPoP scope="files:read files:write""#]
+        let nonce401 = [
+            "WWW-Authenticate": #"DPoP error="use_dpop_nonce""#,
+            "DPoP-Nonce": "fresh-rs-nonce",
+        ]
+        var entered = delegate.entered.makeAsyncIterator()
+
+        let writeTask = Task {
+            defer { Task { await delegate.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 401, headers: write401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write_file", sentAuthorization: "DPoP at-read", session: .shared)
+        }
+        _ = try #require(await entered.next())
+
+        let nonceWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: nonce401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read_file", sentAuthorization: "DPoP at-read", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        let writeWaiter = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: write401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write_file", sentAuthorization: "DPoP at-read", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 2 })
+        await delegate.release()
+
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await writeTask.value }
+        #expect(try await nonceWaiter.value == .retryWithDPoPNonce)
+        // A second wider waiter queued behind the nonce retry still shares the cancellation without re-prompting.
+        await #expect(throws: OAuthGatedCancellingDelegate.Cancelled.self) { _ = try await writeWaiter.value }
+        #expect(await delegate.callCount == 1)
+    }
+
+    @Test("Pre-discovery DPoP ineligibility from stale cached PRM does not block silent refresh after PRM rollback")
+    func preDiscoveryIneligibilityDoesNotLatchTriedRefreshAfterPRMRollback() async throws {
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-bearer",
+                expiresAt: Date().addingTimeInterval(3600),
+                scopes: ["files:read"],
+                authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-1",
+                clientID: "my-client"),
+            for: resource)
+        let discovery = OAuthTestFixtures.discovery(
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: true)
+        let delegate = OAuthAuthorizationURLCapture()
+        let tokenClient = MockTokenClient()
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true),
+            discovery: discovery, tokenClient: tokenClient, storage: storage)
+
+        // Seed cached PRM (`dpopBoundAccessTokensRequired == true`) and AS metadata via a failing 403.
+        let write403 = ["WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write""#]
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) {
+            _ = try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write_file", sentAuthorization: "Bearer at-bearer", session: .shared)
+        }
+        #expect(storage.load(for: resource)?.refreshToken == "rt-1")
+
+        // Server rolls back `dpop_bound_access_tokens_required` to `false`.
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: false)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-refreshed", tokenType: "Bearer", expiresIn: 3600, scope: "files:read",
+            refreshToken: "rt-2")
+
+        // Next 401 sees stale cached PRM pre-discovery (`.ineligible`), fetches updated PRM,
+        // and must silently refresh `rt-1` instead of latching `triedRefresh` and re-authorizing.
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: OAuthTestFixtures.challenge, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read_file", sentAuthorization: "Bearer at-bearer", session: .shared) == .retry)
+        #expect(await delegate.capturedURLs.isEmpty)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["grant_type"] } == ["refresh_token"])
+        #expect(storage.load(for: resource)?.value == "at-refreshed")
+    }
+
+    @Test(
+        "An empty-scoped Bearer token within its immediate retry window silently upgrades when PRM flips DPoP on",
+        .timeLimit(.minutes(2)))
+    func dpopFlipWithinImmediateRetryWindowUpgradesBearerWithoutScopePoisoning() async throws {
+        let clock = OAuthFakeClock()
+        let dpop = OAuthConfiguration.DPoP.ephemeral()
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-0", tokenType: .bearer, expiresAt: Date().addingTimeInterval(-60),
+                scopes: [], authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-0", clientID: "my-client"),
+            for: resource)
+        let delegate = OAuthAuthorizationURLCapture()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-bearer", tokenType: "Bearer", expiresIn: 3600, scope: "", refreshToken: "rt-1")
+        let discovery = OAuthTestFixtures.discovery(scopesSupported: ["files:read", "offline_access"])
+        discovery.authorizationServerMetadataResult.metadata.dpopSigningAlgValuesSupported = ["ES256"]
+        var config = OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true)
+        config.dpop = dpop
+        let authorizer = OAuthTestFixtures.authorizer(
+            config, discovery: discovery, tokenClient: tokenClient, storage: storage,
+            monotonicNow: { clock.now() })
+
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call", sentAuthorization: "Bearer at-0", session: .shared) == .retry)
+        #expect(tokenClient.capturedRequests.map { $0.parameters["grant_type"] } == ["refresh_token"])
+
+        // PRM now requires DPoP; the server rejects `at-bearer` inside the 30s retry window.
+        discovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: discovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read"],
+            dpopBoundAccessTokensRequired: true)
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-dpop", tokenType: "DPoP", expiresIn: 3600, scope: "", refreshToken: "rt-2")
+        let read401DPoP = [
+            "WWW-Authenticate": #"DPoP scope="files:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=2""#,
+        ]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401DPoP, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call", sentAuthorization: "Bearer at-bearer", session: .shared) == .retry)
+        #expect(
+            tokenClient.capturedRequests.map { $0.parameters["grant_type"] }
+                == ["refresh_token", "refresh_token"])
+        #expect(storage.load(for: resource)?.tokenType == .dpop)
+        #expect(storage.load(for: resource)?.value == "at-dpop")
+    }
+
+    @Test(
+        "A DPoP flip within the immediate retry window throws dpopRequired without poisoning confirmedRejectedScopes",
+        .timeLimit(.minutes(2)))
+    func dpopFlipWithinImmediateRetryWindowThrowsDPoPRequiredWithoutPoisoning() async throws {
+        let clock = OAuthFakeClock()
+        let storage = InMemoryOAuthTokenStorage()
+        let resource = try DefaultOAuthMetadataDiscovery().canonicalResourceURI(from: OAuthTestFixtures.endpoint)
+        storage.save(
+            OAuthAccessToken(
+                value: "at-0", tokenType: .bearer, expiresAt: Date().addingTimeInterval(-60),
+                scopes: [], authorizationServer: URL(string: "https://auth.example.com")!,
+                refreshToken: "rt-0", clientID: "my-client"),
+            for: resource)
+        let delegate = OAuthAuthorizationURLCapture()
+        let tokenClient = MockTokenClient()
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-bearer", tokenType: "Bearer", expiresIn: 3600, scope: "", refreshToken: "rt-1")
+        let mockDiscovery = OAuthTestFixtures.discovery(
+            scopesSupported: ["files:read", "files:write", "offline_access"])
+        let gatedDiscovery = OAuthGatedDiscoveryClient(mockDiscovery)
+        let authorizer = OAuthTestFixtures.authorizer(
+            OAuthTestFixtures.authorizationCode(delegate, requestsOfflineAccess: true),
+            discovery: gatedDiscovery, tokenClient: tokenClient, storage: storage,
+            monotonicNow: { clock.now() }, emptyGrantRetryWindow: .seconds(30))
+
+        // Arm `refreshedEmptyGrant.immediateRetryDeadline` for `at-bearer`.
+        let read401 = ["WWW-Authenticate": #"Bearer scope="files:read""#]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call", sentAuthorization: "Bearer at-0", session: .shared) == .retry)
+
+        // Flip PRM to `dpopBoundAccessTokensRequired = true` and gate the leader's 403 PRM fetch.
+        mockDiscovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: mockDiscovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: true)
+        await gatedDiscovery.armPRMGate()
+
+        var prmEntered = gatedDiscovery.entered.makeAsyncIterator()
+        let write403DPoP = [
+            "WWW-Authenticate": #"Bearer error="insufficient_scope", scope="files:write", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=2""#,
+        ]
+        let leaderTask = Task {
+            defer { Task { await gatedDiscovery.finishEntered() } }
+            return try await authorizer.handleChallenge(
+                statusCode: 403, headers: write403DPoP, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call write", sentAuthorization: "Bearer at-bearer", session: .shared)
+        }
+        _ = try #require(await prmEntered.next())
+
+        let waiterTask = Task {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-bearer", session: .shared)
+        }
+        #expect(await eventually { authorizer.gate.waiterCount == 1 })
+        await gatedDiscovery.release()
+
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) { _ = try await leaderTask.value }
+        await #expect(throws: OAuthAuthorizationError.dpopRequired) { _ = try await waiterTask.value }
+
+        // Roll back DPoP requirement and let the 30s immediate retry window elapse.
+        mockDiscovery.protectedResourceMetadataResult = DiscoveredProtectedResourceMetadata(
+            resource: nil,
+            authorizationServers: mockDiscovery.protectedResourceMetadataResult.authorizationServers,
+            scopesSupported: ["files:read", "files:write"],
+            dpopBoundAccessTokensRequired: false)
+        clock.advance(by: .seconds(31))
+
+        tokenClient.tokenResponse = OAuthTokenResponse(
+            accessToken: "at-2", tokenType: "Bearer", expiresIn: 3600, scope: "", refreshToken: "rt-2")
+        let read401Rollback = [
+            "WWW-Authenticate": #"Bearer scope="files:read", resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource?v=3""#,
+        ]
+        #expect(
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: read401Rollback, endpoint: OAuthTestFixtures.endpoint,
+                operationKey: "tools/call read", sentAuthorization: "Bearer at-bearer", session: .shared) == .retry)
+        #expect(
+            tokenClient.capturedRequests.map { $0.parameters["grant_type"] }
+                == ["refresh_token", "refresh_token"])
+    }
 }
 
 #if swift(>=6.1)
