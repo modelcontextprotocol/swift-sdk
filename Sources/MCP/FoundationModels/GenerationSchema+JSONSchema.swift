@@ -350,7 +350,7 @@ import Foundation
         private static func validateObjectWithoutProperties(
             _ keywords: [String: Value], at pointer: String
         ) throws {
-            if let minProperties = count(keywords["minProperties"]), minProperties > 0 {
+            if let minProperties = count(keywords["minProperties"]), minProperties > .int(0) {
                 throw JSONSchemaError(
                     pointer: "\(pointer)/minProperties", reason: .invalidRoot,
                     message: "A root schema without properties cannot require minProperties > 0")
@@ -1124,7 +1124,8 @@ import Foundation
             let rawMin = Self.count(keywords["minItems"])
             var rawMax = Self.count(keywords["maxItems"])
             if let cap = itemsFalseCap {
-                rawMax = min(rawMax ?? cap, cap)
+                let capBound = CountBound.int(cap)
+                rawMax = min(rawMax ?? capBound, capBound)
             }
             let errorPointer = canonicalPointer ?? pointer
             if let rawMin, let rawMax, rawMin > rawMax {
@@ -1132,15 +1133,16 @@ import Foundation
                     pointer: errorPointer, reason: .invalidBounds,
                     message: "minItems is greater than maxItems")
             }
-            if let rawMin, rawMin > Self.maxMinimumArrayElements {
+            if let rawMin, rawMin > .int(Self.maxMinimumArrayElements) {
                 throw JSONSchemaError(
                     pointer: "\(errorPointer)/minItems", reason: .invalidBounds,
                     message: "minItems exceeds \(Self.maxMinimumArrayElements)")
             }
-            let maximum = rawMax.flatMap { $0 <= Self.maxMaximumArrayElements ? $0 : nil }
+            let minimum = rawMin?.intValue
+            let maximum = rawMax?.intValue.flatMap { $0 <= Self.maxMaximumArrayElements ? $0 : nil }
             return Converted(
                 schema: DynamicGenerationSchema(
-                    arrayOf: items, minimumElements: rawMin, maximumElements: maximum),
+                    arrayOf: items, minimumElements: minimum, maximumElements: maximum),
                 nodeCount: nodes)
         }
 
@@ -2260,9 +2262,43 @@ import Foundation
             }
         }
 
-        /// A `minItems` or `maxItems` value, as a non-negative integer.
-        private static func count(_ value: Value?) -> Int? {
-            value?.numberValue.flatMap { Int(exactly: $0) }.map { max($0, 0) }
+        /// A non-negative JSON Schema count (`minProperties`, `minItems`, or `maxItems`).
+        ///
+        /// Finite integral `Double` values strictly greater than `Int.max` remain `.overflow(d)` so
+        /// `minItems > maxItems` comparisons preserve exact ordering above `Int.max` on both 32-bit
+        /// and 64-bit platforms instead of collapsing distinct bounds to `Int.max`.
+        private enum CountBound: Comparable {
+            case int(Int)
+            case overflow(Double)
+
+            var intValue: Int? {
+                guard case let .int(value) = self else { return nil }
+                return value
+            }
+
+            static func < (lhs: CountBound, rhs: CountBound) -> Bool {
+                switch (lhs, rhs) {
+                case let (.int(a), .int(b)): return a < b
+                case (.int, .overflow): return true
+                case (.overflow, .int): return false
+                case let (.overflow(a), .overflow(b)): return a < b
+                }
+            }
+        }
+
+        /// A `minProperties`, `minItems`, or `maxItems` value, as a non-negative integer.
+        private static func count(_ value: Value?) -> CountBound? {
+            switch value {
+            case .int(let n):
+                return .int(max(n, 0))
+            case .double(let d):
+                guard d.isFinite, d.rounded(.towardZero) == d else { return nil }
+                if d <= 0 { return .int(0) }
+                if let exact = Int(exactly: d) { return .int(exact) }
+                return .overflow(d)
+            default:
+                return nil
+            }
         }
 
         /// `key` escaped for a JSON Pointer (RFC 6901 §3).
