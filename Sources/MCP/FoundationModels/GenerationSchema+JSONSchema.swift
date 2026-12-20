@@ -247,6 +247,8 @@ import Foundation
 
         /// Named target schemas converted (or in progress), keyed by canonical JSON Pointer.
         private var namedReferences: [String: (name: String, nullable: Bool)] = [:]
+        /// Canonical JSON Pointers whose `namedReferences` entry is currently provisional (still converting).
+        private var inProgressNamedReferences: Set<String> = []
         /// Unnamed target schemas converted once and inlined, keyed by canonical JSON Pointer.
         private var inlined: [String: Converted] = [:]
         /// Unnamed `$ref` pointers currently on the call stack, to detect cycles.
@@ -268,6 +270,51 @@ import Foundation
         private var unguardedChoiceEdges: [String: Set<String>] = [:]
         /// Cached local JSON Pointer resolutions to avoid repeatedly decoding long pointers across branches.
         private var resolvedPointers: [String: ResolvedReference?] = [:]
+        /// Isolated converter-wide memoization and budgets for `choiceBranchesAcceptNull`, kept
+        /// separate from conversion counters and `resolvedPointers` so probing neither double-charges
+        /// valid schemas nor alters failing-schema error ordering.
+        private struct NullabilityProbeState {
+            static let maxSteps = JSONSchemaConverter.maxNodes * (JSONSchemaConverter.maxDepth + 1)
+            static let maxSinglePointerBytes = 4_096
+            static let maxParsedPointerBytes = 524_288
+            static let maxMemoPointerBytes = 524_288
+            static let maxLiveStackBytes = 524_288
+
+            var resolvedPointers: [String: ResolvedReference?] = [:]
+            var parsedPointerBytes = 0
+            var memoByPointer: [String: Bool] = [:]
+            var memoPointerBytes = 0
+            var steps = 0
+            var listEntries = 0
+
+            init() {}
+
+            mutating func chargeSteps(_ count: Int = 1) -> Bool {
+                guard count >= 0, count <= Self.maxSteps - steps else {
+                    steps = Self.maxSteps
+                    return false
+                }
+                steps += count
+                return true
+            }
+
+            @discardableResult
+            mutating func storeMemo(_ value: Bool, for pointer: String) -> Bool {
+                let bytes = pointer.utf8.count
+                guard bytes <= Self.maxSinglePointerBytes,
+                    bytes <= Self.maxMemoPointerBytes - memoPointerBytes
+                else {
+                    return false
+                }
+                if memoByPointer[pointer] != nil {
+                    return true
+                }
+                memoPointerBytes += bytes
+                memoByPointer[pointer] = value
+                return true
+            }
+        }
+        private var nullabilityProbe = NullabilityProbeState()
         /// Active root-choice pre-resolution hints while converting the root `anyOf`/`oneOf` tree;
         /// stored on `self` and cleared across `object()`/`array()`/`reference()` and `!base.isEmpty`
         /// choice boundaries to avoid copying `ChoiceHints` on every recursive stack frame.
@@ -1174,6 +1221,7 @@ import Foundation
             let schemaName = reserved ? name : unique(name)
             var converted: [DynamicGenerationSchema] = []
             var nodes = 1
+            var isNullable = nullable
             for (index, option) in options.enumerated() {
                 recordUnguardedEdge(from: effectiveCanonical, to: option.canonicalPointer)
                 let branch = try convertChoiceBranch(
@@ -1181,10 +1229,11 @@ import Foundation
                     reuse: reuse)
                 converted.append(branch.schema)
                 nodes += branch.nodeCount
+                isNullable = isNullable || branch.nullable
             }
             return Converted(
                 schema: DynamicGenerationSchema(name: schemaName, description: description, anyOf: converted),
-                nullable: nullable,
+                nullable: isNullable,
                 nodeCount: nodes)
         }
 
@@ -1454,13 +1503,17 @@ import Foundation
                 target.schema, initialPointer: target.pointer,
                 skipTypeListChargePointer: skipTypeListChargePointer)
             if targetInfo.isNamed {
-                // Reserve the name and shallow nullability before converting the body so
-                // recursive references resolve without unbounded recursion.
+                // Reserve the name and branch-transitive nullability before converting the body
+                // so recursive references resolve without unbounded recursion.
                 let schemaName = unique(target.key)
                 namedReferences[target.pointer] = (schemaName, targetInfo.nullable)
+                inProgressNamedReferences.insert(target.pointer)
                 let savedNamedGuarded = namedGuardedReferences
                 namedGuardedReferences = activeReferences
-                defer { namedGuardedReferences = savedNamedGuarded }
+                defer {
+                    inProgressNamedReferences.remove(target.pointer)
+                    namedGuardedReferences = savedNamedGuarded
+                }
                 let converted = try convert(
                     target.schema, at: target.pointer, name: schemaName, reserved: true, depth: depth + 1,
                     skipTypeListChargePointer: skipTypeListChargePointer)
@@ -2053,16 +2106,18 @@ import Foundation
         ) throws -> Bool {
             try classifyNamedTarget(
                 schema, initialPointer: initialPointer,
-                skipTypeListChargePointer: skipTypeListChargePointer
+                skipTypeListChargePointer: skipTypeListChargePointer,
+                computeNullable: false
             ).isNamed
         }
 
-        /// Classifies whether `schema` converts to a named `DynamicGenerationSchema` and computes its
-        /// shallow nullability in one iterative pass so `reference()` neither duplicates traversal nor
-        /// relies on implicit `resolvedPointers` cache state.
+        /// Classifies whether `schema` converts to a named `DynamicGenerationSchema` and, when
+        /// `computeNullable` is `true`, computes its branch-transitive nullability (delegating
+        /// multi-branch choices to `choiceBranchesAcceptNull` with isolated memoization and budgets).
         private mutating func classifyNamedTarget(
             _ schema: Value, initialPointer: String,
-            skipTypeListChargePointer initialSkipPointer: String? = nil
+            skipTypeListChargePointer initialSkipPointer: String? = nil,
+            computeNullable: Bool = true
         ) throws -> (isNamed: Bool, nullable: Bool) {
             var current = schema
             var pointer = initialPointer
@@ -2112,11 +2167,21 @@ import Foundation
                         }
                         nonNullCount += 1
                         if nonNullCount > 1 {
+                            guard computeNullable else { return (true, false) }
+                            if inheritedNullable || sawNull {
+                                return (true, true)
+                            }
                             let trailingEnd = min(choices.count, Self.maxNodes)
-                            let trailingNull =
-                                !sawNull && (index + 1) < trailingEnd
-                                && choices[(index + 1)..<trailingEnd].contains(where: Self.isNull)
-                            return (true, inheritedNullable || sawNull || trailingNull)
+                            if (index + 1) < trailingEnd,
+                                choices[(index + 1)..<trailingEnd].contains(where: Self.isNull)
+                            {
+                                return (true, true)
+                            }
+                            return (
+                                true,
+                                choiceBranchesAcceptNull(
+                                    choices, at: pointer, keyword: keyword, blockedPointers: visited)
+                            )
                         }
                         singleOption = (option, index)
                     }
@@ -2221,6 +2286,357 @@ import Foundation
                 let named = !properties.isEmpty || inheritedHasProperties
                     || (keywords["additionalProperties"] == .bool(false) && keywords["patternProperties"] == nil)
                 return (named, named && (inheritedNullable || hadNull))
+            }
+        }
+
+        /// Checks whether any branch of a multi-branch `anyOf`/`oneOf` accepts `null` so
+        /// `reference()` reserves matching nullability for self-recursive named choices before
+        /// converting their bodies.
+        ///
+        /// Uses an iterative depth-independent Tarjan SCC pass backed by `nullabilityProbe` so
+        /// inline and `$ref` canonical pointers are deduplicated, `$ref` DAGs and cycles stay
+        /// linear across calls, and conversion budgets / `resolvedPointers` error ordering remain
+        /// untouched.
+        private mutating func choiceBranchesAcceptNull(
+            _ choices: [Value], at choicePointer: String, keyword: String, blockedPointers: Set<String>
+        ) -> Bool {
+            enum Pending {
+                case single(Value, pointer: String?)
+                case choices([Value], nextIndex: Int, basePointer: String?)
+                case done
+            }
+            struct Frame {
+                let pointer: String?
+                let index: Int
+                var lowlink: Int
+                var nullable: Bool
+                var tainted: Bool
+                var pending: Pending
+            }
+            enum PushOutcome {
+                case resolved(nullable: Bool, tainted: Bool)
+                case onStack(index: Int)
+                case pushed
+                case budgetExceeded
+            }
+
+            var frames: [Frame] = []
+            var sccStack: [String] = []
+            var onStackIndex: [String: Int] = [:]
+            var localCleanFalse: Set<String> = []
+            var localTaintedFalse: Set<String> = []
+            var localMemoBytes = 0
+            var liveStackBytes = 0
+            var nextIndex = 0
+
+            func recordLocalFalse(_ ptr: String, tainted: Bool) {
+                let bytes = ptr.utf8.count
+                guard bytes <= NullabilityProbeState.maxSinglePointerBytes,
+                    bytes <= NullabilityProbeState.maxLiveStackBytes - localMemoBytes
+                else {
+                    return
+                }
+                let inserted = tainted ? localTaintedFalse.insert(ptr).inserted : localCleanFalse.insert(ptr).inserted
+                if inserted {
+                    localMemoBytes += bytes
+                }
+            }
+
+            func memoizeFalse(_ ptr: String) {
+                if !nullabilityProbe.storeMemo(false, for: ptr) {
+                    recordLocalFalse(ptr, tainted: false)
+                }
+            }
+
+            func appendFrame(pointer: String?, tainted: Bool, pending: Pending) -> Bool {
+                let idx: Int
+                let trackedPointer: String?
+                if let ptr = pointer, !ptr.isEmpty, ptr.utf8.count <= NullabilityProbeState.maxSinglePointerBytes {
+                    let bytes = ptr.utf8.count
+                    guard bytes <= NullabilityProbeState.maxLiveStackBytes - liveStackBytes else {
+                        return false
+                    }
+                    idx = nextIndex
+                    nextIndex += 1
+                    sccStack.append(ptr)
+                    onStackIndex[ptr] = idx
+                    liveStackBytes += bytes
+                    trackedPointer = ptr
+                } else {
+                    idx = Int.max
+                    trackedPointer = nil
+                }
+                frames.append(
+                    Frame(
+                        pointer: trackedPointer, index: idx, lowlink: idx,
+                        nullable: false, tainted: tainted, pending: pending))
+                return true
+            }
+
+            func push(_ initialSchema: Value, pointer initialPointer: String?) -> PushOutcome {
+                var current = initialSchema
+                var currentPointer = initialPointer
+                while true {
+                    let pointerSteps = (currentPointer?.utf8.count ?? 0) / 512
+                    guard nullabilityProbe.chargeSteps(1 + pointerSteps) else {
+                        return .budgetExceeded
+                    }
+                    if let ptr = currentPointer, !ptr.isEmpty {
+                        if let existing = namedReferences[ptr] {
+                            let provisionalFalse = !existing.nullable && inProgressNamedReferences.contains(ptr)
+                            return .resolved(nullable: existing.nullable, tainted: provisionalFalse)
+                        }
+                        if let cached = inlined[ptr] {
+                            return .resolved(nullable: cached.nullable, tainted: false)
+                        }
+                        if let memo = nullabilityProbe.memoByPointer[ptr] {
+                            return .resolved(nullable: memo, tainted: false)
+                        }
+                        if localCleanFalse.contains(ptr) {
+                            return .resolved(nullable: false, tainted: false)
+                        }
+                        if localTaintedFalse.contains(ptr) {
+                            return .resolved(nullable: false, tainted: true)
+                        }
+                        if activeChoiceReferences.contains(ptr) || inlinedChoicePointers.contains(ptr)
+                            || blockedPointers.contains(ptr)
+                        {
+                            return .resolved(nullable: false, tainted: true)
+                        }
+                        if let stackIdx = onStackIndex[ptr] {
+                            return .onStack(index: stackIdx)
+                        }
+                    }
+                    guard let keywords = current.objectValue else {
+                        if let ptr = currentPointer, !ptr.isEmpty {
+                            memoizeFalse(ptr)
+                        }
+                        return .resolved(nullable: false, tainted: false)
+                    }
+                    if let refValue = keywords["$ref"] {
+                        guard let ref = refValue.stringValue, ref != "#" else {
+                            if let ptr = currentPointer, !ptr.isEmpty {
+                                memoizeFalse(ptr)
+                            }
+                            return .resolved(nullable: false, tainted: false)
+                        }
+                        let lookup = probeResolveRef(ref)
+                        if lookup.budgetExceeded {
+                            return .budgetExceeded
+                        }
+                        guard let target = lookup.target else {
+                            if let ptr = currentPointer, !ptr.isEmpty {
+                                if lookup.capped {
+                                    recordLocalFalse(ptr, tainted: true)
+                                } else {
+                                    memoizeFalse(ptr)
+                                }
+                            }
+                            return .resolved(nullable: false, tainted: lookup.capped)
+                        }
+                        if let ptr = currentPointer, !ptr.isEmpty {
+                            guard appendFrame(
+                                pointer: ptr, tainted: false,
+                                pending: .single(target.schema, pointer: target.pointer))
+                            else {
+                                return .budgetExceeded
+                            }
+                            return .pushed
+                        }
+                        current = target.schema
+                        currentPointer = target.pointer
+                        continue
+                    }
+                    if let allOfValue = keywords["allOf"] {
+                        guard let schemas = allOfValue.arrayValue, schemas.count == 1 else {
+                            if let ptr = currentPointer, !ptr.isEmpty {
+                                memoizeFalse(ptr)
+                            }
+                            return .resolved(nullable: false, tainted: false)
+                        }
+                        let childPointer = Self.boundedChildPointer(currentPointer, suffix: "/allOf/0")
+                        if let ptr = currentPointer, !ptr.isEmpty {
+                            guard appendFrame(
+                                pointer: ptr, tainted: false,
+                                pending: .single(schemas[0], pointer: childPointer))
+                            else {
+                                return .budgetExceeded
+                            }
+                            return .pushed
+                        }
+                        current = schemas[0]
+                        currentPointer = childPointer
+                        continue
+                    }
+                    if let nestedKeyword = ["anyOf", "oneOf"].first(where: { keywords[$0] != nil }) {
+                        guard let nested = keywords[nestedKeyword]?.arrayValue, !nested.isEmpty else {
+                            if let ptr = currentPointer, !ptr.isEmpty {
+                                memoizeFalse(ptr)
+                            }
+                            return .resolved(nullable: false, tainted: false)
+                        }
+                        let nextBase = Self.boundedChildPointer(currentPointer, suffix: "/\(nestedKeyword)")
+                        guard appendFrame(
+                            pointer: currentPointer, tainted: false,
+                            pending: .choices(nested, nextIndex: 0, basePointer: nextBase))
+                        else {
+                            return .budgetExceeded
+                        }
+                        return .pushed
+                    }
+                    let leaf = probeLeafNullable(keywords)
+                    if leaf.capped {
+                        if let ptr = currentPointer, !ptr.isEmpty {
+                            recordLocalFalse(ptr, tainted: true)
+                        }
+                        return .resolved(nullable: false, tainted: true)
+                    }
+                    if let ptr = currentPointer, !ptr.isEmpty {
+                        if leaf.nullable {
+                            nullabilityProbe.storeMemo(true, for: ptr)
+                        } else {
+                            memoizeFalse(ptr)
+                        }
+                    }
+                    return .resolved(nullable: leaf.nullable, tainted: false)
+                }
+            }
+
+            let boundedChoicePointer =
+                choicePointer.utf8.count <= NullabilityProbeState.maxSinglePointerBytes ? choicePointer : nil
+            let rootBase = Self.boundedChildPointer(boundedChoicePointer, suffix: "/\(keyword)")
+            _ = appendFrame(pointer: nil, tainted: false, pending: .choices(choices, nextIndex: 0, basePointer: rootBase))
+
+            while !frames.isEmpty {
+                let topIdx = frames.count - 1
+                var nextChild: (Value, String?)?
+                if !frames[topIdx].nullable {
+                    switch frames[topIdx].pending {
+                    case .done:
+                        break
+                    case .single(let childSchema, let childPointer):
+                        frames[topIdx].pending = .done
+                        nextChild = (childSchema, childPointer)
+                    case .choices(let list, let nextIdx, let basePointer) where nextIdx < list.count:
+                        frames[topIdx].pending = .choices(list, nextIndex: nextIdx + 1, basePointer: basePointer)
+                        let childPointer = Self.boundedChildPointer(basePointer, suffix: "/\(nextIdx)")
+                        nextChild = (list[nextIdx], childPointer)
+                    case .choices:
+                        break
+                    }
+                }
+                if let (childSchema, childPointer) = nextChild {
+                    switch push(childSchema, pointer: childPointer) {
+                    case .resolved(let nullable, let childTainted):
+                        if nullable { frames[topIdx].nullable = true }
+                        if childTainted { frames[topIdx].tainted = true }
+                    case .onStack(let backIdx):
+                        frames[topIdx].lowlink = min(frames[topIdx].lowlink, backIdx)
+                    case .pushed:
+                        break
+                    case .budgetExceeded:
+                        return false
+                    }
+                    continue
+                }
+
+                let finished = frames.removeLast()
+                var returnedLowlink = finished.lowlink
+                if let ptr = finished.pointer, !ptr.isEmpty, finished.lowlink == finished.index {
+                    let canMemoize = finished.nullable || !finished.tainted
+                    while let popped = sccStack.popLast() {
+                        onStackIndex.removeValue(forKey: popped)
+                        liveStackBytes -= popped.utf8.count
+                        if canMemoize {
+                            if finished.nullable {
+                                nullabilityProbe.storeMemo(true, for: popped)
+                            } else {
+                                memoizeFalse(popped)
+                            }
+                        } else if !finished.nullable {
+                            recordLocalFalse(popped, tainted: true)
+                        }
+                        if popped == ptr { break }
+                    }
+                    returnedLowlink = Int.max
+                }
+                if frames.isEmpty { return finished.nullable }
+                let parentIdx = frames.count - 1
+                frames[parentIdx].lowlink = min(frames[parentIdx].lowlink, returnedLowlink)
+                if finished.nullable { frames[parentIdx].nullable = true }
+                if finished.tainted { frames[parentIdx].tainted = true }
+            }
+            return false
+        }
+
+        private static func boundedChildPointer(_ base: String?, suffix: String) -> String? {
+            guard let base, !base.isEmpty else { return nil }
+            guard base.utf8.count <= NullabilityProbeState.maxSinglePointerBytes - suffix.utf8.count else {
+                return nil
+            }
+            return base + suffix
+        }
+
+        private mutating func probeResolveRef(
+            _ ref: String
+        ) -> (target: ResolvedReference?, capped: Bool, budgetExceeded: Bool) {
+            let byteCount = ref.utf8.count
+            guard byteCount <= NullabilityProbeState.maxSinglePointerBytes else {
+                return (nil, true, false)
+            }
+            let pointerSteps = byteCount / 512
+            if pointerSteps > 0, !nullabilityProbe.chargeSteps(pointerSteps) {
+                return (nil, true, true)
+            }
+            let resolved: ResolvedReference?
+            if let cached = resolvedPointers[ref] {
+                resolved = cached
+            } else if let cached = nullabilityProbe.resolvedPointers[ref] {
+                resolved = cached
+            } else {
+                guard nullabilityProbe.resolvedPointers.count < Self.maxResolvedPointers,
+                    byteCount <= NullabilityProbeState.maxParsedPointerBytes - nullabilityProbe.parsedPointerBytes
+                else {
+                    return (nil, true, false)
+                }
+                nullabilityProbe.parsedPointerBytes += byteCount
+                resolved = Self.resolveLocalPointer(ref, in: document)
+                nullabilityProbe.resolvedPointers[ref] = resolved
+            }
+            if let target = resolved, target.pointer.utf8.count > NullabilityProbeState.maxSinglePointerBytes {
+                return (nil, true, false)
+            }
+            return (resolved, false, false)
+        }
+
+        private mutating func probeLeafNullable(_ keywords: [String: Value]) -> (nullable: Bool, capped: Bool) {
+            if let enumValue = keywords["enum"] {
+                guard let values = enumValue.arrayValue, !values.isEmpty else { return (false, false) }
+                guard values.count <= Self.maxKeywordListEntries - nullabilityProbe.listEntries else {
+                    return (false, true)
+                }
+                nullabilityProbe.listEntries += values.count
+                return (values.contains(.null), false)
+            }
+            if let constValue = keywords["const"] {
+                return (constValue == .null, false)
+            }
+            switch keywords["type"] {
+            case .string("null")?:
+                return (true, false)
+            case .array(let list)?:
+                guard list.count <= Self.maxKeywordListEntries - nullabilityProbe.listEntries else {
+                    return (false, true)
+                }
+                nullabilityProbe.listEntries += list.count
+                var hasNull = false
+                for entry in list {
+                    guard let typeName = entry.stringValue else { return (false, false) }
+                    if typeName == "null" { hasNull = true }
+                }
+                return (hasNull, false)
+            default:
+                return (false, false)
             }
         }
 
