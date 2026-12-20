@@ -2220,6 +2220,277 @@ import Testing
             #expect(nonNamedLeavesSchema.objectValue?["$defs"]?.objectValue?.keys.sorted() == ["GeneratedContent", "Node"])
             #expect(nonNamedLeavesSchema.objectValue?["required"] == [])
 
+            // (8f) Wrapped inline named schemas (`object`, multi-branch `choice`, multi-type, and
+            // `allOf` + single-branch `anyOf` chains) must register both outer anchor pointer(s)
+            // and their own `effectiveCanonical` (with exact per-pointer nullability) so `$ref`s
+            // targeting inner `/anyOf/0` or `/allOf/0` pointers deduplicate across property orders.
+            for (props, required, expectedRequired) in [
+                (
+                    [
+                        "a_node": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": [
+                                        "next": ["$ref": "#/properties/a_node/anyOf/0"],
+                                        "v": ["type": "string"],
+                                    ],
+                                    "required": ["next", "v"],
+                                ],
+                                ["type": "null"],
+                            ],
+                        ],
+                        "z_outer": ["$ref": "#/properties/a_node"],
+                        "zz_inner": ["$ref": "#/properties/a_node/anyOf/0"],
+                    ] as [String: Value],
+                    ["a_node", "z_outer", "zz_inner"],
+                    ["zz_inner"],
+                ),
+                (
+                    [
+                        "a_inner": ["$ref": "#/properties/z_node/anyOf/0"],
+                        "z_node": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": [
+                                        "next": ["$ref": "#/properties/z_node/anyOf/0"],
+                                        "v": ["type": "string"],
+                                    ],
+                                    "required": ["next", "v"],
+                                ],
+                                ["type": "null"],
+                            ],
+                        ],
+                    ],
+                    ["a_inner", "z_node"],
+                    ["a_inner"],
+                ),
+            ] {
+                let innerObjSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(required.map { .string($0) }),
+                ])
+                let defs = try #require(innerObjSchema.objectValue?["$defs"]?.objectValue)
+                #expect(defs.count == 1)
+                #expect(innerObjSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                // Inside the promoted object definition, `next` targets the non-nullable `/anyOf/0`
+                // pointer, so `next` must remain required.
+                let promotedDef = try #require(defs.values.first?.objectValue)
+                #expect(promotedDef["required"] == ["next", "v"])
+            }
+
+            // Multi-level `allOf` wrapping a single-branch nullable `anyOf` wrapping a multi-branch
+            // choice: referencing outer, intermediate `/allOf/0`, and inner `/allOf/0/anyOf/0`
+            // pointers across property orders emits one promoted choice definition (plus its 2
+            // inline branch objects = 3 `$defs`) with exact per-pointer nullability.
+            for (props, required, expectedRequired) in [
+                (
+                    [
+                        "a_wrapped": [
+                            "allOf": [
+                                [
+                                    "anyOf": [
+                                        [
+                                            "anyOf": [
+                                                [
+                                                    "type": "object",
+                                                    "properties": [
+                                                        "self_inner": ["$ref": "#/properties/a_wrapped/allOf/0/anyOf/0"],
+                                                    ],
+                                                ],
+                                                [
+                                                    "type": "object",
+                                                    "properties": ["leaf": ["type": "string"]],
+                                                ],
+                                            ],
+                                        ],
+                                        ["type": "null"],
+                                    ],
+                                ],
+                            ],
+                        ],
+                        "b_mid": ["$ref": "#/properties/a_wrapped/allOf/0"],
+                        "c_outer": ["$ref": "#/properties/a_wrapped"],
+                        "d_inner": ["$ref": "#/properties/a_wrapped/allOf/0/anyOf/0"],
+                    ] as [String: Value],
+                    ["a_wrapped", "b_mid", "c_outer", "d_inner"],
+                    ["d_inner"],
+                ),
+                (
+                    [
+                        "a_inner": ["$ref": "#/properties/z_wrapped/allOf/0/anyOf/0"],
+                        "z_wrapped": [
+                            "allOf": [
+                                [
+                                    "anyOf": [
+                                        [
+                                            "anyOf": [
+                                                [
+                                                    "type": "object",
+                                                    "properties": [
+                                                        "self_inner": ["$ref": "#/properties/z_wrapped/allOf/0/anyOf/0"],
+                                                    ],
+                                                ],
+                                                [
+                                                    "type": "object",
+                                                    "properties": ["leaf": ["type": "string"]],
+                                                ],
+                                            ],
+                                        ],
+                                        ["type": "null"],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                    ["a_inner", "z_wrapped"],
+                    ["a_inner"],
+                ),
+            ] {
+                let chainedChoiceSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(required.map { .string($0) }),
+                ])
+                let defs = try #require(chainedChoiceSchema.objectValue?["$defs"]?.objectValue)
+                #expect(defs.count == 3)
+                #expect(chainedChoiceSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // Outer-pointer self-reference triggers promotion and populates both outer (nullable)
+            // and inner `/anyOf/0` (non-nullable) pointers in `namedReferences`.
+            let outerSelfRefSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "a_node": [
+                        "anyOf": [
+                            [
+                                "type": "object",
+                                "properties": [
+                                    "next": ["$ref": "#/properties/a_node"],
+                                    "v": ["type": "string"],
+                                ],
+                                "required": ["next", "v"],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                    "z_inner": ["$ref": "#/properties/a_node/anyOf/0"],
+                ],
+                "required": ["a_node", "z_inner"],
+            ])
+            let outerSelfDefs = try #require(outerSelfRefSchema.objectValue?["$defs"]?.objectValue)
+            #expect(outerSelfDefs.count == 1)
+            #expect(outerSelfRefSchema.objectValue?["required"] == ["z_inner"])
+            #expect(outerSelfDefs.values.first?.objectValue?["required"] == ["v"])
+
+            // Outer nullable single-branch `anyOf` wrapping non-nullable `allOf` keeps intermediate
+            // `/anyOf/0` non-nullable, and non-nullable `allOf` wrapping `type: ["object", "null"]`
+            // propagates inner nullability to the outer anchor.
+            let anyOfAllOfSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "a_wrap": [
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": [
+                                            "next": ["$ref": "#/properties/a_wrap/anyOf/0/allOf/0"],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                    "b_mid": ["$ref": "#/properties/a_wrap/anyOf/0"],
+                    "c_outer": ["$ref": "#/properties/a_wrap"],
+                    "d_inner": ["$ref": "#/properties/a_wrap/anyOf/0/allOf/0"],
+                ],
+                "required": ["a_wrap", "b_mid", "c_outer", "d_inner"],
+            ])
+            #expect(anyOfAllOfSchema.objectValue?["$defs"]?.objectValue?.count == 1)
+            #expect(anyOfAllOfSchema.objectValue?["required"] == ["b_mid", "d_inner"])
+
+            let allOfInnerNullSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "a_wrap": [
+                        "allOf": [
+                            [
+                                "type": ["object", "null"],
+                                "properties": [
+                                    "next": ["$ref": "#/properties/a_wrap"],
+                                ],
+                            ],
+                        ],
+                    ],
+                    "b_outer": ["$ref": "#/properties/a_wrap"],
+                    "c_inner": ["$ref": "#/properties/a_wrap/allOf/0"],
+                ],
+                "required": ["a_wrap", "b_outer", "c_inner"],
+            ])
+            #expect(allOfInnerNullSchema.objectValue?["$defs"]?.objectValue?.count == 1)
+            #expect(allOfInnerNullSchema.objectValue?["required"] == [])
+
+            // `.notObject` multi-type leaf under a single-branch nullable `anyOf` referenced via
+            // both the outer nullable pointer and the inner non-nullable `/anyOf/0` pointer across
+            // property orders.
+            for (props, required, expectedRequired) in [
+                (
+                    [
+                        "a_mt": [
+                            "properties": ["ignored": ["type": "string"]],
+                            "anyOf": [
+                                [
+                                    "type": ["object", "string"],
+                                    "properties": ["self_inner": ["$ref": "#/properties/a_mt/anyOf/0"]],
+                                    "required": ["self_inner"],
+                                ],
+                                ["type": "null"],
+                            ],
+                        ],
+                        "b_outer": ["$ref": "#/properties/a_mt"],
+                        "c_inner": ["$ref": "#/properties/a_mt/anyOf/0"],
+                    ] as [String: Value],
+                    ["a_mt", "b_outer", "c_inner"],
+                    ["c_inner"],
+                ),
+                (
+                    [
+                        "a_inner": ["$ref": "#/properties/z_mt/anyOf/0"],
+                        "z_mt": [
+                            "properties": ["ignored": ["type": "string"]],
+                            "anyOf": [
+                                [
+                                    "type": ["object", "string"],
+                                    "properties": ["self_inner": ["$ref": "#/properties/z_mt/anyOf/0"]],
+                                    "required": ["self_inner"],
+                                ],
+                                ["type": "null"],
+                            ],
+                        ],
+                    ],
+                    ["a_inner", "z_mt"],
+                    ["a_inner"],
+                ),
+            ] {
+                let innerMultiTypeSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(required.map { .string($0) }),
+                ])
+                // Promoted multi-type choice + its synthesized object branch = 2 `$defs`.
+                #expect(innerMultiTypeSchema.objectValue?["$defs"]?.objectValue?.count == 2)
+                #expect(innerMultiTypeSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                let mtObj = try #require(objectDeclaring("self_inner", in: innerMultiTypeSchema))
+                #expect(mtObj["required"] == ["self_inner"])
+            }
+
             // (9) Adversarial negative controls: stale-guard non-leakage, unnamed-only cycles,
             // `defer` restoration across named targets, and unguarded choice cycles must all fail
             // closed with `.invalidReference` (never `.tooDeep` or `.tooLarge`).
