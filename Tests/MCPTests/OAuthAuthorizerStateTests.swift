@@ -142,23 +142,20 @@ final class FlakyClientRegistrar: OAuthClientRegistering, @unchecked Sendable {
 
     var registerCallCount: Int { lock.withLock { calls } }
 
-    func register(
+    func registerOutcome(
         configuration: OAuthConfiguration, asMetadata: OAuthAuthorizationServerMetadata, allowingLoopback: Bool,
         session: URLSession
-    ) async throws -> (
-        response: OAuthClientRegistrationResponse,
-        updatedAuthentication: OAuthConfiguration.TokenEndpointAuthentication
-    )? {
+    ) async throws -> OAuthClientRegistrationOutcome {
         let call: Int = lock.withLock {
             calls += 1
             return calls
         }
         if call == 1 { throw URLError(.timedOut) }
-        return (
-            OAuthClientRegistrationResponse(
+        return .registered(
+            response: OAuthClientRegistrationResponse(
                 clientID: "registered", clientSecret: "secret", tokenEndpointAuthMethod: "client_secret_basic",
                 clientSecretExpiresAt: nil),
-            .clientSecretBasic(clientID: "registered", clientSecret: "secret")
+            updatedAuthentication: .clientSecretBasic(clientID: "registered", clientSecret: "secret")
         )
     }
 }

@@ -2187,11 +2187,14 @@ import Testing
                 registrationEndpointURL: { [regTracker] request in
                     await regTracker.append(request.url!)
                     let count = await regTracker.count()
-                    // Return different client IDs per registration call
+                    // Return different client credentials per registration call
                     let clientID = count == 1 ? "client-v1" : "client-v2"
+                    let clientSecret = count == 1 ? "secret-v1" : "secret-v2"
                     // client_secret_expires_at = 1 (Unix epoch — always in the past)
                     let dict: [String: Any] = [
                         "client_id": clientID,
+                        "client_secret": clientSecret,
+                        "token_endpoint_auth_method": "client_secret_post",
                         "client_secret_expires_at": 1,
                     ]
                     let data = try JSONSerialization.data(withJSONObject: dict)
@@ -2203,11 +2206,11 @@ import Testing
                 tokenEndpointURL: { request in
                     let body =
                         String(data: readRequestBody(request) ?? Data(), encoding: .utf8) ?? ""
-                    if body.contains("client_id=client-v1") {
+                    if body.contains("client_id=client-v1"), body.contains("client_secret=secret-v1") {
                         return try await MockResponses.tokenSuccess(accessToken: "token-v1")(
                             request)
                     }
-                    if body.contains("client_id=client-v2") {
+                    if body.contains("client_id=client-v2"), body.contains("client_secret=secret-v2") {
                         return try await MockResponses.tokenSuccess(accessToken: "token-v2")(
                             request)
                     }
