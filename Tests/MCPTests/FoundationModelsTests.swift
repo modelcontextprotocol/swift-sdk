@@ -1325,6 +1325,843 @@ import Testing
                 matches: ["properties": ["children": ["items": ["$ref": "#/$defs/Tree"]]]])
         }
 
+        @Test("Guarded recursive unnamed $defs wrappers convert independently of property order")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func guardedRecursiveUnnamedRefWrappers() throws {
+            // (1) Nullable recursive `$ref` wrapper (`NullableTree -> Tree -> child: NullableTree`).
+            let nullableTreeSchema = try converted([
+                "type": "object",
+                "required": ["root"],
+                "properties": ["root": ["$ref": "#/$defs/NullableTree"]],
+                "$defs": [
+                    "NullableTree": ["anyOf": [["$ref": "#/$defs/Tree"], ["type": "null"]]],
+                    "Tree": [
+                        "type": "object",
+                        "required": ["value", "child"],
+                        "properties": [
+                            "value": ["type": "string"],
+                            "child": ["$ref": "#/$defs/NullableTree"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(property("root", of: nullableTreeSchema) == ["$ref": "#/$defs/Tree"])
+            let rootRequired = nullableTreeSchema.objectValue?["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            #expect(!rootRequired.contains("root"))
+            let treeDef = try #require(nullableTreeSchema.objectValue?["$defs"]?.objectValue?["Tree"])
+            expectWire(
+                treeDef,
+                matches: [
+                    "type": "object",
+                    "properties": [
+                        "value": ["type": "string"],
+                        "child": ["$ref": "#/$defs/Tree"],
+                    ],
+                    "required": ["value"],
+                ])
+
+            // (2) Shared recursive array `$defs` wrapper (`NodeList -> Node -> children: NodeList`),
+            // converting identically regardless of sibling property ordering.
+            let nodeListDefs: Value = [
+                "NodeList": ["type": "array", "items": ["$ref": "#/$defs/Node"]],
+                "Node": [
+                    "type": "object",
+                    "required": ["name", "children"],
+                    "properties": [
+                        "name": ["type": "string"],
+                        "children": ["$ref": "#/$defs/NodeList"],
+                    ],
+                ],
+            ]
+            for properties: [String: Value] in [
+                ["nodes": ["$ref": "#/$defs/NodeList"]],
+                ["a_node": ["$ref": "#/$defs/Node"], "nodes": ["$ref": "#/$defs/NodeList"]],
+                ["nodes": ["$ref": "#/$defs/NodeList"], "z_node": ["$ref": "#/$defs/Node"]],
+            ] {
+                let nodeListSchema = try converted([
+                    "type": "object",
+                    "properties": .object(properties),
+                    "$defs": nodeListDefs,
+                ])
+                expectWire(
+                    try #require(property("nodes", of: nodeListSchema)),
+                    matches: ["type": "array", "items": ["$ref": "#/$defs/Node"]])
+                expectWire(
+                    try #require(nodeListSchema.objectValue?["$defs"]?.objectValue?["Node"]),
+                    matches: [
+                        "type": "object",
+                        "properties": [
+                            "name": ["type": "string"],
+                            "children": ["type": "array", "items": ["$ref": "#/$defs/Node"]],
+                        ],
+                    ])
+            }
+
+            // (3) Chained unnamed wrappers (`NullableList -> NodeList -> Node`), `allOf` wrappers,
+            // and root `$ref` into a named object with a nullable recursive wrapper.
+            let chainedSchema = try converted([
+                "type": "object",
+                "required": ["nodes"],
+                "properties": ["nodes": ["$ref": "#/$defs/NullableList"]],
+                "$defs": [
+                    "NullableList": ["anyOf": [["$ref": "#/$defs/NodeList"], ["type": "null"]]],
+                    "NodeList": ["type": "array", "items": ["$ref": "#/$defs/Node"]],
+                    "Node": [
+                        "type": "object",
+                        "required": ["name", "children"],
+                        "properties": [
+                            "name": ["type": "string"],
+                            "children": ["$ref": "#/$defs/NullableList"],
+                        ],
+                    ],
+                ],
+            ])
+            let chainedRootReq = chainedSchema.objectValue?["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            #expect(!chainedRootReq.contains("nodes"))
+            let chainedNode = try #require(chainedSchema.objectValue?["$defs"]?.objectValue?["Node"])
+            let chainedNodeReq = chainedNode.objectValue?["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            #expect(chainedNodeReq == ["name"])
+            expectWire(
+                try #require(chainedNode.objectValue?["properties"]?.objectValue?["children"]),
+                matches: ["type": "array", "items": ["$ref": "#/$defs/Node"]])
+
+            let allOfWrapperSchema = try converted([
+                "type": "object",
+                "properties": ["root": ["$ref": "#/$defs/WrappedTree"]],
+                "$defs": [
+                    "WrappedTree": ["allOf": [["$ref": "#/$defs/Tree"]]],
+                    "Tree": [
+                        "type": "object",
+                        "properties": ["child": ["$ref": "#/$defs/WrappedTree"]],
+                    ],
+                ],
+            ])
+            expectWire(
+                try #require(allOfWrapperSchema.objectValue?["$defs"]?.objectValue?["Tree"]),
+                matches: ["properties": ["child": ["$ref": "#/$defs/Tree"]]])
+
+            let rootRefWrapperSchema = try converted([
+                "$ref": "#/$defs/Tree",
+                "$defs": [
+                    "NullableTree": ["anyOf": [["$ref": "#/$defs/Tree"], ["type": "null"]]],
+                    "Tree": [
+                        "type": "object",
+                        "properties": [
+                            "value": ["type": "string"],
+                            "child": ["$ref": "#/$defs/NullableTree"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(property("child", of: rootRefWrapperSchema) == ["$ref": "#/$defs/Tree"])
+
+            // (4) Guarded array entered before a named multi-branch choice (`Arr -> Expr -> Arr`),
+            // both direct and through a nullable wrapper, independently of entry order.
+            let arrayChoiceDefs: Value = [
+                "NullableArr": ["anyOf": [["$ref": "#/$defs/Arr"], ["type": "null"]]],
+                "Arr": ["type": "array", "items": ["$ref": "#/$defs/Expr"]],
+                "Expr": [
+                    "anyOf": [
+                        ["$ref": "#/$defs/NullableArr"],
+                        ["type": "string"],
+                    ]
+                ],
+            ]
+            for entryRef in ["#/$defs/NullableArr", "#/$defs/Arr", "#/$defs/Expr"] {
+                let exprSchema = try converted([
+                    "type": "object",
+                    "properties": ["x": ["$ref": .string(entryRef)]],
+                    "$defs": arrayChoiceDefs,
+                ])
+                expectWire(
+                    try #require(exprSchema.objectValue?["$defs"]?.objectValue?["Expr"]),
+                    matches: [
+                        "anyOf": [
+                            ["type": "array", "items": ["$ref": "#/$defs/Expr"]],
+                            ["type": "string"],
+                        ]
+                    ])
+            }
+
+            // (5) Mutually recursive named objects each entered through unnamed nullable wrappers.
+            let mutualSchema = try converted([
+                "type": "object",
+                "properties": ["start": ["$ref": "#/$defs/OuterWrapper"]],
+                "$defs": [
+                    "OuterWrapper": ["anyOf": [["$ref": "#/$defs/OuterNode"], ["type": "null"]]],
+                    "OuterNode": [
+                        "type": "object",
+                        "properties": ["inner": ["$ref": "#/$defs/InnerWrapper"]],
+                    ],
+                    "InnerWrapper": ["anyOf": [["$ref": "#/$defs/InnerNode"], ["type": "null"]]],
+                    "InnerNode": [
+                        "type": "object",
+                        "properties": [
+                            "back": ["$ref": "#/$defs/OuterWrapper"],
+                            "self": ["$ref": "#/$defs/InnerWrapper"],
+                        ],
+                    ],
+                ],
+            ])
+            expectWire(
+                try #require(mutualSchema.objectValue?["$defs"]?.objectValue?["InnerNode"]),
+                matches: [
+                    "properties": [
+                        "back": ["$ref": "#/$defs/OuterNode"],
+                        "self": ["$ref": "#/$defs/InnerNode"],
+                    ]
+                ])
+
+            // (6) Shared unnamed array wrapper whose inline `items` is a named multi-branch choice
+            // (8 variants, which would exceed `maxDepth` on O(k) re-entry), inline object, nullable
+            // inline object, or multi-type schema promotes `items` once into `$defs` with O(1) depth
+            // and no duplicate definitions.
+            var blockDefs: [String: Value] = [:]
+            var blockBranches: [Value] = []
+            for i in 0..<8 {
+                blockBranches.append(["$ref": .string("#/$defs/B\(i)")])
+                blockDefs["B\(i)"] = [
+                    "type": "object",
+                    "properties": [
+                        "tag": ["type": "string"],
+                        "children": ["$ref": "#/$defs/BlockList"],
+                    ],
+                ]
+            }
+            blockDefs["BlockList"] = [
+                "type": "array",
+                "items": ["anyOf": .array(blockBranches)],
+            ]
+            for (propName, entryRef) in [("blocks", "#/$defs/BlockList"), ("root", "#/$defs/B0")] {
+                let blockSchema = try converted([
+                    "type": "object",
+                    "properties": [propName: ["$ref": .string(entryRef)]],
+                    "$defs": .object(blockDefs),
+                ])
+                let defs = try #require(blockSchema.objectValue?["$defs"]?.objectValue)
+                #expect(defs.count == 9)
+                let b0Children = try #require(
+                    defs["B0"]?.objectValue?["properties"]?.objectValue?["children"]?.objectValue?["items"]?
+                        .objectValue?["$ref"]?.stringValue)
+                for i in 1..<8 {
+                    let biChildren = try #require(
+                        defs["B\(i)"]?.objectValue?["properties"]?.objectValue?["children"]?.objectValue?["items"]?
+                            .objectValue?["$ref"]?.stringValue)
+                    #expect(biChildren == b0Children)
+                }
+            }
+
+            let inlineItemObjectSchema = try converted([
+                "type": "object",
+                "properties": ["list": ["$ref": "#/$defs/ItemList"]],
+                "$defs": [
+                    "ItemList": [
+                        "type": "array",
+                        "items": [
+                            "type": ["object", "null"],
+                            "properties": [
+                                "id": ["type": "string"],
+                                "node": ["$ref": "#/$defs/Node"],
+                            ],
+                        ],
+                    ],
+                    "Node": [
+                        "type": "object",
+                        "properties": ["items": ["$ref": "#/$defs/ItemList"]],
+                    ],
+                ],
+            ])
+            let itemObjectDefs = try #require(inlineItemObjectSchema.objectValue?["$defs"]?.objectValue)
+            #expect(itemObjectDefs.count == 2)
+            let rootItemRef = try #require(
+                property("list", of: inlineItemObjectSchema)?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+            let nodeItemRef = try #require(
+                itemObjectDefs["Node"]?.objectValue?["properties"]?.objectValue?["items"]?.objectValue?["items"]?
+                    .objectValue?["$ref"]?.stringValue)
+            #expect(rootItemRef == nodeItemRef)
+
+            let inlineMultiTypeSchema = try converted([
+                "type": "object",
+                "properties": ["list": ["$ref": "#/$defs/MultiList"]],
+                "$defs": [
+                    "MultiList": [
+                        "type": "array",
+                        "items": [
+                            "type": ["object", "string"],
+                            "properties": ["node": ["$ref": "#/$defs/Node"]],
+                        ],
+                    ],
+                    "Node": [
+                        "type": "object",
+                        "properties": ["items": ["$ref": "#/$defs/MultiList"]],
+                    ],
+                ],
+            ])
+            let multiItemRef = try #require(
+                property("list", of: inlineMultiTypeSchema)?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+            let multiNodeItemRef = try #require(
+                inlineMultiTypeSchema.objectValue?["$defs"]?.objectValue?["Node"]?.objectValue?["properties"]?
+                    .objectValue?["items"]?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+            #expect(multiItemRef == multiNodeItemRef)
+
+            // Inline multi-branch `items` choice declaring its own sibling `properties` (no
+            // inherited base) and inherited `propertyCanonicalPrefixes` object properties both
+            // reuse `inProgressInlineNamed` / `namedReferences` by canonical pointer in O(1) depth.
+            var siblingBlockDefs: [String: Value] = [:]
+            var siblingBlockBranches: [Value] = []
+            for i in 0..<8 {
+                siblingBlockBranches.append(["$ref": .string("#/$defs/SB\(i)")])
+                siblingBlockDefs["SB\(i)"] = [
+                    "type": "object",
+                    "properties": [
+                        "val": ["type": "string"],
+                        "children": ["$ref": "#/$defs/SiblingBlockList"],
+                    ],
+                ]
+            }
+            siblingBlockDefs["SiblingBlockList"] = [
+                "type": "array",
+                "items": [
+                    "properties": [
+                        "shared": [
+                            "type": "object",
+                            "properties": ["node": ["$ref": "#/$defs/SB0"]],
+                        ]
+                    ],
+                    "anyOf": .array(siblingBlockBranches),
+                ],
+            ]
+            let siblingBlockSchema = try converted([
+                "type": "object",
+                "properties": ["blocks": ["$ref": "#/$defs/SiblingBlockList"]],
+                "$defs": .object(siblingBlockDefs),
+            ])
+            let siblingBlockItemRef = try #require(
+                property("blocks", of: siblingBlockSchema)?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+            let sb0ChildrenRef = try #require(
+                siblingBlockSchema.objectValue?["$defs"]?.objectValue?["SB0"]?.objectValue?["properties"]?
+                    .objectValue?["children"]?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+            #expect(siblingBlockItemRef == sb0ChildrenRef)
+            // Verify inherited `shared` property under `SiblingBlockList/items/properties/shared`
+            // converts cleanly alongside merged `$ref` branches.
+            #expect(objectDeclaring("node", in: siblingBlockSchema) != nil)
+
+            // Non-redirected inline object choice branches inheriting sibling `shared` exercise
+            // canonical-pointer keying (`effectiveCanonical != pointer`) in `convert()` so `shared`
+            // is promoted once into `$defs` and reused across both branches and `Node.sharedRef`.
+            let inheritedCanonReuseSchema = try converted([
+                "type": "object",
+                "properties": ["list": ["$ref": "#/$defs/InlineChoiceArr"]],
+                "$defs": [
+                    "InlineChoiceArr": [
+                        "type": "array",
+                        "items": [
+                            "properties": [
+                                "shared": [
+                                    "type": "object",
+                                    "properties": ["back": ["$ref": "#/$defs/Node"]],
+                                ]
+                            ],
+                            "anyOf": [
+                                ["type": "object", "properties": ["a": ["type": "string"]]],
+                                ["type": "object", "properties": ["b": ["type": "integer"]]],
+                            ],
+                        ],
+                    ],
+                    "Node": [
+                        "type": "object",
+                        "properties": [
+                            "list": ["$ref": "#/$defs/InlineChoiceArr"],
+                            "sharedRef": ["$ref": "#/$defs/InlineChoiceArr/items/properties/shared"],
+                        ],
+                    ],
+                ],
+            ])
+            let nodeSharedRef = try #require(
+                inheritedCanonReuseSchema.objectValue?["$defs"]?.objectValue?["Node"]?.objectValue?["properties"]?
+                    .objectValue?["sharedRef"]?.objectValue?["$ref"]?.stringValue)
+            let branch0Obj = try #require(objectDeclaring("a", in: inheritedCanonReuseSchema))
+            let branch1Obj = try #require(objectDeclaring("b", in: inheritedCanonReuseSchema))
+            #expect(branch0Obj["properties"]?.objectValue?["shared"]?.objectValue?["$ref"]?.stringValue == nodeSharedRef)
+            #expect(branch1Obj["properties"]?.objectValue?["shared"]?.objectValue?["$ref"]?.stringValue == nodeSharedRef)
+
+            // Named `$ref` wrappers (`allOf` and single-branch nullable `anyOf`) around a
+            // multi-type `["object", "string", "null"]` schema whose property references the inner
+            // pointer must not let the synthesized single-type `object` branch claim or poison
+            // `namedReferences` for the inner multi-type canonical pointer, while still retaining
+            // `.descendantsOnly` reuse so inline descendant properties (`nested`) deduplicate via
+            // `namedReferences` rather than downgrading to `.disallowed`.
+            for (wrapKey, wrapDef, innerRef): (String, Value, String) in [
+                (
+                    "WrapAllOf",
+                    [
+                        "allOf": [
+                            [
+                                "type": ["object", "string", "null"],
+                                "required": ["self"],
+                                "properties": [
+                                    "self": ["$ref": "#/$defs/WrapAllOf/allOf/0"],
+                                    "nested": ["type": "object", "properties": ["k": ["type": "string"]]],
+                                ],
+                            ]
+                        ]
+                    ],
+                    "#/$defs/WrapAllOf/allOf/0"
+                ),
+                (
+                    "WrapAnyOf",
+                    [
+                        "anyOf": [
+                            [
+                                "type": ["object", "string", "null"],
+                                "required": ["self"],
+                                "properties": [
+                                    "self": ["$ref": "#/$defs/WrapAnyOf/anyOf/0"],
+                                    "nested": ["type": "object", "properties": ["k": ["type": "string"]]],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ]
+                    ],
+                    "#/$defs/WrapAnyOf/anyOf/0"
+                ),
+            ] {
+                let multiWrapSchema = try converted([
+                    "type": "object",
+                    "required": ["a_wrapped", "z_direct"],
+                    "properties": [
+                        "a_nested": ["$ref": .string("\(innerRef)/properties/nested")],
+                        "a_wrapped": ["$ref": .string("#/$defs/\(wrapKey)")],
+                        "z_direct": ["$ref": .string(innerRef)],
+                    ],
+                    "$defs": [wrapKey: wrapDef],
+                ])
+                let rootReq = multiWrapSchema.objectValue?["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                #expect(!rootReq.contains("a_wrapped"))
+                #expect(!rootReq.contains("z_direct"))
+                let nestedRef = try #require(
+                    property("a_nested", of: multiWrapSchema)?.objectValue?["$ref"]?.stringValue)
+                let directRef = try #require(
+                    property("z_direct", of: multiWrapSchema)?.objectValue?["$ref"]?.stringValue)
+                let directDefName = String(directRef.dropFirst("#/$defs/".count))
+                let directDef = try #require(multiWrapSchema.objectValue?["$defs"]?.objectValue?[directDefName])
+                let directChoices = try #require(directDef.objectValue?["anyOf"]?.arrayValue)
+                #expect(directChoices.count == 2)
+                #expect(directChoices.contains(["type": "string"]))
+                let selfObj = try #require(objectDeclaring("self", in: multiWrapSchema))
+                let selfReq = selfObj["required"]?.arrayValue?.compactMap(\.stringValue) ?? []
+                #expect(!selfReq.contains("self"))
+                #expect(selfObj["properties"]?.objectValue?["self"]?.objectValue?["$ref"]?.stringValue == directRef)
+                #expect(selfObj["properties"]?.objectValue?["nested"]?.objectValue?["$ref"]?.stringValue == nestedRef)
+            }
+
+            // Inline multi-branch `items` choice with empty base containing a nested sibling-property
+            // single-branch choice (direct or wrapped in single-element `allOf`) forwards
+            // `hasInlineNamedAnchor` so guarded `$ref` leaves release the enclosing array wrapper.
+            for (arrName, branch0): (String, Value) in [
+                (
+                    "EmptyBaseArr",
+                    [
+                        "properties": ["kind": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                    ]
+                ),
+                (
+                    "AllOfBranchArr",
+                    [
+                        "allOf": [
+                            [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                            ]
+                        ]
+                    ]
+                ),
+            ] {
+                let emptyBaseSchema = try converted([
+                    "type": "object",
+                    "properties": ["items": ["$ref": .string("#/$defs/\(arrName)")]],
+                    "$defs": [
+                        arrName: [
+                            "type": "array",
+                            "items": ["anyOf": [branch0, ["type": "string"]]],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": .string("#/$defs/\(arrName)")]],
+                        ],
+                    ],
+                ])
+                let rootItemsRef = try #require(
+                    property("items", of: emptyBaseSchema)?.objectValue?["items"]?.objectValue?["$ref"]?.stringValue)
+                let mergedObj = try #require(objectDeclaring("children", in: emptyBaseSchema))
+                let childrenItemsRef = try #require(
+                    mergedObj["properties"]?.objectValue?["children"]?.objectValue?["items"]?.objectValue?["$ref"]?
+                        .stringValue)
+                #expect(childrenItemsRef == rootItemsRef)
+            }
+
+            // `.notObject` fallback in `convertChoiceBranch()` (e.g. a branch carrying a shadowed
+            // non-object `type` alongside `anyOf`) also forwards `hasInlineNamedAnchor`.
+            let shadowedNotObjectSchema = try converted([
+                "type": "object",
+                "properties": ["items": ["$ref": "#/$defs/ShadowedBranchArr"]],
+                "$defs": [
+                    "ShadowedBranchArr": [
+                        "type": "array",
+                        "items": [
+                            "properties": ["outer": ["type": "string"]],
+                            "anyOf": [
+                                [
+                                    "type": "string",
+                                    "properties": ["kind": ["type": "string"]],
+                                    "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                                ],
+                                ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                            ],
+                        ],
+                    ],
+                    "SB0": [
+                        "type": "object",
+                        "properties": ["children": ["$ref": "#/$defs/ShadowedBranchArr"]],
+                    ],
+                ],
+            ])
+            let shadowedRootItemsRef = try #require(
+                property("items", of: shadowedNotObjectSchema)?.objectValue?["items"]?.objectValue?["$ref"]?
+                    .stringValue)
+            let shadowedMergedObj = try #require(objectDeclaring("children", in: shadowedNotObjectSchema))
+            let shadowedChildrenRef = try #require(
+                shadowedMergedObj["properties"]?.objectValue?["children"]?.objectValue?["items"]?.objectValue?["$ref"]?
+                    .stringValue)
+            #expect(shadowedChildrenRef == shadowedRootItemsRef)
+
+            // (7) Entry-order budget parity: re-entering an in-progress unnamed wrapper does not
+            // double-charge null-choice or keyword-list budgets across `classifyNamedTarget`/`convert`.
+            let sixHundredNulls = Array(repeating: Value.object(["type": "null"]), count: 600)
+            var nullBudgetConverter = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/NullableTree"]],
+                    "$defs": [
+                        "NullableTree": ["anyOf": .array(sixHundredNulls + [["$ref": "#/$defs/Tree"]])],
+                        "Tree": [
+                            "type": "object",
+                            "properties": ["child": ["$ref": "#/$defs/NullableTree"]],
+                        ],
+                    ],
+                ], rootName: "t")
+            _ = try nullBudgetConverter.convertRoot()
+            #expect(nullBudgetConverter.isNamedNullChoices == 600)
+
+            let tenThousandArrayTypes = Array(repeating: Value.string("array"), count: 10_000)
+            var typeListBudgetConverter = JSONSchemaConverter(
+                document: [
+                    "type": "object",
+                    "properties": ["nodes": ["$ref": "#/$defs/NodeList"]],
+                    "$defs": [
+                        "NodeList": [
+                            "type": .array(tenThousandArrayTypes),
+                            "items": ["$ref": "#/$defs/Node"],
+                        ],
+                        "Node": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/NodeList"]],
+                        ],
+                    ],
+                ], rootName: "t")
+            _ = try typeListBudgetConverter.convertRoot()
+            #expect(typeListBudgetConverter.isNamedKeywordListEntries == 10_000)
+
+            // (8) Sibling-branch `defer` restoration positive controls:
+            // - `object()` and `array()` restore `namedGuardedReferences` after branch 0 so branch 1
+            //   can still release the enclosing wrapper;
+            // - `reference()` restores `guardedActiveReferences` after a non-recursive named sibling
+            //   (`Leaf`) so a subsequent named recursive choice (`Expr`) still releases `Arr`.
+            let siblingObjChoiceSchema = try converted([
+                "type": "object",
+                "properties": ["p": ["$ref": "#/$defs/NullableExpr"]],
+                "$defs": [
+                    "NullableExpr": ["anyOf": [["$ref": "#/$defs/Expr"], ["type": "null"]]],
+                    "Expr": [
+                        "anyOf": [
+                            ["type": "object", "properties": ["v": ["type": "string"]]],
+                            ["type": "object", "properties": ["child": ["$ref": "#/$defs/NullableExpr"]]],
+                        ]
+                    ],
+                ],
+            ])
+            let siblingObjDecl = try #require(objectDeclaring("child", in: siblingObjChoiceSchema))
+            #expect(siblingObjDecl["properties"]?.objectValue?["child"] == ["$ref": "#/$defs/Expr"])
+
+            let siblingArrChoiceSchema = try converted([
+                "type": "object",
+                "properties": ["p": ["$ref": "#/$defs/NullableExpr"]],
+                "$defs": [
+                    "NullableExpr": ["anyOf": [["$ref": "#/$defs/Expr"], ["type": "null"]]],
+                    "Expr": [
+                        "anyOf": [
+                            ["type": "array", "items": ["type": "string"]],
+                            ["type": "array", "items": ["$ref": "#/$defs/NullableExpr"]],
+                        ]
+                    ],
+                ],
+            ])
+            expectWire(
+                try #require(siblingArrChoiceSchema.objectValue?["$defs"]?.objectValue?["Expr"]),
+                matches: [
+                    "anyOf": [
+                        ["type": "array", "items": ["type": "string"]],
+                        ["type": "array", "items": ["$ref": "#/$defs/Expr"]],
+                    ]
+                ])
+
+            let siblingNamedRestoreSchema = try converted([
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/Arr"]],
+                "$defs": [
+                    "Arr": [
+                        "type": "array",
+                        "items": ["anyOf": [["$ref": "#/$defs/Leaf"], ["$ref": "#/$defs/Expr"]]],
+                    ],
+                    "Leaf": ["type": "object", "properties": ["v": ["type": "string"]]],
+                    "Expr": [
+                        "anyOf": [
+                            ["$ref": "#/$defs/Arr"],
+                            ["type": "string"],
+                        ]
+                    ],
+                ],
+            ])
+            let siblingArrExpr = try #require(
+                siblingNamedRestoreSchema.objectValue?["$defs"]?.objectValue?["Expr"]?.objectValue?["anyOf"]?
+                    .arrayValue)
+            #expect(siblingArrExpr.count == 2)
+            #expect(siblingArrExpr[0].objectValue?["type"] == "array")
+            #expect(siblingArrExpr[1] == ["type": "string"])
+
+            // (9) Adversarial negative controls: stale-guard non-leakage, unnamed-only cycles,
+            // `defer` restoration across named targets, and unguarded choice cycles must all fail
+            // closed with `.invalidReference` (never `.tooDeep` or `.tooLarge`).
+            for branchOrder: [Value] in [
+                [["$ref": "#/$defs/Node"], ["$ref": "#/$defs/BadArr"]],
+                [["$ref": "#/$defs/BadArr"], ["$ref": "#/$defs/Node"]],
+            ] {
+                let staleGuardError = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["x": ["$ref": "#/$defs/BadArr"]],
+                            "$defs": [
+                                "BadArr": [
+                                    "type": "array",
+                                    "items": ["anyOf": .array(branchOrder)],
+                                ],
+                                "Node": [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/BadArr"]],
+                                ],
+                            ],
+                        ], name: "t")
+                }
+                #expect(staleGuardError?.reason == .invalidReference)
+            }
+
+            let negativeSchemas: [Value] = [
+                // Direct unnamed array self-cycle with no named target.
+                [
+                    "type": "object",
+                    "properties": ["a": ["$ref": "#/$defs/Arr"]],
+                    "$defs": [
+                        "Arr": ["type": "array", "items": ["$ref": "#/$defs/Arr"]]
+                    ],
+                ],
+                // Unnamed array wrapping an inline object (not a named `$ref` target).
+                [
+                    "type": "object",
+                    "properties": ["a": ["$ref": "#/$defs/Arr"]],
+                    "$defs": [
+                        "Arr": [
+                            "type": "array",
+                            "items": [
+                                "type": "object",
+                                "properties": ["self": ["$ref": "#/$defs/Arr"]],
+                            ],
+                        ]
+                    ],
+                ],
+                // Unnamed array self-cycle nested inside a guarded named object.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/OuterWrapper"]],
+                    "$defs": [
+                        "OuterWrapper": ["anyOf": [["$ref": "#/$defs/Node"], ["type": "null"]]],
+                        "Node": [
+                            "type": "object",
+                            "properties": ["bad": ["$ref": "#/$defs/BadArr"]],
+                        ],
+                        "BadArr": ["type": "array", "items": ["$ref": "#/$defs/BadArr"]],
+                    ],
+                ],
+                // `defer` restoration after a named sibling branch (`Leaf`) inside `Arr`'s items
+                // must keep `Arr` blocked on branch 1.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/Arr"]],
+                    "$defs": [
+                        "Arr": [
+                            "type": "array",
+                            "items": ["anyOf": [["$ref": "#/$defs/Leaf"], ["$ref": "#/$defs/Arr"]]],
+                        ],
+                        "Leaf": ["type": "object", "properties": ["v": ["type": "string"]]],
+                    ],
+                ],
+                // Unguarded choice cycle reached through a guarded array must still fail closed.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/Arr"]],
+                    "$defs": [
+                        "Arr": ["type": "array", "items": ["$ref": "#/$defs/A"]],
+                        "A": ["anyOf": [["type": "null"], ["$ref": "#/$defs/B"]]],
+                        "B": ["anyOf": [["$ref": "#/$defs/A"], ["type": "string"]]],
+                    ],
+                ],
+                // `defer` restoration in `convertLeafChoiceBranch` after a merged `$ref` sibling
+                // branch (`SB0`) must keep `BadSiblingArr` blocked on branch 1.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadSiblingArr"]],
+                    "$defs": [
+                        "BadSiblingArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/SB0"], ["$ref": "#/$defs/BadSiblingArr"]],
+                            ],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/BadSiblingArr"]],
+                        ],
+                    ],
+                ],
+                // Unanchored single-branch nullable sibling-property choice (`hasInlineNamedAnchor == false`)
+                // in `convertLeafChoiceBranch` must fail closed with `.invalidReference` instead of
+                // releasing `SingleBranchArr` and recursing until `.tooDeep`.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/SingleBranchArr"]],
+                    "$defs": [
+                        "SingleBranchArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                            ],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/SingleBranchArr"]],
+                        ],
+                    ],
+                ],
+                // Unguarded sibling-branch cycle after merging `SB0` through `convertChoiceBranch`'s
+                // empty-base path (`hasInlineNamedAnchor == true`) must still fail with `.invalidReference`.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadEmptyBaseArr"]],
+                    "$defs": [
+                        "BadEmptyBaseArr": [
+                            "type": "array",
+                            "items": [
+                                "anyOf": [
+                                    [
+                                        "properties": ["kind": ["type": "string"]],
+                                        "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                                    ],
+                                    ["$ref": "#/$defs/BadEmptyBaseArr"],
+                                ]
+                            ],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/BadEmptyBaseArr"]],
+                        ],
+                    ],
+                ],
+                // Unguarded sibling-branch cycle after merging `SB0` through `convertAllOf`
+                // (`hasInlineNamedAnchor == true`) must still fail with `.invalidReference`.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadAllOfArr"]],
+                    "$defs": [
+                        "BadAllOfArr": [
+                            "type": "array",
+                            "items": [
+                                "anyOf": [
+                                    [
+                                        "allOf": [
+                                            [
+                                                "properties": ["kind": ["type": "string"]],
+                                                "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                                            ]
+                                        ]
+                                    ],
+                                    ["$ref": "#/$defs/BadAllOfArr"],
+                                ]
+                            ],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/BadAllOfArr"]],
+                        ],
+                    ],
+                ],
+                // Unguarded sibling-branch cycle after merging `SB0` through `convertChoiceBranch`'s
+                // `.notObject` shadowed-type path (`hasInlineNamedAnchor == true`) must still fail
+                // with `.invalidReference`.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadShadowedArr"]],
+                    "$defs": [
+                        "BadShadowedArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["outer": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "type": "string",
+                                        "properties": ["kind": ["type": "string"]],
+                                        "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                                    ],
+                                    ["$ref": "#/$defs/BadShadowedArr"],
+                                ],
+                            ],
+                        ],
+                        "SB0": [
+                            "type": "object",
+                            "properties": ["children": ["$ref": "#/$defs/BadShadowedArr"]],
+                        ],
+                    ],
+                ],
+                // Direct unnamed mutual `$ref` / `allOf` cycle with no guarded boundary or named target.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/A"]],
+                    "$defs": [
+                        "A": ["allOf": [["$ref": "#/$defs/B"]]],
+                        "B": ["anyOf": [["$ref": "#/$defs/A"], ["type": "null"]]],
+                    ],
+                ],
+            ]
+            for negativeSchema in negativeSchemas {
+                let err = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(jsonSchema: negativeSchema, name: "t")
+                }
+                #expect(err?.reason == .invalidReference)
+            }
+        }
+
         @Test("Maps, untyped subschemas, and GeneratedContent name collisions are handled")
         @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
         func anyJSONAndNameReservation() throws {
@@ -2560,7 +3397,7 @@ import Testing
             #expect(overLeafTypeError?.pointer == "/$defs/T/type")
             #expect(overLeafTypeConverter.isNamedKeywordListEntries == 50_000)
 
-            // (6) `$ref` cycle tracking in `isNamed`: checking `activeChoiceReferences`,
+            // (6) `$ref` cycle tracking in `isNamed`: checking `activeReferences`,
             // `inlinedChoicePointers`, and `visited` short-circuits a direct self-cycle before
             // inspecting shadowed `type`, and charges an indirect cycle's `type` list once on
             // the forward hop without double-charging the back-edge.
@@ -2707,7 +3544,7 @@ import Testing
             #expect(cyclicInBudgetReq.isNamedKeywordListEntries == 9_000)
 
             // Mutual unnamed cycle `A -> B -> A` (`A` has 600 nulls, `B` has sibling `properties`):
-            // `isNamed(B)` checks `activeChoiceReferences` in `resolveObjectChoiceBranch` so it does
+            // `isNamed(B)` checks `activeReferences` in `resolveObjectChoiceBranch` so it does
             // not re-scan `A`'s 600 nulls into `.tooLarge`, throwing `.invalidReference` at `/$defs/B/anyOf/0/$ref`.
             var mutualInBudgetCycle = JSONSchemaConverter(
                 document: [
@@ -2806,7 +3643,7 @@ import Testing
                 ], name: "t")
 
             // Property-guarded recursive alias (`Alias -> Node -> child: NullableAlias -> Alias`):
-            // `activeChoiceReferences` excludes `namedGuardedReferences` once inside `object()`'s
+            // `activeReferences` excludes `namedGuardedReferences` once inside `object()`'s
             // property loop so valid recursive aliases convert, while an unguarded named multi-branch
             // choice (`A(600 nulls) -> B([$ref A, string])`) still throws `.invalidReference`.
             _ = try GenerationSchema(
@@ -3046,7 +3883,7 @@ import Testing
                 #expect(restoreErr?.message == "Cyclic choice $ref expansion is not supported")
             }
 
-            // `activeChoiceReferences` `defer` restoration across `object()` and `array()` when an
+            // `activeReferences` `defer` restoration across `object()` and `array()` when an
             // unnamed `$ref` alias targets a sibling-property choice: branch 0 subtracts `/$defs/Alias`
             // via `namedGuardedReferences`, and branch 1 must still block `/$defs/Alias` directly in
             // `resolveObjectChoiceBranch` rather than following through to `/$defs/Alias/$ref`.
@@ -3266,7 +4103,7 @@ import Testing
             #expect(emptyBaseInnerEntryAllOfError?.pointer == "/$defs/A/allOf/0")
             #expect(emptyBaseInnerEntryAllOf.isNamedNullChoices == 600)
 
-            // Named multi-branch inner-entry cycles (`isNamed == true`, leaving `activeChoiceReferences`
+            // Named multi-branch inner-entry cycles (`isNamed == true`, leaving `activeReferences`
             // empty) directly exercise `isNamed`'s `inlinedChoicePointers` guards at `allOf/0`,
             // `onlyPointer`, and `resolveObjectChoiceBranch`'s `BlockedPointers` (via `$ref` and `allOf/0`).
             let namedInnerEntryCases: [(doc: Value, expectedPointer: String)] = [

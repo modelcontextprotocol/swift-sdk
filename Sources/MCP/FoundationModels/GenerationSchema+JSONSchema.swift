@@ -124,10 +124,10 @@ import Foundation
         ///   without exactly one schema, has an unknown `type`, accepts only
         ///   `null`, has contradictory bounds (`minimum > maximum` or
         ///   `minItems > maxItems`) or `minItems > 1000`, has a recursive
-        ///   reference that does not target a named object or multi-branch
-        ///   choice separated by an object property or array items boundary, or
-        ///   has a `$ref` outside the document. `SchemaError` when the framework
-        ///   refuses the converted schema.
+        ///   reference cycle that does not cross both a named object or
+        ///   multi-branch choice definition and an object property or array
+        ///   items boundary, or has a `$ref` outside the document. `SchemaError`
+        ///   when the framework refuses the converted schema.
         public init(jsonSchema: Value, name: String) throws {
             var converter = JSONSchemaConverter(document: jsonSchema, rootName: name)
             let root = try converter.convertRoot()
@@ -174,6 +174,8 @@ import Foundation
             /// `true` when resolution followed a `$ref` or single-item `allOf`, detaching the
             /// resolved keywords from the caller's JSON Pointer.
             var redirected: Bool
+            /// `true` when resolution followed at least one `$ref` to another schema definition.
+            var followedRef: Bool
             /// `true` when `current["type"]` was an array already charged and normalized.
             var normalizedTypeArray: Bool
             /// Canonical JSON Pointers traversed while resolving this branch (`$ref` and `allOf/0` hops).
@@ -239,6 +241,40 @@ import Foundation
             }
         }
 
+        private struct GuardedBoundaryState {
+            let activeReferences: Set<String>
+            let namedGuardedReferences: Set<String>
+            let guardedActiveReferences: Set<String>
+            let inlinedChoicePointers: Set<String>
+            let rootHints: ChoiceHints?
+
+            init(
+                activeReferences: Set<String>,
+                namedGuardedReferences: Set<String>,
+                guardedActiveReferences: Set<String>,
+                inlinedChoicePointers: Set<String>,
+                rootHints: ChoiceHints?
+            ) {
+                self.activeReferences = activeReferences
+                self.namedGuardedReferences = namedGuardedReferences
+                self.guardedActiveReferences = guardedActiveReferences
+                self.inlinedChoicePointers = inlinedChoicePointers
+                self.rootHints = rootHints
+            }
+        }
+
+        private struct InlineNamedEntry {
+            let name: String
+            let nullable: Bool
+            var referenced: Bool
+
+            init(name: String, nullable: Bool, referenced: Bool = false) {
+                self.name = name
+                self.nullable = nullable
+                self.referenced = referenced
+            }
+        }
+
         let document: Value
         let rootName: String
         private let effectiveRootName: String
@@ -247,15 +283,30 @@ import Foundation
 
         /// Named target schemas converted (or in progress), keyed by canonical JSON Pointer.
         private var namedReferences: [String: (name: String, nullable: Bool)] = [:]
+        /// Inline named schemas (`object`, multi-branch `choice`, multi-type) currently being
+        /// converted at a canonical pointer, promoted into `dependencies` and `namedReferences`
+        /// if re-entered while on the call stack (for example through an unnamed array wrapper).
+        private var inProgressInlineNamed: [String: InlineNamedEntry] = [:]
         /// Unnamed target schemas converted once and inlined, keyed by canonical JSON Pointer.
         private var inlined: [String: Converted] = [:]
-        /// Unnamed `$ref` pointers currently on the call stack, to detect cycles.
+        /// Unnamed `$ref` target pointers currently executing `convert()` in `reference()`; used
+        /// to skip redundant `classifyNamedTarget` scans on guarded recursive re-entry.
+        private var inProgressUnnamed: Set<String> = []
+        /// Canonical pointers already charged on the active call stack, so guarded recursive
+        /// re-entry of an in-progress unnamed wrapper does not double-charge budgets.
+        private var activeChargedPointers: Set<String> = []
+        /// Unnamed `$ref` pointers currently on the call stack that have not yet crossed both a
+        /// named definition (`namedReferences`, or a `$ref`-resolved leaf choice branch anchored by
+        /// `inProgressInlineNamed`) and an `object()`/`array()` boundary.
         private var activeReferences: Set<String> = []
-        /// Subset of `activeReferences` not yet guarded by crossing an `object()`/`array()`
-        /// boundary inside a `namedReferences` definition; used as choice-expansion `blockedPointers`.
-        private var activeChoiceReferences: Set<String> = []
-        /// Snapshot of `activeReferences` guarded by an enclosing `namedReferences` definition.
+        /// Subset of `activeReferences` that have crossed an enclosing named definition
+        /// (`namedReferences`, or a `$ref`-resolved leaf choice branch anchored by
+        /// `inProgressInlineNamed`) and await an `object()`/`array()` boundary before release.
         private var namedGuardedReferences: Set<String> = []
+        /// Subset of `activeReferences` that have crossed an `object()`/`array()` boundary and await
+        /// an enclosing named definition (`namedReferences`, or a `$ref`-resolved leaf choice branch
+        /// anchored by `inProgressInlineNamed`) before release.
+        private var guardedActiveReferences: Set<String> = []
         /// Canonical JSON Pointers of `allOf`/`anyOf`/`oneOf` nodes and the `$ref` targets
         /// followed into them along the current unguarded choice-expansion path; `reference()`
         /// rejects any target in this set. Mutated in place with `defer` removal and reset at
@@ -584,14 +635,17 @@ import Foundation
         }
 
         private mutating func mergeObjectBase(
-            _ base: ObjectBase, with branch: [String: Value], at pointer: String, canonicalPrefix: String?
+            _ base: ObjectBase, with branch: [String: Value], at pointer: String, canonicalPrefix: String?,
+            skipKeywordListCharge: Bool = false
         ) throws -> ObjectBase {
             let chargePointer = canonicalPrefix ?? pointer
-            if let branchReq = branch["required"]?.arrayValue {
-                try addKeywordListEntries(branchReq.count, at: "\(chargePointer)/required")
-            }
-            if let branchOrder = branch["x-order"]?.arrayValue {
-                try addKeywordListEntries(branchOrder.count, at: "\(chargePointer)/x-order")
+            if !skipKeywordListCharge {
+                if let branchReq = branch["required"]?.arrayValue {
+                    try addKeywordListEntries(branchReq.count, at: "\(chargePointer)/required")
+                }
+                if let branchOrder = branch["x-order"]?.arrayValue {
+                    try addKeywordListEntries(branchOrder.count, at: "\(chargePointer)/x-order")
+                }
             }
             guard let merged = base.merged(
                 with: branch, canonicalPrefix: canonicalPrefix, maxProperties: Self.maxNodes)
@@ -713,6 +767,7 @@ import Foundation
             inheritedBase: ObjectBase = ObjectBase(), reuse: NamedReferenceReuse = .allowed,
             canonicalPointer: String? = nil,
             propertyCanonicalPrefixes: [String: String?] = [:],
+            hasInlineNamedAnchor: Bool = false,
             skipTypeListCharge: Bool = false, skipTypeListChargePointer: String? = nil,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
@@ -722,21 +777,53 @@ import Foundation
                     pointer: errorPointer, reason: .tooDeep,
                     message: "The schema is nested deeper than \(Self.maxDepth) levels")
             }
-            if !reserved, reuse == .allowed, !pointer.isEmpty, inheritedBase.isEmpty,
-                let existing = namedReferences[pointer]
-            {
-                if reachesBlockedChoicePointer(from: pointer) {
-                    throw JSONSchemaError(
-                        pointer: errorPointer, reason: .invalidReference,
-                        message: "Cyclic choice $ref expansion is not supported")
+            let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
+            let chargeCanon: String? =
+                (reuse == .allowed && inheritedBase.isEmpty && !(effectiveCanonical?.isEmpty ?? true))
+                ? effectiveCanonical : nil
+            let alreadyCharged = chargeCanon.map { activeChargedPointers.contains($0) } ?? false
+            if !reserved, let canon = chargeCanon {
+                if let existing = namedReferences[canon] {
+                    if reachesBlockedChoicePointer(from: canon) {
+                        throw JSONSchemaError(
+                            pointer: errorPointer, reason: .invalidReference,
+                            message: "Cyclic choice $ref expansion is not supported")
+                    }
+                    if !alreadyCharged {
+                        try addNodes(1, at: errorPointer)
+                    }
+                    return Converted(
+                        schema: DynamicGenerationSchema(referenceTo: existing.name),
+                        nullable: existing.nullable,
+                        nodeCount: 1)
                 }
-                try addNodes(1, at: errorPointer)
-                return Converted(
-                    schema: DynamicGenerationSchema(referenceTo: existing.name),
-                    nullable: existing.nullable,
-                    nodeCount: 1)
+                if var inProgress = inProgressInlineNamed[canon] {
+                    if reachesBlockedChoicePointer(from: canon) {
+                        throw JSONSchemaError(
+                            pointer: errorPointer, reason: .invalidReference,
+                            message: "Cyclic choice $ref expansion is not supported")
+                    }
+                    inProgress.referenced = true
+                    inProgressInlineNamed[canon] = inProgress
+                    if !alreadyCharged {
+                        try addNodes(1, at: errorPointer)
+                    }
+                    return Converted(
+                        schema: DynamicGenerationSchema(referenceTo: inProgress.name),
+                        nullable: inProgress.nullable,
+                        nodeCount: 1)
+                }
             }
-            try addNodes(1, at: errorPointer)
+            var insertedChargeCanon: String?
+            if !alreadyCharged {
+                try addNodes(1, at: errorPointer)
+                if let chargeCanon, activeChargedPointers.insert(chargeCanon).inserted {
+                    insertedChargeCanon = chargeCanon
+                }
+            }
+            defer {
+                if let insertedChargeCanon { activeChargedPointers.remove(insertedChargeCanon) }
+            }
             let keywords: [String: Value]
             switch schema {
             case .bool(true):
@@ -752,7 +839,6 @@ import Foundation
                     pointer: errorPointer, reason: .invalidSchema,
                     message: "A schema must be an object or a boolean")
             }
-            let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
             if let ref = keywords["$ref"] {
                 guard let ref = ref.stringValue else {
                     throw JSONSchemaError(
@@ -767,31 +853,36 @@ import Foundation
                 return try convertAllOf(
                     allOf, at: pointer, errorPointer: errorPointer, effectiveCanonical: effectiveCanonical,
                     name: name, reserved: reserved, depth: depth, inheritedBase: inheritedBase,
-                    reuse: reuse, skipTypeListChargePointer: skipTypeListChargePointer)
+                    reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    skipTypeListChargePointer: skipTypeListChargePointer)
             }
             for keyword in ["anyOf", "oneOf"] {
                 if let choices = keywords[keyword] {
                     let base = try mergeObjectBase(
-                        inheritedBase, with: keywords, at: pointer, canonicalPrefix: effectiveCanonical)
+                        inheritedBase, with: keywords, at: pointer, canonicalPrefix: effectiveCanonical,
+                        skipKeywordListCharge: alreadyCharged)
                     return try choice(
                         choices, base: base, keyword: keyword,
                         description: keywords["description"]?.stringValue,
                         at: pointer, name: name, reserved: reserved, depth: depth,
                         reuse: reuse,
-                        canonicalPointer: effectiveCanonical)
+                        canonicalPointer: effectiveCanonical,
+                        hasInheritedBase: !inheritedBase.isEmpty,
+                        hasInlineNamedAnchor: hasInlineNamedAnchor,
+                        skipNullCharge: alreadyCharged)
                 }
             }
             if let values = keywords["enum"] {
                 return try enumeration(
                     values, keywords, at: pointer, chargePointer: errorPointer,
-                    name: name, reserved: reserved)
+                    name: name, reserved: reserved, skipListCharge: alreadyCharged)
             }
             if let value = keywords["const"] {
                 return try convertConst(value, errorPointer: errorPointer)
             }
             let (types, nullable) = try resolveSchemaTypes(
                 keywords, at: pointer, errorPointer: errorPointer,
-                skipTypeListCharge: skipTypeListCharge,
+                skipTypeListCharge: skipTypeListCharge || alreadyCharged,
                 skipTypeListChargePointer: skipTypeListChargePointer)
             if types.isEmpty {
                 return Converted(schema: Self.anyJSON)
@@ -801,7 +892,9 @@ import Foundation
                     types, keywords, nullable: nullable, at: pointer, errorPointer: errorPointer,
                     effectiveCanonical: effectiveCanonical, name: name, reserved: reserved, depth: depth,
                     reuse: reuse, propertyCanonicalPrefixes: propertyCanonicalPrefixes,
-                    skipRequiredCharge: skipRequiredCharge, skipOrderCharge: skipOrderCharge)
+                    skipNodeCharge: alreadyCharged,
+                    skipRequiredCharge: skipRequiredCharge || alreadyCharged,
+                    skipOrderCharge: skipOrderCharge || alreadyCharged)
             }
             var converted: Converted
             switch types[0] {
@@ -810,8 +903,9 @@ import Foundation
                     keywords, at: pointer, name: name, reserved: reserved, isRoot: false, depth: depth,
                     reuse: reuse, canonicalPointer: effectiveCanonical,
                     propertyCanonicalPrefixes: propertyCanonicalPrefixes,
-                    skipRequiredCharge: skipRequiredCharge,
-                    skipOrderCharge: skipOrderCharge)
+                    nullable: nullable,
+                    skipRequiredCharge: skipRequiredCharge || alreadyCharged,
+                    skipOrderCharge: skipOrderCharge || alreadyCharged)
             case "array":
                 converted = try array(
                     keywords, at: pointer, name: name, depth: depth,
@@ -821,8 +915,8 @@ import Foundation
                     types[0], keywords, at: pointer, name: name, reserved: reserved, depth: depth,
                     reuse: reuse, canonicalPointer: effectiveCanonical,
                     propertyCanonicalPrefixes: propertyCanonicalPrefixes,
-                    skipRequiredCharge: skipRequiredCharge,
-                    skipOrderCharge: skipOrderCharge)
+                    skipRequiredCharge: skipRequiredCharge || alreadyCharged,
+                    skipOrderCharge: skipOrderCharge || alreadyCharged)
             }
             converted.nullable = converted.nullable || nullable
             return converted
@@ -888,27 +982,50 @@ import Foundation
             at pointer: String, errorPointer: String, effectiveCanonical: String?,
             name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
             propertyCanonicalPrefixes: [String: String?],
+            skipNodeCharge: Bool = false,
             skipRequiredCharge: Bool, skipOrderCharge: Bool
         ) throws -> Converted {
             let schemaName = reserved ? name : unique(name)
+            var registeredInlineCanon: String?
+            if !reserved, reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
+                inProgressInlineNamed[canon] == nil
+            {
+                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                registeredInlineCanon = canon
+            }
+            defer {
+                if let registeredInlineCanon { inProgressInlineNamed.removeValue(forKey: registeredInlineCanon) }
+            }
             var choices: [DynamicGenerationSchema] = []
             var nodes = 1
+            let branchReuse: NamedReferenceReuse = reuse == .disallowed ? .disallowed : .descendantsOnly
             for type in types {
                 var single = keywords
                 single["type"] = .string(type)
-                try addNodes(1, at: errorPointer)
+                if !skipNodeCharge {
+                    try addNodes(1, at: errorPointer)
+                }
                 let branch = try typed(
                     type, single, at: pointer, name: "\(schemaName).\(type)", depth: depth + 1,
-                    reuse: reuse, canonicalPointer: effectiveCanonical,
+                    reuse: branchReuse, canonicalPointer: effectiveCanonical,
                     propertyCanonicalPrefixes: propertyCanonicalPrefixes,
                     skipRequiredCharge: skipRequiredCharge,
                     skipOrderCharge: skipOrderCharge)
                 choices.append(branch.schema)
                 nodes += branch.nodeCount
             }
+            let built = DynamicGenerationSchema(
+                name: schemaName, description: keywords["description"]?.stringValue, anyOf: choices)
+            if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
+                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                dependencies.append(built)
+                return Converted(
+                    schema: DynamicGenerationSchema(referenceTo: schemaName),
+                    nullable: nullable,
+                    nodeCount: 1)
+            }
             return Converted(
-                schema: DynamicGenerationSchema(
-                    name: schemaName, description: keywords["description"]?.stringValue, anyOf: choices),
+                schema: built,
                 nullable: nullable,
                 nodeCount: nodes)
         }
@@ -916,7 +1033,8 @@ import Foundation
         private mutating func convertAllOf(
             _ allOf: Value, at pointer: String, errorPointer: String, effectiveCanonical: String?,
             name: String, reserved: Bool, depth: Int, inheritedBase: ObjectBase,
-            reuse: NamedReferenceReuse, skipTypeListChargePointer: String?
+            reuse: NamedReferenceReuse, hasInlineNamedAnchor: Bool = false,
+            skipTypeListChargePointer: String?
         ) throws -> Converted {
             guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
                 throw JSONSchemaError(
@@ -938,7 +1056,7 @@ import Foundation
                     addedCanon = canon
                 }
                 let childCanon = "\(canon)/allOf/0"
-                if activeChoiceReferences.contains(childCanon) || inlinedChoicePointers.contains(childCanon) {
+                if activeReferences.contains(childCanon) || inlinedChoicePointers.contains(childCanon) {
                     throw JSONSchemaError(
                         pointer: childCanon, reason: .invalidReference,
                         message: "Cyclic choice $ref expansion is not supported")
@@ -952,6 +1070,7 @@ import Foundation
                 schemas[0], at: "\(pointer)/allOf/0", name: name, reserved: reserved, depth: depth + 1,
                 inheritedBase: inheritedBase, reuse: reuse,
                 canonicalPointer: nextCanonical,
+                hasInlineNamedAnchor: hasInlineNamedAnchor,
                 skipTypeListChargePointer: skipTypeListChargePointer)
         }
 
@@ -993,11 +1112,35 @@ import Foundation
             }
         }
 
+        private mutating func enterGuardedBoundary() -> GuardedBoundaryState {
+            let saved = GuardedBoundaryState(
+                activeReferences: activeReferences,
+                namedGuardedReferences: namedGuardedReferences,
+                guardedActiveReferences: guardedActiveReferences,
+                inlinedChoicePointers: inlinedChoicePointers,
+                rootHints: rootHints)
+            activeReferences.subtract(namedGuardedReferences)
+            namedGuardedReferences = []
+            guardedActiveReferences = activeReferences
+            inlinedChoicePointers = []
+            rootHints = nil
+            return saved
+        }
+
+        private mutating func restoreGuardedBoundary(_ saved: GuardedBoundaryState) {
+            activeReferences = saved.activeReferences
+            namedGuardedReferences = saved.namedGuardedReferences
+            guardedActiveReferences = saved.guardedActiveReferences
+            inlinedChoicePointers = saved.inlinedChoicePointers
+            rootHints = saved.rootHints
+        }
+
         private mutating func object(
             _ keywords: [String: Value], at pointer: String, name: String, reserved: Bool, isRoot: Bool, depth: Int,
             reuse: NamedReferenceReuse = .allowed,
             canonicalPointer: String? = nil,
             propertyCanonicalPrefixes: [String: String?] = [:],
+            nullable: Bool = false,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
             let description = keywords["description"]?.stringValue
@@ -1015,16 +1158,17 @@ import Foundation
 
             let childReuse = reuse.forChild
             let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
-            let savedActiveChoiceRefs = activeChoiceReferences
-            let savedInlinedChoicePointers = inlinedChoicePointers
-            let savedHints = rootHints
-            activeChoiceReferences.subtract(namedGuardedReferences)
-            inlinedChoicePointers = []
-            rootHints = nil
+            var registeredInlineCanon: String?
+            if !isRoot, !reserved, reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
+                inProgressInlineNamed[canon] == nil
+            {
+                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                registeredInlineCanon = canon
+            }
+            let savedBoundary = enterGuardedBoundary()
             defer {
-                activeChoiceReferences = savedActiveChoiceRefs
-                inlinedChoicePointers = savedInlinedChoicePointers
-                rootHints = savedHints
+                restoreGuardedBoundary(savedBoundary)
+                if let registeredInlineCanon { inProgressInlineNamed.removeValue(forKey: registeredInlineCanon) }
             }
             var converted: [DynamicGenerationSchema.Property] = []
             var nodes = 1
@@ -1049,8 +1193,17 @@ import Foundation
                         schema: property.schema,
                         isOptional: !required.contains(key) || property.nullable))
             }
+            let built = DynamicGenerationSchema(name: schemaName, description: description, properties: converted)
+            if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
+                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                dependencies.append(built)
+                return Converted(
+                    schema: DynamicGenerationSchema(referenceTo: schemaName),
+                    nullable: nullable,
+                    nodeCount: 1)
+            }
             return Converted(
-                schema: DynamicGenerationSchema(name: schemaName, description: description, properties: converted),
+                schema: built,
                 nodeCount: nodes)
         }
 
@@ -1103,17 +1256,8 @@ import Foundation
                 } else if schema.objectValue != nil || schema == .bool(true) {
                     let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
                     let itemsCanonical = effectiveCanonical.map { "\($0)/items" }
-                    let savedActiveChoiceRefs = activeChoiceReferences
-                    let savedInlinedChoicePointers = inlinedChoicePointers
-                    let savedHints = rootHints
-                    activeChoiceReferences.subtract(namedGuardedReferences)
-                    inlinedChoicePointers = []
-                    rootHints = nil
-                    defer {
-                        activeChoiceReferences = savedActiveChoiceRefs
-                        inlinedChoicePointers = savedInlinedChoicePointers
-                        rootHints = savedHints
-                    }
+                    let savedBoundary = enterGuardedBoundary()
+                    defer { restoreGuardedBoundary(savedBoundary) }
                     let element = try convert(
                         schema, at: "\(pointer)/items", name: "\(name).items", depth: depth + 1,
                         reuse: reuse.forChild, canonicalPointer: itemsCanonical)
@@ -1150,12 +1294,15 @@ import Foundation
             _ choices: Value, base: ObjectBase = ObjectBase(), keyword: String, description: String?,
             at pointer: String, name: String, reserved: Bool, depth: Int,
             reuse: NamedReferenceReuse = .allowed,
-            canonicalPointer: String? = nil
+            canonicalPointer: String? = nil,
+            hasInheritedBase: Bool = false,
+            hasInlineNamedAnchor: Bool = false,
+            skipNullCharge: Bool = false
         ) throws -> Converted {
             let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
             let (options, nullable) = try scanChoiceOptions(
                 choices, keyword: keyword, at: pointer, errorPointer: canonicalPointer ?? pointer,
-                effectiveCanonical: effectiveCanonical)
+                effectiveCanonical: effectiveCanonical, skipNullCharge: skipNullCharge)
             var addedChoiceCanon: String?
             if let canon = effectiveCanonical, !canon.isEmpty, inlinedChoicePointers.insert(canon).inserted {
                 addedChoiceCanon = canon
@@ -1167,30 +1314,50 @@ import Foundation
                 recordUnguardedEdge(from: effectiveCanonical, to: options[0].canonicalPointer)
                 var converted = try convertChoiceBranch(
                     options[0], base: base, name: name, reserved: reserved, depth: depth + 1,
-                    reuse: reuse)
+                    reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor)
                 converted.nullable = converted.nullable || nullable
                 return converted
             }
             let schemaName = reserved ? name : unique(name)
+            var registeredInlineCanon: String?
+            if !reserved, reuse == .allowed, !hasInheritedBase, let canon = effectiveCanonical, !canon.isEmpty,
+                inProgressInlineNamed[canon] == nil
+            {
+                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                registeredInlineCanon = canon
+            }
+            defer {
+                if let registeredInlineCanon { inProgressInlineNamed.removeValue(forKey: registeredInlineCanon) }
+            }
+            let choiceHasAnchor = hasInlineNamedAnchor || registeredInlineCanon != nil
             var converted: [DynamicGenerationSchema] = []
             var nodes = 1
             for (index, option) in options.enumerated() {
                 recordUnguardedEdge(from: effectiveCanonical, to: option.canonicalPointer)
                 let branch = try convertChoiceBranch(
                     option, base: base, name: "\(schemaName).\(index)", reserved: false, depth: depth + 1,
-                    reuse: reuse)
+                    reuse: reuse, hasInlineNamedAnchor: choiceHasAnchor)
                 converted.append(branch.schema)
                 nodes += branch.nodeCount
             }
+            let built = DynamicGenerationSchema(name: schemaName, description: description, anyOf: converted)
+            if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
+                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                dependencies.append(built)
+                return Converted(
+                    schema: DynamicGenerationSchema(referenceTo: schemaName),
+                    nullable: nullable,
+                    nodeCount: 1)
+            }
             return Converted(
-                schema: DynamicGenerationSchema(name: schemaName, description: description, anyOf: converted),
+                schema: built,
                 nullable: nullable,
                 nodeCount: nodes)
         }
 
         private mutating func scanChoiceOptions(
             _ choices: Value, keyword: String, at pointer: String, errorPointer: String,
-            effectiveCanonical: String?
+            effectiveCanonical: String?, skipNullCharge: Bool = false
         ) throws -> (options: [(schema: Value, pointer: String, canonicalPointer: String?)], nullable: Bool) {
             guard let choices = choices.arrayValue, !choices.isEmpty else {
                 throw JSONSchemaError(
@@ -1203,11 +1370,13 @@ import Foundation
                 let branchPointer = "\(pointer)/\(keyword)/\(index)"
                 let canonicalBranch = effectiveCanonical.map { "\($0)/\(keyword)/\(index)" }
                 if Self.isNull(choice) {
-                    totalNullChoices += 1
-                    if totalNullChoices > Self.maxNodes {
-                        throw JSONSchemaError(
-                            pointer: canonicalBranch ?? branchPointer, reason: .tooLarge,
-                            message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                    if !skipNullCharge {
+                        totalNullChoices += 1
+                        if totalNullChoices > Self.maxNodes {
+                            throw JSONSchemaError(
+                                pointer: canonicalBranch ?? branchPointer, reason: .tooLarge,
+                                message: "The schema exceeds \(Self.maxNodes) converted subschemas")
+                        }
                     }
                     nullable = true
                 } else {
@@ -1236,7 +1405,8 @@ import Foundation
 
         private mutating func convertChoiceBranch(
             _ option: (schema: Value, pointer: String, canonicalPointer: String?), base: ObjectBase,
-            name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse
+            name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
+            hasInlineNamedAnchor: Bool = false
         ) throws -> Converted {
             let isDetached = rootHints?.detachedPointers.contains(option.pointer) ?? false
             let effectiveReuse: NamedReferenceReuse =
@@ -1247,7 +1417,7 @@ import Foundation
                 rootHints?.canonicalPointers[option.pointer]
                 ?? (isDetached ? nil : option.canonicalPointer)
             if let canon = branchCanonical, !canon.isEmpty,
-                activeChoiceReferences.contains(canon) || inlinedChoicePointers.contains(canon)
+                activeReferences.contains(canon) || inlinedChoicePointers.contains(canon)
             {
                 throw JSONSchemaError(
                     pointer: canon, reason: .invalidReference,
@@ -1259,6 +1429,7 @@ import Foundation
                     reuse: effectiveReuse,
                     canonicalPointer: branchCanonical,
                     propertyCanonicalPrefixes: rootHints?.propertyCanonicalPrefixes[option.pointer] ?? [:],
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
                     skipRequiredCharge: rootHints?.prechargedRequired.contains(option.pointer) ?? false,
                     skipOrderCharge: rootHints?.prechargedOrder.contains(option.pointer) ?? false)
             }
@@ -1273,6 +1444,7 @@ import Foundation
                     option.schema, at: option.pointer, name: name, reserved: reserved, depth: depth,
                     reuse: effectiveReuse,
                     canonicalPointer: branchCanonical,
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
                     skipTypeListChargePointer: chargedTypePointer)
             case .allOf(let branch, let branchReuse, let canonicalPointer):
                 return try convert(
@@ -1285,11 +1457,13 @@ import Foundation
                 return try convert(
                     .object(branch), at: option.pointer, name: name, reserved: reserved, depth: depth,
                     inheritedBase: nextBase, reuse: branchReuse,
-                    canonicalPointer: canonicalPointer)
+                    canonicalPointer: canonicalPointer,
+                    hasInlineNamedAnchor: hasInlineNamedAnchor)
             case .leaf(let branch, let resolved, let branchReuse):
                 return try convertLeafChoiceBranch(
                     branch, resolved: resolved, base: base, pointer: option.pointer,
-                    name: name, reserved: reserved, depth: depth, branchReuse: branchReuse)
+                    name: name, reserved: reserved, depth: depth, branchReuse: branchReuse,
+                    hasInlineNamedAnchor: hasInlineNamedAnchor)
             }
         }
 
@@ -1299,7 +1473,7 @@ import Foundation
         ) throws -> MergedChoiceStep {
             switch try resolveObjectChoiceBranch(
                 option.schema, at: option.pointer, canonicalPointer: branchCanonical,
-                blockedPointers: BlockedPointers(activeChoiceReferences, inlinedChoicePointers)
+                blockedPointers: BlockedPointers(activeReferences, inlinedChoicePointers)
             ) {
             case .cyclicReference(let refPointer):
                 throw JSONSchemaError(
@@ -1343,7 +1517,8 @@ import Foundation
 
         private mutating func convertLeafChoiceBranch(
             _ initialBranch: [String: Value], resolved: ResolvedObjectBranch, base: ObjectBase,
-            pointer: String, name: String, reserved: Bool, depth: Int, branchReuse: NamedReferenceReuse
+            pointer: String, name: String, reserved: Bool, depth: Int, branchReuse: NamedReferenceReuse,
+            hasInlineNamedAnchor: Bool = false
         ) throws -> Converted {
             var branch = initialBranch
             let leafReuse: NamedReferenceReuse =
@@ -1354,9 +1529,22 @@ import Foundation
             let inheritedPrefixes = try applyLeafObjectBase(
                 base, to: &branch, at: pointer,
                 chargePointer: resolved.canonicalPointer ?? pointer)
+            let savedActiveRefs = activeReferences
+            let savedNamedGuarded = namedGuardedReferences
+            let savedGuardedActiveRefs = guardedActiveReferences
+            if resolved.followedRef && hasInlineNamedAnchor {
+                activeReferences.subtract(guardedActiveReferences)
+                guardedActiveReferences = []
+                namedGuardedReferences = activeReferences
+            }
             let savedInlinedChoicePointers = inlinedChoicePointers
             inlinedChoicePointers = []
-            defer { inlinedChoicePointers = savedInlinedChoicePointers }
+            defer {
+                activeReferences = savedActiveRefs
+                namedGuardedReferences = savedNamedGuarded
+                guardedActiveReferences = savedGuardedActiveRefs
+                inlinedChoicePointers = savedInlinedChoicePointers
+            }
             return try convert(
                 .object(branch), at: pointer, name: name, reserved: reserved, depth: depth,
                 reuse: leafReuse,
@@ -1369,7 +1557,7 @@ import Foundation
 
         private mutating func enumeration(
             _ values: Value, _ keywords: [String: Value], at pointer: String,
-            chargePointer: String? = nil, name: String, reserved: Bool
+            chargePointer: String? = nil, name: String, reserved: Bool, skipListCharge: Bool = false
         ) throws -> Converted {
             let errorPointer = chargePointer ?? pointer
             guard let values = values.arrayValue, !values.isEmpty else {
@@ -1377,7 +1565,9 @@ import Foundation
                     pointer: "\(errorPointer)/enum", reason: .invalidSchema,
                     message: "enum must be a non-empty list")
             }
-            try addKeywordListEntries(values.count, at: "\(errorPointer)/enum")
+            if !skipListCharge {
+                try addKeywordListEntries(values.count, at: "\(errorPointer)/enum")
+            }
             let nullable = values.contains(.null)
             let others = values.filter { $0 != .null }
             guard !others.isEmpty else {
@@ -1425,7 +1615,9 @@ import Foundation
             guard !activeReferences.contains(target.pointer) else {
                 throw JSONSchemaError(
                     pointer: refErrorPointer, reason: .invalidReference,
-                    message: "A recursive reference must target an object or choice schema")
+                    message:
+                        "A recursive reference cycle must cross a named object or choice schema and an object property or array items boundary"
+                )
             }
             recordUnguardedEdge(from: canonicalPointer ?? pointer, to: target.pointer)
             if let existing = namedReferences[target.pointer] {
@@ -1437,6 +1629,18 @@ import Foundation
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: existing.name),
                     nullable: existing.nullable)
+            }
+            if var inProgress = inProgressInlineNamed[target.pointer] {
+                if reachesBlockedChoicePointer(from: target.pointer) {
+                    throw JSONSchemaError(
+                        pointer: refErrorPointer, reason: .invalidReference,
+                        message: "Cyclic choice $ref expansion is not supported")
+                }
+                inProgress.referenced = true
+                inProgressInlineNamed[target.pointer] = inProgress
+                return Converted(
+                    schema: DynamicGenerationSchema(referenceTo: inProgress.name),
+                    nullable: inProgress.nullable)
             }
             if let cached = inlined[target.pointer] {
                 if reachesBlockedChoicePointer(from: target.pointer) {
@@ -1450,17 +1654,30 @@ import Foundation
             let savedHints = rootHints
             rootHints = nil
             defer { rootHints = savedHints }
-            let targetInfo = try classifyNamedTarget(
-                target.schema, initialPointer: target.pointer,
-                skipTypeListChargePointer: skipTypeListChargePointer)
+            let targetInfo: (isNamed: Bool, nullable: Bool)
+            if inProgressUnnamed.contains(target.pointer) {
+                targetInfo = (false, false)
+            } else {
+                targetInfo = try classifyNamedTarget(
+                    target.schema, initialPointer: target.pointer,
+                    skipTypeListChargePointer: skipTypeListChargePointer)
+            }
             if targetInfo.isNamed {
                 // Reserve the name and shallow nullability before converting the body so
                 // recursive references resolve without unbounded recursion.
                 let schemaName = unique(target.key)
                 namedReferences[target.pointer] = (schemaName, targetInfo.nullable)
+                let savedActiveRefs = activeReferences
                 let savedNamedGuarded = namedGuardedReferences
+                let savedGuardedActiveRefs = guardedActiveReferences
+                activeReferences.subtract(guardedActiveReferences)
+                guardedActiveReferences = []
                 namedGuardedReferences = activeReferences
-                defer { namedGuardedReferences = savedNamedGuarded }
+                defer {
+                    activeReferences = savedActiveRefs
+                    namedGuardedReferences = savedNamedGuarded
+                    guardedActiveReferences = savedGuardedActiveRefs
+                }
                 let converted = try convert(
                     target.schema, at: target.pointer, name: schemaName, reserved: true, depth: depth + 1,
                     skipTypeListChargePointer: skipTypeListChargePointer)
@@ -1470,11 +1687,13 @@ import Foundation
                     schema: DynamicGenerationSchema(referenceTo: schemaName),
                     nullable: converted.nullable)
             }
+            let insertedInProgress = inProgressUnnamed.insert(target.pointer).inserted
             activeReferences.insert(target.pointer)
-            activeChoiceReferences.insert(target.pointer)
             defer {
                 activeReferences.remove(target.pointer)
-                activeChoiceReferences.remove(target.pointer)
+                if insertedInProgress {
+                    inProgressUnnamed.remove(target.pointer)
+                }
             }
             let converted = try convert(
                 target.schema, at: target.pointer, name: name, reserved: false, depth: depth + 1,
@@ -1861,6 +2080,7 @@ import Foundation
                         pointer: currentPointer,
                         canonicalPointer: canonicalCurrent,
                         redirected: steps > 0,
+                        followedRef: lastRefPointer != nil,
                         normalizedTypeArray: false,
                         visitedPointers: visited))
             }
@@ -1912,6 +2132,7 @@ import Foundation
                     pointer: currentPointer,
                     canonicalPointer: canonicalCurrent,
                     redirected: steps > 0,
+                    followedRef: lastRefPointer != nil,
                     normalizedTypeArray: normalizedTypeArray,
                     visitedPointers: visited))
         }
@@ -2083,7 +2304,7 @@ import Foundation
                 if let allOf = keywords["allOf"] {
                     guard let schemas = allOf.arrayValue, schemas.count == 1 else { return (false, false) }
                     let childPointer = "\(pointer)/allOf/0"
-                    guard !visited.contains(childPointer), !activeChoiceReferences.contains(childPointer),
+                    guard !visited.contains(childPointer), !activeReferences.contains(childPointer),
                         !inlinedChoicePointers.contains(childPointer)
                     else {
                         return (false, false)
@@ -2122,7 +2343,7 @@ import Foundation
                     }
                     guard let only = singleOption else { return (false, false) }
                     let onlyPointer = "\(pointer)/\(keyword)/\(only.index)"
-                    guard !visited.contains(onlyPointer), !activeChoiceReferences.contains(onlyPointer),
+                    guard !visited.contains(onlyPointer), !activeReferences.contains(onlyPointer),
                         !inlinedChoicePointers.contains(onlyPointer)
                     else {
                         return (false, false)
@@ -2150,7 +2371,7 @@ import Foundation
                     if nextHasProps || nextHasReq || nextHasOrder {
                         switch try resolveObjectChoiceBranch(
                             only.schema, at: onlyPointer, canonicalPointer: onlyPointer, chargeIsNamed: true,
-                            blockedPointers: BlockedPointers(activeChoiceReferences, inlinedChoicePointers, visited)
+                            blockedPointers: BlockedPointers(activeReferences, inlinedChoicePointers, visited)
                         ) {
                         case .cyclicReference:
                             return (false, false)
