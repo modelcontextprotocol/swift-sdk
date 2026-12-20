@@ -2266,7 +2266,7 @@ import Foundation
         ///
         /// Finite integral `Double` values strictly greater than `Int.max` remain `.overflow(d)` so
         /// `minItems > maxItems` comparisons preserve exact ordering above `Int.max` on both 32-bit
-        /// and 64-bit platforms instead of collapsing distinct bounds to `Int.max`.
+        /// and 64-bit platforms; `.overflow` is always greater than every `.int`.
         private enum CountBound: Comparable {
             case int(Int)
             case overflow(Double)
@@ -2286,7 +2286,8 @@ import Foundation
             }
         }
 
-        /// A `minProperties`, `minItems`, or `maxItems` value, as a non-negative integer.
+        /// A `minProperties`, `minItems`, or `maxItems` value as a non-negative `CountBound`,
+        /// or `nil` when it is not a finite integral number.
         private static func count(_ value: Value?) -> CountBound? {
             switch value {
             case .int(let n):
