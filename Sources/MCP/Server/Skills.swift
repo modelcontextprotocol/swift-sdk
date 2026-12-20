@@ -174,7 +174,7 @@ public struct SkillPackage: Sendable {
     public init(path: String, files: [String: Data], scheme: String = "skill", enforcesLimits: Bool = true) throws {
         try Self.checkScheme(scheme)
         let segments = try Self.pathSegments(path)
-        guard let manifest = files[Skill.manifestFileName] else {
+        guard let manifest = files.exactValue(forKey: Skill.manifestFileName) else {
             throw ValidationError("\(path): no \(Skill.manifestFileName) at the root")
         }
         guard let document = String(data: manifest, encoding: .utf8) else {
@@ -204,9 +204,11 @@ public struct SkillPackage: Sendable {
         }
         let root = "\(scheme)://\(segments.joined(separator: "/"))"
         var entries: [SkillResource] = []
+        let exactFilePaths = Set(files.keys.map(ExactString.init))
         for (relative, data) in files.sorted(by: { Self.manifestFirst($0.key, $1.key) }) {
             let components = try Self.fileComponents(relative, in: path)
-            for depth in 1..<components.count where files[components[..<depth].joined(separator: "/")] != nil {
+            for depth in 1..<components.count
+            where exactFilePaths.contains(ExactString(components[..<depth].joined(separator: "/"))) {
                 throw ValidationError(
                     "\(path): \(components[..<depth].joined(separator: "/")) is a file and the directory of \(relative)")
             }
@@ -247,16 +249,20 @@ public struct SkillPackage: Sendable {
     /// is empty or decodes to text with a `/` names no file, as the manifest
     /// encodes each component and the client refuses such a URI.
     func file(at uri: String) -> (data: Data, mimeType: String)? {
-        let prefix = skill.rootURI.map { $0 + "/" } ?? ""
-        guard uri.hasPrefix(prefix) else { return nil }
+        guard let root = skill.rootURI else { return nil }
+        let prefix = root + "/"
+        guard uri.utf8.starts(with: prefix.utf8) else { return nil }
+        let remainderStart = uri.utf8.index(uri.utf8.startIndex, offsetBy: prefix.utf8.count)
         var components: [String] = []
-        for segment in uri.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false) {
-            guard !segment.isEmpty, let decoded = segment.removingPercentEncoding, !decoded.contains("/")
+        for segment in Self.splitUTF8Path(uri[remainderStart...]) {
+            guard !segment.isEmpty,
+                let decoded = Self.percentDecoded(segment),
+                !decoded.utf8.contains(UInt8(ascii: "/"))
             else { return nil }
             components.append(decoded)
         }
         let relative = components.joined(separator: "/")
-        guard let data = files[relative] else { return nil }
+        guard let data = files.exactValue(forKey: relative) else { return nil }
         return (data, Self.mimeType(of: relative))
     }
 
@@ -302,13 +308,33 @@ public struct SkillPackage: Sendable {
 
     /// The components of a relative file path that stays inside the skill.
     private static func fileComponents(_ relative: String, in path: String) throws -> [String] {
-        let components = relative.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard !relative.contains("\\"), !relative.contains("\0"),
-            components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+        let components = splitUTF8Path(relative[...]).map(String.init)
+        guard !relative.utf8.contains(UInt8(ascii: "\\")), !relative.utf8.contains(0),
+            components.allSatisfy({ !$0.isEmpty && !$0.isExactly(".") && !$0.isExactly("..") })
         else {
             throw ValidationError("\(path): \(relative) is not a relative path inside the skill")
         }
         return components
+    }
+
+    /// Splits `path` on ASCII `/` (`0x2F`) bytes rather than extended grapheme
+    /// clusters, so a combining mark following `/` cannot swallow the separator.
+    static func splitUTF8Path(_ path: Substring) -> [Substring] {
+        let utf8 = path.utf8
+        var segments: [Substring] = []
+        var segmentStart = utf8.startIndex
+        var index = segmentStart
+        while index < utf8.endIndex {
+            if utf8[index] == UInt8(ascii: "/") {
+                segments.append(path[segmentStart..<index])
+                index = utf8.index(after: index)
+                segmentStart = index
+            } else {
+                index = utf8.index(after: index)
+            }
+        }
+        segments.append(path[segmentStart..<utf8.endIndex])
+        return segments
     }
 
     private static let unreserved = CharacterSet(
@@ -318,10 +344,54 @@ public struct SkillPackage: Sendable {
         component.addingPercentEncoding(withAllowedCharacters: unreserved) ?? component
     }
 
+    static func isUnreservedASCII(_ byte: UInt8) -> Bool {
+        (byte >= 0x61 && byte <= 0x7A)
+            || (byte >= 0x41 && byte <= 0x5A)
+            || (byte >= 0x30 && byte <= 0x39)
+            || byte == 0x2D || byte == 0x2E || byte == 0x5F || byte == 0x7E
+    }
+
+    /// Percent-decodes a single URI path segment using strict UTF-8 validation,
+    /// avoiding platform differences in Foundation's `removingPercentEncoding`.
+    static func percentDecoded(_ segment: Substring) -> String? {
+        let utf8 = segment.utf8
+        guard utf8.contains(UInt8(ascii: "%")) else { return String(segment) }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(utf8.count)
+        var index = utf8.startIndex
+        while index < utf8.endIndex {
+            let byte = utf8[index]
+            if byte == UInt8(ascii: "%") {
+                let firstIndex = utf8.index(after: index)
+                guard firstIndex < utf8.endIndex else { return nil }
+                let secondIndex = utf8.index(after: firstIndex)
+                guard secondIndex < utf8.endIndex,
+                    let high = hexValue(utf8[firstIndex]),
+                    let low = hexValue(utf8[secondIndex])
+                else { return nil }
+                bytes.append((high << 4) | low)
+                index = utf8.index(after: secondIndex)
+            } else {
+                bytes.append(byte)
+                index = utf8.index(after: index)
+            }
+        }
+        return String(validating: bytes, as: UTF8.self)
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: byte - 0x30
+        case 0x41...0x46: byte - 0x41 + 10
+        case 0x61...0x66: byte - 0x61 + 10
+        default: nil
+        }
+    }
+
     private static func manifestFirst(_ lhs: String, _ rhs: String) -> Bool {
-        if lhs == Skill.manifestFileName { return rhs != lhs }
-        if rhs == Skill.manifestFileName { return false }
-        return lhs < rhs
+        if lhs.isExactly(Skill.manifestFileName) { return !rhs.isExactly(Skill.manifestFileName) }
+        if rhs.isExactly(Skill.manifestFileName) { return false }
+        return lhs != rhs ? lhs < rhs : lhs.utf8.lexicographicallyPrecedes(rhs.utf8)
     }
 
     // MARK: Files
@@ -412,9 +482,10 @@ public struct SkillPackage: Sendable {
 
     /// The MIME type of a file, from its extension.
     static func mimeType(of relative: String) -> String {
-        let name = relative.split(separator: "/").last.map(String.init) ?? relative
-        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return "text/plain" }
-        return mimeTypes[name[name.index(after: dot)...].lowercased()] ?? "application/octet-stream"
+        let name = String(splitUTF8Path(relative[...]).last ?? relative[...])
+        let utf8 = name.utf8
+        guard let dot = utf8.lastIndex(of: UInt8(ascii: ".")), dot != utf8.startIndex else { return "text/plain" }
+        return mimeTypes[String(name[utf8.index(after: dot)...]).lowercased()] ?? "application/octet-stream"
     }
 
     private static let mimeTypes: [String: String] = [
@@ -450,7 +521,11 @@ public struct SkillPackage: Sendable {
 ///
 /// Every directory of the skills' namespace is a directory resource: each
 /// skill's root and subdirectories, and the prefixes of skill paths, such
-/// as `skill://acme` for `acme/billing/refunds`. After ``add(_:)``,
+/// as `skill://acme` for `acme/billing/refunds`. When packages have nested
+/// skill roots, the package with the longest matching root takes precedence
+/// for overlapping paths and file/directory collisions, independent of listing
+/// order, while non-overlapping files from enclosing packages remain
+/// accessible. After ``add(_:)``,
 /// ``remove(uri:)``, or ``replaceSkills(with:)``
 /// changes the catalog, send a `ResourceListChangedNotification`, and declare
 /// `[.resources(listChanged: true)]` when you create the server:
@@ -459,12 +534,31 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// Directory reads are answered.
     public nonisolated var supportsDirectoryRead: Bool { true }
 
-    /// The skills, in listing order.
+    /// The registered skills, in listing order.
     public private(set) var skills: [SkillPackage] = []
 
+    private struct IndexedFile: Sendable {
+        let data: Data
+        let mimeType: String
+        let rootPrefix: String
+    }
+
+    private struct CatalogIndex: Sendable {
+        let listedSkills: [SkillPackage]
+        let bySkillURI: [ExactString: SkillPackage]
+        let byFileURI: [ExactString: IndexedFile]
+        let maxFileURIUTF8Count: Int
+        let schemePrefixes: [String]
+        let directories: [ExactString: [Resource]]
+    }
+
     private let pageSize: Int
-    private var bySkillURI: [String: SkillPackage] = [:]
-    private var directories: [String: [Resource]] = [:]
+    private var listedSkills: [SkillPackage] = []
+    private var bySkillURI: [ExactString: SkillPackage] = [:]
+    private var byFileURI: [ExactString: IndexedFile] = [:]
+    private var maxFileURIUTF8Count: Int = 0
+    private var schemePrefixes: [String] = []
+    private var directories: [ExactString: [Resource]] = [:]
 
     /// Creates a catalog of `skills`, listed `pageSize` at a time.
     ///
@@ -477,10 +571,14 @@ public actor InMemorySkillCatalog: SkillCatalog {
     public init(_ skills: [SkillPackage] = [], pageSize: Int = 100) {
         self.pageSize = max(1, pageSize)
         let skills = Self.deduplicated(skills)
-        let (bySkillURI, directories) = Self.index(skills)
+        let indexed = Self.index(skills)
         self.skills = skills
-        self.bySkillURI = bySkillURI
-        self.directories = directories
+        self.listedSkills = indexed.listedSkills
+        self.bySkillURI = indexed.bySkillURI
+        self.byFileURI = indexed.byFileURI
+        self.maxFileURIUTF8Count = indexed.maxFileURIUTF8Count
+        self.schemePrefixes = indexed.schemePrefixes
+        self.directories = indexed.directories
     }
 
     /// Replaces the catalog's skills.
@@ -490,7 +588,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// - Parameter skills: The replacement skill packages in listing order.
     public func replaceSkills(with skills: [SkillPackage]) {
         self.skills = Self.deduplicated(skills)
-        (bySkillURI, directories) = Self.index(self.skills)
+        applyIndex(Self.index(self.skills))
     }
 
     /// Adds `skill` to the catalog, replacing any existing package with the
@@ -504,12 +602,12 @@ public actor InMemorySkillCatalog: SkillCatalog {
     ///
     /// - Parameter skill: The skill package to add or replace.
     public func add(_ skill: SkillPackage) {
-        if let index = skills.firstIndex(where: { $0.skill.uri == skill.skill.uri }) {
+        if let index = skills.firstIndex(where: { $0.skill.uri.isExactly(skill.skill.uri) }) {
             skills[index] = skill
         } else {
             skills.append(skill)
         }
-        (bySkillURI, directories) = Self.index(skills)
+        applyIndex(Self.index(skills))
     }
 
     /// Removes the skill package whose manifest URI equals `uri`.
@@ -522,21 +620,33 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// - Returns: `true` if a skill was removed; `false` otherwise.
     @discardableResult
     public func remove(uri: String) -> Bool {
-        guard let index = skills.firstIndex(where: { $0.skill.uri == uri }) else {
+        guard let index = skills.firstIndex(where: { $0.skill.uri.isExactly(uri) }) else {
             return false
         }
         skills.remove(at: index)
-        (bySkillURI, directories) = Self.index(skills)
+        applyIndex(Self.index(skills))
         return true
+    }
+
+    private func applyIndex(_ indexed: CatalogIndex) {
+        listedSkills = indexed.listedSkills
+        bySkillURI = indexed.bySkillURI
+        byFileURI = indexed.byFileURI
+        maxFileURIUTF8Count = indexed.maxFileURIUTF8Count
+        schemePrefixes = indexed.schemePrefixes
+        directories = indexed.directories
     }
 
     /// The last package of each skill URI, in the order of the last ones.
     private static func deduplicated(_ skills: [SkillPackage]) -> [SkillPackage] {
-        var seen = Set<String>()
-        return skills.reversed().filter { seen.insert($0.skill.uri).inserted }.reversed()
+        var seen = Set<ExactString>()
+        return skills.reversed().filter { seen.insert(ExactString($0.skill.uri)).inserted }.reversed()
     }
 
     /// Returns a page of the skills, in listing order.
+    ///
+    /// Packages whose manifest URI is shadowed as a directory by a deeper
+    /// nested skill are omitted until the shadowing skill is removed.
     ///
     /// - Parameters:
     ///   - cursor: The offset cursor from a previous result, or `nil` for the first page.
@@ -544,10 +654,10 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// - Returns: A page of skills and an optional cursor for the next page.
     /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` is not a valid page offset.
     public func listSkills(cursor: String?, context: Server.HandlerContext) async throws -> ListSkills.Result {
-        let start = try offset(cursor, count: skills.count)
-        let end = start + min(pageSize, skills.count - start)
+        let start = try offset(cursor, count: listedSkills.count)
+        let end = start + min(pageSize, listedSkills.count - start)
         return ListSkills.Result(
-            skills: skills[start..<end].map(\.skill), nextCursor: end < skills.count ? String(end) : nil)
+            skills: listedSkills[start..<end].map(\.skill), nextCursor: end < listedSkills.count ? String(end) : nil)
     }
 
     /// Returns the entry of the skill whose `SKILL.md` is at `uri`, or `nil`.
@@ -557,25 +667,41 @@ public actor InMemorySkillCatalog: SkillCatalog {
     ///   - context: The context of the incoming `skills/get` request.
     /// - Returns: The matching ``Skill``, or `nil` when no skill has that URI.
     public func skill(uri: String, context: Server.HandlerContext) async -> Skill? {
-        bySkillURI[uri]?.skill
+        bySkillURI[ExactString(uri)]?.skill
     }
 
     /// Returns the contents of the skill file at `uri`, or `nil`.
+    ///
+    /// When packages have nested skill roots, the package with the longest
+    /// matching root takes precedence for overlapping paths and file/directory
+    /// collisions, independent of listing order, while non-overlapping files
+    /// from enclosing packages remain accessible.
     ///
     /// - Parameters:
     ///   - uri: The URI of the resource to read.
     ///   - context: The context of the incoming `resources/read` request.
     /// - Returns: The file contents, or `nil` if no skill in this catalog owns `uri`.
     public func readResource(uri: String, context: Server.HandlerContext) async -> ReadResource.Result? {
-        for package in skills {
-            if let (data, mimeType) = package.file(at: uri) {
-                return ReadResource.Result(contents: [SkillPackage.contents(data, uri: uri, mimeType: mimeType)])
-            }
+        guard !byFileURI.isEmpty else { return nil }
+        if uri.utf8.count <= maxFileURIUTF8Count, let entry = byFileURI[ExactString(uri)] {
+            return ReadResource.Result(contents: [SkillPackage.contents(entry.data, uri: uri, mimeType: entry.mimeType)])
         }
-        return nil
+        guard let canonical = Self.canonicalFileURI(
+            uri, schemePrefixes: schemePrefixes, maxFileURIUTF8Count: maxFileURIUTF8Count),
+            let entry = byFileURI[ExactString(canonical)],
+            uri.utf8.starts(with: entry.rootPrefix.utf8)
+        else {
+            return nil
+        }
+        return ReadResource.Result(contents: [SkillPackage.contents(entry.data, uri: uri, mimeType: entry.mimeType)])
     }
 
     /// Returns a page of the children of the directory at `uri`, or `nil`.
+    ///
+    /// When packages have nested skill roots, the package with the longest
+    /// matching root takes precedence for overlapping paths and file/directory
+    /// collisions, independent of listing order, while non-overlapping files
+    /// from enclosing packages remain accessible.
     ///
     /// - Parameters:
     ///   - uri: The directory URI to read.
@@ -584,7 +710,7 @@ public actor InMemorySkillCatalog: SkillCatalog {
     /// - Returns: A page of child resources, or `nil` if `uri` is not a directory in this catalog.
     /// - Throws: ``MCPError/invalidParams(_:)`` when `cursor` is not a valid page offset.
     public func readDirectory(uri: String, cursor: String?, context: Server.HandlerContext) async throws -> ReadResourceDirectory.Result? {
-        guard let children = directories[uri] else { return nil }
+        guard let children = directories[ExactString(uri)] else { return nil }
         let start = try offset(cursor, count: children.count)
         let end = start + min(pageSize, children.count - start)
         return ReadResourceDirectory.Result(
@@ -601,30 +727,130 @@ public actor InMemorySkillCatalog: SkillCatalog {
         return offset
     }
 
-    private static func index(_ skills: [SkillPackage]) -> ([String: SkillPackage], [String: [Resource]]) {
-        var bySkillURI: [String: SkillPackage] = [:]
-        var children: [String: [String: Resource]] = [:]
-        for package in skills {
-            bySkillURI[package.skill.uri] = package
-            let base = package.path.split(separator: "/").map(String.init)
+    private static func index(_ skills: [SkillPackage]) -> CatalogIndex {
+        var bySkillURI: [ExactString: SkillPackage] = [:]
+        var byFileURI: [ExactString: IndexedFile] = [:]
+        var schemeSet: Set<ExactString> = []
+        var children: [ExactString: [ExactString: Resource]] = [:]
+        // Process shallowest roots first so more specific nested packages
+        // take precedence over enclosing packages in both file and directory lookups.
+        let ordered = skills
+            .map { package in
+                (package: package, base: SkillPackage.splitUTF8Path(package.path[...]).map(String.init))
+            }
+            .sorted { $0.base.count < $1.base.count }
+        for (package, base) in ordered {
+            bySkillURI[ExactString(package.skill.uri)] = package
+            schemeSet.insert(ExactString(package.scheme))
+            let rootPrefix = "\(package.scheme)://\(package.path)/"
             for (relative, data) in package.files {
-                let components = base + relative.split(separator: "/").map(String.init)
+                let mimeType = SkillPackage.mimeType(of: relative)
+                let components = base + SkillPackage.splitUTF8Path(relative[...]).map(String.init)
                 for depth in 1..<components.count {
-                    let parent = uri(package.scheme, components[..<depth])
+                    let parent = ExactString(uri(package.scheme, components[..<depth]))
                     let name = components[depth]
+                    let nameKey = ExactString(name)
                     let child = uri(package.scheme, components[...depth])
+                    let childKey = ExactString(child)
                     if depth == components.count - 1 {
-                        children[parent, default: [:]][name] = Resource(
-                            name: name, uri: child, mimeType: SkillPackage.mimeType(of: relative), size: data.count)
-                    } else if children[parent]?[name] == nil {
-                        children[parent, default: [:]][name] = Resource(
+                        if children[parent]?[nameKey]?.mimeType == ReadResourceDirectory.directoryMIMEType {
+                            var pending = [childKey]
+                            while let directoryKey = pending.popLast() {
+                                guard let entries = children.removeValue(forKey: directoryKey) else { continue }
+                                for resource in entries.values {
+                                    let entryKey = ExactString(resource.uri)
+                                    if resource.mimeType == ReadResourceDirectory.directoryMIMEType {
+                                        pending.append(entryKey)
+                                    } else {
+                                        byFileURI.removeValue(forKey: entryKey)
+                                    }
+                                }
+                            }
+                        }
+                        byFileURI[childKey] = IndexedFile(data: data, mimeType: mimeType, rootPrefix: rootPrefix)
+                        children[parent, default: [:]][nameKey] = Resource(
+                            name: name, uri: child, mimeType: mimeType, size: data.count)
+                    } else if children[parent]?[nameKey]?.mimeType != ReadResourceDirectory.directoryMIMEType {
+                        byFileURI.removeValue(forKey: childKey)
+                        bySkillURI.removeValue(forKey: childKey)
+                        children[parent, default: [:]][nameKey] = Resource(
                             name: name, uri: child, mimeType: ReadResourceDirectory.directoryMIMEType)
                     }
                 }
             }
         }
-        let directories = children.mapValues { $0.values.sorted { $0.name < $1.name } }
-        return (bySkillURI, directories)
+        let listedSkills = skills.filter { bySkillURI[ExactString($0.skill.uri)] != nil }
+        let maxFileURIUTF8Count = byFileURI.keys.reduce(0) { max($0, $1.value.utf8.count) }
+        let schemePrefixes = schemeSet.map { "\($0.value)://" }.sorted()
+        let directories = children.mapValues { bucket in
+            bucket.values.sorted { lhs, rhs in
+                lhs.name != rhs.name
+                    ? lhs.name < rhs.name
+                    : lhs.uri.utf8.lexicographicallyPrecedes(rhs.uri.utf8)
+            }
+        }
+        return CatalogIndex(
+            listedSkills: listedSkills,
+            bySkillURI: bySkillURI,
+            byFileURI: byFileURI,
+            maxFileURIUTF8Count: maxFileURIUTF8Count,
+            schemePrefixes: schemePrefixes,
+            directories: directories)
+    }
+
+    private static func canonicalFileURI(
+        _ uri: String, schemePrefixes: [String], maxFileURIUTF8Count: Int
+    ) -> String? {
+        let utf8 = uri.utf8
+        guard let matchedPrefix = schemePrefixes.first(where: { utf8.starts(with: $0.utf8) }) else {
+            return nil
+        }
+        let prefixLength = matchedPrefix.utf8.count
+        guard maxFileURIUTF8Count > prefixLength else { return nil }
+        let remainderStart = utf8.index(utf8.startIndex, offsetBy: prefixLength)
+        let remainder = uri[remainderStart...]
+        let (maxRemainderUTF8Count, overflow) = (maxFileURIUTF8Count - prefixLength).multipliedReportingOverflow(by: 3)
+        if !overflow, remainder.utf8.count > maxRemainderUTF8Count {
+            return nil
+        }
+        // A remainder made solely of unreserved ASCII characters and `/` is
+        // already in canonical form (or invalid with empty segments), so it
+        // cannot match an entry that missed the direct lookup above.
+        if remainder.utf8.allSatisfy({ SkillPackage.isUnreservedASCII($0) || $0 == UInt8(ascii: "/") }) {
+            return nil
+        }
+        var canonical = matchedPrefix
+        canonical.reserveCapacity(min(uri.utf8.count, maxFileURIUTF8Count))
+        let remainderUTF8 = remainder.utf8
+        var segmentStart = remainderUTF8.startIndex
+        var index = segmentStart
+        var segmentCount = 0
+        while true {
+            let atEnd = index == remainderUTF8.endIndex
+            if atEnd || remainderUTF8[index] == UInt8(ascii: "/") {
+                guard segmentStart < index else { return nil }
+                let segment = uri[segmentStart..<index]
+                guard let decoded = SkillPackage.percentDecoded(segment),
+                    !decoded.utf8.contains(UInt8(ascii: "/"))
+                else {
+                    return nil
+                }
+                if segmentCount > 0 {
+                    canonical.append("/")
+                }
+                canonical.append(SkillPackage.percentEncoded(decoded))
+                if canonical.utf8.count > maxFileURIUTF8Count {
+                    return nil
+                }
+                segmentCount += 1
+                if atEnd { break }
+                index = remainderUTF8.index(after: index)
+                segmentStart = index
+            } else {
+                index = remainderUTF8.index(after: index)
+            }
+        }
+        return segmentCount >= 2 ? canonical : nil
     }
 
     private static func uri(_ scheme: String, _ components: ArraySlice<String>) -> String {

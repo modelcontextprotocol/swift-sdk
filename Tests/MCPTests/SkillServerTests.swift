@@ -346,6 +346,491 @@ struct InMemorySkillCatalogTests {
         // Second removal returns false
         #expect(await catalog.remove(uri: "skill://acme/support/triage/SKILL.md") == false)
     }
+
+    @Test("Nested skills resolve files and directories by longest matching root regardless of listing order")
+    func nestedSkillPrecedence() async throws {
+        let staleChildManifest = manifest("billing", "Stale billing from parent")
+        let freshChildManifest = manifest("billing", "Fresh billing from child package")
+        let staleGrandchildManifest = manifest("refunds", "Stale refunds from parent")
+        let midGrandchildManifest = manifest("refunds", "Stale refunds from billing")
+        let freshGrandchildManifest = manifest("refunds", "Fresh refunds from grandchild package")
+
+        let parent = try package(
+            "acme",
+            [
+                "billing/SKILL.md": staleChildManifest,
+                "billing/guide.md": data("parent-guide"),
+                "billing/parent-only.md": data("only-in-parent"),
+                "billing/refunds/SKILL.md": staleGrandchildManifest,
+            ]
+        )
+        let child = try package(
+            "acme/billing",
+            [
+                "SKILL.md": freshChildManifest,
+                "guide.md": data("child-guide-v2"),
+                "refunds/SKILL.md": midGrandchildManifest,
+            ]
+        )
+        let grandchild = try package(
+            "acme/billing/refunds",
+            [
+                "SKILL.md": freshGrandchildManifest,
+                "examples/email.md": data("refund-email"),
+            ]
+        )
+
+        let orders: [[SkillPackage]] = [
+            [parent, child, grandchild],
+            [grandchild, child, parent],
+            [child, parent, grandchild],
+        ]
+
+        for order in orders {
+            let replaced = InMemorySkillCatalog()
+            await replaced.replaceSkills(with: order)
+
+            for catalog in [InMemorySkillCatalog(order), replaced] {
+                // Listing order is preserved untouched.
+                #expect(await catalog.skills.map(\.path) == order.map(\.path))
+
+                // skills/get, resources/read, and resources/directory/read agree on the deepest package.
+                let billingSkill = try #require(
+                    await catalog.skill(uri: "skill://acme/billing/SKILL.md", context: getContext)
+                )
+                #expect(billingSkill.description == "Fresh billing from child package")
+
+                let billingManifestRead = try #require(
+                    await catalog.readResource(uri: "skill://acme/billing/SKILL.md", context: readContext)
+                )
+                #expect(billingManifestRead.contents.first?.body == .text(String(decoding: freshChildManifest, as: UTF8.self)))
+
+                let billingGuideRead = try #require(
+                    await catalog.readResource(uri: "skill://acme/billing/guide.md", context: readContext)
+                )
+                #expect(billingGuideRead.contents.first?.body == .text("child-guide-v2"))
+
+                let refundsManifestRead = try #require(
+                    await catalog.readResource(uri: "skill://acme/billing/refunds/SKILL.md", context: readContext)
+                )
+                #expect(
+                    refundsManifestRead.contents.first?.body
+                        == .text(String(decoding: freshGrandchildManifest, as: UTF8.self))
+                )
+
+                // Files present only in the enclosing package remain accessible.
+                let parentOnlyRead = try #require(
+                    await catalog.readResource(uri: "skill://acme/billing/parent-only.md", context: readContext)
+                )
+                #expect(parentOnlyRead.contents.first?.body == .text("only-in-parent"))
+
+                // Non-canonical percent-encoding inside the nested skill's relative path resolves to the child,
+                // while percent-encoding the nested skill's root segment must not leak the parent's stale copy.
+                let encodedChildRead = try #require(
+                    await catalog.readResource(uri: "skill://acme/billing/%53KILL.md", context: readContext)
+                )
+                #expect(encodedChildRead.contents.first?.uri == "skill://acme/billing/%53KILL.md")
+                #expect(encodedChildRead.contents.first?.body == .text(String(decoding: freshChildManifest, as: UTF8.self)))
+                #expect(await catalog.readResource(uri: "skill://acme/%62illing/SKILL.md", context: readContext) == nil)
+                for encodedSlash in [
+                    "skill://acme/billing/refunds%2FSKILL.md",
+                    "skill://acme/billing/refunds/examples%2Femail.md",
+                    "skill://acme/billing%2Fguide.md",
+                    "skill://acme/billing%2fparent-only.md",
+                ] {
+                    #expect(await catalog.readResource(uri: encodedSlash, context: readContext) == nil, "\(encodedSlash)")
+                }
+
+                let parentOnlyEncoded = try #require(
+                    await catalog.readResource(uri: "skill://acme/%62illing/parent-only.md", context: readContext)
+                )
+                #expect(parentOnlyEncoded.contents.first?.body == .text("only-in-parent"))
+
+                // Directory metadata matches the winning (deepest) package regardless of listing order.
+                let billingDir = try #require(
+                    try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+                )
+                let byName = Dictionary(uniqueKeysWithValues: billingDir.resources.map { ($0.name, $0) })
+                #expect(byName["SKILL.md"]?.size == freshChildManifest.count)
+                #expect(byName["guide.md"]?.size == data("child-guide-v2").count)
+                #expect(byName["parent-only.md"]?.size == data("only-in-parent").count)
+                #expect(byName["refunds"]?.mimeType == ReadResourceDirectory.directoryMIMEType)
+
+                let refundsDir = try #require(
+                    try await catalog.readDirectory(uri: "skill://acme/billing/refunds", cursor: nil, context: dirContext)
+                )
+                let refundsByName = Dictionary(uniqueKeysWithValues: refundsDir.resources.map { ($0.name, $0) })
+                #expect(refundsByName["SKILL.md"]?.size == freshGrandchildManifest.count)
+            }
+        }
+    }
+
+    @Test("Updating or removing a nested skill via add/remove keeps readResource and directories consistent")
+    func nestedSkillAddAndRemove() async throws {
+        let staleChildManifest = manifest("billing", "Stale billing in parent")
+        let childV1Manifest = manifest("billing", "Child v1")
+        let childV2Manifest = manifest("billing", "Child v2 updated manifest content")
+
+        let parent = try package(
+            "acme",
+            [
+                "billing/SKILL.md": staleChildManifest,
+                "billing/guide.md": data("parent-stale"),
+            ]
+        )
+        let childV1 = try package(
+            "acme/billing",
+            [
+                "SKILL.md": childV1Manifest,
+                "guide.md": data("v1"),
+            ]
+        )
+        let childV2 = try package(
+            "acme/billing",
+            [
+                "SKILL.md": childV2Manifest,
+                "guide.md": data("v2-updated-guide"),
+            ]
+        )
+
+        let catalog = InMemorySkillCatalog([parent, childV1])
+        await catalog.add(childV2)
+
+        #expect(await catalog.skills.map(\.path) == ["acme", "acme/billing"])
+        let updatedManifest = try #require(
+            await catalog.readResource(uri: "skill://acme/billing/SKILL.md", context: readContext)
+        )
+        #expect(updatedManifest.contents.first?.body == .text(String(decoding: childV2Manifest, as: UTF8.self)))
+        let updatedGuide = try #require(
+            await catalog.readResource(uri: "skill://acme/billing/guide.md", context: readContext)
+        )
+        #expect(updatedGuide.contents.first?.body == .text("v2-updated-guide"))
+
+        let billingDirAfterAdd = try #require(
+            try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+        )
+        let afterAddByName = Dictionary(uniqueKeysWithValues: billingDirAfterAdd.resources.map { ($0.name, $0) })
+        #expect(afterAddByName["SKILL.md"]?.size == childV2Manifest.count)
+        #expect(afterAddByName["guide.md"]?.size == data("v2-updated-guide").count)
+
+        // Removing the nested package falls back to the enclosing package's files and sizes.
+        #expect(await catalog.remove(uri: "skill://acme/billing/SKILL.md") == true)
+        #expect(await catalog.skill(uri: "skill://acme/billing/SKILL.md", context: getContext) == nil)
+        let restoredManifest = try #require(
+            await catalog.readResource(uri: "skill://acme/billing/SKILL.md", context: readContext)
+        )
+        #expect(restoredManifest.contents.first?.body == .text(String(decoding: staleChildManifest, as: UTF8.self)))
+        let billingDirAfterRemove = try #require(
+            try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+        )
+        let afterRemoveByName = Dictionary(uniqueKeysWithValues: billingDirAfterRemove.resources.map { ($0.name, $0) })
+        #expect(afterRemoveByName["SKILL.md"]?.size == staleChildManifest.count)
+    }
+
+    @Test("Nested skill directory/file collisions resolve to the deeper package regardless of order")
+    func nestedSkillFileDirectoryCollision() async throws {
+        // Parent has a file named `billing`; child has skill root `acme/billing` (a directory).
+        let parentWithFile = try package("acme", ["billing": data("parent-file")])
+        let childSkill = try package("acme/billing")
+
+        for order in [[parentWithFile, childSkill], [childSkill, parentWithFile]] {
+            let catalog = InMemorySkillCatalog(order)
+            let acmeDir = try #require(try await catalog.readDirectory(uri: "skill://acme", cursor: nil, context: dirContext))
+            let billingEntry = try #require(acmeDir.resources.first { $0.name == "billing" })
+            #expect(billingEntry.mimeType == ReadResourceDirectory.directoryMIMEType)
+            let billingDir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+            )
+            #expect(billingDir.resources.map(\.name) == ["SKILL.md"])
+            #expect(await catalog.readResource(uri: "skill://acme/billing", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/%62illing", context: readContext) == nil)
+        }
+
+        // Parent has a directory tree under `billing/notes` and a same-prefix sibling `billing/notes2`;
+        // child has a regular file `notes`.
+        let parentWithDir = try package(
+            "acme",
+            [
+                "billing/notes/old.md": data("old"),
+                "billing/notes/sub/deep.md": data("deep"),
+                "billing/notes2/keep.md": data("keep"),
+            ]
+        )
+        let childWithFile = try package("acme/billing", ["notes": data("summary")])
+
+        for order in [[parentWithDir, childWithFile], [childWithFile, parentWithDir]] {
+            let catalog = InMemorySkillCatalog(order)
+            let billingDir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+            )
+            let notesEntry = try #require(billingDir.resources.first { $0.name == "notes" })
+            #expect(notesEntry.mimeType == "text/plain")
+            #expect(notesEntry.size == 7)
+            let readNotes = try #require(
+                await catalog.readResource(uri: "skill://acme/billing/notes", context: readContext)
+            )
+            #expect(readNotes.contents.first?.body == .text("summary"))
+
+            // Shadowed directory and its entire descendant subtree are pruned.
+            #expect(try await catalog.readDirectory(uri: "skill://acme/billing/notes", cursor: nil, context: dirContext) == nil)
+            #expect(
+                try await catalog.readDirectory(uri: "skill://acme/billing/notes/sub", cursor: nil, context: dirContext) == nil
+            )
+            #expect(await catalog.readResource(uri: "skill://acme/billing/notes/old.md", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/billing/notes/sub/deep.md", context: readContext) == nil)
+
+            // Same-prefix sibling directory is unaffected.
+            let notes2Dir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing/notes2", cursor: nil, context: dirContext)
+            )
+            #expect(notes2Dir.resources.map(\.name) == ["keep.md"])
+            let keepRead = try #require(
+                await catalog.readResource(uri: "skill://acme/billing/notes2/keep.md", context: readContext)
+            )
+            #expect(keepRead.contents.first?.body == .text("keep"))
+        }
+
+        // Three-level re-promotion: grandparent dir -> parent file -> grandchild skill root.
+        let grandchildManifest = manifest("sub", "Grandchild sub skill")
+        let grandchildSkill = try package("acme/billing/notes/sub", ["SKILL.md": grandchildManifest])
+        for order in [
+            [parentWithDir, childWithFile, grandchildSkill],
+            [grandchildSkill, childWithFile, parentWithDir],
+            [childWithFile, grandchildSkill, parentWithDir],
+        ] {
+            let catalog = InMemorySkillCatalog(order)
+            #expect(await catalog.readResource(uri: "skill://acme/billing/notes", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/billing/notes/old.md", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/billing/notes/sub/deep.md", context: readContext) == nil)
+            let notesDir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing/notes", cursor: nil, context: dirContext)
+            )
+            #expect(notesDir.resources.map(\.name) == ["sub"])
+            let subDir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing/notes/sub", cursor: nil, context: dirContext)
+            )
+            #expect(subDir.resources.map(\.name) == ["SKILL.md"])
+            let subManifest = try #require(
+                await catalog.readResource(uri: "skill://acme/billing/notes/sub/SKILL.md", context: readContext)
+            )
+            #expect(subManifest.contents.first?.body == .text(String(decoding: grandchildManifest, as: UTF8.self)))
+        }
+    }
+
+    @Test("Catalog URI lookup enforces exact scalars, strict UTF-8 percent decoding, and scheme isolation")
+    func exactScalarsPercentDecodingAndSchemes() async throws {
+        // Combining marks after `/` or `\` cannot disguise traversal or backslashes,
+        // canonically equivalent `S\u{212A}ILL.md` is not `SKILL.md`, and distinct
+        // Unicode scalar paths (`K` vs `\u{212A}/child.md`) coexist via exactFilePaths.
+        #expect(throws: SkillPackage.ValidationError.self) {
+            try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf"), "../\u{0301}escape": data("x")])
+        }
+        #expect(throws: SkillPackage.ValidationError.self) {
+            try SkillPackage(path: "pdf", files: ["S\u{212A}ILL.md": manifest("pdf")])
+        }
+        #expect(throws: SkillPackage.ValidationError.self) {
+            try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf"), "a\\\u{0301}b": data("x")])
+        }
+        let distinctScalars = try SkillPackage(
+            path: "pdf",
+            files: ["SKILL.md": manifest("pdf"), "K": data("ascii-k"), "\u{212A}/child.md": data("kelvin-dir")]
+        )
+        #expect(distinctScalars.file(at: "skill://pdf/K")?.data == data("ascii-k"))
+        #expect(distinctScalars.file(at: "skill://pdf/%E2%84%AA/child.md")?.data == data("kelvin-dir"))
+        #expect(SkillPackage.mimeType(of: "v1.0/\u{0301}README") == "text/plain")
+
+        let parent = try package(
+            "acme",
+            [
+                "K/file.md": data("ascii-k"),
+                "billing/cafe\u{0301}.md": data("nfd-parent"),
+                "a/\u{0301}b": data("combining"),
+                "\u{FEFF}bom.md": data("bom-bytes"),
+                "a b/c%.md": data("encoded-chars"),
+            ]
+        )
+        let child = try package(
+            "acme/billing",
+            [
+                "caf\u{00E9}.md": data("nfc-child"),
+            ]
+        )
+        let githubChild = try SkillPackage(
+            path: "acme/billing",
+            files: ["SKILL.md": manifest("billing", "GitHub scheme child")],
+            scheme: "github"
+        )
+
+        for order in [[parent, child, githubChild], [githubChild, child, parent]] {
+            let catalog = InMemorySkillCatalog(order)
+
+            // U+212A KELVIN SIGN does not match ASCII `K` anywhere in the catalog or SkillPackage.
+            #expect(await catalog.readResource(uri: "skill://acme/S\u{212A}ILL.md", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/S%E2%84%AAILL.md", context: readContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/\u{212A}/file.md", context: readContext) == nil)
+            #expect(await catalog.skill(uri: "skill://acme/S\u{212A}ILL.md", context: getContext) == nil)
+            #expect(try await catalog.readDirectory(uri: "skill://acme/\u{212A}", cursor: nil, context: dirContext) == nil)
+            #expect(parent.file(at: "skill://acme/S\u{212A}ILL.md") == nil)
+
+            // NFC and NFD are distinct exact scalar sequences with deterministic directory ordering.
+            let nfc = try #require(await catalog.readResource(uri: "skill://acme/billing/caf%C3%A9.md", context: readContext))
+            #expect(nfc.contents.first?.body == .text("nfc-child"))
+            let nfd = try #require(
+                await catalog.readResource(uri: "skill://acme/billing/cafe%CC%81.md", context: readContext)
+            )
+            #expect(nfd.contents.first?.body == .text("nfd-parent"))
+            #expect(child.file(at: "skill://acme/billing/cafe%CC%81.md") == nil)
+            #expect(child.file(at: "skill://acme/billing/caf%C3%A9.md")?.data == data("nfc-child"))
+            let billingDir = try #require(
+                try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
+            )
+            #expect(
+                billingDir.resources.map(\.uri) == [
+                    "skill://acme/billing/SKILL.md",
+                    "skill://acme/billing/caf%C3%A9.md",
+                    "skill://acme/billing/cafe%CC%81.md",
+                ]
+            )
+
+            // Leading UTF-8 BOM (%EF%BB%BF) is preserved in canonical and lowercase-hex URIs.
+            let bomCanonical = try #require(
+                await catalog.readResource(uri: "skill://acme/%EF%BB%BFbom.md", context: readContext)
+            )
+            #expect(bomCanonical.contents.first?.body == .text("bom-bytes"))
+            let bomLower = try #require(
+                await catalog.readResource(uri: "skill://acme/%ef%bb%bfbom.md", context: readContext)
+            )
+            #expect(bomLower.contents.first?.body == .text("bom-bytes"))
+            #expect(parent.file(at: "skill://acme/%ef%bb%bfbom.md")?.data == data("bom-bytes"))
+
+            // Combining mark after encoded slash `%2F%CC%81` is rejected, while literal `/` before combining mark works.
+            #expect(await catalog.readResource(uri: "skill://acme/a%2F%CC%81b", context: readContext) == nil)
+            #expect(parent.file(at: "skill://acme/a%2F%CC%81b") == nil)
+            let combiningEncoded = try #require(
+                await catalog.readResource(uri: "skill://acme/a/%CC%81b", context: readContext)
+            )
+            #expect(combiningEncoded.contents.first?.body == .text("combining"))
+            let combiningUnencoded = try #require(
+                await catalog.readResource(uri: "skill://acme/a/\u{0301}b", context: readContext)
+            )
+            #expect(combiningUnencoded.contents.first?.body == .text("combining"))
+            #expect(parent.file(at: "skill://acme/a/\u{0301}b")?.data == data("combining"))
+
+            // Spaces, `%`, and lowercase hex decode cleanly; malformed escapes, empty segments, and other schemes return nil.
+            let spaced = try #require(
+                await catalog.readResource(uri: "skill://acme/a%20b/c%25.md", context: readContext)
+            )
+            #expect(spaced.contents.first?.body == .text("encoded-chars"))
+            let unencodedSpace = try #require(
+                await catalog.readResource(uri: "skill://acme/a b/c%25.md", context: readContext)
+            )
+            #expect(unencodedSpace.contents.first?.body == .text("encoded-chars"))
+            for invalid in [
+                "skill://acme/a%20b/c%.md",
+                "skill://acme/a%2",
+                "skill://acme/%ZZ",
+                "skill://acme/%E0.md",
+                "skill://acme/%C3%28.md",
+                "skill://acme//SKILL.md",
+                "skill://acme/K//file.md",
+                "skill://acme/SKILL.md/",
+                "SKILL://acme/SKILL.md",
+                "app://acme/SKILL.md",
+                "://acme/SKILL.md",
+                "not-a-uri",
+            ] {
+                #expect(await catalog.readResource(uri: invalid, context: readContext) == nil, "\(invalid)")
+            }
+
+            // Distinct URI schemes do not shadow each other.
+            let skillScheme = try #require(
+                await catalog.readResource(uri: "skill://acme/billing/SKILL.md", context: readContext)
+            )
+            #expect(skillScheme.contents.first?.body == .text(String(decoding: manifest("billing"), as: UTF8.self)))
+            let githubScheme = try #require(
+                await catalog.readResource(uri: "github://acme/billing/SKILL.md", context: readContext)
+            )
+            #expect(
+                githubScheme.contents.first?.body
+                    == .text(String(decoding: manifest("billing", "GitHub scheme child"), as: UTF8.self))
+            )
+
+            // remove(uri:) rejects canonically equivalent U+212A spellings.
+            #expect(await catalog.remove(uri: "skill://acme/S\u{212A}ILL.md") == false)
+            #expect(await catalog.skills.count == 3)
+        }
+    }
+
+    @Test("Promoting an enclosing skill manifest URI to a directory reconciles bySkillURI and listSkills")
+    func manifestPromotedToDirectory() async throws {
+        let enclosing = try package("acme", ["notes.md": data("enclosing-note")])
+        let nested = try package("acme/SKILL.md/sub")
+        let sibling = try package("other")
+
+        for order in [[enclosing, nested, sibling], [nested, enclosing, sibling], [sibling, nested, enclosing]] {
+            let catalog = InMemorySkillCatalog(order, pageSize: 1)
+
+            // All registered packages are retained in `skills`, while shadowed `acme` is omitted from listings and get.
+            #expect(await catalog.skills.count == 3)
+            #expect(await catalog.skill(uri: "skill://acme/SKILL.md", context: getContext) == nil)
+            #expect(await catalog.readResource(uri: "skill://acme/SKILL.md", context: readContext) == nil)
+            #expect(
+                try await catalog.readDirectory(uri: "skill://acme/SKILL.md", cursor: nil, context: dirContext)?
+                    .resources.map(\.name) == ["sub"]
+            )
+            // Non-overlapping enclosing files remain readable.
+            let note = try #require(await catalog.readResource(uri: "skill://acme/notes.md", context: readContext))
+            #expect(note.contents.first?.body == .text("enclosing-note"))
+
+            // Paginated skills/list and resources/list omit shadowed `acme` with contiguous cursors.
+            var listedURIs: [String] = []
+            var cursor: String?
+            repeat {
+                let page = try await catalog.listSkills(cursor: cursor, context: listContext)
+                listedURIs += page.skills.map(\.uri)
+                cursor = page.nextCursor
+            } while cursor != nil
+            let expectedURIs = order
+                .filter { $0.skill.uri != "skill://acme/SKILL.md" }
+                .map(\.skill.uri)
+            #expect(listedURIs == expectedURIs)
+
+            let resourcesPage1 = try await catalog.listResources(cursor: nil, context: listContext)
+            #expect(resourcesPage1.resources.map(\.uri) == [expectedURIs[0]])
+            let nextResourceCursor = try #require(resourcesPage1.nextCursor)
+            let resourcesPage2 = try await catalog.listResources(cursor: nextResourceCursor, context: listContext)
+            #expect(resourcesPage2.resources.map(\.uri) == [expectedURIs[1]])
+            #expect(resourcesPage2.nextCursor == nil)
+
+            // Removing the shadowing deeper skill restores `acme` cleanly.
+            #expect(await catalog.remove(uri: "skill://acme/SKILL.md/sub/SKILL.md") == true)
+            #expect(await catalog.skill(uri: "skill://acme/SKILL.md", context: getContext)?.name == "acme")
+            #expect(await catalog.readResource(uri: "skill://acme/SKILL.md", context: readContext) != nil)
+            #expect(try await catalog.readDirectory(uri: "skill://acme/SKILL.md", cursor: nil, context: dirContext) == nil)
+        }
+    }
+
+    @Test("readResource bounds canonicalization length while allowing fully percent-encoded file segments")
+    func canonicalURILengthBounds() async throws {
+        let catalog = InMemorySkillCatalog([try package("a")])
+
+        // Every byte of `SKILL.md` percent-encoded (3x expansion of the file segment) still resolves.
+        let fullyEncoded = try #require(
+            await catalog.readResource(uri: "skill://a/%53%4B%49%4C%4C%2E%6D%64", context: readContext)
+        )
+        #expect(fullyEncoded.contents.first?.body == .text(String(decoding: manifest("a"), as: UTF8.self)))
+
+        // Single-segment non-canonical URIs and oversized slash/percent URIs return nil cleanly.
+        for invalid in [
+            "skill://a%20",
+            "skill://",
+            "skill:///",
+            "skill://" + String(repeating: "/", count: 100_000) + "%20",
+            "skill://a/" + String(repeating: "x/", count: 10_000) + "%20",
+        ] {
+            #expect(await catalog.readResource(uri: invalid, context: readContext) == nil)
+        }
+    }
 }
 
 @Suite("Serving skills")
@@ -625,6 +1110,29 @@ struct SkillServerTests {
             $0.objectValue?["uri"]?.stringValue
         }
         #expect(resourceURIs == [])
+    }
+
+    @Test("serveSkills returns -32602 for file/directory URIs shadowed by a nested skill")
+    func shadowedCollisionWireErrors() async throws {
+        let server = Server(name: "nested-collisions", version: "1.0.0")
+        await server.serveSkills([
+            try package("acme", ["billing": data("parent-file"), "sub/notes/old.md": data("old")]),
+            try package("acme/billing"),
+            try package("acme/sub", ["notes": data("child-file")]),
+        ])
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        do {
+            #expect(try await errorCode(wire, ReadResource.name, ["uri": "skill://acme/billing"]) == -32602)
+            #expect(try await errorCode(wire, ReadResourceDirectory.name, ["uri": "skill://acme/sub/notes"]) == -32602)
+            #expect(try await errorCode(wire, ReadResource.name, ["uri": "skill://acme/sub/notes/old.md"]) == -32602)
+            let notes = try await result(wire, ReadResource.name, ["uri": "skill://acme/sub/notes"])
+            expectWire(notes, matches: ["contents": [["uri": "skill://acme/sub/notes", "text": "child-file"]]])
+        } catch {
+            await wire.stop()
+            throw error
+        }
+        await wire.stop()
     }
 }
 

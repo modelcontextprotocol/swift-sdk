@@ -675,4 +675,56 @@ struct SkillClientTests {
         gate.release()
         #expect(try await blockerTask.value == true)
     }
+
+    @Test("Nested skills load cleanly via Client.loadSkill regardless of catalog order or add(_:) updates")
+    func nestedSkillLoadVerification() async throws {
+        let parentManifest = data("---\nname: acme\ndescription: Parent skill\n---\n\nParent body\n")
+        let staleChildManifest = data("---\nname: billing\ndescription: Stale child\n---\n\nOld\n")
+        let freshChildManifest = data("---\nname: billing\ndescription: Fresh child\n---\n\nNew\n")
+        let updatedChildManifest = data("---\nname: billing\ndescription: Updated child\n---\n\nUpdated v2\n")
+
+        let parent = try SkillPackage(
+            path: "acme",
+            files: [
+                "SKILL.md": parentManifest,
+                "billing/SKILL.md": staleChildManifest,
+                "billing/guide.md": data("old-guide"),
+            ]
+        )
+        let child = try SkillPackage(
+            path: "acme/billing",
+            files: [
+                "SKILL.md": freshChildManifest,
+                "guide.md": data("new-guide"),
+            ]
+        )
+        let updatedChild = try SkillPackage(
+            path: "acme/billing",
+            files: [
+                "SKILL.md": updatedChildManifest,
+                "guide.md": data("updated-guide-v2"),
+            ]
+        )
+
+        for order in [[parent, child], [child, parent]] {
+            let catalog = InMemorySkillCatalog(order)
+            let (client, server) = try await connect(catalog)
+            do {
+                let loaded = try await client.loadSkill(uri: "skill://acme/billing/SKILL.md")
+                #expect(loaded.content == String(decoding: freshChildManifest, as: UTF8.self))
+                #expect(try await loaded.read(path: "guide.md") == data("new-guide"))
+
+                await catalog.add(updatedChild)
+                let reloaded = try await client.loadSkill(uri: "skill://acme/billing/SKILL.md")
+                #expect(reloaded.content == String(decoding: updatedChildManifest, as: UTF8.self))
+                #expect(try await reloaded.read(path: "guide.md") == data("updated-guide-v2"))
+            } catch {
+                await client.disconnect()
+                await server.stop()
+                throw error
+            }
+            await client.disconnect()
+            await server.stop()
+        }
+    }
 }
