@@ -141,7 +141,7 @@ struct SkillPackageTests {
     }
 
     @Test("A directory: links to dotfiles inside it are skipped as the dotfiles are")
-    func hiddenLinks() throws {
+    func hiddenLinks() async throws {
         // A hidden directory above the skill hides nothing in it.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(".skills-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -164,23 +164,28 @@ struct SkillPackageTests {
         #expect(package.files.keys.sorted() == ["SKILL.md", "docs/guide.md", "guide.md"])
         guard case .manifest(let files) = package.skill.resources else { Issue.record("no manifest"); return }
         #expect(files.map(\.uri) == ["skill://pdf/SKILL.md", "skill://pdf/docs/guide.md", "skill://pdf/guide.md"])
+        let catalog = InMemorySkillCatalog([package])
+        let readContext = Server.HandlerContext(requestID: 1, method: ReadResource.name)
         for uri in ["skill://pdf/env", "skill://pdf/cfg", "skill://pdf/git/config", "skill://pdf/docs/env"] {
-            #expect(package.file(at: uri)?.data == nil, "\(uri)")
+            #expect(await catalog.readResource(uri: uri, context: readContext) == nil, "\(uri)")
         }
     }
 
     @Test("A file is found by its URI segment by segment; an encoded / names no file")
-    func fileAtURI() throws {
-        let skill = try package("pdf", ["references/FORMS.md": data("forms"), "a b/c%.md": data("c")])
-        #expect(skill.file(at: "skill://pdf/references/FORMS.md")?.data == data("forms"))
-        #expect(skill.file(at: "skill://pdf/%72eferences/FORMS.md")?.data == data("forms"))
-        #expect(skill.file(at: "skill://pdf/a%20b/c%25.md")?.data == data("c"))
+    func fileAtURI() async throws {
+        let catalog = InMemorySkillCatalog([
+            try package("pdf", ["references/FORMS.md": data("forms"), "a b/c%.md": data("c")]),
+        ])
+        let readContext = Server.HandlerContext(requestID: 1, method: ReadResource.name)
+        #expect(await catalog.readResource(uri: "skill://pdf/references/FORMS.md", context: readContext)?.contents.first?.body == .text("forms"))
+        #expect(await catalog.readResource(uri: "skill://pdf/%72eferences/FORMS.md", context: readContext)?.contents.first?.body == .text("forms"))
+        #expect(await catalog.readResource(uri: "skill://pdf/a%20b/c%25.md", context: readContext)?.contents.first?.body == .text("c"))
         for uri in [
             "skill://pdf/references%2FFORMS.md", "skill://pdf/references%2fFORMS.md", "skill://pdf/references//FORMS.md",
             "skill://pdf//references/FORMS.md", "skill://pdf/references/FORMS.md/", "skill://pdf/a%20b%2Fc%25.md",
             "skill://pdf/references/%E0.md",
         ] {
-            #expect(skill.file(at: uri)?.data == nil, "\(uri)")
+            #expect(await catalog.readResource(uri: uri, context: readContext) == nil, "\(uri)")
         }
     }
 
@@ -620,8 +625,9 @@ struct InMemorySkillCatalogTests {
     @Test("Catalog URI lookup enforces exact scalars, strict UTF-8 percent decoding, and scheme isolation")
     func exactScalarsPercentDecodingAndSchemes() async throws {
         // Combining marks after `/` or `\` cannot disguise traversal or backslashes,
-        // canonically equivalent `S\u{212A}ILL.md` is not `SKILL.md`, and distinct
-        // Unicode scalar paths (`K` vs `\u{212A}/child.md`) coexist via exactFilePaths.
+        // canonically equivalent `S\u{212A}ILL.md` is not `SKILL.md`, and canonically
+        // equivalent file/directory pairs (`K` vs `\u{212A}/child.md`, NFC vs NFD)
+        // remain rejected to avoid clashes on normalizing filesystems such as APFS.
         #expect(throws: SkillPackage.ValidationError.self) {
             try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf"), "../\u{0301}escape": data("x")])
         }
@@ -631,12 +637,18 @@ struct InMemorySkillCatalogTests {
         #expect(throws: SkillPackage.ValidationError.self) {
             try SkillPackage(path: "pdf", files: ["SKILL.md": manifest("pdf"), "a\\\u{0301}b": data("x")])
         }
-        let distinctScalars = try SkillPackage(
-            path: "pdf",
-            files: ["SKILL.md": manifest("pdf"), "K": data("ascii-k"), "\u{212A}/child.md": data("kelvin-dir")]
-        )
-        #expect(distinctScalars.file(at: "skill://pdf/K")?.data == data("ascii-k"))
-        #expect(distinctScalars.file(at: "skill://pdf/%E2%84%AA/child.md")?.data == data("kelvin-dir"))
+        #expect(throws: SkillPackage.ValidationError.self) {
+            try SkillPackage(
+                path: "pdf",
+                files: ["SKILL.md": manifest("pdf"), "K": data("ascii-k"), "\u{212A}/child.md": data("kelvin-dir")]
+            )
+        }
+        #expect(throws: SkillPackage.ValidationError.self) {
+            try SkillPackage(
+                path: "pdf",
+                files: ["SKILL.md": manifest("pdf"), "caf\u{00E9}": data("nfc"), "cafe\u{0301}/x.md": data("nfd")]
+            )
+        }
         #expect(SkillPackage.mimeType(of: "v1.0/\u{0301}README") == "text/plain")
 
         let parent = try package(
@@ -664,13 +676,12 @@ struct InMemorySkillCatalogTests {
         for order in [[parent, child, githubChild], [githubChild, child, parent]] {
             let catalog = InMemorySkillCatalog(order)
 
-            // U+212A KELVIN SIGN does not match ASCII `K` anywhere in the catalog or SkillPackage.
+            // U+212A KELVIN SIGN does not match ASCII `K` anywhere in the catalog.
             #expect(await catalog.readResource(uri: "skill://acme/S\u{212A}ILL.md", context: readContext) == nil)
             #expect(await catalog.readResource(uri: "skill://acme/S%E2%84%AAILL.md", context: readContext) == nil)
             #expect(await catalog.readResource(uri: "skill://acme/\u{212A}/file.md", context: readContext) == nil)
             #expect(await catalog.skill(uri: "skill://acme/S\u{212A}ILL.md", context: getContext) == nil)
             #expect(try await catalog.readDirectory(uri: "skill://acme/\u{212A}", cursor: nil, context: dirContext) == nil)
-            #expect(parent.file(at: "skill://acme/S\u{212A}ILL.md") == nil)
 
             // NFC and NFD are distinct exact scalar sequences with deterministic directory ordering.
             let nfc = try #require(await catalog.readResource(uri: "skill://acme/billing/caf%C3%A9.md", context: readContext))
@@ -679,8 +690,12 @@ struct InMemorySkillCatalogTests {
                 await catalog.readResource(uri: "skill://acme/billing/cafe%CC%81.md", context: readContext)
             )
             #expect(nfd.contents.first?.body == .text("nfd-parent"))
-            #expect(child.file(at: "skill://acme/billing/cafe%CC%81.md") == nil)
-            #expect(child.file(at: "skill://acme/billing/caf%C3%A9.md")?.data == data("nfc-child"))
+            let childOnlyCatalog = InMemorySkillCatalog([child])
+            #expect(await childOnlyCatalog.readResource(uri: "skill://acme/billing/cafe%CC%81.md", context: readContext) == nil)
+            #expect(
+                await childOnlyCatalog.readResource(uri: "skill://acme/billing/caf%C3%A9.md", context: readContext)?
+                    .contents.first?.body == .text("nfc-child")
+            )
             let billingDir = try #require(
                 try await catalog.readDirectory(uri: "skill://acme/billing", cursor: nil, context: dirContext)
             )
@@ -701,11 +716,9 @@ struct InMemorySkillCatalogTests {
                 await catalog.readResource(uri: "skill://acme/%ef%bb%bfbom.md", context: readContext)
             )
             #expect(bomLower.contents.first?.body == .text("bom-bytes"))
-            #expect(parent.file(at: "skill://acme/%ef%bb%bfbom.md")?.data == data("bom-bytes"))
 
             // Combining mark after encoded slash `%2F%CC%81` is rejected, while literal `/` before combining mark works.
             #expect(await catalog.readResource(uri: "skill://acme/a%2F%CC%81b", context: readContext) == nil)
-            #expect(parent.file(at: "skill://acme/a%2F%CC%81b") == nil)
             let combiningEncoded = try #require(
                 await catalog.readResource(uri: "skill://acme/a/%CC%81b", context: readContext)
             )
@@ -714,7 +727,6 @@ struct InMemorySkillCatalogTests {
                 await catalog.readResource(uri: "skill://acme/a/\u{0301}b", context: readContext)
             )
             #expect(combiningUnencoded.contents.first?.body == .text("combining"))
-            #expect(parent.file(at: "skill://acme/a/\u{0301}b")?.data == data("combining"))
 
             // Spaces, `%`, and lowercase hex decode cleanly; malformed escapes, empty segments, and other schemes return nil.
             let spaced = try #require(
@@ -802,6 +814,14 @@ struct InMemorySkillCatalogTests {
             #expect(resourcesPage2.resources.map(\.uri) == [expectedURIs[1]])
             #expect(resourcesPage2.nextCursor == nil)
 
+            // Cursor bounds follow listedSkills.count (2), not skills.count (3).
+            let endPage = try await catalog.listSkills(cursor: "2", context: listContext)
+            #expect(endPage.skills.isEmpty)
+            #expect(endPage.nextCursor == nil)
+            await #expect(throws: MCPError.invalidParams("Invalid cursor")) {
+                try await catalog.listSkills(cursor: "3", context: listContext)
+            }
+
             // Removing the shadowing deeper skill restores `acme` cleanly.
             #expect(await catalog.remove(uri: "skill://acme/SKILL.md/sub/SKILL.md") == true)
             #expect(await catalog.skill(uri: "skill://acme/SKILL.md", context: getContext)?.name == "acme")
@@ -812,6 +832,10 @@ struct InMemorySkillCatalogTests {
 
     @Test("readResource bounds canonicalization length while allowing fully percent-encoded file segments")
     func canonicalURILengthBounds() async throws {
+        let emptyCatalog = InMemorySkillCatalog()
+        #expect(await emptyCatalog.readResource(uri: "skill://a/SKILL.md", context: readContext) == nil)
+        #expect(await emptyCatalog.readResource(uri: "skill://a/%53KILL.md", context: readContext) == nil)
+
         let catalog = InMemorySkillCatalog([try package("a")])
 
         // Every byte of `SKILL.md` percent-encoded (3x expansion of the file segment) still resolves.
@@ -820,11 +844,14 @@ struct InMemorySkillCatalogTests {
         )
         #expect(fullyEncoded.contents.first?.body == .text(String(decoding: manifest("a"), as: UTF8.self)))
 
-        // Single-segment non-canonical URIs and oversized slash/percent URIs return nil cleanly.
+        // Single-segment non-canonical URIs, within-bound empty segments, and oversized URIs return nil cleanly.
         for invalid in [
             "skill://a%20",
             "skill://",
             "skill:///",
+            "skill:///%53KILL.md",
+            "skill://a//%53KILL.md",
+            "skill://a/%53KILL.md/",
             "skill://" + String(repeating: "/", count: 100_000) + "%20",
             "skill://a/" + String(repeating: "x/", count: 10_000) + "%20",
         ] {

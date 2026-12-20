@@ -689,6 +689,7 @@ struct SkillClientTests {
                 "SKILL.md": parentManifest,
                 "billing/SKILL.md": staleChildManifest,
                 "billing/guide.md": data("old-guide"),
+                "billing/parent-only.md": data("parent-only"),
             ]
         )
         let child = try SkillPackage(
@@ -713,6 +714,19 @@ struct SkillClientTests {
                 let loaded = try await client.loadSkill(uri: "skill://acme/billing/SKILL.md")
                 #expect(loaded.content == String(decoding: freshChildManifest, as: UTF8.self))
                 #expect(try await loaded.read(path: "guide.md") == data("new-guide"))
+
+                // Enclosing skill still loads and serves non-overlapping files, while reading
+                // a path overlapped by the nested skill fails verification because resources/read
+                // serves the deeper package's bytes.
+                let parentLoaded = try await client.loadSkill(uri: "skill://acme/SKILL.md")
+                #expect(parentLoaded.content == String(decoding: parentManifest, as: UTF8.self))
+                #expect(try await parentLoaded.read(path: "billing/parent-only.md") == data("parent-only"))
+                do {
+                    _ = try await parentLoaded.read(path: "billing/guide.md")
+                    Issue.record("expected SkillVerificationError for overlapped parent file")
+                } catch let error as SkillVerificationError {
+                    #expect(error.reason == .digestMismatch)
+                }
 
                 await catalog.add(updatedChild)
                 let reloaded = try await client.loadSkill(uri: "skill://acme/billing/SKILL.md")
