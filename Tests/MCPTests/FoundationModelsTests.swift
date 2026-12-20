@@ -1940,6 +1940,286 @@ import Testing
             #expect(siblingArrExpr[0].objectValue?["type"] == "array")
             #expect(siblingArrExpr[1] == ["type": "string"])
 
+            // (8e) Single-branch choice with sibling properties as inline `items` of a shared
+            // recursive array wrapper must register and promote an inline anchor under the outer
+            // canonical pointer so 6+ named recursive siblings stay O(1) deep without duplicates,
+            // nested multi-branch choices and single `$ref` leaves convert regardless of property
+            // order, multi-level / inner `["object", "null"]` nullability propagates, and
+            // non-named leaves (`anyJSON` map, `.notObject` primitive, bare `$ref`) are not
+            // spuriously promoted.
+            var singleBranchDefs: [String: Value] = [:]
+            var singleBranchLeafProps: [String: Value] = [:]
+            for idx in 0..<6 {
+                singleBranchDefs["N\(idx)"] = [
+                    "type": "object",
+                    "properties": ["w": ["$ref": "#/$defs/W"]],
+                ]
+                singleBranchLeafProps["n\(idx)"] = ["$ref": "#/$defs/N\(idx)"]
+            }
+            singleBranchDefs["W"] = [
+                "type": "array",
+                "items": [
+                    "properties": ["kind": ["type": "string"]],
+                    "anyOf": [
+                        ["type": "object", "properties": .object(singleBranchLeafProps)],
+                        ["type": "null"],
+                    ],
+                ],
+            ]
+            for (props, required, expectedRequired) in [
+                (
+                    ["x": ["$ref": "#/$defs/W"]] as [String: Value],
+                    ["x"],
+                    ["x"],
+                ),
+                (
+                    ["a_n0": ["$ref": "#/$defs/N0"], "z_x": ["$ref": "#/$defs/W"]],
+                    ["a_n0", "z_x"],
+                    ["a_n0", "z_x"],
+                ),
+                (
+                    ["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]],
+                    ["a_items", "z_x"],
+                    ["z_x"],
+                ),
+                (
+                    ["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]],
+                    ["a_x", "z_items"],
+                    ["a_x"],
+                ),
+            ] {
+                let singleBranchSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(required.map { .string($0) }),
+                    "$defs": .object(singleBranchDefs),
+                ])
+                let defs = try #require(singleBranchSchema.objectValue?["$defs"]?.objectValue)
+                #expect(defs.count == 7)
+                #expect(singleBranchSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // Nested multi-branch `anyOf` of `$ref`s (inline and via `$ref`) under a single-branch
+            // nullable `anyOf` with sibling `properties`.
+            for nestedBranch: Value in [
+                ["anyOf": [["$ref": "#/$defs/B0"], ["$ref": "#/$defs/B1"]]],
+                ["$ref": "#/$defs/InnerChoice"],
+            ] {
+                let nestedDefs: [String: Value] = [
+                    "W": [
+                        "type": "array",
+                        "items": [
+                            "properties": ["kind": ["type": "string"]],
+                            "anyOf": [nestedBranch, ["type": "null"]],
+                        ],
+                    ],
+                    "InnerChoice": ["anyOf": [["$ref": "#/$defs/B0"], ["$ref": "#/$defs/B1"]]],
+                    "B0": ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                    "B1": ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                ]
+                for (props, expectedRequired) in [
+                    (["x": ["$ref": "#/$defs/W"]] as [String: Value], ["x"]),
+                    (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+                    (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
+                ] {
+                    let nestedSchema = try converted([
+                        "type": "object",
+                        "properties": .object(props),
+                        "required": .array(props.keys.sorted().map { .string($0) }),
+                        "$defs": .object(nestedDefs),
+                    ])
+                    let defs = try #require(nestedSchema.objectValue?["$defs"]?.objectValue)
+                    #expect(defs.count == 3)
+                    #expect(nestedSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                }
+            }
+
+            // Single `$ref` leaf merged with sibling `properties` under a single-branch nullable `anyOf`.
+            let singleRefLeafDefs: [String: Value] = [
+                "SingleBranchArr": [
+                    "type": "array",
+                    "items": [
+                        "properties": ["kind": ["type": "string"]],
+                        "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                    ],
+                ],
+                "SB0": [
+                    "type": "object",
+                    "properties": ["children": ["$ref": "#/$defs/SingleBranchArr"]],
+                ],
+            ]
+            for (props, expectedRequired) in [
+                (["x": ["$ref": "#/$defs/SingleBranchArr"]] as [String: Value], ["x"]),
+                (
+                    ["a_items": ["$ref": "#/$defs/SingleBranchArr/items"], "z_x": ["$ref": "#/$defs/SingleBranchArr"]],
+                    ["z_x"],
+                ),
+                (
+                    ["a_x": ["$ref": "#/$defs/SingleBranchArr"], "z_items": ["$ref": "#/$defs/SingleBranchArr/items"]],
+                    ["a_x"],
+                ),
+            ] {
+                let singleRefSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(props.keys.sorted().map { .string($0) }),
+                    "$defs": .object(singleRefLeafDefs),
+                ])
+                let defs = try #require(singleRefSchema.objectValue?["$defs"]?.objectValue)
+                #expect(defs.count == 1)
+                #expect(singleRefSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // Multi-level nested single-branch choices and inner `type: ["object", "null"]` nullability
+            // both propagate `nullable: true` to the outer promoted anchor.
+            var multiLevelDefs = singleBranchDefs
+            multiLevelDefs["W"] = [
+                "type": "array",
+                "items": [
+                    "properties": ["outer": ["type": "string"]],
+                    "anyOf": [
+                        [
+                            "properties": ["inner": ["type": "string"]],
+                            "anyOf": [
+                                ["type": "object", "properties": .object(singleBranchLeafProps)],
+                            ],
+                        ],
+                        ["type": "null"],
+                    ],
+                ],
+            ]
+            let multiLevelSchema = try converted([
+                "type": "object",
+                "properties": ["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]],
+                "required": ["a_x", "z_items"],
+                "$defs": .object(multiLevelDefs),
+            ])
+            #expect(multiLevelSchema.objectValue?["$defs"]?.objectValue?.count == 7)
+            #expect(multiLevelSchema.objectValue?["required"] == ["a_x"])
+
+            var innerNullableDefs = singleBranchDefs
+            innerNullableDefs["W"] = [
+                "type": "array",
+                "items": [
+                    "properties": ["kind": ["type": "string"]],
+                    "anyOf": [
+                        ["type": ["object", "null"], "properties": .object(singleBranchLeafProps)],
+                    ],
+                ],
+            ]
+            let innerNullableSchema = try converted([
+                "type": "object",
+                "properties": ["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]],
+                "required": ["a_x", "z_items"],
+                "$defs": .object(innerNullableDefs),
+            ])
+            #expect(innerNullableSchema.objectValue?["$defs"]?.objectValue?.count == 7)
+            #expect(innerNullableSchema.objectValue?["required"] == ["a_x"])
+
+            // `.notObject` multi-type leaf under a single-branch nullable `anyOf` with sibling
+            // `properties` also promotes under the outer anchor and preserves outer nullability.
+            var multiTypeLeafDefs = singleBranchDefs
+            multiTypeLeafDefs["W"] = [
+                "type": "array",
+                "items": [
+                    "properties": ["ignored": ["type": "string"]],
+                    "anyOf": [
+                        [
+                            "type": ["object", "string"],
+                            "properties": .object(singleBranchLeafProps),
+                        ],
+                        ["type": "null"],
+                    ],
+                ],
+            ]
+            for (props, expectedRequired) in [
+                (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]] as [String: Value], ["a_x"]),
+                (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+            ] {
+                let multiTypeLeafSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(props.keys.sorted().map { .string($0) }),
+                    "$defs": .object(multiTypeLeafDefs),
+                ])
+                // N0..N5 + promoted multi-type choice + its synthesized object branch = 8 `$defs`.
+                #expect(multiTypeLeafSchema.objectValue?["$defs"]?.objectValue?.count == 8)
+                #expect(multiTypeLeafSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // Single-branch nullable choice WITHOUT sibling properties (`base.isEmpty`) and
+            // single-element `allOf` wrapping a single-branch choice both anchor at the outer
+            // `items` pointer so neither property order emits duplicate `$defs`.
+            for wrappedItems: Value in [
+                [
+                    "anyOf": [
+                        ["type": "object", "properties": ["n0": ["$ref": "#/$defs/N0"]]],
+                        ["type": "null"],
+                    ],
+                ],
+                [
+                    "allOf": [
+                        [
+                            "properties": ["kind": ["type": "string"]],
+                            "anyOf": [
+                                ["type": "object", "properties": ["n0": ["$ref": "#/$defs/N0"]]],
+                                ["type": "null"],
+                            ],
+                        ],
+                    ],
+                ],
+            ] {
+                let wrappedDefs: [String: Value] = [
+                    "W": ["type": "array", "items": wrappedItems],
+                    "N0": ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                ]
+                for (props, expectedRequired) in [
+                    (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]] as [String: Value], ["a_x"]),
+                    (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+                ] {
+                    let wrappedSchema = try converted([
+                        "type": "object",
+                        "properties": .object(props),
+                        "required": .array(props.keys.sorted().map { .string($0) }),
+                        "$defs": .object(wrappedDefs),
+                    ])
+                    #expect(wrappedSchema.objectValue?["$defs"]?.objectValue?.count == 2)
+                    #expect(wrappedSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                }
+            }
+
+            // Non-named leaves (`anyJSON` map, `.notObject` primitive, array, bare `$ref`) under
+            // single-branch nullable choices must not produce spurious promoted `$defs`.
+            let nonNamedLeavesSchema = try converted([
+                "type": "object",
+                "properties": [
+                    "mapLeaf": [
+                        "required": ["k"],
+                        "anyOf": [["type": "object"], ["type": "null"]],
+                    ],
+                    "primLeaf": [
+                        "properties": ["ignored": ["type": "string"]],
+                        "anyOf": [["type": "string"], ["type": "null"]],
+                    ],
+                    "arrLeaf": [
+                        "properties": ["ignored": ["type": "string"]],
+                        "anyOf": [["type": "array", "items": ["type": "string"]], ["type": "null"]],
+                    ],
+                    "bareRef": [
+                        "anyOf": [["$ref": "#/$defs/Node"], ["type": "null"]],
+                    ],
+                ],
+                "required": ["mapLeaf", "primLeaf", "arrLeaf", "bareRef"],
+                "$defs": [
+                    "Node": [
+                        "type": "object",
+                        "properties": ["v": ["type": "string"]],
+                    ],
+                ],
+            ])
+            #expect(nonNamedLeavesSchema.objectValue?["$defs"]?.objectValue?.keys.sorted() == ["GeneratedContent", "Node"])
+            #expect(nonNamedLeavesSchema.objectValue?["required"] == [])
+
             // (9) Adversarial negative controls: stale-guard non-leakage, unnamed-only cycles,
             // `defer` restoration across named targets, and unguarded choice cycles must all fail
             // closed with `.invalidReference` (never `.tooDeep` or `.tooLarge`).
@@ -2045,23 +2325,40 @@ import Testing
                         ],
                     ],
                 ],
-                // Unanchored single-branch nullable sibling-property choice (`hasInlineNamedAnchor == false`)
-                // in `convertLeafChoiceBranch` must fail closed with `.invalidReference` instead of
-                // releasing `SingleBranchArr` and recursing until `.tooDeep`.
+                // Inline-only single-branch nullable sibling-property self-cycle (no named `$defs`
+                // target crossed, `resolved.followedRef == false`) must still fail closed with
+                // `.invalidReference`.
                 [
                     "type": "object",
-                    "properties": ["x": ["$ref": "#/$defs/SingleBranchArr"]],
+                    "properties": ["x": ["$ref": "#/$defs/InlineSingleBranchArr"]],
                     "$defs": [
-                        "SingleBranchArr": [
+                        "InlineSingleBranchArr": [
                             "type": "array",
                             "items": [
-                                "properties": ["kind": ["type": "string"]],
-                                "anyOf": [["$ref": "#/$defs/SB0"], ["type": "null"]],
+                                "properties": ["self": ["$ref": "#/$defs/InlineSingleBranchArr"]],
+                                "anyOf": [
+                                    ["type": "object", "properties": ["a": ["type": "string"]]],
+                                    ["type": "null"],
+                                ],
                             ],
                         ],
-                        "SB0": [
-                            "type": "object",
-                            "properties": ["children": ["$ref": "#/$defs/SingleBranchArr"]],
+                    ],
+                ],
+                // Inline array leaf under a single-branch nullable choice with sibling properties
+                // must neither promote nor release `activeReferences` on an unnamed-only cycle.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/InlineArrayLeafArr"]],
+                    "$defs": [
+                        "InlineArrayLeafArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["ignored": ["type": "string"]],
+                                "anyOf": [
+                                    ["type": "array", "items": ["$ref": "#/$defs/InlineArrayLeafArr"]],
+                                    ["type": "null"],
+                                ],
+                            ],
                         ],
                     ],
                 ],

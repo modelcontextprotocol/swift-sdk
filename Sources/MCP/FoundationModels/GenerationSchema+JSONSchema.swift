@@ -275,6 +275,16 @@ import Foundation
             }
         }
 
+        private struct InlineAnchor {
+            let pointer: String
+            let nullable: Bool
+
+            init(pointer: String, nullable: Bool) {
+                self.pointer = pointer
+                self.nullable = nullable
+            }
+        }
+
         let document: Value
         let rootName: String
         private let effectiveRootName: String
@@ -768,6 +778,7 @@ import Foundation
             canonicalPointer: String? = nil,
             propertyCanonicalPrefixes: [String: String?] = [:],
             hasInlineNamedAnchor: Bool = false,
+            inlineAnchor: InlineAnchor? = nil,
             skipTypeListCharge: Bool = false, skipTypeListChargePointer: String? = nil,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
@@ -854,6 +865,7 @@ import Foundation
                     allOf, at: pointer, errorPointer: errorPointer, effectiveCanonical: effectiveCanonical,
                     name: name, reserved: reserved, depth: depth, inheritedBase: inheritedBase,
                     reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: inlineAnchor,
                     skipTypeListChargePointer: skipTypeListChargePointer)
             }
             for keyword in ["anyOf", "oneOf"] {
@@ -869,6 +881,7 @@ import Foundation
                         canonicalPointer: effectiveCanonical,
                         hasInheritedBase: !inheritedBase.isEmpty,
                         hasInlineNamedAnchor: hasInlineNamedAnchor,
+                        inlineAnchor: inlineAnchor,
                         skipNullCharge: alreadyCharged)
                 }
             }
@@ -892,6 +905,7 @@ import Foundation
                     types, keywords, nullable: nullable, at: pointer, errorPointer: errorPointer,
                     effectiveCanonical: effectiveCanonical, name: name, reserved: reserved, depth: depth,
                     reuse: reuse, propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    inlineAnchor: inlineAnchor,
                     skipNodeCharge: alreadyCharged,
                     skipRequiredCharge: skipRequiredCharge || alreadyCharged,
                     skipOrderCharge: skipOrderCharge || alreadyCharged)
@@ -904,6 +918,7 @@ import Foundation
                     reuse: reuse, canonicalPointer: effectiveCanonical,
                     propertyCanonicalPrefixes: propertyCanonicalPrefixes,
                     nullable: nullable,
+                    inlineAnchor: inlineAnchor,
                     skipRequiredCharge: skipRequiredCharge || alreadyCharged,
                     skipOrderCharge: skipOrderCharge || alreadyCharged)
             case "array":
@@ -982,16 +997,25 @@ import Foundation
             at pointer: String, errorPointer: String, effectiveCanonical: String?,
             name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
             propertyCanonicalPrefixes: [String: String?],
+            inlineAnchor: InlineAnchor? = nil,
             skipNodeCharge: Bool = false,
             skipRequiredCharge: Bool, skipOrderCharge: Bool
         ) throws -> Converted {
             let schemaName = reserved ? name : unique(name)
             var registeredInlineCanon: String?
-            if !reserved, reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
-                inProgressInlineNamed[canon] == nil
-            {
-                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
-                registeredInlineCanon = canon
+            var registeredInlineNullable = nullable
+            if !reserved {
+                if let anchor = inlineAnchor, !anchor.pointer.isEmpty, inProgressInlineNamed[anchor.pointer] == nil {
+                    registeredInlineNullable = nullable || anchor.nullable
+                    inProgressInlineNamed[anchor.pointer] = InlineNamedEntry(
+                        name: schemaName, nullable: registeredInlineNullable)
+                    registeredInlineCanon = anchor.pointer
+                } else if reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
+                    inProgressInlineNamed[canon] == nil
+                {
+                    inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                    registeredInlineCanon = canon
+                }
             }
             defer {
                 if let registeredInlineCanon { inProgressInlineNamed.removeValue(forKey: registeredInlineCanon) }
@@ -1017,11 +1041,11 @@ import Foundation
             let built = DynamicGenerationSchema(
                 name: schemaName, description: keywords["description"]?.stringValue, anyOf: choices)
             if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
-                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                namedReferences[registeredInlineCanon] = (schemaName, registeredInlineNullable)
                 dependencies.append(built)
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: schemaName),
-                    nullable: nullable,
+                    nullable: registeredInlineNullable,
                     nodeCount: 1)
             }
             return Converted(
@@ -1034,6 +1058,7 @@ import Foundation
             _ allOf: Value, at pointer: String, errorPointer: String, effectiveCanonical: String?,
             name: String, reserved: Bool, depth: Int, inheritedBase: ObjectBase,
             reuse: NamedReferenceReuse, hasInlineNamedAnchor: Bool = false,
+            inlineAnchor: InlineAnchor? = nil,
             skipTypeListChargePointer: String?
         ) throws -> Converted {
             guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
@@ -1066,11 +1091,23 @@ import Foundation
             } else {
                 nextCanonical = nil
             }
+            let nextInlineAnchor: InlineAnchor?
+            if !reserved, let inlineAnchor {
+                nextInlineAnchor = inlineAnchor
+            } else if !reserved, reuse == .allowed, inheritedBase.isEmpty,
+                let canon = effectiveCanonical, !canon.isEmpty,
+                inProgressInlineNamed[canon] == nil
+            {
+                nextInlineAnchor = InlineAnchor(pointer: canon, nullable: false)
+            } else {
+                nextInlineAnchor = nil
+            }
             return try convert(
                 schemas[0], at: "\(pointer)/allOf/0", name: name, reserved: reserved, depth: depth + 1,
                 inheritedBase: inheritedBase, reuse: reuse,
                 canonicalPointer: nextCanonical,
                 hasInlineNamedAnchor: hasInlineNamedAnchor,
+                inlineAnchor: nextInlineAnchor,
                 skipTypeListChargePointer: skipTypeListChargePointer)
         }
 
@@ -1141,6 +1178,7 @@ import Foundation
             canonicalPointer: String? = nil,
             propertyCanonicalPrefixes: [String: String?] = [:],
             nullable: Bool = false,
+            inlineAnchor: InlineAnchor? = nil,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
             let description = keywords["description"]?.stringValue
@@ -1159,11 +1197,19 @@ import Foundation
             let childReuse = reuse.forChild
             let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
             var registeredInlineCanon: String?
-            if !isRoot, !reserved, reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
-                inProgressInlineNamed[canon] == nil
-            {
-                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
-                registeredInlineCanon = canon
+            var registeredInlineNullable = nullable
+            if !isRoot, !reserved {
+                if let anchor = inlineAnchor, !anchor.pointer.isEmpty, inProgressInlineNamed[anchor.pointer] == nil {
+                    registeredInlineNullable = nullable || anchor.nullable
+                    inProgressInlineNamed[anchor.pointer] = InlineNamedEntry(
+                        name: schemaName, nullable: registeredInlineNullable)
+                    registeredInlineCanon = anchor.pointer
+                } else if reuse == .allowed, let canon = effectiveCanonical, !canon.isEmpty,
+                    inProgressInlineNamed[canon] == nil
+                {
+                    inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                    registeredInlineCanon = canon
+                }
             }
             let savedBoundary = enterGuardedBoundary()
             defer {
@@ -1195,11 +1241,11 @@ import Foundation
             }
             let built = DynamicGenerationSchema(name: schemaName, description: description, properties: converted)
             if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
-                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                namedReferences[registeredInlineCanon] = (schemaName, registeredInlineNullable)
                 dependencies.append(built)
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: schemaName),
-                    nullable: nullable,
+                    nullable: registeredInlineNullable,
                     nodeCount: 1)
             }
             return Converted(
@@ -1297,6 +1343,7 @@ import Foundation
             canonicalPointer: String? = nil,
             hasInheritedBase: Bool = false,
             hasInlineNamedAnchor: Bool = false,
+            inlineAnchor: InlineAnchor? = nil,
             skipNullCharge: Bool = false
         ) throws -> Converted {
             let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
@@ -1312,19 +1359,41 @@ import Foundation
             }
             if options.count == 1 {
                 recordUnguardedEdge(from: effectiveCanonical, to: options[0].canonicalPointer)
+                let nextInlineAnchor: InlineAnchor?
+                if !reserved, let inlineAnchor {
+                    nextInlineAnchor = InlineAnchor(
+                        pointer: inlineAnchor.pointer,
+                        nullable: inlineAnchor.nullable || nullable)
+                } else if !reserved, reuse == .allowed, !hasInheritedBase,
+                    let canon = effectiveCanonical, !canon.isEmpty,
+                    inProgressInlineNamed[canon] == nil
+                {
+                    nextInlineAnchor = InlineAnchor(pointer: canon, nullable: nullable)
+                } else {
+                    nextInlineAnchor = nil
+                }
                 var converted = try convertChoiceBranch(
                     options[0], base: base, name: name, reserved: reserved, depth: depth + 1,
-                    reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor)
+                    reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: nextInlineAnchor)
                 converted.nullable = converted.nullable || nullable
                 return converted
             }
             let schemaName = reserved ? name : unique(name)
             var registeredInlineCanon: String?
-            if !reserved, reuse == .allowed, !hasInheritedBase, let canon = effectiveCanonical, !canon.isEmpty,
-                inProgressInlineNamed[canon] == nil
-            {
-                inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
-                registeredInlineCanon = canon
+            var registeredInlineNullable = nullable
+            if !reserved {
+                if let anchor = inlineAnchor, !anchor.pointer.isEmpty, inProgressInlineNamed[anchor.pointer] == nil {
+                    registeredInlineNullable = nullable || anchor.nullable
+                    inProgressInlineNamed[anchor.pointer] = InlineNamedEntry(
+                        name: schemaName, nullable: registeredInlineNullable)
+                    registeredInlineCanon = anchor.pointer
+                } else if reuse == .allowed, !hasInheritedBase, let canon = effectiveCanonical, !canon.isEmpty,
+                    inProgressInlineNamed[canon] == nil
+                {
+                    inProgressInlineNamed[canon] = InlineNamedEntry(name: schemaName, nullable: nullable)
+                    registeredInlineCanon = canon
+                }
             }
             defer {
                 if let registeredInlineCanon { inProgressInlineNamed.removeValue(forKey: registeredInlineCanon) }
@@ -1342,11 +1411,11 @@ import Foundation
             }
             let built = DynamicGenerationSchema(name: schemaName, description: description, anyOf: converted)
             if let registeredInlineCanon, inProgressInlineNamed[registeredInlineCanon]?.referenced == true {
-                namedReferences[registeredInlineCanon] = (schemaName, nullable)
+                namedReferences[registeredInlineCanon] = (schemaName, registeredInlineNullable)
                 dependencies.append(built)
                 return Converted(
                     schema: DynamicGenerationSchema(referenceTo: schemaName),
-                    nullable: nullable,
+                    nullable: registeredInlineNullable,
                     nodeCount: 1)
             }
             return Converted(
@@ -1406,7 +1475,8 @@ import Foundation
         private mutating func convertChoiceBranch(
             _ option: (schema: Value, pointer: String, canonicalPointer: String?), base: ObjectBase,
             name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
-            hasInlineNamedAnchor: Bool = false
+            hasInlineNamedAnchor: Bool = false,
+            inlineAnchor: InlineAnchor? = nil
         ) throws -> Converted {
             let isDetached = rootHints?.detachedPointers.contains(option.pointer) ?? false
             let effectiveReuse: NamedReferenceReuse =
@@ -1430,6 +1500,7 @@ import Foundation
                     canonicalPointer: branchCanonical,
                     propertyCanonicalPrefixes: rootHints?.propertyCanonicalPrefixes[option.pointer] ?? [:],
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: inlineAnchor,
                     skipRequiredCharge: rootHints?.prechargedRequired.contains(option.pointer) ?? false,
                     skipOrderCharge: rootHints?.prechargedOrder.contains(option.pointer) ?? false)
             }
@@ -1445,6 +1516,7 @@ import Foundation
                     reuse: effectiveReuse,
                     canonicalPointer: branchCanonical,
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: inlineAnchor,
                     skipTypeListChargePointer: chargedTypePointer)
             case .allOf(let branch, let branchReuse, let canonicalPointer):
                 return try convert(
@@ -1458,12 +1530,14 @@ import Foundation
                     .object(branch), at: option.pointer, name: name, reserved: reserved, depth: depth,
                     inheritedBase: nextBase, reuse: branchReuse,
                     canonicalPointer: canonicalPointer,
-                    hasInlineNamedAnchor: hasInlineNamedAnchor)
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: inlineAnchor)
             case .leaf(let branch, let resolved, let branchReuse):
                 return try convertLeafChoiceBranch(
                     branch, resolved: resolved, base: base, pointer: option.pointer,
                     name: name, reserved: reserved, depth: depth, branchReuse: branchReuse,
-                    hasInlineNamedAnchor: hasInlineNamedAnchor)
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
+                    inlineAnchor: inlineAnchor)
             }
         }
 
@@ -1518,7 +1592,8 @@ import Foundation
         private mutating func convertLeafChoiceBranch(
             _ initialBranch: [String: Value], resolved: ResolvedObjectBranch, base: ObjectBase,
             pointer: String, name: String, reserved: Bool, depth: Int, branchReuse: NamedReferenceReuse,
-            hasInlineNamedAnchor: Bool = false
+            hasInlineNamedAnchor: Bool = false,
+            inlineAnchor: InlineAnchor? = nil
         ) throws -> Converted {
             var branch = initialBranch
             let leafReuse: NamedReferenceReuse =
@@ -1532,7 +1607,7 @@ import Foundation
             let savedActiveRefs = activeReferences
             let savedNamedGuarded = namedGuardedReferences
             let savedGuardedActiveRefs = guardedActiveReferences
-            if resolved.followedRef && hasInlineNamedAnchor {
+            if resolved.followedRef && (hasInlineNamedAnchor || inlineAnchor != nil) {
                 activeReferences.subtract(guardedActiveReferences)
                 guardedActiveReferences = []
                 namedGuardedReferences = activeReferences
@@ -1550,6 +1625,7 @@ import Foundation
                 reuse: leafReuse,
                 canonicalPointer: resolved.canonicalPointer,
                 propertyCanonicalPrefixes: inheritedPrefixes,
+                inlineAnchor: inlineAnchor,
                 skipTypeListCharge: resolved.normalizedTypeArray,
                 skipRequiredCharge: !base.requiredLayers.isEmpty,
                 skipOrderCharge: !branchHadOrder && !(base.orderRanks?.isEmpty ?? true))
