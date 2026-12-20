@@ -1825,10 +1825,12 @@ public actor HTTPClientTransport: Transport {
             } else {
                 logger.warning("Unexpected content type: \(MCPRequestHeaders.sanitized(rawContentType ?? ""))")
             }
-            if httpResponse.statusCode == 202, let requestID = message.requestID {
+            if let requestID = message.requestID {
                 deliverStreamLoss(
                     for: requestID,
-                    reason: "The server replied 202 Accepted to a request instead of a response",
+                    reason: httpResponse.statusCode == 202
+                        ? "The server replied 202 Accepted to a request instead of a response"
+                        : "The server replied to a request with an unexpected content type",
                     logWarning: false
                 )
             }

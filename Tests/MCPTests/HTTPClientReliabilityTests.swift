@@ -1046,7 +1046,8 @@ struct HTTPClientConnectionLimitTests {
             #expect(handler.messages.last == "Unexpected HTTP 202 Accepted for JSON-RPC request")
 
             // 3. Parameter-spoofed Content-Type on 200: `application/json; x=text/event-stream`
-            //    parses as JSON (yielded); `text/plain; x=application/json` is rejected (not yielded).
+            //    parses as JSON (yielded); `text/plain; x=application/json` is rejected and
+            //    immediately fails the request with a synthetic -32603 error.
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"spoof-json-with-sse-param","method":"ping"}"#.utf8))
             try await transport.send(Data(#"{"jsonrpc":"2.0","id":"spoof-plain-with-json-param","method":"ping"}"#.utf8))
             #expect(handler.messages.last == "Unexpected content type: text/plain; x=application/json")
@@ -1064,10 +1065,15 @@ struct HTTPClientConnectionLimitTests {
 
             await transport.disconnect()
             let items = try await received.value
-            #expect(items.count == 6)
+            #expect(items.count == 7)
             #expect(items[0].contains(#""id":"req-202-json""#) && items[0].contains("-32603"))
             #expect(items[1].contains(#""id":"req-202-sse""#) && items[1].contains("-32603"))
-            #expect(Array(items[2...]) == [jsonOK, jsonOK, sseOK, rpcError])
+            #expect(items[2] == jsonOK)
+            #expect(
+                items[3].contains(#""id":"spoof-plain-with-json-param""#)
+                    && items[3].contains("-32603")
+                    && items[3].contains("unexpected content type"))
+            #expect(Array(items[4...]) == [jsonOK, sseOK, rpcError])
         }
 
         @Test(
