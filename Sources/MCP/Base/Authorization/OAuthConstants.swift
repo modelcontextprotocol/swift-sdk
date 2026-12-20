@@ -31,6 +31,8 @@ enum OAuthParameterName {
     static let refreshToken = "refresh_token"
     static let state = "state"
     static let issuer = "iss"
+    static let error = "error"
+    static let errorDescription = "error_description"
     static let assertion = "assertion"
     static let subjectToken = "subject_token"
     static let subjectTokenType = "subject_token_type"

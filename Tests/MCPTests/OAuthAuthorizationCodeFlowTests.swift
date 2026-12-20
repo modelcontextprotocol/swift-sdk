@@ -608,6 +608,371 @@ struct OAuthAuthorizationCodeFlowTests {
         #expect(code == "auth-code-123")
     }
 
+    @Test("extractCode surfaces RFC 6749 section 4.1.2.1 authorization error redirects")
+    func testExtractCodeSurfacesOAuthErrorRedirect() throws {
+        let deniedURL = try #require(
+            URL(string: "https://app.example.com/callback?error=access_denied&state=my-state"))
+        let deniedError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: deniedURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(deniedError?.code == .authorizationRequestFailed)
+        #expect(deniedError?.statusCode == nil)
+        #expect(deniedError?.oauthError == "access_denied")
+        #expect(deniedError?.detail == nil)
+        #expect(deniedError?.url == nil)
+        #expect(
+            deniedError?.errorDescription
+                == "Authorization request failed (oauth_error: access_denied)")
+
+        let formEncodedURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&error_description=User+denied+access&state=my-state"
+            ))
+        let formEncodedError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: formEncodedURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(formEncodedError?.code == .authorizationRequestFailed)
+        #expect(formEncodedError?.statusCode == nil)
+        #expect(formEncodedError?.oauthError == "access_denied")
+        #expect(formEncodedError?.detail == "User denied access")
+        #expect(
+            formEncodedError?.errorDescription
+                == "Authorization request failed (oauth_error: access_denied): User denied access")
+
+        let invalidScopeURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=invalid_scope&error_description=Scope%20read%2Bwrite%20rejected&error_uri=https%3A%2F%2Fdocs.example.com%2Ferror&state=my-state"
+            ))
+        let invalidScopeError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: invalidScopeURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(invalidScopeError?.code == .authorizationRequestFailed)
+        #expect(invalidScopeError?.oauthError == "invalid_scope")
+        #expect(invalidScopeError?.detail == "Scope read+write rejected")
+        #expect(invalidScopeError?.url == nil)
+
+        let percentEncodedNameURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?%65rror=server_error&%65rror_description=Temporary+outage&state=my-state"
+            ))
+        let percentEncodedNameError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: percentEncodedNameURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(percentEncodedNameError?.code == .authorizationRequestFailed)
+        #expect(percentEncodedNameError?.oauthError == "server_error")
+        #expect(percentEncodedNameError?.detail == "Temporary outage")
+    }
+
+    @Test("extractCode validates redirect URI, state, and issuer before surfacing error redirects")
+    func testExtractCodeValidatesRedirectStateAndIssuerBeforeError() throws {
+        let issuer = AuthorizationCodeFlow.ExpectedIssuer(
+            issuer: "https://auth.example.com", isRequired: true)
+
+        let wrongRedirect = try #require(
+            URL(
+                string:
+                    "https://evil.example.com/callback?error=access_denied&state=my-state&iss=https%3A%2F%2Fauth.example.com"
+            ))
+        let wrongRedirectError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: wrongRedirect,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(wrongRedirectError?.code == .authorizationResponseRedirectMismatch)
+        #expect(wrongRedirectError?.oauthError == nil)
+
+        let missingState = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&iss=https%3A%2F%2Fauth.example.com"
+            ))
+        let missingStateError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: missingState,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(missingStateError?.code == .authorizationResponseMissingState)
+        #expect(missingStateError?.oauthError == nil)
+
+        let wrongState = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&state=other-state&iss=https%3A%2F%2Fauth.example.com"
+            ))
+        let wrongStateError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: wrongState,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(wrongStateError?.code == .authorizationResponseStateMismatch)
+        #expect(wrongStateError?.oauthError == nil)
+
+        let wrongIssuer = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&state=my-state&iss=https%3A%2F%2Fevil.example.com"
+            ))
+        let wrongIssuerError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: wrongIssuer,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(wrongIssuerError?.code == .authorizationResponseIssuerMismatch)
+        #expect(wrongIssuerError?.oauthError == nil)
+
+        let duplicateIssuer = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&state=my-state&iss=https%3A%2F%2Fauth.example.com&iss=https%3A%2F%2Fevil.example.com"
+            ))
+        let duplicateIssuerError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: duplicateIssuer,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(duplicateIssuerError?.code == .authorizationResponseIssuerMismatch)
+        #expect(duplicateIssuerError?.oauthError == nil)
+
+        let missingIssuer = try #require(
+            URL(string: "https://app.example.com/callback?error=access_denied&state=my-state"))
+        let missingIssuerError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: missingIssuer,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(missingIssuerError?.code == .authorizationResponseMissingIssuer)
+        #expect(missingIssuerError?.oauthError == nil)
+
+        let validIssuerErrorURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&state=my-state&iss=https%3A%2F%2Fauth.example.com"
+            ))
+        let validIssuerError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: validIssuerErrorURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state",
+                expectedIssuer: issuer
+            )
+        }
+        #expect(validIssuerError?.code == .authorizationRequestFailed)
+        #expect(validIssuerError?.oauthError == "access_denied")
+    }
+
+    @Test("extractCode handles error redirect edge cases")
+    func testExtractCodeErrorRedirectEdgeCases() throws {
+        // When both error and code appear, fail closed with the OAuth error.
+        let bothURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?code=should-not-use&error=access_denied&state=my-state"
+            ))
+        let bothError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: bothURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(bothError?.code == .authorizationRequestFailed)
+        #expect(bothError?.oauthError == "access_denied")
+
+        // Empty or valueless error is omitted per RFC 6749 section 3.1.
+        for emptyErrorRaw in [
+            "https://app.example.com/callback?error=&state=my-state",
+            "https://app.example.com/callback?error&state=my-state",
+        ] {
+            let url = try #require(URL(string: emptyErrorRaw))
+            let error = #expect(throws: OAuthAuthorizationError.self) {
+                try flow.extractCode(
+                    from: url,
+                    expectedRedirectURI: redirectURI,
+                    expectedState: "my-state"
+                )
+            }
+            #expect(error == .authorizationResponseMissingCode)
+            #expect(error?.oauthError == nil)
+        }
+
+        let emptyErrorWithCode = try #require(
+            URL(string: "https://app.example.com/callback?error=&code=valid-code&state=my-state"))
+        #expect(
+            try flow.extractCode(
+                from: emptyErrorWithCode,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            ) == "valid-code")
+
+        let emptyThenNonEmptyError = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=&error=temporarily_unavailable&error_description=&state=my-state"
+            ))
+        let secondError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: emptyThenNonEmptyError,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(secondError?.code == .authorizationRequestFailed)
+        #expect(secondError?.oauthError == "temporarily_unavailable")
+        #expect(secondError?.detail == nil)
+
+        // Valueless error_description (no `=`) leaves detail nil.
+        let valuelessDescURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&error_description&state=my-state"
+            ))
+        let valuelessDescError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: valuelessDescURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(valuelessDescError?.code == .authorizationRequestFailed)
+        #expect(valuelessDescError?.oauthError == "access_denied")
+        #expect(valuelessDescError?.detail == nil)
+
+        // Percent-encoded non-matching or malformed parameter names do not match `error`.
+        let nonMatchingEncodedNamesURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?%66oo=bar&%ZZ=baz&code=ok-code&state=my-state"
+            ))
+        #expect(
+            try flow.extractCode(
+                from: nonMatchingEncodedNamesURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            ) == "ok-code")
+    }
+
+    @Test("extractCode sanitizes and bounds peer-supplied error and error_description")
+    func testExtractCodeSanitizesAndBoundsErrorParameters() throws {
+        let injectedURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=bad%0D%0Aerror&error_description=line1%0A%1B%5B31mred%C3%A9&state=my-state"
+            ))
+        let injectedError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: injectedURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(injectedError?.code == .authorizationRequestFailed)
+        #expect(injectedError?.oauthError == "bad??error")
+        #expect(injectedError?.detail == "line1??[31mred?")
+        #expect(
+            injectedError?.errorDescription
+                == "Authorization request failed (oauth_error: bad??error): line1??[31mred?")
+
+        // Exact length boundaries (128 / 256) are not truncated; 129 / 257 append "...".
+        let exactCode = String(repeating: "e", count: OAuthAuthorizationError.maxOAuthErrorLength)
+        let exactDesc = String(repeating: "d", count: OAuthAuthorizationError.maxDetailLength)
+        let exactURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=\(exactCode)&error_description=\(exactDesc)&state=my-state"
+            ))
+        let exactError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: exactURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(exactError?.oauthError == exactCode)
+        #expect(exactError?.detail == exactDesc)
+        #expect(
+            exactError?.errorDescription
+                == "Authorization request failed (oauth_error: \(exactCode)): \(exactDesc)")
+
+        let overOneCode = exactCode + "x"
+        let overOneDesc = exactDesc + "y"
+        let overOneURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=\(overOneCode)&error_description=\(overOneDesc)&state=my-state"
+            ))
+        let overOneError = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: overOneURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        let expectedBoundedCode = exactCode + "..."
+        let expectedBoundedDesc = exactDesc + "..."
+        #expect(overOneError?.code == .authorizationRequestFailed)
+        #expect(overOneError?.oauthError == expectedBoundedCode)
+        #expect(overOneError?.detail == expectedBoundedDesc)
+        #expect(
+            overOneError?.errorDescription
+                == "Authorization request failed (oauth_error: \(expectedBoundedCode)): \(expectedBoundedDesc)"
+        )
+
+        // Malformed percent-escapes or invalid UTF-8 in `error` or `error_description`
+        // must still surface the error redirect instead of throwing missingCode.
+        let invalidUTF8DescURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=%FFbad+code&error_description=bad%2&state=my-state"
+            ))
+        let invalidUTF8Error = #expect(throws: OAuthAuthorizationError.self) {
+            try flow.extractCode(
+                from: invalidUTF8DescURL,
+                expectedRedirectURI: redirectURI,
+                expectedState: "my-state"
+            )
+        }
+        #expect(invalidUTF8Error?.code == .authorizationRequestFailed)
+        #expect(invalidUTF8Error?.oauthError == "%FFbad code")
+        #expect(invalidUTF8Error?.detail == "bad%2")
+    }
+
     // MARK: - perform with delegate
 
     private actor RecordingAuthorizationDelegate: OAuthAuthorizationDelegate {
@@ -652,6 +1017,99 @@ struct OAuthAuthorizationCodeFlowTests {
         #expect(code == "delegate-code")
         #expect(await delegate.capturedURL == authURL)
         #expect(await delegate.capturedRedirectURI == redirectURI)
+    }
+
+    @Test("perform surfaces OAuth error redirects from both delegate and headless redirect paths")
+    func testPerformSurfacesErrorRedirectViaDelegateAndHeadlessPaths() async throws {
+        let authURL = try flow.buildURL(
+            authorizationEndpoint: authEndpoint,
+            resource: resource,
+            redirectURI: redirectURI,
+            clientID: "my-client",
+            codeChallenge: "abc123",
+            scopes: nil,
+            state: "state-xyz",
+            scopeSerializer: scopeSelector
+        )
+        let deniedCallbackURL = try #require(
+            URL(
+                string:
+                    "https://app.example.com/callback?error=access_denied&error_description=User+cancelled&state=state-xyz"
+            ))
+        let delegate = RecordingAuthorizationDelegate(callbackURL: deniedCallbackURL)
+
+        let delegateError = await #expect(throws: OAuthAuthorizationError.self) {
+            try await flow.perform(
+                authorizationURL: authURL,
+                redirectURI: redirectURI,
+                state: "state-xyz",
+                delegate: delegate,
+                session: .shared
+            )
+        }
+        #expect(delegateError?.code == .authorizationRequestFailed)
+        #expect(delegateError?.statusCode == nil)
+        #expect(delegateError?.oauthError == "access_denied")
+        #expect(delegateError?.detail == "User cancelled")
+
+        #if swift(>=6.1)
+            let (session, key) = makeIsolatedSession()
+            defer { session.finishTasksAndInvalidate() }
+            let headlessRedirectLocation =
+                "https://app.example.com/callback?error=invalid_scope&error_description=Unknown+scope&state=state-xyz"
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = try #require(request.url)
+                let response = try #require(
+                    HTTPURLResponse(
+                        url: url,
+                        statusCode: 302,
+                        httpVersion: nil,
+                        headerFields: ["Location": headlessRedirectLocation]
+                    ))
+                return (response, Data())
+            }
+
+            let headlessError = await #expect(throws: OAuthAuthorizationError.self) {
+                try await flow.perform(
+                    authorizationURL: authURL,
+                    redirectURI: redirectURI,
+                    state: "state-xyz",
+                    delegate: nil,
+                    session: session
+                )
+            }
+            #expect(headlessError?.code == .authorizationRequestFailed)
+            #expect(headlessError?.statusCode == nil)
+            #expect(headlessError?.oauthError == "invalid_scope")
+            #expect(headlessError?.detail == "Unknown scope")
+
+            // HTTP >= 400 without redirect still surfaces statusCode with oauthError == nil.
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                let url = try #require(request.url)
+                let response = try #require(
+                    HTTPURLResponse(
+                        url: url,
+                        statusCode: 500,
+                        httpVersion: nil,
+                        headerFields: nil
+                    ))
+                return (response, Data())
+            }
+            let httpError = await #expect(throws: OAuthAuthorizationError.self) {
+                try await flow.perform(
+                    authorizationURL: authURL,
+                    redirectURI: redirectURI,
+                    state: "state-xyz",
+                    delegate: nil,
+                    session: session
+                )
+            }
+            #expect(httpError?.code == .authorizationRequestFailed)
+            #expect(httpError?.statusCode == 500)
+            #expect(httpError?.oauthError == nil)
+            #expect(httpError?.detail == nil)
+            #expect(httpError?.errorDescription == "Authorization request failed with status 500")
+        #endif
     }
 
     #if canImport(FoundationNetworking)

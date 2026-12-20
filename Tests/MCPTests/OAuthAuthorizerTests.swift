@@ -2029,6 +2029,75 @@ struct OAuthAuthorizerTests {
         #expect(!items.contains(where: { $0.name.lowercased() == "request_uri" }))
         #expect(tokenClient.capturedParameters?["code"] == "b2c-code")
     }
+
+    @Test("Authorization code flow propagates RFC 6749 section 4.1.2.1 error redirect end-to-end")
+    func testAuthorizationCodeFlowPropagatesErrorRedirectEndToEnd() async throws {
+        actor ErrorRedirectDelegate: OAuthAuthorizationDelegate {
+            let querySuffix: String
+            init(querySuffix: String) { self.querySuffix = querySuffix }
+            func presentAuthorizationURL(_ url: URL, redirectURI: URL) async throws -> URL {
+                let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                let state = components?.queryItems?.first(where: { $0.name == "state" })?.value ?? ""
+                return try #require(
+                    URL(string: "\(redirectURI.absoluteString)?\(querySuffix)&state=\(state)"))
+            }
+        }
+
+        let redirectURI = try #require(URL(string: "https://app.example.com/callback"))
+        let tokenClient = MockTokenClient()
+        let discovery = MockDiscoveryClient()
+        discovery.authorizationServerMetadataResult.metadata.authorizationResponseIssParameterSupported = true
+
+        let authorizer = OAuthAuthorizer(
+            configuration: .authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: redirectURI,
+                delegate: ErrorRedirectDelegate(
+                    querySuffix:
+                        "error=access_denied&error_description=User+denied+consent&iss=https%3A%2F%2Fauth.example.com"
+                )
+            ),
+            urlValidator: OAuthURLPolicy(),
+            discoveryClient: discovery,
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: AuthorizationCodeFlow()
+        )
+
+        let error = await #expect(throws: OAuthAuthorizationError.self) {
+            try await authorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(error?.code == .authorizationRequestFailed)
+        #expect(error?.statusCode == nil)
+        #expect(error?.oauthError == "access_denied")
+        #expect(error?.detail == "User denied consent")
+        #expect(tokenClient.capturedParameters == nil)
+
+        // Mismatched iss on an error redirect is still rejected before surfacing oauthError.
+        let badIssuerAuthorizer = OAuthAuthorizer(
+            configuration: .authorizationCode(
+                authentication: .publicClient(clientID: "my-client"),
+                redirectURI: redirectURI,
+                delegate: ErrorRedirectDelegate(
+                    querySuffix:
+                        "error=access_denied&iss=https%3A%2F%2Fevil.example.com"
+                )
+            ),
+            urlValidator: OAuthURLPolicy(),
+            discoveryClient: discovery,
+            tokenEndpointClient: tokenClient,
+            clientRegistrar: MockClientRegistrar(),
+            authCodeFlow: AuthorizationCodeFlow()
+        )
+        let issuerError = await #expect(throws: OAuthAuthorizationError.self) {
+            try await badIssuerAuthorizer.handleChallenge(
+                statusCode: 401, headers: headers401, endpoint: endpoint, operationKey: nil, session: .shared)
+        }
+        #expect(issuerError?.code == .authorizationResponseIssuerMismatch)
+        #expect(issuerError?.oauthError == nil)
+        #expect(tokenClient.capturedParameters == nil)
+    }
 }
 
 #if swift(>=6.1)

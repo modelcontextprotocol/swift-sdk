@@ -405,8 +405,9 @@ Comparison: the Python and Go SDKs declare the DPoP metadata fields only.
   Without one, the flow sends a GET without following redirects and reads `Location`. The
   delegate, like `accessTokenProvider`, runs under the gate: it must not send requests through the
   transport it authorizes, since they would wait for the challenge it is part of.
-- `extractCode` checks the redirect base (scheme, host, port, path), `state`, `iss`, then reads
-  `code`.
+- `extractCode` checks the redirect base (scheme, host, port, path), `state`, `iss`, rejects a
+  non-empty `error` query parameter with `authorizationRequestFailed` (`oauthError` and optional
+  sanitized `detail` from `error_description`, RFC 6749 §4.1.2.1), then reads `code`.
 - Every token request carries `resource`.
 
 ### Authorization server migration (SEP-2352)

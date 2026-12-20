@@ -394,6 +394,7 @@ as `Authentication required` and `Access forbidden`).
 | `Client registration response is invalid` | `registrationResponseInvalid` | The registration endpoint answered 2xx with an unusable client information response: missing or empty `client_id`, a secret-based `token_endpoint_auth_method` without a non-empty `client_secret`, or an unsupported `token_endpoint_auth_method`. |
 | `Authorization server metadata is missing authorization_endpoint` | `authorizationEndpointMissing` | `grantType` is `.authorizationCode`, and the metadata names no authorization endpoint. |
 | `Authorization endpoint cannot be made into an authorization request URL` | `authorizationEndpointInvalid` | The metadata's `authorization_endpoint` is not a URL that the authorization request's query can be added to. The error names it without user information, query or fragment, or as `<url>` when it can't be read. Fix the metadata. |
+| `Authorization request failed` | `authorizationRequestFailed` | The authorization endpoint returned an HTTP error (`statusCode`) or redirected with an RFC 6749 §4.1.2.1 error response (`oauthError`, such as `access_denied` or `invalid_scope`, and optional sanitized `detail` from `error_description`). |
 
 A DPoP client that keeps asking for authorization after a relaunch has stored
 tokens bound to a key it no longer has: the authorizer discards a token whose
