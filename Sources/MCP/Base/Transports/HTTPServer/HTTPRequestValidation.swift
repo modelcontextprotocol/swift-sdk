@@ -268,6 +268,61 @@ enum HTTPMediaType {
         }
     }
 
+    /// Whether a response `Content-Type` field value matches `expectedLowercaseASCII`
+    /// case-insensitively per RFC 9110 §8.3.1.
+    ///
+    /// Matches the `type/subtype` token before any `;` parameters (trimmed of HTTP OWS)
+    /// leniently without enforcing strict RFC 9110 §5.6.6 parameter syntax. When
+    /// repeated `Content-Type` headers are joined with `,` by `URLSession` or a proxy,
+    /// every comma-separated member outside quoted strings must match
+    /// `expectedLowercaseASCII`; conflicting or empty members return `false`.
+    ///
+    /// `expectedLowercaseASCII` must be a pre-lowercased ASCII `type/subtype` string.
+    static func matchesResponseContentType(_ expectedLowercaseASCII: String, value raw: String) -> Bool {
+        withUTF8Bytes(raw) { bytes in
+            guard !bytes.isEmpty else { return false }
+            var pos = 0
+            while true {
+                let segStart = pos
+                var inQuotes = false
+                while pos < bytes.endIndex {
+                    let b = bytes[pos]
+                    if inQuotes {
+                        if b == 0x5C {  // '\'
+                            pos += 1
+                            if pos < bytes.endIndex { pos += 1 }
+                            continue
+                        }
+                        if b == 0x22 {  // '"'
+                            inQuotes = false
+                        }
+                        pos += 1
+                    } else if b == 0x22 {
+                        inQuotes = true
+                        pos += 1
+                    } else if b == 0x2C {  // ','
+                        break
+                    } else {
+                        pos += 1
+                    }
+                }
+                let segEnd = pos
+                var semiIndex = segStart
+                while semiIndex < segEnd && bytes[semiIndex] != 0x3B {  // ';'
+                    semiIndex += 1
+                }
+                let typeRange = trimOWS(bytes, start: segStart, end: semiIndex)
+                guard asciiCaseInsensitiveEquals(bytes, range: typeRange, lowercaseASCII: expectedLowercaseASCII) else {
+                    return false
+                }
+                if pos == bytes.endIndex {
+                    return true
+                }
+                pos += 1
+            }
+        }
+    }
+
     /// Whether `request`'s `Accept` header(s) accept `expectedLowercaseASCII`
     /// with a positive quality value (RFC 9110 §12.5.1).
     ///

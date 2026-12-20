@@ -4273,17 +4273,20 @@ import Testing
             protocolVersion: String = Version.latestHandshake,
             authorizer: (any HTTPClientAuthorizer)? = nil,
             requestModifier: @escaping @Sendable (inout URLRequest) async throws -> Void = { _ in },
+            logger: Logger? = nil,
             _ handler: @escaping @Sendable (URLRequest) async throws -> (HTTPURLResponse, Data)
         ) async -> HTTPClientTransport {
             let key = UUID().uuidString
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [IsolatedMockURLProtocol.self]
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+            // Avoid the init connection-limit warning, which log-asserting tests would capture.
+            configuration.httpMaximumConnectionsPerHost = HTTPClientTransport.defaultMaximumConnectionsPerHost
             await IsolatedMockURLProtocol.setHandler(key: key, handler)
             return HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: opensStandaloneStream,
                 sessionIDWaitTimeout: sessionIDWaitTimeout, protocolVersion: protocolVersion,
-                authorizer: authorizer, requestModifier: requestModifier)
+                authorizer: authorizer, requestModifier: requestModifier, logger: logger)
         }
 
         func reply(_ status: Int, headers: [String: String] = [:]) -> (HTTPURLResponse, Data) {
@@ -4959,6 +4962,360 @@ import Testing
             let result = await outcome(within: .seconds(30)) { [request] in try await transport.send(request) }
             #expect(result.error != nil, "\(result)")
             await transport.disconnect()
+        }
+
+        @Test(
+            "2xx JSON responses match Content-Type case-insensitively per RFC 9110",
+            .timeLimit(.minutes(2)),
+            arguments: [
+                ("Content-Type", "application/json"),
+                ("Content-Type", "Application/JSON"),
+                ("Content-Type", "APPLICATION/JSON; charset=UTF-8"),
+                ("Content-Type", "Application/Json;charset=\"utf-8\""),
+                ("Content-Type", "\tapplication/JSON ; version=\"1,2\"; charset=utf-8"),
+                ("Content-Type", "application/json;"),
+                ("Content-Type", "application/json; ; charset=utf-8"),
+                ("Content-Type", "application/json; charset = utf-8"),
+                ("Content-Type", "application/json; profile=https://example.com/p"),
+                ("Content-Type", "application/json; charset=\"utf-8"),
+                // HTTPURLResponse joins repeated header lines with ", " on Darwin and FoundationNetworking.
+                ("Content-Type", "application/json, application/json"),
+                ("Content-Type", "Application/JSON; charset=UTF-8, application/json"),
+                ("content-type", "Application/JSON; charset=UTF-8"),
+            ])
+        func mixedCaseJSONResponseContentType(headerName: String, contentType: String) async throws {
+            let expected = Data(#"{"jsonrpc":"2.0","id":"r1","result":{"tools":[]}}"#.utf8)
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.content-type.json") { _ in logHandler }
+            let transport = await makeTransport(logger: logger) { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [headerName: contentType])!
+                return (response, expected)
+            }
+            try await transport.connect()
+            try await transport.send(request)
+            await transport.disconnect()
+            var received: [Data] = []
+            for try await data in await transport.receive() {
+                received.append(data)
+            }
+            #expect(received == [expected], "Expected JSON body for \(headerName): \(contentType)")
+            #expect(logHandler.messages.isEmpty, "Unexpected warnings: \(logHandler.messages)")
+        }
+
+        @Test(
+            "2xx SSE responses match Content-Type case-insensitively per RFC 9110",
+            .timeLimit(.minutes(2)),
+            arguments: [
+                ("Content-Type", "text/event-stream"),
+                ("Content-Type", "Text/Event-Stream"),
+                ("Content-Type", "TEXT/EVENT-STREAM; charset=utf-8"),
+                ("Content-Type", "Text/Event-Stream;charset=\"utf-8\""),
+                ("Content-Type", " text/Event-Stream ; charset=UTF-8"),
+                ("Content-Type", "text/event-stream;"),
+                ("Content-Type", "text/event-stream; charset = utf-8"),
+                ("Content-Type", "text/event-stream; charset=\"utf-8"),
+                ("Content-Type", "text/event-stream, text/event-stream"),
+                ("Content-Type", "Text/Event-Stream; charset=UTF-8, text/event-stream"),
+                ("content-type", "Text/Event-Stream; charset=UTF-8"),
+            ])
+        func mixedCaseSSEResponseContentType(headerName: String, contentType: String) async throws {
+            let expected = #"{"jsonrpc":"2.0","id":"r1","result":{"tools":[]}}"#
+            let sseBody = Data("data: \(expected)\n\n".utf8)
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.content-type.sse") { _ in logHandler }
+            let transport = await makeTransport(logger: logger) { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [headerName: contentType])!
+                return (response, sseBody)
+            }
+            try await transport.connect()
+            try await transport.send(request)
+            await transport.disconnect()
+            var received: [Data] = []
+            for try await data in await transport.receive() {
+                received.append(data)
+            }
+            #expect(received == [Data(expected.utf8)], "Expected SSE event for \(headerName): \(contentType)")
+            #expect(logHandler.messages.isEmpty, "Unexpected warnings: \(logHandler.messages)")
+        }
+
+        @Test(
+            "4xx peer JSON-RPC error responses match Content-Type case-insensitively per RFC 9110",
+            .timeLimit(.minutes(2)),
+            arguments: [
+                (400, "Content-Type", "application/json"),
+                (400, "Content-Type", "Application/JSON; charset=UTF-8"),
+                (400, "Content-Type", "APPLICATION/JSON"),
+                (400, "Content-Type", "Application/Json;charset=\"utf-8\""),
+                (400, "Content-Type", "Application/JSON, application/json"),
+                (400, "content-type", "Application/JSON; charset=UTF-8"),
+                (422, "Content-Type", "Application/JSON; charset=UTF-8"),
+                (404, "Content-Type", "Application/JSON; charset=UTF-8"),
+                (404, "content-type", "Application/JSON; charset=UTF-8"),
+            ])
+        func mixedCasePeerErrorResponseContentType(
+            statusCode: Int, headerName: String, contentType: String
+        ) async throws {
+            let errorBody = Data(
+                #"{"jsonrpc":"2.0","id":"r1","error":{"code":-32602,"message":"invalid params"}}"#.utf8)
+            let initReply = Data(
+                #"{"jsonrpc":"2.0","id":"init-1","result":{"protocolVersion":"\#(Version.latestHandshake)","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                    .utf8)
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.content-type.error") { _ in logHandler }
+            let transport = await makeTransport(logger: logger) { [endpoint] incoming in
+                let text = incoming.readBody().map { String(decoding: $0, as: UTF8.self) } ?? ""
+                if text.contains("\"initialize\"") {
+                    return (
+                        HTTPURLResponse(
+                            url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                "Content-Type": "Application/JSON; charset=UTF-8",
+                                HTTPHeaderName.sessionID: "sess-404",
+                            ])!,
+                        initReply
+                    )
+                }
+                return (
+                    HTTPURLResponse(
+                        url: endpoint, statusCode: statusCode, httpVersion: "HTTP/1.1",
+                        headerFields: [headerName: contentType])!,
+                    errorBody
+                )
+            }
+            try await transport.connect()
+            if statusCode == 404 {
+                let initRequest = Data(
+                    #"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"\#(Version.latestHandshake)","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                        .utf8)
+                try await transport.send(initRequest)
+                #expect(await transport.sessionID == "sess-404")
+            }
+            try await transport.send(request)
+            if statusCode == 404 {
+                #expect(await transport.sessionID == nil)
+            }
+            await transport.disconnect()
+            var received: [Data] = []
+            for try await data in await transport.receive() {
+                received.append(data)
+            }
+            let expectedMessages = statusCode == 404 ? [initReply, errorBody] : [errorBody]
+            #expect(received == expectedMessages, "Expected peer JSON-RPC error for \(statusCode) \(headerName): \(contentType)")
+            let expectedWarnings = statusCode == 404 ? ["Session has expired"] : []
+            #expect(logHandler.messages == expectedWarnings)
+        }
+
+        @Test("2xx JSON-RPC error to initialize with mixed-case Content-Type delivers error without adopting sessionID", .timeLimit(.minutes(2)))
+        func mixedCaseInitializeErrorDoesNotAdoptSessionID() async throws {
+            let errorBody = Data(
+                #"{"jsonrpc":"2.0","id":"init-1","error":{"code":-32602,"message":"Unsupported protocol version"}}"#
+                    .utf8)
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.content-type.init-error") { _ in logHandler }
+            let transport = await makeTransport(logger: logger) { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "Application/JSON; charset=UTF-8",
+                        HTTPHeaderName.sessionID: "rejected-init-sess",
+                    ])!
+                return (response, errorBody)
+            }
+            try await transport.connect()
+            let initRequest = Data(
+                #"{"jsonrpc":"2.0","id":"init-1","method":"initialize","params":{"protocolVersion":"\#(Version.latestHandshake)","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                    .utf8)
+            try await transport.send(initRequest)
+            #expect(await transport.sessionID == nil)
+            await transport.disconnect()
+            var received: [Data] = []
+            for try await data in await transport.receive() {
+                received.append(data)
+            }
+            #expect(received == [errorBody])
+            #expect(logHandler.messages.isEmpty)
+        }
+
+        @Test("Client connect and ping complete without hanging on mixed-case JSON and SSE Content-Type", .timeLimit(.minutes(2)))
+        func endToEndClientMixedCaseContentType() async throws {
+            let transport = await makeTransport { [endpoint] incoming in
+                let body = incoming.readBody() ?? Data()
+                let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+                let method = json?["method"] as? String
+                if method == Initialize.name {
+                    let idValue = json?["id"] ?? 1
+                    let initReply = try JSONSerialization.data(withJSONObject: [
+                        "jsonrpc": "2.0",
+                        "id": idValue,
+                        "result": [
+                            "protocolVersion": Version.latestHandshake,
+                            "capabilities": [String: Any](),
+                            "serverInfo": ["name": "test", "version": "1.0"],
+                        ] as [String: Any],
+                    ])
+                    let response = HTTPURLResponse(
+                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "Application/JSON; charset=UTF-8",
+                            HTTPHeaderName.sessionID: "mixed-case-session",
+                        ])!
+                    return (response, initReply)
+                }
+                if method == InitializedNotification.name {
+                    return (
+                        HTTPURLResponse(url: endpoint, statusCode: 202, httpVersion: "HTTP/1.1", headerFields: [:])!,
+                        Data()
+                    )
+                }
+                let idValue = json?["id"] ?? 2
+                let payload = try JSONSerialization.data(withJSONObject: [
+                    "jsonrpc": "2.0",
+                    "id": idValue,
+                    "result": [String: Any](),
+                ])
+                let sse = Data("data: \(String(decoding: payload, as: UTF8.self))\n\n".utf8)
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "Text/Event-Stream; charset=UTF-8"])!
+                return (response, sse)
+            }
+            let client = Client(info: .init(name: "test", version: "1.0"), configuration: .handshake)
+            let result = await outcome(within: .seconds(30)) {
+                let initialized = try await client.connect(transport: transport)
+                try await client.ping()
+                return initialized
+            }
+            await client.disconnect()
+            switch result {
+            case .returned(let initialized):
+                #expect(initialized.serverInfo?.name == "test")
+            case .threw(let error):
+                Issue.record("Unexpected error: \(error)")
+            case .timedOut:
+                Issue.record("Client hung waiting for mixed-case Content-Type response")
+            }
+        }
+
+        @Test(
+            "Unrelated subtypes, parameter substrings, and conflicting Content-Type values are not matched",
+            .timeLimit(.minutes(2)),
+            arguments: [
+                "application/jsonl",
+                "application/json-patch+json",
+                "application/json+ld",
+                "text/event-stream2",
+                "text/plain; note=\"application/json\"",
+                "text/plain; note=\"text/event-stream\"",
+                "; application/json",
+                "; text/event-stream",
+                // Conflicting comma-joined duplicates (HTTPURLResponse joins repeated header lines with ", ").
+                "application/json; charset=utf-8, text/plain",
+                "text/plain, application/json",
+                "text/event-stream, application/json",
+                "application/json,",
+                ", application/json",
+                "\u{00A0}application/json",
+            ])
+        func invalidResponseContentTypesRejected(contentType: String) async throws {
+            let jsonReply = Data(#"{"jsonrpc":"2.0","id":"r1","result":{"tools":[]}}"#.utf8)
+            let logHandler = CapturingLogHandler()
+            let logger = Logger(label: "mcp.test.content-type.reject") { _ in logHandler }
+            let transport200 = await makeTransport(logger: logger) { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": contentType])!
+                return (response, jsonReply)
+            }
+            try await transport200.connect()
+            try await transport200.send(request)
+            await transport200.disconnect()
+            var received200: [Data] = []
+            for try await data in await transport200.receive() {
+                received200.append(data)
+            }
+            #expect(received200.isEmpty, "Should not yield 2xx body for Content-Type: \(contentType)")
+            #expect(
+                logHandler.messages == ["Unexpected content type: \(contentType)"],
+                "Expected warning for Content-Type: \(contentType), got \(logHandler.messages)")
+
+            let errorBody = Data(
+                #"{"jsonrpc":"2.0","id":"r1","error":{"code":-32602,"message":"peer"}}"#.utf8)
+            let transport400 = await makeTransport { [endpoint] _ in
+                let response = HTTPURLResponse(
+                    url: endpoint, statusCode: 400, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": contentType])!
+                return (response, errorBody)
+            }
+            try await transport400.connect()
+            await #expect {
+                try await transport400.send(request)
+            } throws: { error in
+                guard case .transportError(let underlying) = error as? MCPError else { return false }
+                return (underlying as? HTTPStatusError)?.statusCode == 400
+            }
+            await transport400.disconnect()
+            var received400: [Data] = []
+            for try await data in await transport400.receive() {
+                received400.append(data)
+            }
+            #expect(received400.isEmpty, "Should not yield 4xx peer error for Content-Type: \(contentType)")
+        }
+
+        @Test("HTTPMediaType client response matching stays lenient while server ContentTypeValidator stays strict")
+        func httpMediaTypeResponseMatchingBoundaryCases() {
+            let acceptedJSON = [
+                "application/json",
+                "Application/JSON; charset=UTF-8",
+                "application/json; ext=\"a\\\"b,c\"",
+                "application/json; ext=\"a\\\\\"",
+                "application/json; charset = utf-8",
+                "application/json; profile=https://example.com/p",
+                "application/json; charset=\"utf-8",
+                "application/json; trailing=\\",
+                "application/json, application/json",
+                "Application/JSON; charset=UTF-8, application/json",
+            ]
+            for value in acceptedJSON {
+                #expect(
+                    HTTPMediaType.matchesResponseContentType(ContentType.json, value: value),
+                    "Expected client match for \(value)")
+            }
+
+            let rejectedJSON = [
+                "",
+                "   ",
+                "; application/json",
+                "application/jsonl",
+                "application/json-patch+json",
+                "text/plain; note=\"application/json\"",
+                "application/json; charset=utf-8, text/plain",
+                "text/plain, application/json",
+                "text/event-stream, application/json",
+                "application/json,",
+                ", application/json",
+                "\u{00A0}application/json",
+            ]
+            for value in rejectedJSON {
+                #expect(
+                    !HTTPMediaType.matchesResponseContentType(ContentType.json, value: value),
+                    "Expected client rejection for \(value)")
+            }
+
+            // Server-side ContentTypeValidator remains strict per RFC 9110 §5.6.6 and §5.3.
+            let validator = ContentTypeValidator()
+            let postContext = HTTPValidationContext(method: "POST")
+            for strictRejected in [
+                "application/json; charset = utf-8",
+                "application/json; charset=\"utf-8",
+                "application/json, application/json",
+            ] {
+                let req = HTTPRequest(method: "POST", headers: [HTTPHeaderName.contentType: strictRejected])
+                #expect(validator.validate(req, context: postContext)?.statusCode == 415)
+            }
         }
 
         #if canImport(FoundationNetworking)
