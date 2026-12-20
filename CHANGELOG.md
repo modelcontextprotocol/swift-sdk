@@ -5,6 +5,15 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ## Unreleased (1.1.0)
 
+### Features
+
+- Native Apple XPC transport (`#if canImport(XPC)`): `XPCTransport`, `XPCTransport.Listener`,
+  `XPCTransportError`, `XPCTransport.Endpoint`, `XPCTransport.PeerIdentity`, and
+  `XPCTransport.PeerRequirement` carry JSON-RPC messages over C `xpc_connection_t` with kernel-verified
+  peer requirements, pre-copy message size enforcement, fail-closed interruption semantics, and
+  `runService` (`xpc_main`) support for bundled `.xpc` services (available on macOS 15+, Mac
+  Catalyst 18+, iOS 18+, and newer Apple SDKs exporting `XPC`).
+
 ### Fixes
 
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
@@ -521,12 +530,6 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 - `StatefulHTTPServerTransport.closeSSEStream(for:)` closes an in-flight request's live SSE stream
   once an event ID has been emitted to prompt client `Last-Event-ID` reconnection mid-call
   (SEP-1699).
-- Native Apple XPC transport (`#if canImport(XPC)`): `XPCTransport`, `XPCTransport.Listener`,
-  `XPCTransportError`, `XPCTransport.Endpoint`, `XPCTransport.PeerIdentity`, and
-  `XPCTransport.PeerRequirement` carry JSON-RPC messages over C `xpc_connection_t` with kernel-verified
-  peer requirements, pre-copy message size enforcement, fail-closed interruption semantics, and
-  `runService` (`xpc_main`) support for bundled `.xpc` services (available on macOS 15+, Mac
-  Catalyst 18+, iOS 18+, and newer Apple SDKs exporting `XPC`).
 - From `main` after 0.12.1: `Implementation` carries `description`, `websiteURL` and `icons`, sent
   in `serverInfo` and, at 2026-07-28, in the `_meta` server info of every result, with `data:` icon
   URLs as written (#258); `Value.numberValue` reads `.int` and `.double` as `Double` (#226);
