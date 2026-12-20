@@ -658,6 +658,11 @@ struct SkillClientTests {
         )
         #expect(await reason(unicodeDuplicate) == .invalidEntry)
 
+        // A canonically equivalent but scalar-distinct SKILL.md URI (U+212A KELVIN SIGN vs ASCII 'K')
+        // does not satisfy skill.uri.
+        let kelvinManifest = replacingManifest(skill) { $0.uri = "skill://pdf/S\u{212A}ILL.md" }
+        #expect(await reason(kelvinManifest) == .invalidEntry)
+
         // None of the invalid entries caused a resource fetch.
         #expect(await catalog.recorder.reads.isEmpty)
 
@@ -688,7 +693,12 @@ struct SkillClientTests {
     func combiningMarkAfterSlashPathResolution() async throws {
         let package = try SkillPackage(
             path: "pdf",
-            files: ["SKILL.md": pdfManifest, "a/\u{0301}b.md": data("mark")]
+            files: [
+                "SKILL.md": pdfManifest,
+                "a/\u{0301}b.md": data("mark"),
+                "a.md": data("plain"),
+                "\u{FEFF}a.md": data("bom"),
+            ]
         )
         let (client, server) = try await connect(InMemorySkillCatalog([package]))
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -699,6 +709,13 @@ struct SkillClientTests {
         #expect(try loaded.contents(ofDirectory: "a").files.map(\.uri) == [expectedURI])
         #expect(try loaded.uri(of: "a/\u{0301}b.md") == expectedURI)
         #expect(try await loaded.read(path: "a/\u{0301}b.md") == data("mark"))
+
+        // Leading UTF-8 BOM (%EF%BB%BF) is preserved during percent decoding and does not collide with a.md.
+        #expect(Client.relativeComponents(of: "skill://pdf/%EF%BB%BFa.md", root: "skill://pdf") == ["\u{FEFF}a.md"])
+        #expect(try loaded.uri(of: "\u{FEFF}a.md") == "skill://pdf/%EF%BB%BFa.md")
+        #expect(try await loaded.read(path: "\u{FEFF}a.md") == data("bom"))
+        #expect(try await loaded.read(path: "a.md") == data("plain"))
+
         do {
             _ = try loaded.contents(ofDirectory: "a\nb")
             Issue.record("listed control-char directory path")

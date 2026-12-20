@@ -182,6 +182,39 @@ struct SkillPackageTests {
         #expect(try await loaded.read(path: "guide.md") == data("ok"))
     }
 
+    @Test("A directory uses UTF-8 byte root confinement for combining-mark root files and non-ASCII roots")
+    func directoryUTF8RootConfinement() throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("skill-utf8-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: base) }
+        let skillDir = base.appendingPathComponent("caf\u{00E9}")
+        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+        try manifest("pdf").write(to: skillDir.appendingPathComponent("SKILL.md"))
+        try data("combining").write(to: skillDir.appendingPathComponent("\u{0301}README"))
+        try FileManager.default.createSymbolicLink(
+            atPath: skillDir.appendingPathComponent("link.md").path,
+            withDestinationPath: "\u{0301}README")
+
+        let built = try SkillPackage(path: "pdf", directory: skillDir)
+        #expect(built.files.keys.sorted() == ["SKILL.md", "link.md", "\u{0301}README"])
+        #expect(built.files["\u{0301}README"] == data("combining"))
+        #expect(built.files["link.md"] == data("combining"))
+
+        // If the filesystem supports distinct NFC and NFD sibling directories (e.g. Linux ext4),
+        // a symlink from the NFC skill root into its NFD sibling must still be excluded.
+        let nfdSibling = base.appendingPathComponent("cafe\u{0301}")
+        if !FileManager.default.fileExists(atPath: nfdSibling.path) {
+            try FileManager.default.createDirectory(at: nfdSibling, withIntermediateDirectories: true)
+            let secret = nfdSibling.appendingPathComponent("secret.txt")
+            try data("secret").write(to: secret)
+            try FileManager.default.createSymbolicLink(
+                at: skillDir.appendingPathComponent("escape.txt"),
+                withDestinationURL: secret)
+            let checked = try SkillPackage(path: "pdf", directory: skillDir)
+            #expect(checked.files["escape.txt"] == nil)
+        }
+    }
+
     @Test("A directory: links to dotfiles inside it are skipped as the dotfiles are")
     func hiddenLinks() async throws {
         // A hidden directory above the skill hides nothing in it.

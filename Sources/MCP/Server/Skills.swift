@@ -393,6 +393,14 @@ public struct SkillPackage: Sendable {
         return try readFiles(in: directory, path: path, enforcesLimits: enforcesLimits, visitedCount: &visitedCount)
     }
 
+    private static func relativePath(of path: String, under rootPath: String) -> Substring? {
+        let pathUTF8 = path.utf8
+        let rootUTF8 = rootPath.utf8
+        guard pathUTF8.starts(with: rootUTF8) else { return nil }
+        let start = pathUTF8.index(pathUTF8.startIndex, offsetBy: rootUTF8.count)
+        return path[start...]
+    }
+
     static func readFiles(
         in directory: URL,
         path: String,
@@ -400,7 +408,7 @@ public struct SkillPackage: Sendable {
         visitedCount: inout Int
     ) throws -> [String: Data] {
         let root = directory.resolvingSymlinksInPath()
-        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        let rootPath = root.path.utf8.last == UInt8(ascii: "/") ? root.path : root.path + "/"
         let manager = FileManager.default
         // Verify `root` is a readable directory before enumerating; enumerator(at:)
         // returns nil without throwing for missing or unreadable roots.
@@ -439,16 +447,16 @@ public struct SkillPackage: Sendable {
                 .resolvingSymlinksInPath()
                 .appendingPathComponent(entry.lastPathComponent)
             let entryPath = normalizedEntry.path
-            guard entryPath.hasPrefix(rootPath) else { continue }
-            let relative = String(entryPath.dropFirst(rootPath.count))
+            guard let relativeSlice = relativePath(of: entryPath, under: rootPath) else { continue }
+            let relative = String(relativeSlice)
             guard !relative.isEmpty, !isHidden(relative[...]), !Client.containsASCIIControl(relative) else { continue }
             // A link is followed only when it stays in the directory and its
             // target is not hidden or control-named either: `env -> .env` is
             // skipped as `.env` is.
             let resolved = root.appendingPathComponent(relative).resolvingSymlinksInPath()
             let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-            let resolvedRelative = resolved.path.dropFirst(rootPath.count)
-            guard resolved.path.hasPrefix(rootPath), !isHidden(resolvedRelative),
+            guard let resolvedRelative = relativePath(of: resolved.path, under: rootPath),
+                !isHidden(resolvedRelative),
                 !Client.containsASCIIControl(resolvedRelative),
                 values?.isRegularFile == true
             else { continue }

@@ -530,7 +530,7 @@ extension Client {
                         .invalidEntry, uri: skill.uri,
                         message: "The entry of \(skill.uri) lists \(file.uri) more than once")
                 }
-                if file.uri == skill.uri {
+                if file.uri.isExactly(skill.uri) {
                     manifest = file
                 }
             }
@@ -628,11 +628,11 @@ extension Client {
         var components: [String] = []
         for segment in uriUTF8[afterSlash...].split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false) {
             guard !segment.isEmpty,
-                let decoded = uri[segment.startIndex..<segment.endIndex].removingPercentEncoding
+                let decoded = SkillPackage.percentDecoded(uri[segment.startIndex..<segment.endIndex])
             else { return nil }
             guard !containsASCIIControl(decoded),
                 !decoded.utf8.contains(UInt8(ascii: "/")),
-                decoded != ".", decoded != ".."
+                !decoded.isExactly("."), !decoded.isExactly("..")
             else { return nil }
             components.append(decoded)
         }
