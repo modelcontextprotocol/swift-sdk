@@ -220,8 +220,12 @@ public host names and the browser origins you allow. A server behind a proxy
 is often an internal service that a web page visited by an employee can reach
 through DNS rebinding; the Host and Origin checks stop that, and the MCP
 specification requires the Origin check. `OriginValidator.disabled` turns off
-both: use it only for a server that authenticates every request and that no
-browser can reach.
+both `Host` and `Origin` validation: use it only when every request is
+authenticated and no browser can reach the server, or when an upstream proxy
+rejects disallowed `Host` and `Origin` values itself. If you build an adapter on
+`HTTPTypes` (for example with Hummingbird), copy `request.authority` into a
+`Host` header field when constructing `MCP.HTTPRequest`; `HTTPTypes` removes
+`Host` from `headerFields`, which otherwise leaves `Host` validation inactive.
 
 `HTTPClientTransport` delivers the JSON-RPC error of a non-2xx response as
 the request's error when the error's ID is the request's ID. Otherwise it throws

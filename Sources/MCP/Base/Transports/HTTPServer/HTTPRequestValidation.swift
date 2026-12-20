@@ -231,6 +231,14 @@ public struct ContentTypeValidator: HTTPRequestValidator {
     }
 }
 
+/// Borrows contiguous UTF-8 storage from `string` without allocating when available.
+private func withBorrowedUTF8Bytes<R>(_ string: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+    if let result = string.utf8.withContiguousStorageIfAvailable(body) {
+        return result
+    }
+    return Array(string.utf8).withUnsafeBufferPointer(body)
+}
+
 // MARK: - Media Type & Accept Parsing (RFC 9110 §8.3.1, §12.4.2, §12.5.1)
 
 /// Parses HTTP `Content-Type` media types and `Accept` media ranges per
@@ -257,7 +265,7 @@ enum HTTPMediaType {
             return false
         }
         guard matchCount == 1, let raw = singleValue else { return false }
-        return withUTF8Bytes(raw) { bytes in
+        return withBorrowedUTF8Bytes(raw) { bytes in
             let semiIndex = bytes.firstIndex(of: 0x3B) ?? bytes.endIndex
             let typeRange = trimOWS(bytes, start: 0, end: semiIndex)
             guard asciiCaseInsensitiveEquals(bytes, range: typeRange, lowercaseASCII: expectedLowercaseASCII) else {
@@ -300,7 +308,7 @@ enum HTTPMediaType {
         var secondBareZero = false
 
         request.forEachHeaderValue(named: HTTPHeaderName.accept) { line in
-            withUTF8Bytes(line) { bytes in
+            withBorrowedUTF8Bytes(line) { bytes in
                 var pos = 0
                 while pos < bytes.endIndex {
                     let rangeStart = pos
@@ -371,13 +379,6 @@ enum HTTPMediaType {
         }
 
         return (firstPositive && !firstBareZero, secondPositive && !secondBareZero)
-    }
-
-    private static func withUTF8Bytes<R>(_ string: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
-        if let result = string.utf8.withContiguousStorageIfAvailable(body) {
-            return result
-        }
-        return Array(string.utf8).withUnsafeBufferPointer(body)
     }
 
     /// Validates `;`-delimited `Content-Type` parameters per RFC 9110 §5.6.6
@@ -605,9 +606,7 @@ enum HTTPMediaType {
         guard range.count == target.count else { return false }
         var i = range.lowerBound
         for expected in target {
-            var actual = bytes[i]
-            if actual >= 0x41 && actual <= 0x5A { actual &+= 32 }
-            if actual != expected { return false }
+            if asciiLowercased(bytes[i]) != expected { return false }
             i += 1
         }
         return true
@@ -737,24 +736,35 @@ public struct SessionValidator: HTTPRequestValidator {
 
 /// DNS rebinding protection: validates `Origin` and `Host` headers.
 ///
-/// Per spec, servers MUST validate the Origin header to prevent DNS rebinding attacks.
+/// Per spec, servers MUST validate the `Origin` header to prevent DNS rebinding attacks.
 /// This is particularly important for servers running on localhost.
 ///
-/// Use `.localhost()` for local development servers.
-/// Use `.disabled` to skip validation (e.g., cloud deployments).
-/// Use `init(allowedHosts:allowedOrigins:)` for custom configurations.
+/// Matching is ASCII case-insensitive (RFC 3986 §3.1 and §3.2.2), and a trailing `:*`
+/// wildcard matches one or more ASCII digits `0`-`9` (RFC 3986 §3.2.3) or no port.
+///
+/// Use ``localhost(port:)`` for local development servers.
+/// Use ``disabled`` to skip both `Host` and `Origin` validation (only when every request
+/// is authenticated and no browser can reach the server, or when an upstream proxy rejects
+/// disallowed `Host` and `Origin` values itself).
+/// Use ``init(allowedHosts:allowedOrigins:)`` for custom configurations.
 public struct OriginValidator: HTTPRequestValidator {
-    /// The allowed `Host` values; a trailing `:*` matches any numeric port.
+    /// The allowed `Host` values, matched ASCII case-insensitively; a trailing `:*` matches
+    /// any port of one or more ASCII digits `0`-`9`, or no port.
     public let allowedHosts: [String]
-    /// The allowed `Origin` values; a trailing `:*` matches any numeric port.
+    /// The allowed `Origin` values, matched ASCII case-insensitively; a trailing `:*` matches
+    /// any port of one or more ASCII digits `0`-`9`, or no port. Do not allow-list the opaque
+    /// origin `"null"`.
     public let allowedOrigins: [String]
     private let enabled: Bool
 
     /// Creates a validator that allows the given hosts and origins.
     ///
     /// - Parameters:
-    ///   - allowedHosts: The allowed `Host` header values; a trailing `:*` matches any numeric port.
-    ///   - allowedOrigins: The allowed `Origin` header values; a trailing `:*` matches any numeric port.
+    ///   - allowedHosts: The allowed `Host` header values, matched ASCII case-insensitively;
+    ///     a trailing `:*` matches any port of one or more ASCII digits `0`-`9`, or no port.
+    ///   - allowedOrigins: The allowed `Origin` header values, matched ASCII case-insensitively;
+    ///     a trailing `:*` matches any port of one or more ASCII digits `0`-`9`, or no port.
+    ///     Do not allow-list the opaque origin `"null"`.
     public init(allowedHosts: [String], allowedOrigins: [String]) {
         self.allowedHosts = allowedHosts
         self.allowedOrigins = allowedOrigins
@@ -792,27 +802,50 @@ public struct OriginValidator: HTTPRequestValidator {
         )
     }
 
-    /// Disables DNS rebinding protection.
-    /// Use for cloud deployments where DNS rebinding is not a threat.
+    /// Disables both `Host` and `Origin` validation, turning off DNS rebinding protection.
+    ///
+    /// Use only when every request is authenticated and no browser can reach the server,
+    /// or when an upstream proxy rejects disallowed `Host` and `Origin` values itself.
     public static var disabled: OriginValidator {
         OriginValidator(disabled: ())
     }
 
     /// Validates the request's `Host` and `Origin` headers against the allowed lists.
     ///
-    /// A request without either header passes that check.
+    /// A request without either header passes that check, and repeated `Host` headers are
+    /// rejected with `421`. Framework adapters built on `HTTPTypes` (`swift-http-types`),
+    /// such as Hummingbird, move the HTTP/1.1 `Host` header (and HTTP/2 `:authority`) out of
+    /// `headerFields` into `authority`; copy `authority` into a `Host` header field when
+    /// building ``HTTPRequest`` so `Host` validation runs.
     ///
     /// - Parameters:
     ///   - request: The incoming HTTP request.
     ///   - context: The transport's state the request is validated against.
-    /// - Returns: A `421 Misdirected Request` response for a disallowed `Host`,
+    /// - Returns: A `421 Misdirected Request` response for a disallowed or repeated `Host`,
     ///   a `403 Forbidden` response for a disallowed `Origin`, or `nil` to allow
     ///   the request through.
     public func validate(_ request: HTTPRequest, context: HTTPValidationContext) -> HTTPResponse? {
         guard enabled else { return nil }
 
-        // Validate Host header
-        if let host = request.value(forHeader: HTTPHeaderName.host) {
+        // Validate Host header (reject repeated Host field lines explicitly).
+        var singleHost: String?
+        var hostCount = 0
+        request.forEachHeaderValue(named: HTTPHeaderName.host) { value in
+            hostCount += 1
+            if hostCount == 1 {
+                singleHost = value
+                return true
+            }
+            return false
+        }
+        if hostCount > 1 {
+            return .error(
+                statusCode: 421,
+                .invalidRequest("Misdirected Request: Host header not allowed"),
+                sessionID: nil
+            )
+        }
+        if let host = singleHost {
             let hostAllowed = allowedHosts.contains { pattern in
                 matchesPattern(host, pattern: pattern)
             }
@@ -844,23 +877,60 @@ public struct OriginValidator: HTTPRequestValidator {
 
     /// Matches a value against a pattern that may contain a port wildcard `:*`.
     ///
+    /// Comparison is ASCII case-insensitive on UTF-8 bytes (RFC 3986 §3.1, §3.2.2) so
+    /// non-ASCII confusables cannot alias ASCII hostnames or schemes, and wildcard ports
+    /// require one or more ASCII digits `0`-`9` (RFC 3986 §3.2.3).
+    ///
     /// Examples:
-    /// - `"localhost:*"` matches `"localhost:8080"`, `"localhost:3000"`, and `"localhost"`
-    /// - `"http://localhost:*"` matches `"http://localhost:8080"` and `"http://localhost"`
-    /// - `"localhost:8080"` matches only `"localhost:8080"` exactly
+    /// - `"localhost:*"` matches `"localhost:8080"`, `"LOCALHOST:3000"`, and `"localhost"`
+    /// - `"http://localhost:*"` matches `"http://localhost:8080"`, `"HTTP://LOCALHOST:8080"`, and `"http://localhost"`
+    /// - `"localhost:8080"` matches `"localhost:8080"` and `"LOCALHOST:8080"`
     private func matchesPattern(_ value: String, pattern: String) -> Bool {
-        guard pattern.hasSuffix(":*") else {
-            return value == pattern
+        withBorrowedUTF8Bytes(value) { v in
+            withBorrowedUTF8Bytes(pattern) { p in
+                let hasPortWildcard = p.count >= 2 && p[p.count - 2] == 0x3A && p[p.count - 1] == 0x2A
+                guard hasPortWildcard else {
+                    return v.count == p.count
+                        && Self.asciiCaseInsensitivePrefixEquals(v, p, count: p.count)
+                }
+
+                let prefixLength = p.count - 2
+                // A value without a port uses the scheme's default port (RFC 9110 §4.2.1),
+                // which the wildcard covers.
+                if v.count == prefixLength {
+                    return Self.asciiCaseInsensitivePrefixEquals(v, p, count: prefixLength)
+                }
+
+                // Require ":" followed by one or more ASCII digits 0-9 (RFC 3986 §3.2.3).
+                guard v.count > prefixLength + 1, v[prefixLength] == 0x3A else {
+                    return false
+                }
+                guard Self.asciiCaseInsensitivePrefixEquals(v, p, count: prefixLength) else {
+                    return false
+                }
+                for idx in (prefixLength + 1)..<v.count {
+                    let b = v[idx]
+                    guard b >= 0x30 && b <= 0x39 else { return false }
+                }
+                return true
+            }
         }
+    }
 
-        let prefix = String(pattern.dropLast(2))
-        // A value without a port uses the scheme's default port (RFC 9110 §4.2.1),
-        // which the wildcard covers.
-        if value == prefix { return true }
-        guard value.hasPrefix(prefix + ":") else { return false }
-
-        let portPart = value.dropFirst(prefix.count + 1)
-        return !portPart.isEmpty && portPart.allSatisfy(\.isNumber)
+    private static func asciiCaseInsensitivePrefixEquals(
+        _ lhs: UnsafeBufferPointer<UInt8>,
+        _ rhs: UnsafeBufferPointer<UInt8>,
+        count: Int
+    ) -> Bool {
+        guard lhs.count >= count, rhs.count >= count else { return false }
+        for i in 0..<count {
+            let a = lhs[i]
+            let b = rhs[i]
+            if a != b, asciiLowercased(a) != asciiLowercased(b) {
+                return false
+            }
+        }
+        return true
     }
 }
 
