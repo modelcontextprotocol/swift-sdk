@@ -679,7 +679,7 @@ public actor Server {
     var errorReplyQueueByteCapacity: Int = defaultErrorReplyQueueByteCapacity
     /// Maximum number of JSON-RPC batch requests executed concurrently within a single batch frame.
     static let maxBatchConcurrency = 64
-    /// Maximum time graceful EOF waits for queued error replies to flush before cancelling them.
+    /// Shared grace period for in-flight admitted replies and queued error replies on EOF.
     var errorReplyDrainTimeout: Duration = .seconds(5)
     /// Per-connection bounded FIFO queue of out-of-band error replies.
     private var errorReplyQueue = ErrorReplyQueue()
@@ -724,6 +724,7 @@ public actor Server {
         let batchToken: UInt64?
         let batchIndex: Int?
         var requiresApplicationSlot = false
+        var isSendingReply = false
         var usesPingCapacity: Bool { request?.method == Ping.name && !requiresApplicationSlot }
     }
 
@@ -1377,7 +1378,7 @@ public actor Server {
 
         let failure = Self.loopFailureError(for: error)
         endingLoop = (run: run, failure: failure)
-        resetRequestAdmission(keepingOpenListeners: true)
+        resetRequestAdmission(keepingOpenListeners: true, keepingReplySends: error == nil)
         defer {
             if endingLoop?.run == run, !isStopping {
                 endingLoop = nil
@@ -1416,14 +1417,20 @@ public actor Server {
         handshakeListChangedDrainTask = nil
         notifiedTasks = [:]
 
-        // On graceful EOF, flush any queued out-of-band error replies (e.g. -32700, -32600,
-        // empty batch) with a bounded timeout so half-closed peers still receive them.
+        // After input EOF the peer can still read replies. Sends already at the
+        // transport share the error queue's deadline, regardless of the number of requests.
         if error == nil {
             errorReplyQueue.close()
-            if let drainTask = errorReplyQueue.drainTask {
+            var draining = Array(admissionTasks.values)
+            if let drainTask = errorReplyQueue.drainTask { draining.append(drainTask) }
+            if !draining.isEmpty {
                 let timedOut = await Self.waitForTaskDrain(
-                    [drainTask], timeout: errorReplyDrainTimeout, stopOnTaskCancellation: true)
+                    draining, timeout: errorReplyDrainTimeout, stopOnTaskCancellation: true)
                 guard run == loopRun, loopOutcome == nil, !Task.isCancelled, !isStopping else { return }
+                if timedOut {
+                    for task in admissionTasks.values { task.cancel() }
+                }
+                admissionTasks = [:]
                 if timedOut, errorReplyQueue.pendingCount > 0 {
                     logger?.warning(
                         "Timed out draining queued error replies on EOF",
@@ -2975,20 +2982,19 @@ public actor Server {
     ///
     /// - Throws: ``MCPError/notConnected`` when the server is not started, or
     ///   the error of encoding or sending the response.
-    func sendResponse<M: Method>(_ response: Response<M>) async throws {
-        guard let connection = connection else {
-            throw MCPError.notConnected
-        }
-
-        let responseData = try encoder.encode(response)
-        try await connection.send(responseData)
+    func sendResponse<M: Method>(_ response: Response<M>, admissionToken: UInt64? = nil) async throws {
+        guard connection != nil else { throw MCPError.notConnected }
+        try await sendEncodedResponse(encoder.encode(response), admissionToken: admissionToken)
     }
 
-    private func sendEncodedResponse(_ responseData: Data) async throws {
-        guard let connection = connection else {
-            throw MCPError.notConnected
+    private func sendEncodedResponse(_ responseData: Data, admissionToken: UInt64?) async throws {
+        guard let connection else { throw MCPError.notConnected }
+        // A peer can reuse the request ID before send returns. Track the worker
+        // actually writing the reply, including the final worker delivering a batch.
+        if let admissionToken { admissionWork[admissionToken]?.isSendingReply = true }
+        defer {
+            if let admissionToken { admissionWork[admissionToken]?.isSendingReply = false }
         }
-
         try await connection.send(responseData)
     }
 
@@ -3131,7 +3137,7 @@ public actor Server {
         }
         guard let request = work.request else {
             if let token = work.batchToken, let batch = admissionBatches.removeValue(forKey: token) {
-                await deliverAdmissionBatch(batch, generation: work.generation)
+                await deliverAdmissionBatch(batch, work: work)
             }
             return
         }
@@ -3159,7 +3165,7 @@ public actor Server {
         if let token = work.batchToken, let index = work.batchIndex {
             if reply == nil { releaseAdmissionOwner(request.id, token: work.token) }
             if let batch = completeAdmissionBatchItem(token, index: index, reply: reply) {
-                await deliverAdmissionBatch(batch, generation: work.generation)
+                await deliverAdmissionBatch(batch, work: work)
             }
         }
     }
@@ -3173,13 +3179,13 @@ public actor Server {
         return nil
     }
 
-    private func deliverAdmissionBatch(_ batch: AdmissionBatch, generation: Int) async {
-        defer { if generation == connectionGeneration { releaseAdmissionOwners(batch.owners) } }
-        guard generation == connectionGeneration, !Task.isCancelled, let connection = activeConnection else { return }
+    private func deliverAdmissionBatch(_ batch: AdmissionBatch, work: AdmissionWork) async {
+        defer { if work.generation == connectionGeneration { releaseAdmissionOwners(batch.owners) } }
+        guard work.generation == connectionGeneration, !Task.isCancelled, activeConnection != nil else { return }
         let replies = batch.replies.compactMap { $0 }
         guard !replies.isEmpty else { return }
         releaseAdmissionOwners(batch.owners)
-        do { try await connection.send(encoder.encode(replies)) }
+        do { try await sendEncodedResponse(encoder.encode(replies), admissionToken: work.token) }
         catch {
             if !Task.isCancelled { logger?.error("Error delivering admitted batch", metadata: ["error": "\(error)"]) }
         }
@@ -3260,10 +3266,17 @@ public actor Server {
         drainAdmissionFIFO()
     }
 
-    private func resetRequestAdmission(keepingOpenListeners: Bool = false) {
+    private func resetRequestAdmission(keepingOpenListeners: Bool = false, keepingReplySends: Bool = false) {
+        var replies: [UInt64: Task<Void, Never>] = [:]
         for (token, task) in admissionTasks {
-            let isOpenListener = admissionWork[token]?.request.map { openedListenRequestIDs.contains($0.id) } ?? false
-            if !keepingOpenListeners || !isOpenListener { task.cancel() }
+            if keepingOpenListeners, let id = admissionWork[token]?.request?.id,
+                openedListenRequestIDs.contains(id), listenRequests[id] == task
+            { continue }
+            if keepingReplySends, admissionWork[token]?.isSendingReply == true {
+                replies[token] = task
+            } else {
+                task.cancel()
+            }
         }
         while let queued = admissionFIFO.popFirst() {
             if let id = queued.request?.id { startingRequests.removeValue(forKey: id) }
@@ -3271,7 +3284,8 @@ public actor Server {
         admissionFIFO = AdmissionFIFO()
         admissionOwners = [:]
         admissionWork = [:]
-        admissionTasks = [:]
+        // Keep these handles reachable so a concurrent stop() can still cancel the sends.
+        admissionTasks = replies
         applicationSlots = []
         pingSlots = []
         admissionBatches = [:]
@@ -3835,7 +3849,7 @@ public actor Server {
         listenDrainTimeout = duration
     }
 
-    /// Overrides the timeout graceful EOF waits for queued error replies to flush (for tests).
+    /// Overrides the shared reply drain timeout on graceful EOF (for tests).
     func setErrorReplyDrainTimeout(_ duration: Duration) {
         errorReplyDrainTimeout = duration
     }
@@ -5018,7 +5032,7 @@ public actor Server {
             if wasCancelled || Task.isCancelled { return nil }
             let response = AnyMethod.response(id: request.id, error: error)
             if sendResponse {
-                try await self.sendResponse(response)
+                try await self.sendResponse(response, admissionToken: admissionToken)
                 return nil
             }
             return response
@@ -5433,9 +5447,9 @@ public actor Server {
                 if !tearsDown { release() }
                 switch outcome {
                 case .encoded(let data):
-                    try await self.sendEncodedResponse(data)
+                    try await self.sendEncodedResponse(data, admissionToken: admissionToken)
                 case .any(let response):
-                    try await self.sendResponse(response)
+                    try await self.sendResponse(response, admissionToken: admissionToken)
                 }
                 if tearsDown, !handlerTask.isCancelled {
                     await sendListenTeardown(request.id)
@@ -5473,7 +5487,7 @@ public actor Server {
 
             if sendResponse {
                 release()
-                try await self.sendResponse(response)
+                try await self.sendResponse(response, admissionToken: admissionToken)
                 return nil
             }
 
