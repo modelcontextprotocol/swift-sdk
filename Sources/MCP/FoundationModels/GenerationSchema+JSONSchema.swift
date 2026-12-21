@@ -263,6 +263,22 @@ import Foundation
             }
         }
 
+        private struct NamedGuardState {
+            let activeReferences: Set<String>
+            let namedGuardedReferences: Set<String>
+            let guardedActiveReferences: Set<String>
+
+            init(
+                activeReferences: Set<String>,
+                namedGuardedReferences: Set<String>,
+                guardedActiveReferences: Set<String>
+            ) {
+                self.activeReferences = activeReferences
+                self.namedGuardedReferences = namedGuardedReferences
+                self.guardedActiveReferences = guardedActiveReferences
+            }
+        }
+
         private struct InlineNamedEntry {
             let name: String
             let nullable: Bool
@@ -306,16 +322,16 @@ import Foundation
         /// re-entry of an in-progress unnamed wrapper does not double-charge budgets.
         private var activeChargedPointers: Set<String> = []
         /// Unnamed `$ref` pointers currently on the call stack that have not yet crossed both a
-        /// named definition (`namedReferences`, or a `$ref`-resolved leaf choice branch anchored by
-        /// `inProgressInlineNamed`) and an `object()`/`array()` boundary.
+        /// named definition (`namedReferences`, or a `$ref`-resolved choice, object, or multi-type
+        /// branch anchored by `inProgressInlineNamed`) and an `object()`/`array()` boundary.
         private var activeReferences: Set<String> = []
         /// Subset of `activeReferences` that have crossed an enclosing named definition
-        /// (`namedReferences`, or a `$ref`-resolved leaf choice branch anchored by
+        /// (`namedReferences`, or a `$ref`-resolved choice, object, or multi-type branch anchored by
         /// `inProgressInlineNamed`) and await an `object()`/`array()` boundary before release.
         private var namedGuardedReferences: Set<String> = []
         /// Subset of `activeReferences` that have crossed an `object()`/`array()` boundary and await
-        /// an enclosing named definition (`namedReferences`, or a `$ref`-resolved leaf choice branch
-        /// anchored by `inProgressInlineNamed`) before release.
+        /// an enclosing named definition (`namedReferences`, or a `$ref`-resolved choice, object, or
+        /// multi-type branch anchored by `inProgressInlineNamed`) before release.
         private var guardedActiveReferences: Set<String> = []
         /// Canonical JSON Pointers of `allOf`/`anyOf`/`oneOf` nodes and the `$ref` targets
         /// followed into them along the current unguarded choice-expansion path; `reference()`
@@ -830,6 +846,7 @@ import Foundation
             propertyCanonicalPrefixes: [String: String?] = [:],
             hasInlineNamedAnchor: Bool = false,
             inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false,
             skipTypeListCharge: Bool = false, skipTypeListChargePointer: String? = nil,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
@@ -917,6 +934,7 @@ import Foundation
                     name: name, reserved: reserved, depth: depth, inheritedBase: inheritedBase,
                     reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor,
                     inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef,
                     skipTypeListChargePointer: skipTypeListChargePointer)
             }
             for keyword in ["anyOf", "oneOf"] {
@@ -933,6 +951,7 @@ import Foundation
                         hasInheritedBase: !inheritedBase.isEmpty,
                         hasInlineNamedAnchor: hasInlineNamedAnchor,
                         inlineAnchors: inlineAnchors,
+                        inheritedFollowedRef: inheritedFollowedRef,
                         skipNullCharge: alreadyCharged)
                 }
             }
@@ -956,7 +975,9 @@ import Foundation
                     types, keywords, nullable: nullable, at: pointer, errorPointer: errorPointer,
                     effectiveCanonical: effectiveCanonical, name: name, reserved: reserved, depth: depth,
                     reuse: reuse, propertyCanonicalPrefixes: propertyCanonicalPrefixes,
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
                     inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef,
                     skipNodeCharge: alreadyCharged,
                     skipRequiredCharge: skipRequiredCharge || alreadyCharged,
                     skipOrderCharge: skipOrderCharge || alreadyCharged)
@@ -969,7 +990,9 @@ import Foundation
                     reuse: reuse, canonicalPointer: effectiveCanonical,
                     propertyCanonicalPrefixes: propertyCanonicalPrefixes,
                     nullable: nullable,
+                    hasInlineNamedAnchor: hasInlineNamedAnchor,
                     inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef,
                     skipRequiredCharge: skipRequiredCharge || alreadyCharged,
                     skipOrderCharge: skipOrderCharge || alreadyCharged)
             case "array":
@@ -1048,7 +1071,9 @@ import Foundation
             at pointer: String, errorPointer: String, effectiveCanonical: String?,
             name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
             propertyCanonicalPrefixes: [String: String?],
+            hasInlineNamedAnchor: Bool = false,
             inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false,
             skipNodeCharge: Bool = false,
             skipRequiredCharge: Bool, skipOrderCharge: Bool
         ) throws -> Converted {
@@ -1060,7 +1085,11 @@ import Foundation
                     effectiveCanonical: effectiveCanonical,
                     allowOwnCanonical: reuse == .allowed)
                 : []
+            let savedNamedGuard =
+                (inheritedFollowedRef && (hasInlineNamedAnchor || !registeredInline.isEmpty))
+                ? enterNamedGuard() : nil
             defer {
+                if let savedNamedGuard { restoreNamedGuard(savedNamedGuard) }
                 unregisterInlineNamed(registeredInline)
             }
             var choices: [DynamicGenerationSchema] = []
@@ -1099,6 +1128,7 @@ import Foundation
             name: String, reserved: Bool, depth: Int, inheritedBase: ObjectBase,
             reuse: NamedReferenceReuse, hasInlineNamedAnchor: Bool = false,
             inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false,
             skipTypeListChargePointer: String?
         ) throws -> Converted {
             guard let schemas = allOf.arrayValue, !schemas.isEmpty else {
@@ -1144,6 +1174,7 @@ import Foundation
                 canonicalPointer: nextCanonical,
                 hasInlineNamedAnchor: hasInlineNamedAnchor,
                 inlineAnchors: nextInlineAnchors,
+                inheritedFollowedRef: inheritedFollowedRef,
                 skipTypeListChargePointer: skipTypeListChargePointer)
         }
 
@@ -1185,6 +1216,23 @@ import Foundation
             }
         }
 
+        private mutating func enterNamedGuard() -> NamedGuardState {
+            let saved = NamedGuardState(
+                activeReferences: activeReferences,
+                namedGuardedReferences: namedGuardedReferences,
+                guardedActiveReferences: guardedActiveReferences)
+            activeReferences.subtract(guardedActiveReferences)
+            guardedActiveReferences = []
+            namedGuardedReferences = activeReferences
+            return saved
+        }
+
+        private mutating func restoreNamedGuard(_ saved: NamedGuardState) {
+            activeReferences = saved.activeReferences
+            namedGuardedReferences = saved.namedGuardedReferences
+            guardedActiveReferences = saved.guardedActiveReferences
+        }
+
         private mutating func enterGuardedBoundary() -> GuardedBoundaryState {
             let saved = GuardedBoundaryState(
                 activeReferences: activeReferences,
@@ -1214,7 +1262,9 @@ import Foundation
             canonicalPointer: String? = nil,
             propertyCanonicalPrefixes: [String: String?] = [:],
             nullable: Bool = false,
+            hasInlineNamedAnchor: Bool = false,
             inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false,
             skipRequiredCharge: Bool = false, skipOrderCharge: Bool = false
         ) throws -> Converted {
             let description = keywords["description"]?.stringValue
@@ -1239,9 +1289,13 @@ import Foundation
                     effectiveCanonical: effectiveCanonical,
                     allowOwnCanonical: reuse == .allowed)
                 : []
+            let savedNamedGuard =
+                (inheritedFollowedRef && (hasInlineNamedAnchor || !registeredInline.isEmpty))
+                ? enterNamedGuard() : nil
             let savedBoundary = enterGuardedBoundary()
             defer {
                 restoreGuardedBoundary(savedBoundary)
+                if let savedNamedGuard { restoreNamedGuard(savedNamedGuard) }
                 unregisterInlineNamed(registeredInline)
             }
             var converted: [DynamicGenerationSchema.Property] = []
@@ -1258,7 +1312,8 @@ import Foundation
                 let propCanonical = ownerPrefix.map { "\($0)/properties/\(escapedKey)" }
                 let property = try convert(
                     schema, at: "\(pointer)/properties/\(escapedKey)", name: "\(schemaName).\(key)",
-                    depth: depth + 1, reuse: childReuse, canonicalPointer: propCanonical)
+                    depth: depth + 1, reuse: propCanonical != nil ? .allowed : childReuse,
+                    canonicalPointer: propCanonical)
                 nodes += property.nodeCount
                 converted.append(
                     DynamicGenerationSchema.Property(
@@ -1331,7 +1386,8 @@ import Foundation
                     defer { restoreGuardedBoundary(savedBoundary) }
                     let element = try convert(
                         schema, at: "\(pointer)/items", name: "\(name).items", depth: depth + 1,
-                        reuse: reuse.forChild, canonicalPointer: itemsCanonical)
+                        reuse: itemsCanonical != nil ? .allowed : reuse.forChild,
+                        canonicalPointer: itemsCanonical)
                     items = element.schema
                     nodes += element.nodeCount
                 }
@@ -1369,6 +1425,7 @@ import Foundation
             hasInheritedBase: Bool = false,
             hasInlineNamedAnchor: Bool = false,
             inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false,
             skipNullCharge: Bool = false
         ) throws -> Converted {
             let effectiveCanonical = canonicalPointer ?? (reuse == .disallowed ? nil : pointer)
@@ -1401,7 +1458,8 @@ import Foundation
                 var converted = try convertChoiceBranch(
                     options[0], base: base, name: name, reserved: reserved, depth: depth + 1,
                     reuse: reuse, hasInlineNamedAnchor: hasInlineNamedAnchor,
-                    inlineAnchors: nextInlineAnchors)
+                    inlineAnchors: nextInlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef)
                 converted.nullable = converted.nullable || nullable
                 return converted
             }
@@ -1413,10 +1471,12 @@ import Foundation
                     effectiveCanonical: effectiveCanonical,
                     allowOwnCanonical: reuse == .allowed && !hasInheritedBase)
                 : []
+            let choiceHasAnchor = hasInlineNamedAnchor || !registeredInline.isEmpty
+            let savedNamedGuard = (inheritedFollowedRef && choiceHasAnchor) ? enterNamedGuard() : nil
             defer {
+                if let savedNamedGuard { restoreNamedGuard(savedNamedGuard) }
                 unregisterInlineNamed(registeredInline)
             }
-            let choiceHasAnchor = hasInlineNamedAnchor || !registeredInline.isEmpty
             var converted: [DynamicGenerationSchema] = []
             var nodes = 1
             for (index, option) in options.enumerated() {
@@ -1483,7 +1543,7 @@ import Foundation
             case allOf(branch: [String: Value], reuse: NamedReferenceReuse, canonicalPointer: String?)
             case nestedChoice(
                 branch: [String: Value], nextBase: ObjectBase, reuse: NamedReferenceReuse,
-                canonicalPointer: String?, addedChoicePointers: [String])
+                canonicalPointer: String?, addedChoicePointers: [String], followedRef: Bool)
             case leaf(branch: [String: Value], resolved: ResolvedObjectBranch, reuse: NamedReferenceReuse)
         }
 
@@ -1491,7 +1551,8 @@ import Foundation
             _ option: (schema: Value, pointer: String, canonicalPointer: String?), base: ObjectBase,
             name: String, reserved: Bool, depth: Int, reuse: NamedReferenceReuse,
             hasInlineNamedAnchor: Bool = false,
-            inlineAnchors: [InlineAnchor] = []
+            inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false
         ) throws -> Converted {
             let isDetached = rootHints?.detachedPointers.contains(option.pointer) ?? false
             let effectiveReuse: NamedReferenceReuse =
@@ -1516,6 +1577,7 @@ import Foundation
                     propertyCanonicalPrefixes: rootHints?.propertyCanonicalPrefixes[option.pointer] ?? [:],
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
                     inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef,
                     skipRequiredCharge: rootHints?.prechargedRequired.contains(option.pointer) ?? false,
                     skipOrderCharge: rootHints?.prechargedOrder.contains(option.pointer) ?? false)
             }
@@ -1532,12 +1594,16 @@ import Foundation
                     canonicalPointer: branchCanonical,
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
                     inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef,
                     skipTypeListChargePointer: chargedTypePointer)
             case .allOf(let branch, let branchReuse, let canonicalPointer):
                 return try convert(
                     .object(branch), at: option.pointer, name: name, reserved: reserved, depth: depth,
                     reuse: branchReuse, canonicalPointer: canonicalPointer)
-            case .nestedChoice(let branch, let nextBase, let branchReuse, let canonicalPointer, let addedChoicePointers):
+            case .nestedChoice(
+                let branch, let nextBase, let branchReuse, let canonicalPointer, let addedChoicePointers,
+                let followedRef
+            ):
                 defer {
                     for ptr in addedChoicePointers { inlinedChoicePointers.remove(ptr) }
                 }
@@ -1546,13 +1612,15 @@ import Foundation
                     inheritedBase: nextBase, reuse: branchReuse,
                     canonicalPointer: canonicalPointer,
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
-                    inlineAnchors: inlineAnchors)
+                    inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef || followedRef)
             case .leaf(let branch, let resolved, let branchReuse):
                 return try convertLeafChoiceBranch(
                     branch, resolved: resolved, base: base, pointer: option.pointer,
                     name: name, reserved: reserved, depth: depth, branchReuse: branchReuse,
                     hasInlineNamedAnchor: hasInlineNamedAnchor,
-                    inlineAnchors: inlineAnchors)
+                    inlineAnchors: inlineAnchors,
+                    inheritedFollowedRef: inheritedFollowedRef)
             }
         }
 
@@ -1598,7 +1666,8 @@ import Foundation
                     }
                     return .nestedChoice(
                         branch: branch, nextBase: nextBase, reuse: branchReuse,
-                        canonicalPointer: resolved.canonicalPointer, addedChoicePointers: addedChoicePointers)
+                        canonicalPointer: resolved.canonicalPointer, addedChoicePointers: addedChoicePointers,
+                        followedRef: resolved.followedRef)
                 }
                 return .leaf(branch: branch, resolved: resolved, reuse: branchReuse)
             }
@@ -1608,7 +1677,8 @@ import Foundation
             _ initialBranch: [String: Value], resolved: ResolvedObjectBranch, base: ObjectBase,
             pointer: String, name: String, reserved: Bool, depth: Int, branchReuse: NamedReferenceReuse,
             hasInlineNamedAnchor: Bool = false,
-            inlineAnchors: [InlineAnchor] = []
+            inlineAnchors: [InlineAnchor] = [],
+            inheritedFollowedRef: Bool = false
         ) throws -> Converted {
             var branch = initialBranch
             let leafReuse: NamedReferenceReuse =
@@ -1619,20 +1689,13 @@ import Foundation
             let inheritedPrefixes = try applyLeafObjectBase(
                 base, to: &branch, at: pointer,
                 chargePointer: resolved.canonicalPointer ?? pointer)
-            let savedActiveRefs = activeReferences
-            let savedNamedGuarded = namedGuardedReferences
-            let savedGuardedActiveRefs = guardedActiveReferences
-            if resolved.followedRef && (hasInlineNamedAnchor || !inlineAnchors.isEmpty) {
-                activeReferences.subtract(guardedActiveReferences)
-                guardedActiveReferences = []
-                namedGuardedReferences = activeReferences
-            }
+            let savedNamedGuard =
+                ((resolved.followedRef || inheritedFollowedRef) && (hasInlineNamedAnchor || !inlineAnchors.isEmpty))
+                ? enterNamedGuard() : nil
             let savedInlinedChoicePointers = inlinedChoicePointers
             inlinedChoicePointers = []
             defer {
-                activeReferences = savedActiveRefs
-                namedGuardedReferences = savedNamedGuarded
-                guardedActiveReferences = savedGuardedActiveRefs
+                if let savedNamedGuard { restoreNamedGuard(savedNamedGuard) }
                 inlinedChoicePointers = savedInlinedChoicePointers
             }
             return try convert(
@@ -1758,16 +1821,9 @@ import Foundation
                 // recursive references resolve without unbounded recursion.
                 let schemaName = unique(target.key)
                 namedReferences[target.pointer] = (schemaName, targetInfo.nullable)
-                let savedActiveRefs = activeReferences
-                let savedNamedGuarded = namedGuardedReferences
-                let savedGuardedActiveRefs = guardedActiveReferences
-                activeReferences.subtract(guardedActiveReferences)
-                guardedActiveReferences = []
-                namedGuardedReferences = activeReferences
+                let savedNamedGuard = enterNamedGuard()
                 defer {
-                    activeReferences = savedActiveRefs
-                    namedGuardedReferences = savedNamedGuarded
-                    guardedActiveReferences = savedGuardedActiveRefs
+                    restoreNamedGuard(savedNamedGuard)
                 }
                 let converted = try convert(
                     target.schema, at: target.pointer, name: schemaName, reserved: true, depth: depth + 1,

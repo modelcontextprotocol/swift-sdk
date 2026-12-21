@@ -2491,6 +2491,265 @@ import Testing
                 #expect(mtObj["required"] == ["self_inner"])
             }
 
+            // (8g) Nested `$defs` choice targets resolved via `$ref` from a sibling-property choice
+            // (`stepMergedChoiceBranch` `.nestedChoice`) must carry `followedRef` so inline object
+            // branches, direct `#/$defs/W` branches, single-branch nullable object choices (including
+            // `x-order: []` empty-base resets), and `.notObject` multi-type leaves convert cleanly
+            // across property orders.
+            for (innerChoiceDef, expectedDefCount): (Value, Int) in [
+                // Multi-branch `$defs/InnerChoice` with inline object branches referencing `#/$defs/W`.
+                (
+                    [
+                        "anyOf": [
+                            ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                            ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                        ],
+                    ],
+                    3
+                ),
+                // Multi-branch `$defs/InnerChoice` with a direct `#/$defs/W` branch.
+                (
+                    [
+                        "anyOf": [
+                            ["$ref": "#/$defs/W"],
+                            ["type": "string"],
+                        ],
+                    ],
+                    1
+                ),
+                // Single-branch nullable `$defs/InnerChoice` with an inline object branch.
+                (
+                    [
+                        "anyOf": [
+                            ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                            ["type": "null"],
+                        ],
+                    ],
+                    1
+                ),
+                // Single-branch nullable `$defs/InnerChoice` with `.notObject` multi-type leaf.
+                (
+                    [
+                        "anyOf": [
+                            [
+                                "type": ["object", "string"],
+                                "properties": ["w": ["$ref": "#/$defs/W"]],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                    2
+                ),
+            ] {
+                let nestedRefChoiceDefs: [String: Value] = [
+                    "W": [
+                        "type": "array",
+                        "items": [
+                            "properties": ["kind": ["type": "string"]],
+                            "anyOf": [["$ref": "#/$defs/InnerChoice"], ["type": "null"]],
+                        ],
+                    ],
+                    "InnerChoice": innerChoiceDef,
+                ]
+                for (props, expectedRequired) in [
+                    (["x": ["$ref": "#/$defs/W"]] as [String: Value], ["x"]),
+                    (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+                    (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
+                ] {
+                    let schema = try converted([
+                        "type": "object",
+                        "properties": .object(props),
+                        "required": .array(props.keys.sorted().map { .string($0) }),
+                        "$defs": .object(nestedRefChoiceDefs),
+                    ])
+                    #expect(schema.objectValue?["$defs"]?.objectValue?.count == expectedDefCount)
+                    #expect(schema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                }
+            }
+
+            // `x-order: []` emptying `nextBase` on a `$ref`-resolved single-branch `$defs` choice
+            // still releases `guardedActiveReferences` at the anchored inline `object()` leaf.
+            let xOrderResetSchema = try converted([
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/W"]],
+                "required": ["x"],
+                "$defs": [
+                    "W": [
+                        "type": "array",
+                        "items": [
+                            "x-order": ["w"],
+                            "anyOf": [["$ref": "#/$defs/ResetChoice"], ["type": "null"]],
+                        ],
+                    ],
+                    "ResetChoice": [
+                        "x-order": [],
+                        "anyOf": [
+                            ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                            ["type": "null"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(xOrderResetSchema.objectValue?["$defs"]?.objectValue?.count == 1)
+
+            // `allOf`-redirected object leaf inside a sibling-property choice still grants
+            // `.allowed` reuse to properties with an exact `propCanonical`, so a nested
+            // sibling-property choice referencing `$defs/InnerChoice` anchors and converts
+            // across property orders.
+            let allOfRedirectedDefs: [String: Value] = [
+                "W": [
+                    "type": "array",
+                    "items": [
+                        "properties": ["outer": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": [
+                                            "inner": [
+                                                "properties": ["kind": ["type": "string"]],
+                                                "anyOf": [["$ref": "#/$defs/InnerChoice"], ["type": "null"]],
+                                            ],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                ],
+                "InnerChoice": [
+                    "anyOf": [
+                        ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                        ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                    ],
+                ],
+            ]
+            for (props, expectedRequired) in [
+                (["x": ["$ref": "#/$defs/W"]] as [String: Value], ["x"]),
+                (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+                (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
+            ] {
+                let redirectedSchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(props.keys.sorted().map { .string($0) }),
+                    "$defs": .object(allOfRedirectedDefs),
+                ])
+                #expect(redirectedSchema.objectValue?["$defs"]?.objectValue?.count == 4)
+                #expect(redirectedSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // `array()` twin of `allOfRedirectedDefs`: an `allOf`-redirected `.nestedChoice` whose
+            // `.notObject` branch is a `type: "array"` grants `.allowed` reuse when `itemsCanonical`
+            // is exact, allowing a nested sibling-property choice in `items` referencing
+            // `$defs/InnerChoice` to anchor and convert across property orders.
+            let allOfRedirectedArrayDefs: [String: Value] = [
+                "W": [
+                    "type": "array",
+                    "items": [
+                        "properties": ["outer": ["type": "string"]],
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    [
+                                        "anyOf": [
+                                            [
+                                                "type": "array",
+                                                "items": [
+                                                    "properties": ["kind": ["type": "string"]],
+                                                    "anyOf": [["$ref": "#/$defs/InnerChoice"], ["type": "null"]],
+                                                ],
+                                            ],
+                                            ["type": "null"],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                ],
+                "InnerChoice": [
+                    "anyOf": [
+                        ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                        ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                    ],
+                ],
+            ]
+            for (props, expectedRequired) in [
+                (["x": ["$ref": "#/$defs/W"]] as [String: Value], ["x"]),
+                (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+                (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
+            ] {
+                let redirectedArraySchema = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(props.keys.sorted().map { .string($0) }),
+                    "$defs": .object(allOfRedirectedArrayDefs),
+                ])
+                #expect(redirectedArraySchema.objectValue?["$defs"]?.objectValue?.count == 3)
+                #expect(redirectedArraySchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+            }
+
+            // `inheritedFollowedRef` flowing through `convertAllOf` (via `x-order: []` empty-base
+            // reset) and through a 2-hop `.nestedChoice` (`$ref` hop 1 -> inline nested choice
+            // hop 2, exercising `inheritedFollowedRef || followedRef`).
+            let allOfInheritedRefSchema = try converted([
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/W"]],
+                "required": ["x"],
+                "$defs": [
+                    "W": [
+                        "type": "array",
+                        "items": [
+                            "x-order": ["w"],
+                            "anyOf": [["$ref": "#/$defs/ResetAllOf"], ["type": "null"]],
+                        ],
+                    ],
+                    "ResetAllOf": [
+                        "x-order": [],
+                        "anyOf": [
+                            [
+                                "allOf": [
+                                    ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(allOfInheritedRefSchema.objectValue?["$defs"]?.objectValue?.count == 1)
+
+            let twoHopNestedSchema = try converted([
+                "type": "object",
+                "properties": ["x": ["$ref": "#/$defs/W"]],
+                "required": ["x"],
+                "$defs": [
+                    "W": [
+                        "type": "array",
+                        "items": [
+                            "properties": ["outer": ["type": "string"]],
+                            "anyOf": [["$ref": "#/$defs/OuterNested"], ["type": "null"]],
+                        ],
+                    ],
+                    "OuterNested": [
+                        "anyOf": [
+                            [
+                                "anyOf": [
+                                    ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                                    ["type": "object", "properties": ["leaf": ["type": "string"]]],
+                                ],
+                            ],
+                            ["type": "null"],
+                        ],
+                    ],
+                ],
+            ])
+            #expect(twoHopNestedSchema.objectValue?["$defs"]?.objectValue?.count == 3)
+
             // (9) Adversarial negative controls: stale-guard non-leakage, unnamed-only cycles,
             // `defer` restoration across named targets, and unguarded choice cycles must all fail
             // closed with `.invalidReference` (never `.tooDeep` or `.tooLarge`).
@@ -2629,6 +2888,95 @@ import Testing
                                     ["type": "array", "items": ["$ref": "#/$defs/InlineArrayLeafArr"]],
                                     ["type": "null"],
                                 ],
+                            ],
+                        ],
+                    ],
+                ],
+                // Single-branch `$defs` choice wrapping an inline array self-cycle must still fail
+                // closed with `.invalidReference` (no named target crossed).
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadSingleArrChoice"]],
+                    "$defs": [
+                        "BadSingleArrChoice": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/SingleArrChoice"], ["type": "null"]],
+                            ],
+                        ],
+                        "SingleArrChoice": [
+                            "anyOf": [
+                                ["type": "array", "items": ["$ref": "#/$defs/BadSingleArrChoice"]],
+                                ["type": "null"],
+                            ],
+                        ],
+                    ],
+                ],
+                // `defer` restoration after a `$ref`-resolved `.nestedChoice` branch must keep
+                // `BadAfterNestedArr` blocked on the unguarded sibling branch.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadAfterNestedArr"]],
+                    "$defs": [
+                        "BadAfterNestedArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [
+                                    ["$ref": "#/$defs/InnerNested"],
+                                    ["$ref": "#/$defs/BadAfterNestedArr"],
+                                ],
+                            ],
+                        ],
+                        "InnerNested": [
+                            "anyOf": [
+                                ["$ref": "#/$defs/BadAfterNestedArr"],
+                                ["type": "string"],
+                            ],
+                        ],
+                    ],
+                ],
+                // Inline-only nested multi-branch choice (`followedRef == false`) with a direct
+                // `#/$defs/InlineNestedArr` branch must still fail closed with `.invalidReference`.
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/InlineNestedArr"]],
+                    "$defs": [
+                        "InlineNestedArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [
+                                    [
+                                        "anyOf": [
+                                            ["$ref": "#/$defs/InlineNestedArr"],
+                                            ["type": "string"],
+                                        ],
+                                    ],
+                                    ["type": "null"],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+                // Unguarded choice cycle inside a `$ref`-resolved nested `$defs` choice must still
+                // fail closed with `.invalidReference` (`inlinedChoicePointers` is not cleared).
+                [
+                    "type": "object",
+                    "properties": ["x": ["$ref": "#/$defs/BadUnguardedNestedArr"]],
+                    "$defs": [
+                        "BadUnguardedNestedArr": [
+                            "type": "array",
+                            "items": [
+                                "properties": ["kind": ["type": "string"]],
+                                "anyOf": [["$ref": "#/$defs/CyclicInner"], ["type": "null"]],
+                            ],
+                        ],
+                        "CyclicInner": [
+                            "anyOf": [
+                                ["$ref": "#/$defs/CyclicInner"],
+                                ["type": "string"],
                             ],
                         ],
                     ],
