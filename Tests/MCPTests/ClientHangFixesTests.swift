@@ -4997,15 +4997,13 @@ struct ClientHangFixesTests {
         let summaries = recorder.entries.filter {
             $0.level == .warning && $0.message.contains("while client notification queue was full")
         }
+        let generalSummaries = summaries.filter { $0.metadata["queue"] == "general" }
+        let progressSummaries = summaries.filter { $0.metadata["queue"] == "progress" }
         #expect(summaries.count == 2)
-        let byQueue = Dictionary(
-            uniqueKeysWithValues: summaries.compactMap { entry -> (String, String)? in
-                guard let q = entry.metadata["queue"], let count = entry.metadata["droppedCount"] else { return nil }
-                return (q, count)
-            }
-        )
-        #expect(byQueue["general"] == "\(generalDropped)")
-        #expect(byQueue["progress"] == "\(progressDropped)")
+        #expect(generalSummaries.count == 1)
+        #expect(progressSummaries.count == 1)
+        #expect(generalSummaries.first?.metadata["droppedCount"] == "\(generalDropped)")
+        #expect(progressSummaries.first?.metadata["droppedCount"] == "\(progressDropped)")
 
         // Reconnect the same Client on a fresh transport; queued byte counters must be reset to 0
         // so 2 frames fitting within byteCap enqueue on each queue with 0 new drops.

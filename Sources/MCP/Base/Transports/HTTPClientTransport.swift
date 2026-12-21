@@ -1521,10 +1521,11 @@ public actor HTTPClientTransport: Transport {
 
     /// Linux delegate-queue byte cap derived from response headers for MCP POST requests:
     /// `nil` for 2xx (other than 202) `text/event-stream` responses, `streamByteCap` for
-    /// 2xx (other than 202) `application/json` or peer-error `application/json` bodies
-    /// (`mayCarryPeerError`, i.e. 4xx other than 401/403/408/429), and `0` (headers only)
-    /// for 202, 3xx redirects, unknown-type 2xx, 401/403/408/429/5xx responses (even JSON),
-    /// and non-JSON error responses.
+    /// 2xx (other than 202) `application/json` (up to `maximumMessageLength`) or peer-error
+    /// `application/json` bodies (`mayCarryPeerError`, i.e. 4xx other than 401/403/408/429,
+    /// capped at `min(maximumMessageLength, 1 MiB)`), and `0` (headers only) for non-HTTP
+    /// responses, missing `Content-Type`, 202, 3xx redirects, unknown-type 2xx,
+    /// 401/403/408/429/5xx responses (even JSON), and non-JSON error responses.
     nonisolated static func postResponseByteLimit(
         for response: URLResponse,
         maximumMessageLength: Int
