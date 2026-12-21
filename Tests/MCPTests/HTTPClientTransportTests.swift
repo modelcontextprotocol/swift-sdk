@@ -5243,7 +5243,7 @@ import Testing
                 fastFail.contains(#""id":"r1""#) && fastFail.contains("-32603") && !fastFail.contains("tools"),
                 "Should fast-fail without yielding 2xx body for Content-Type: \(contentType), got \(fastFail)")
             #expect(
-                logHandler.messages == ["Unexpected content type: \(MCPRequestHeaders.sanitized(contentType))"],
+                logHandler.messages == ["Unexpected content type: \(LogRedaction.peerText(contentType))"],
                 "Expected warning for Content-Type: \(contentType), got \(logHandler.messages)")
 
             let errorBody = Data(

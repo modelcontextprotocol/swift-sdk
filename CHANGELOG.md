@@ -5,6 +5,18 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ## Unreleased (1.1.0)
 
+### Features
+
+- Added redacted `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
+  `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
+  `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,
+  and `CustomReflectable` conformances to `OAuthAccessToken`, `OAuthChallenge`,
+  `OAuthConfiguration`, `OAuthConfiguration.EndpointOverrides`,
+  `OAuthConfiguration.TokenEndpointAuthentication`, `OAuthConfiguration.DPoP`,
+  `OAuthConfiguration.EnterpriseIdentityProvider`,
+  `OAuthConfiguration.EnterpriseIdentityProvider.Endpoint`, `OAuthTokenExchange.Request`,
+  `OAuthTokenExchange.Response`, `HTTPRequest`, `HTTPResponse`, and `HTTPValidationContext`.
+
 ### Fixes
 
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
@@ -26,6 +38,19 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 - Batched `subscriptions/listen` requests on `Server` are now rejected with `-32600`
   (`invalidRequest`) instead of opening a streaming subscription inside a JSON-RPC batch and
   hanging sibling items in the batch.
+- Hardened logging, error formatting, and peer-string sanitization (#460):
+  - Omitted raw `Mcp-Session-Id` values, `Last-Event-ID` / SSE event ID values, null-ID response
+    payloads, and malformed incoming frame bytes from client, server, and HTTP transport logs, and
+    sanitized peer-controlled identifiers, methods, header names, content types, SSE event types,
+    and cancellation reasons.
+  - **Wire-visible and error-text changes**: `MCPError.transportError` (`-32001`) JSON-RPC
+    `message` and `data.error` (as well as failed task `statusMessage` recorded by `TaskManager`)
+    now emit redacted error summaries instead of raw `localizedDescription` — omitting failing
+    `URLError` URLs on the wire and reporting only the Swift type name for unrecognized custom
+    `Error` types. `MCPError.resourceNotFound` now redacts URIs in `errorDescription`,
+    `description`, `debugDescription`, and `customMirror` while keeping JSON-RPC wire `message` and
+    `data.uri` unchanged. `OAuthAuthorizationError` for `.authorizationResponseStateMismatch` now
+    leaves `expected` and `actual` empty so raw CSRF state nonces are not stored or logged.
 
 ## 1.0.0
 

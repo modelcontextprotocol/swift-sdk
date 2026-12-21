@@ -66,14 +66,10 @@ struct OAuthURLPolicy: Sendable {
     /// fragment, which can carry a password or a token. Errors are logged, for
     /// example by ``HTTPClientTransport``'s GET stream.
     static func redacted(_ url: URL) -> String {
-        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
             return "<url>"
         }
-        components.user = nil
-        components.password = nil
-        components.query = nil
-        components.fragment = nil
-        return components.string ?? "<url>"
+        return LogRedaction.redactedURLComponents(components)
     }
 
     /// Validates that the URL uses HTTPS or loopback HTTP, and has no fragment.

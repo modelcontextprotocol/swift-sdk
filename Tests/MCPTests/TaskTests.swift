@@ -4,6 +4,10 @@ import Testing
 
 @testable import MCP
 
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
 // Tasks (SEP-1686, SEP-2663): the wire forms of both generations, and the
 // server at 2026-07-28.
 
@@ -1143,6 +1147,157 @@ struct StatelessTaskServerTests {
         defer { Task { await server.stop() } }
         let done = try await server.wait(try #require(try await server.call("protocolError")["taskId"]?.stringValue))
         #expect(done["statusMessage"]?.stringValue?.contains("nope") == true)
+    }
+
+    @Test("A task failing with transportError(URLError) omits the failing URL from statusMessage")
+    func transportErrorStatusMessageOmitsURL() async throws {
+        let manager = TaskManager()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [Tool(name: "upstream", description: nil, inputSchema: [:], execution: .init(taskSupport: .required))])
+        }
+        await server.setHandler(for: CallTool.self) { _, handlerContext in
+            try await handlerContext.runAsTask { _ in
+                let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
+                let urlError = URLError(
+                    .cannotConnectToHost,
+                    userInfo: [
+                        NSURLErrorFailingURLErrorKey: upstreamURL,
+                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                    ]
+                )
+                throw MCPError.transportError(urlError)
+            }
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let created = try await wire.send(
+            message(id: 1, method: CallTool.name, params: ["name": "upstream"], capabilities: tasksCapabilities))
+        let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        var task: [String: Value] = [:]
+        while ContinuousClock.now < deadline {
+            let got = try await wire.send(
+                message(id: 2, method: GetTask.name, params: ["taskId": .string(id)], capabilities: tasksCapabilities))
+            task = got.first?.objectValue?["result"]?.objectValue ?? [:]
+            if task["status"] == "failed" { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(task["status"] == "failed")
+        let statusMessage = try #require(task["statusMessage"]?.stringValue)
+        #expect(statusMessage == "Transport error: URLError(code: \(URLError.cannotConnectToHost.rawValue))")
+        #expect(!statusMessage.contains("internal.example.com"))
+        #expect(!statusMessage.contains("pass-secret"))
+        #expect(!statusMessage.contains("query-secret"))
+    }
+
+    @Test("A task failing with unwrapped URLError, ResultDecodingError, OAuthAuthorizationError, or ServerCardError omits URLs")
+    func unwrappedURLErrorStatusMessageOmitsURL() async throws {
+        let manager = TaskManager()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [
+                Tool(name: "urlerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "nserr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "decodeerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "oautherr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "carderr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "inlineerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
+            ])
+        }
+        await server.setHandler(for: CallTool.self) { params, handlerContext in
+            try await handlerContext.runAsTask { _ in
+                let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
+                let urlError = URLError(
+                    .timedOut,
+                    userInfo: [
+                        NSURLErrorFailingURLErrorKey: upstreamURL,
+                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                        NSLocalizedDescriptionKey: "timed out calling \(upstreamURL.absoluteString)",
+                    ]
+                )
+                switch params.name {
+                case "urlerr", "inlineerr":
+                    throw urlError
+                case "nserr":
+                    throw NSError(
+                        domain: NSURLErrorDomain,
+                        code: URLError.cannotFindHost.rawValue,
+                        userInfo: [
+                            NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                            NSLocalizedDescriptionKey: "cannot find \(upstreamURL.absoluteString)",
+                        ]
+                    )
+                case "decodeerr":
+                    throw ResultDecodingError(
+                        expectedTypeName: "Demo.Result",
+                        rawResult: ["secret": "raw-body-secret"],
+                        underlyingError: urlError
+                    )
+                case "oautherr":
+                    throw OAuthAuthorizationError(
+                        code: .authorizationServerMetadataDiscoveryFailed,
+                        url: upstreamURL.absoluteString,
+                        detail: "failed"
+                    )
+                default:
+                    throw ServerCardError(.insecureURL, "Rejected http://internal.example.com/card?k=query-secret")
+                }
+            }
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        let taskCases: [(Int, String, String)] = [
+            (1, "urlerr", "Internal error: URLError(code: \(URLError.timedOut.rawValue))"),
+            (3, "nserr", "Internal error: URLError(code: \(URLError.cannotFindHost.rawValue))"),
+            (5, "decodeerr", "Internal error: ResultDecodingError(Demo.Result): URLError(code: \(URLError.timedOut.rawValue))"),
+            (7, "oautherr", "Internal error: OAuthAuthorizationError(code: authorizationServerMetadataDiscoveryFailed)"),
+            (9, "carderr", "Internal error: ServerCardError(insecureURL)"),
+        ]
+        for (reqID, toolName, expectedMessage) in taskCases {
+            let created = try await wire.send(
+                message(id: reqID, method: CallTool.name, params: ["name": .string(toolName)], capabilities: tasksCapabilities)
+            )
+            let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            var task: [String: Value] = [:]
+            while ContinuousClock.now < deadline {
+                let got = try await wire.send(
+                    message(
+                        id: reqID + 1, method: GetTask.name, params: ["taskId": .string(id)],
+                        capabilities: tasksCapabilities)
+                )
+                task = got.first?.objectValue?["result"]?.objectValue ?? [:]
+                if task["status"] == "failed" { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(task["status"] == "failed")
+            let statusMessage = try #require(task["statusMessage"]?.stringValue)
+            #expect(statusMessage == expectedMessage)
+            #expect(!statusMessage.contains("internal.example.com"))
+            #expect(!statusMessage.contains("pass-secret"))
+            #expect(!statusMessage.contains("query-secret"))
+            #expect(!statusMessage.contains("raw-body-secret"))
+        }
+
+        // Inline runAsTask (when client does not declare task capability) also routes through internalWireError.
+        let inlineReply = try await wire.send(
+            message(id: 20, method: CallTool.name, params: ["name": "inlineerr"], capabilities: [:])
+        )
+        let inlineErr = try #require(inlineReply.first?.objectValue?["error"]?.objectValue)
+        let inlineMessage = try #require(inlineErr["message"]?.stringValue)
+        #expect(inlineMessage == "Internal error: URLError(code: \(URLError.timedOut.rawValue))")
+        #expect(!inlineMessage.contains("internal.example.com"))
+        #expect(!inlineMessage.contains("pass-secret"))
+        #expect(!inlineMessage.contains("query-secret"))
     }
 
     @Test("Without a principal hook only the overall limit applies")

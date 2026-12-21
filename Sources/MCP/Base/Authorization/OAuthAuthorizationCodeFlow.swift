@@ -269,10 +269,7 @@ struct AuthorizationCodeFlow: Sendable {
         }
 
         guard state == expectedState else {
-            throw OAuthAuthorizationError.makeAuthorizationResponseStateMismatch(
-                expected: expectedState,
-                actual: state
-            )
+            throw OAuthAuthorizationError.makeAuthorizationResponseStateMismatch()
         }
 
         if let expectedIssuer {
@@ -285,7 +282,7 @@ struct AuthorizationCodeFlow: Sendable {
             if !issValues.isEmpty {
                 guard issValues == [expectedIssuer.issuer] else {
                     throw OAuthAuthorizationError.makeAuthorizationResponseIssuerMismatch(
-                        expected: expectedIssuer.issuer, actual: issValues.joined(separator: ", "))
+                        expected: expectedIssuer.issuer, actual: issValues)
                 }
             } else if expectedIssuer.isRequired {
                 throw OAuthAuthorizationError.authorizationResponseMissingIssuer

@@ -1,5 +1,6 @@
 @preconcurrency import Foundation
 import Logging
+import Synchronization
 import Testing
 
 @testable import MCP
@@ -351,7 +352,9 @@ import Testing
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [IsolatedMockURLProtocol.self]
             configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
-            let logger = Logger(label: "mcp.test.resumption") { _ in CancelOnEventIDLogHandler(eventID: "last") }
+            let logger = Logger(label: "mcp.test.resumption") { _ in
+                CancelOnStoredEventIDLogHandler(atOccurrence: HTTPClientTransport.maxStreamResumptions + 1)
+            }
             let transport = HTTPClientTransport(
                 endpoint: endpoint, configuration: configuration, opensStandaloneStream: false, logger: logger)
             let requests = Requests()
@@ -375,23 +378,48 @@ import Testing
         }
     }
 
-    /// Cancels the task that logs an event's ID when it is `eventID`, as a
+    /// Cancels the task on the `targetOccurrence`-th stored event ID log, as a
     /// `notifications/cancelled` sent while that event is read would.
-    private struct CancelOnEventIDLogHandler: LogHandler {
-        let eventID: String
-        var metadata: Logger.Metadata = [:]
-        var logLevel: Logger.Level = .debug
+    private final class CancelOnStoredEventIDLogHandler: LogHandler, Sendable {
+        let targetOccurrence: Int
+        private let state = Mutex<(count: Int, metadata: Logger.Metadata, logLevel: Logger.Level)>(
+            (0, [:], .debug)
+        )
+
+        init(atOccurrence targetOccurrence: Int) {
+            self.targetOccurrence = targetOccurrence
+        }
+
+        var metadata: Logger.Metadata {
+            get { state.withLock { $0.metadata } }
+            set { state.withLock { $0.metadata = newValue } }
+        }
+
+        var logLevel: Logger.Level {
+            get { state.withLock { $0.logLevel } }
+            set { state.withLock { $0.logLevel = newValue } }
+        }
 
         subscript(metadataKey key: String) -> Logger.Metadata.Value? {
-            get { metadata[key] }
-            set { metadata[key] = newValue }
+            get { state.withLock { $0.metadata[key] } }
+            set { state.withLock { $0.metadata[key] = newValue } }
         }
 
         func log(
-            level: Logger.Level, message: Logger.Message, metadata: Logger.Metadata?,
-            source: String, file: String, function: String, line: UInt
+            level: Logger.Level,
+            message: Logger.Message,
+            metadata: Logger.Metadata?,
+            source: String,
+            file: String,
+            function: String,
+            line: UInt
         ) {
-            guard metadata?["eventID"] == .string(eventID) else { return }
+            guard "\(message)" == "Stored event ID for resumability" else { return }
+            let occurrence = state.withLock { s -> Int in
+                s.count += 1
+                return s.count
+            }
+            guard occurrence == targetOccurrence else { return }
             withUnsafeCurrentTask { $0?.cancel() }
         }
     }

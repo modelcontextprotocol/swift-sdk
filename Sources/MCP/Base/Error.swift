@@ -1,5 +1,9 @@
 import Foundation
 
+#if canImport(FoundationNetworking)
+    import FoundationNetworking
+#endif
+
 /// Information about a required URL elicitation.
 public struct URLElicitationInfo: Hashable, Sendable {
     /// Unique identifier for this elicitation.
@@ -111,7 +115,7 @@ public enum MCPError: Swift.Error, Sendable {
 
     /// The connection is closed: -32000.
     case connectionClosed
-    /// The transport failed with this error: -32001, with its description as `data.error`.
+    /// The transport failed with this error: -32001, with a redacted summary as `data.error`.
     case transportError(Swift.Error)
 
     // Local lifecycle errors (never decoded from the wire; wire code is -32603)
@@ -175,8 +179,166 @@ public enum MCPError: Swift.Error, Sendable {
         case .connectionClosed, .notConnected, .alreadyConnected, .requestFinished:
             return nil
         case .transportError(let error):
-            return ["error": .string(error.localizedDescription)]
+            return ["error": .string(Self.wireTransportErrorMessage(error))]
         }
+    }
+
+    /// A redacted summary of an underlying transport error for JSON-RPC wire encoding (`message`
+    /// and `data.error`), omitting failing `URLError`, `OAuthAuthorizationError`, and
+    /// `ServerCardError` URLs (including through nested `.transportError` and
+    /// `ResultDecodingError` wrappers) so internal upstream hosts and paths are not exposed to
+    /// downstream peers.
+    fileprivate static func wireTransportErrorMessage(_ error: any Swift.Error) -> String {
+        if let urlError = error as? URLError {
+            return "URLError(code: \(urlError.code.rawValue))"
+        }
+        if type(of: error) is NSError.Type,
+            let nsError = (error as Any) as? NSError,
+            nsError.domain == NSURLErrorDomain
+        {
+            return "URLError(code: \(nsError.code))"
+        }
+        if case .transportError(let nested) = error as? MCPError {
+            return "[\(MCPError.Code.transportError)] Transport error: \(Self.wireTransportErrorMessage(nested))"
+        }
+        if let decoding = error as? ResultDecodingError {
+            let typeName = LogRedaction.peerText(decoding.expectedTypeName)
+            return LogRedaction.peerText(
+                "ResultDecodingError(\(typeName)): \(Self.wireTransportErrorMessage(decoding.underlyingError))",
+                limit: 512)
+        }
+        if let oauth = error as? OAuthAuthorizationError {
+            return "OAuthAuthorizationError(code: \(LogRedaction.peerText(oauth.code.rawValue, limit: 128)))"
+        }
+        if let cardError = error as? ServerCardError {
+            return "ServerCardError(\(cardError.reason))"
+        }
+        return Self.redactedTransportErrorMessage(error)
+    }
+
+    /// Converts an arbitrary thrown error to an `MCPError` for JSON-RPC wire responses and
+    /// task failure messages, redacting unwrapped SDK and network errors (`URLError`,
+    /// `NSURLErrorDomain` `NSError`, `ResultDecodingError`, `OAuthAuthorizationError`, and
+    /// `ServerCardError`) through ``wireTransportErrorMessage(_:)`` so internal upstream URLs
+    /// and raw payloads are not sent to peers.
+    static func internalWireError(for error: any Swift.Error) -> MCPError {
+        if let mcpError = error as? MCPError {
+            return mcpError
+        }
+        if error is URLError
+            || error is ResultDecodingError
+            || error is OAuthAuthorizationError
+            || error is ServerCardError
+            || (type(of: error) is NSError.Type
+                && ((error as Any) as? NSError)?.domain == NSURLErrorDomain)
+        {
+            return .internalError(Self.wireTransportErrorMessage(error))
+        }
+        return .internalError(error.localizedDescription)
+    }
+
+    /// A redacted human-readable summary of an underlying transport error.
+    fileprivate static func redactedTransportErrorMessage(_ error: any Swift.Error) -> String {
+        switch error {
+        case let status as HTTPStatusError:
+            return status.errorDescription ?? status.debugDescription
+        case let oauth as OAuthAuthorizationError:
+            return oauth.description
+        case let mcp as MCPError:
+            return LogRedaction.displayText(mcp.description, limit: 512)
+        default:
+            #if canImport(Security)
+                if let storage = error as? KeychainOAuthTokenStorage.StorageError {
+                    return LogRedaction.displayText(storage.description, limit: 512)
+                }
+            #endif
+            return LogRedaction.error(error)
+        }
+    }
+
+    /// Replaces literal occurrences of `uri` inside a custom `.resourceNotFound` message with its
+    /// redacted form while emitting at most `limit + 1` Unicode scalars so large messages with
+    /// short URIs (such as `"?"`) cannot expand unboundedly before truncation.
+    fileprivate static func redactedResourceNotFoundMessage(
+        uri: String,
+        message: String,
+        limit: Int = 256
+    ) -> String {
+        guard !uri.isEmpty else { return message }
+        let redactedURI = LogRedaction.urlIfPresent(uri)
+        guard redactedURI != uri else { return message }
+        let targetScalars = max(0, limit) + 1
+        let msgScalars = message.unicodeScalars
+        let msgUTF8 = message.utf8
+        let uriUTF8 = uri.utf8
+        let uriScalarCount = uri.unicodeScalars.count
+        let redactedScalars = redactedURI.unicodeScalars
+
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(min(msgUTF8.count, targetScalars))
+        var emitted = 0
+        var cursor = msgScalars.startIndex
+
+        while cursor < msgScalars.endIndex && emitted < targetScalars {
+            let remaining = targetScalars - emitted
+            let matchStartLimit =
+                msgScalars.index(cursor, offsetBy: remaining, limitedBy: msgScalars.endIndex)
+                ?? msgScalars.endIndex
+            let searchEnd =
+                msgScalars.index(
+                    cursor, offsetBy: (remaining - 1) + uriScalarCount, limitedBy: msgScalars.endIndex)
+                ?? msgScalars.endIndex
+
+            if let match = firstLiteralUTF8Match(
+                of: uriUTF8,
+                in: msgUTF8,
+                startLimit: matchStartLimit,
+                searchEnd: searchEnd,
+                from: cursor)
+            {
+                for scalar in msgScalars[cursor..<match.lowerBound] {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                for scalar in redactedScalars {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                cursor = match.upperBound
+            } else {
+                for scalar in msgScalars[cursor..<matchStartLimit] {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                cursor = matchStartLimit
+            }
+        }
+        return String(out)
+    }
+
+    private static func firstLiteralUTF8Match(
+        of needle: String.UTF8View,
+        in haystack: String.UTF8View,
+        startLimit: String.Index,
+        searchEnd: String.Index,
+        from start: String.Index
+    ) -> Range<String.Index>? {
+        guard let firstByte = needle.first else { return nil }
+        let needleCount = needle.count
+        var i = start
+        while i < startLimit {
+            if haystack[i] == firstByte,
+                let candidateEnd = haystack.index(i, offsetBy: needleCount, limitedBy: searchEnd),
+                haystack[i..<candidateEnd].elementsEqual(needle)
+            {
+                return i..<candidateEnd
+            }
+            haystack.formIndex(after: &i)
+        }
+        return nil
     }
 }
 
@@ -198,7 +360,11 @@ extension MCPError: LocalizedError {
         case .serverError(_, let message, _):
             return "Server error: \(message)"
         case .resourceNotFound(let uri, let message):
-            return message ?? "Resource not found: \(uri)"
+            return message.map {
+                LogRedaction.displayText(
+                    Self.redactedResourceNotFoundMessage(uri: uri, message: $0, limit: 256),
+                    limit: 256)
+            } ?? "Resource not found: \(LogRedaction.urlIfPresent(uri))"
         case .headerMismatch(let detail):
             return "Header mismatch" + (detail.map { ": \($0)" } ?? "")
         case .missingRequiredClientCapabilities(_, let message):
@@ -212,7 +378,7 @@ extension MCPError: LocalizedError {
         case .connectionClosed:
             return "Connection closed"
         case .transportError(let error):
-            return "Transport error: \(error.localizedDescription)"
+            return "Transport error: \(Self.redactedTransportErrorMessage(error))"
         case .notConnected:
             return "Not connected"
         case .alreadyConnected:
@@ -249,7 +415,10 @@ extension MCPError: LocalizedError {
         case .connectionClosed:
             return "The connection to the server was closed"
         case .transportError(let error):
-            return (error as? LocalizedError)?.failureReason ?? error.localizedDescription
+            if let mcp = error as? MCPError, let reason = mcp.failureReason {
+                return LogRedaction.displayText(reason, limit: 512)
+            }
+            return Self.redactedTransportErrorMessage(error)
         case .notConnected:
             return "The client, server, or transport is not connected"
         case .alreadyConnected:
@@ -318,16 +487,78 @@ extension MCPError: CustomStringConvertible {
 // MARK: CustomDebugStringConvertible
 
 extension MCPError: CustomDebugStringConvertible {
+    /// A debug description of the error with redacted resource URIs and underlying transport error details.
     public var debugDescription: String {
         switch self {
-        case .transportError(let error):
+        case .transportError(let status as HTTPStatusError):
             return
-                "[\(code)] \(errorDescription ?? "") (Underlying error: \(String(reflecting: error)))"
+                "[\(code)] \(errorDescription ?? "") (Underlying error: \(LogRedaction.error(status)))"
+        case .transportError(let error):
+            return "[\(code)] Transport error: \(LogRedaction.error(error))"
         default:
-            return "[\(code)] \(errorDescription ?? "")"
+            return "[\(code)] \(LogRedaction.displayText(errorDescription ?? "", limit: 512))"
         }
     }
+}
 
+// MARK: CustomReflectable
+
+extension MCPError: CustomReflectable {
+    /// A mirror that omits raw ``serverError(code:message:data:)`` payloads, redacts
+    /// resource and elicitation URLs, and summarizes underlying transport errors,
+    /// for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        switch self {
+        case .serverError(let code, let message, let data):
+            return Mirror(
+                self,
+                children: [
+                    "code": code,
+                    "message": LogRedaction.peerText(message, limit: 256),
+                    "hasData": data != nil,
+                ],
+                displayStyle: .struct)
+        case .resourceNotFound(let uri, let message):
+            return Mirror(
+                self,
+                children: [
+                    "code": code,
+                    "uri": LogRedaction.urlIfPresent(uri),
+                    "message": message.map {
+                        LogRedaction.peerText(Self.redactedResourceNotFoundMessage(uri: uri, message: $0), limit: 256)
+                    } as Any,
+                ],
+                displayStyle: .struct)
+        case .urlElicitationRequired(let message, let elicitations):
+            let redacted = elicitations.map {
+                (elicitationID: LogRedaction.peerText($0.elicitationID), url: LogRedaction.urlString($0.url))
+            }
+            return Mirror(
+                self,
+                children: [
+                    "code": code,
+                    "message": LogRedaction.peerText(message, limit: 256),
+                    "elicitations": redacted,
+                ],
+                displayStyle: .struct)
+        case .transportError(let error):
+            return Mirror(
+                self,
+                children: [
+                    "code": code,
+                    "underlyingError": LogRedaction.error(error),
+                ],
+                displayStyle: .struct)
+        default:
+            return Mirror(
+                self,
+                children: [
+                    "code": code,
+                    "description": LogRedaction.peerText(description, limit: 512),
+                ],
+                displayStyle: .struct)
+        }
+    }
 }
 
 // MARK: Codes
@@ -420,10 +651,14 @@ extension MCPError: Codable {
     }
 
     /// The `message` member sent on the wire.
-    private var wireMessage: String {
+    var wireMessage: String {
         switch self {
         case .serverError(_, let message, _), .urlElicitationRequired(let message, _):
             return message
+        case .resourceNotFound(let uri, let message):
+            return message ?? "Resource not found: \(uri)"
+        case .transportError(let error):
+            return "Transport error: \(Self.wireTransportErrorMessage(error))"
         default:
             return errorDescription ?? "Unknown error"
         }
@@ -626,26 +861,53 @@ public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvert
     /// The same summary for `localizedDescription`.
     public var errorDescription: String? { description }
 
-    /// A `DecodingError` as its coding path and debug description, such as
+    /// A `DecodingError` as its sanitized coding path and debug description, such as
     /// `content[0].text: Expected to decode String but found a number instead.`;
-    /// any other error as it prints.
+    /// a non-`NSError` `CustomStringConvertible` error via its sanitized description;
+    /// any other error (including `URLError`, `NSError`, `CocoaError`, `POSIXError`,
+    /// `InvalidRequestStateError`, `MCPError`, `OAuthAuthorizationError`,
+    /// `HTTPStatusError`, and `ResultDecodingError`) via ``LogRedaction``.
     private static func summary(of error: any Swift.Error) -> String {
-        guard let error = error as? DecodingError else { return "\(error)" }
+        guard let error = error as? DecodingError else {
+            if error is URLError || error is MCPError || error is OAuthAuthorizationError
+                || error is HTTPStatusError || error is ResultDecodingError
+                || error is CocoaError || error is POSIXError || error is InvalidRequestStateError
+                || type(of: error) is NSError.Type
+            {
+                return LogRedaction.error(error)
+            }
+            if let convertible = (error as Any) as? any CustomStringConvertible {
+                return LogRedaction.displayText(convertible.description, limit: 512)
+            }
+            return LogRedaction.error(error)
+        }
         let context: DecodingError.Context
         switch error {
         case .typeMismatch(_, let c), .valueNotFound(_, let c), .keyNotFound(_, let c), .dataCorrupted(let c):
             context = c
         @unknown default:
-            return "\(error)"
+            return LogRedaction.error(error)
         }
-        var path = ""
-        for key in context.codingPath {
-            if let index = key.intValue {
-                path += "[\(index)]"
-            } else {
-                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
-            }
-        }
-        return path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+        let path = LogRedaction.formatCodingPath(context.codingPath)
+        let summary = path.isEmpty ? context.debugDescription : "\(path): \(context.debugDescription)"
+        return LogRedaction.displayText(summary, limit: 512)
+    }
+}
+
+extension ResultDecodingError: CustomDebugStringConvertible {
+    /// The same redacted summary as ``description``, omitting ``rawResult``.
+    public var debugDescription: String { description }
+}
+
+extension ResultDecodingError: CustomReflectable {
+    /// A mirror that omits ``rawResult`` and redacts ``underlyingError``, for `dump(_:)` and debuggers.
+    public var customMirror: Mirror {
+        Mirror(
+            self,
+            children: [
+                "expectedTypeName": expectedTypeName,
+                "underlyingError": LogRedaction.error(underlyingError),
+            ],
+            displayStyle: .struct)
     }
 }

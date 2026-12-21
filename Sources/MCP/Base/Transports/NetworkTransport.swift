@@ -597,7 +597,7 @@ import Logging
                     logger.debug(
                         "Connection failed; retrying on a new connection",
                         metadata: [
-                            "error": "\(error)",
+                            "error": "\(LogRedaction.error(error))",
                             "attempt": "\(failedAttempts)/\(reconnection.maximumAttempts)",
                         ])
                     try await backOff(
@@ -663,7 +663,7 @@ import Logging
                     connection.cancel()
                     throw CancellationError()
                 }
-                logger.debug("Connection already failed", metadata: ["error": "\(error)"])
+                logger.debug("Connection already failed", metadata: ["error": "\(LogRedaction.error(error))"])
                 return .failed(error)
 
             case .cancelled:
@@ -716,7 +716,7 @@ import Logging
                         logger.debug(
                             "Connection waiting for a usable path",
                             metadata: [
-                                "error": "\(error)",
+                                "error": "\(LogRedaction.error(error))",
                                 "unsatisfiedReason": "\(Self.unsatisfiedReason(of: connection))",
                             ])
 
@@ -729,7 +729,7 @@ import Logging
                             connection.cancel()
                             throw CancellationError()
                         }
-                        logger.debug("Connection failed", metadata: ["error": "\(error)"])
+                        logger.debug("Connection failed", metadata: ["error": "\(LogRedaction.error(error))"])
                         return .failed(error)
 
                     case .cancelled:
@@ -808,7 +808,7 @@ import Logging
                 "Connection not ready within the timeout",
                 metadata: [
                     "timeout": "\(connectTimeout)",
-                    "error": "\(error)",
+                    "error": "\(LogRedaction.error(error))",
                     "unsatisfiedReason": "\(reason)",
                 ])
             return error
@@ -880,7 +880,7 @@ import Logging
             logger.error(
                 "Send failed",
                 metadata: [
-                    "error": "\(error)",
+                    "error": "\(LogRedaction.error(error))",
                     "connectionLost": "\(error.isConnectionLost)",
                 ])
             return MCPError.transportError(error)
@@ -997,7 +997,7 @@ import Logging
                 } catch {
                     // disconnect() already finished the stream.
                     guard !isStopping else { return }
-                    logger.error("Reconnection failed", metadata: ["error": "\(error)"])
+                    logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
                     finishReceiving(throwing: (error as? MCPError) ?? MCPError.transportError(error))
                     return
                 }
@@ -1015,7 +1015,7 @@ import Logging
             connection.cancel()
 
             let deadline = Self.deadline(after: connectTimeout)
-            logger.warning("Connection lost; reconnecting", metadata: ["error": "\(error)"])
+            logger.warning("Connection lost; reconnecting", metadata: ["error": "\(LogRedaction.error(error))"])
             try await backOff(reconnection.jitteredBackoffDelay(forAttempt: 1), until: deadline)
             guard ContinuousClock.now < deadline else {
                 throw giveUp(lastError: error as? NWError)
@@ -1066,7 +1066,7 @@ import Logging
                     guard !isStopping, !Task.isCancelled else { return .finished }
                     let lost = (error as? NWError)?.isConnectionLost ?? false
                     logger.error(
-                        lost ? "Connection lost" : "Receive failed", metadata: ["error": "\(error)"])
+                        lost ? "Connection lost" : "Receive failed", metadata: ["error": "\(LogRedaction.error(error))"])
                     return .failed(error)
                 }
 

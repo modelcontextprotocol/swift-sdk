@@ -236,7 +236,7 @@ extension ServerCard {
             while let open = rest.firstIndex(of: "{") {
                 result += rest[..<open]
                 guard let close = rest[open...].firstIndex(of: "}") else {
-                    throw ServerCardError(.invalidCard, "The remote URL has an unclosed {: \(url)")
+                    throw ServerCardError(.invalidCard, "The remote URL has an unclosed {: \(LogRedaction.urlIfPresent(url))")
                 }
                 let name = String(rest[rest.index(after: open)..<close])
                 let input = variables?[name]
@@ -245,7 +245,7 @@ extension ServerCard {
                     // the start is the scheme and host, even when it is empty.
                     result += open == url.startIndex ? value : Self.percentEncoded(value)
                 } else if input == nil || input?.isRequired == true {
-                    throw ServerCardError(.missingVariable, "The remote URL needs a value for {\(name)}")
+                    throw ServerCardError(.missingVariable, "The remote URL needs a value for {\(LogRedaction.urlIfPresent(name))}")
                 }
                 rest = rest[rest.index(after: close)...]
             }
@@ -255,7 +255,7 @@ extension ServerCard {
                 resolved.host?.isEmpty == false
             else {
                 // The template, not the result: values can be secrets.
-                throw ServerCardError(.invalidCard, "The remote URL is not an http or https URL: \(url)")
+                throw ServerCardError(.invalidCard, "The remote URL is not an http or https URL: \(LogRedaction.urlIfPresent(url))")
             }
             return resolved
         }
@@ -487,17 +487,19 @@ extension ServerCard {
     func problems() -> [String] {
         var problems: [String] = []
         if schema != Self.schemaURL {
-            problems.append("$schema must be \(Self.schemaURL), not \(schema)")
+            problems.append("$schema must be \(Self.schemaURL), not \(LogRedaction.urlIfPresent(schema))")
         }
         let nameLength = name.unicodeScalars.count
         if !(3...200).contains(nameLength) || !Self.isReverseDNSName(name) {
-            problems.append("name must be 3 to 200 characters in reverse-DNS format with one /, such as com.example/weather: \(name)")
+            problems.append(
+                "name must be 3 to 200 characters in reverse-DNS format with one /, such as com.example/weather: \(LogRedaction.urlIfPresent(name))"
+            )
         }
         if version.unicodeScalars.count > 255 {
             problems.append("version has more than 255 characters")
         }
         if Self.isVersionRange(version) {
-            problems.append("version must be one version, not a range: \(version)")
+            problems.append("version must be one version, not a range: \(LogRedaction.urlIfPresent(version))")
         }
         if !(1...100).contains(description.unicodeScalars.count) {
             problems.append("description must have 1 to 100 characters")
@@ -506,13 +508,15 @@ extension ServerCard {
             problems.append("title must have 1 to 100 characters")
         }
         if let websiteURL, !Self.isAbsoluteURI(websiteURL) {
-            problems.append("websiteUrl is not a URI: \(websiteURL)")
+            problems.append("websiteUrl is not a URI: \(LogRedaction.urlIfPresent(websiteURL))")
         }
         if let repository, !Self.isAbsoluteURI(repository.url) {
-            problems.append("repository.url is not a URI: \(repository.url)")
+            problems.append("repository.url is not a URI: \(LogRedaction.urlIfPresent(repository.url))")
         }
         for (index, remote) in (remotes ?? []).enumerated() where !Self.isRemoteURL(remote.url) {
-            problems.append("remotes[\(index)].url must start with http://, https:// or a {variable}: \(remote.url)")
+            problems.append(
+                "remotes[\(index)].url must start with http://, https:// or a {variable}: \(LogRedaction.urlIfPresent(remote.url))"
+            )
         }
         return problems
     }
@@ -671,13 +675,13 @@ extension ServerCard {
             {
                 throw ServerCardError(
                     .insecureURL,
-                    "A Server Card redirect needs https, or loopback http from loopback http, and no private address: \(target.absoluteString)"
+                    "A Server Card redirect needs https, or loopback http from loopback http, and no private address: \(LogRedaction.url(target))"
                 )
             }
             if let final = http.url { try checkSecure(final) }
             if http.statusCode == 304, etag != nil { return .notModified }
             guard http.statusCode == 200 else {
-                throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(url.absoluteString)")
+                throw ServerCardError(.httpStatus, "The server answered \(http.statusCode) for \(LogRedaction.url(url))")
             }
             guard http.expectedContentLength <= Int64(maximumByteCount) else {
                 throw ServerCardError(
@@ -691,7 +695,7 @@ extension ServerCard {
             do {
                 card = try JSONDecoder().decode(ServerCard.self, from: data)
             } catch {
-                throw ServerCardError(.notACard, "The body is not a Server Card: \(error)")
+                throw ServerCardError(.notACard, "The body is not a Server Card: \(LogRedaction.error(error))")
             }
             try card.validate()
             return .card(card, etag: http.value(forHTTPHeaderField: HTTPHeaderName.etag))
@@ -712,7 +716,7 @@ extension ServerCard {
         }
         throw ServerCardError(
             .insecureURL,
-            "A Server Card needs https, or http on a loopback host, and no private IP address: \(url.absoluteString)")
+            "A Server Card needs https, or http on a loopback host, and no private IP address: \(LogRedaction.url(url))")
     }
 }
 
@@ -761,7 +765,10 @@ extension ServerCard {
         public let serverValue: String?
 
         public var description: String {
-            "\(field): the card says \(cardValue), the server says \(serverValue ?? "nothing")"
+            func format(_ value: String) -> String {
+                field == .title ? LogRedaction.displayText(value, limit: 256) : LogRedaction.urlIfPresent(value)
+            }
+            return "\(LogRedaction.peerText(field.rawValue)): the card says \(format(cardValue)), the server says \(serverValue.map(format) ?? "nothing")"
         }
     }
 

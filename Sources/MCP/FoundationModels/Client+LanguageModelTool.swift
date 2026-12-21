@@ -197,8 +197,8 @@ import Foundation
                         logger?.warning(
                             "A tool is not offered to the language model: its input schema cannot be converted",
                             metadata: [
-                                "tool": "\(MCPRequestHeaders.sanitized(tool.name))",
-                                "error": "\(MCPRequestHeaders.sanitized("\(error)", limit: 256))",
+                                "tool": "\(LogRedaction.peerText(tool.name))",
+                                "error": "\(LogRedaction.error(error))",
                             ])
                     }
                 }
