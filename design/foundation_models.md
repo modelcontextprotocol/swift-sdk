@@ -203,7 +203,8 @@ the open-type pattern in `VERSIONING.md`), and a readable `message`:
   through `$ref`.
 - `false`, malformed keywords, `allOf` without exactly one schema, an unknown `type`, a schema
   that accepts only `null`, contradictory bounds (`minimum > maximum` or `minItems > maxItems`) or
-  `minItems > 1,000`, a recursive reference through an unnamed schema, or an external/missing
+  `minItems > 1,000`, a recursive reference cycle that does not cross both a named object or
+  choice definition and an object property or array items boundary, or an external/missing
   `$ref`.
 
 `Client.LanguageModelTool` is a `struct` that conforms to `FoundationModels.Tool`:
