@@ -2015,8 +2015,9 @@ public actor HTTPClientTransport: Transport {
                 }
                 throw error
             }
-            if let awaited, !responded, !Task.isCancelled, !streamingSession.lifetime.isInvalidated {
+            if let awaited, !responded {
                 do {
+                    try checkActiveConnection()
                     try await resumeResponseStream(
                         after: lastEventID, retry: retry, awaiting: awaited, request: message,
                         sessionIDOverride: pendingInitializeSessionID,
@@ -3271,6 +3272,17 @@ public actor HTTPClientTransport: Transport {
         )
     }
 
+    /// Throws `MCPError.connectionClosed` if `disconnect()` invalidated the
+    /// session, or `CancellationError` if the current task was cancelled.
+    /// Checking invalidation before cancellation ensures disconnect wakes
+    /// report `connectionClosed` rather than `CancellationError`.
+    private nonisolated func checkActiveConnection() throws {
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
+        }
+        try Task.checkCancellation()
+    }
+
     /// Resumes a POST stream that ended before its response (2025-11-25
     /// resumability, SEP-1699): a GET with the stream's own last event ID,
     /// repeated while the server closes the stream again. Without an event
@@ -3286,7 +3298,7 @@ public actor HTTPClientTransport: Transport {
         onMatchingResponse: ((Data, String?) async throws -> Bool)? = nil
     ) async throws {
         let config = await resumptionConfig
-        guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
+        try checkActiveConnection()
         let version: String? = message.protocolVersion ?? config.protocolVersion ?? Version.latestHandshake
         guard !config.isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
             deliverStreamLoss(for: id, reason: "The server closed the response stream without a response")
@@ -3308,15 +3320,20 @@ public actor HTTPClientTransport: Transport {
             attempts < Self.maxStreamResumptions,
             totalAttempts < maxTotalResumptions
         {
-            guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
+            try checkActiveConnection()
             attempts += 1
             totalAttempts += 1
             let resumeDigest = lastEventIDDigest ?? BoundedEventIDSet.digest(for: resumeFrom)
             lastEventIDDigest = resumeDigest
             seenEventIDs.insert(digest: resumeDigest)
             let sleepMs: Int = if let retry { retry } else { await retryInterval }
-            try await Task.sleep(for: .milliseconds(sleepMs))
-            guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(sleepMs))
+            } catch {
+                try checkActiveConnection()
+                throw error
+            }
+            try checkActiveConnection()
             logger.debug(
                 "Resuming a response stream",
                 metadata: [
@@ -3337,7 +3354,11 @@ public actor HTTPClientTransport: Transport {
                     )
                 else { return }
                 reply = opened
-            } catch where !Task.isCancelled && !(error is MCPError) && !(error is CancellationError) {
+            } catch {
+                try checkActiveConnection()
+                if error is MCPError || error is CancellationError {
+                    throw error
+                }
                 // A dropped connection is when resuming matters. Refusals,
                 // authorization failures and a closed transport are MCPErrors
                 // and still fail the request.
@@ -3403,7 +3424,7 @@ public actor HTTPClientTransport: Transport {
                         return delivered
                     })
             } catch {
-                if Task.isCancelled || streamingSession.lifetime.isInvalidated { return }
+                try checkActiveConnection()
                 // The replay would fail the same way.
                 if Self.isOversizedEvent(error) { throw error }
                 logger.debug("Resumed response stream failed", metadata: ["error": "\(LogRedaction.error(error))"])
@@ -3418,9 +3439,8 @@ public actor HTTPClientTransport: Transport {
             // before, which a server that ignores Last-Event-ID replays.
             if progressed { attempts = 0 }
         }
-        // A cancelled read can end the last attempt's stream without an
-        // error: a cancelled request or a closed transport is no loss.
-        guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
+        // A cancelled read or closed transport does not deliver a stream-loss error.
+        try checkActiveConnection()
         if !refused, lastEventID != nil, totalAttempts >= maxTotalResumptions {
             logger.warning(
                 "Response stream total resumption limit reached",
@@ -3532,6 +3552,9 @@ public actor HTTPClientTransport: Transport {
             while let event = try await events.next() {
                 eventCount += 1
 
+                guard !streamingSession.lifetime.isInvalidated else {
+                    throw MCPError.connectionClosed
+                }
                 if Task.isCancelled {
                     logger.debug("⏹️ SSE processing cancelled", metadata: ["eventsProcessed": "\(eventCount)"])
                     throw CancellationError()

@@ -2848,5 +2848,132 @@ struct HTTPClientConnectionLimitTests {
             _ = try? await reader.value
             #expect(received.withLock { $0 }.isEmpty)
         }
+
+        @Test(
+            "Cancellation during resumed SSE delivery throws CancellationError without yielding or committing session",
+            .timeLimit(.minutes(2)))
+        func cancellationDuringResumedSSEEventThrowsCancellationError() async throws {
+            final class CancelOnNthStoredEventIDHandler: LogHandler, Sendable {
+                private let state: Mutex<(count: Int, target: Int, metadata: Logger.Metadata, logLevel: Logger.Level)>
+
+                init(target: Int) {
+                    self.state = Mutex((0, target, [:], .debug))
+                }
+
+                func reset(target: Int) {
+                    state.withLock {
+                        $0.count = 0
+                        $0.target = target
+                    }
+                }
+
+                var metadata: Logger.Metadata {
+                    get { state.withLock { $0.metadata } }
+                    set { state.withLock { $0.metadata = newValue } }
+                }
+                var logLevel: Logger.Level {
+                    get { state.withLock { $0.logLevel } }
+                    set { state.withLock { $0.logLevel = newValue } }
+                }
+                subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+                    get { state.withLock { $0.metadata[key] } }
+                    set { state.withLock { $0.metadata[key] = newValue } }
+                }
+                func log(event: LogEvent) {
+                    guard "\(event.message)" == "Stored event ID for resumability" else { return }
+                    let shouldCancel = state.withLock { s -> Bool in
+                        s.count += 1
+                        return s.count == s.target
+                    }
+                    if shouldCancel {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }
+            }
+
+            let testURL = URL(string: "http://127.0.0.1:9/mcp")!
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+
+            let logHandler = CancelOnNthStoredEventIDHandler(target: 2)
+            let logger = Logger(label: "mcp.test.resumed.sse.cancel") { _ in logHandler }
+            let transport = HTTPClientTransport(
+                endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
+                protocolVersion: Version.v2025_11_25, logger: logger)
+            try await transport.connect()
+
+            let received = Mutex<[Data]>([])
+            let reader = Task {
+                for try await message in await transport.receive() {
+                    received.withLock { $0.append(message) }
+                }
+            }
+            defer { reader.cancel() }
+
+            // 1. Resumed initialize SSE cancelled on the resumed GET's event must propagate
+            // CancellationError out of resumeResponseStream without committing sessionID.
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "POST" {
+                    return (
+                        HTTPURLResponse(
+                            url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: [
+                                "Content-Type": "text/event-stream",
+                                HTTPHeaderName.sessionID: "sess-resumed-cancelled",
+                            ])!,
+                        Data("id: e1\nretry: 1\ndata: \n\n".utf8)
+                    )
+                }
+                return (
+                    HTTPURLResponse(
+                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"])!,
+                    Data(
+                        "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
+                            .utf8)
+                )
+            }
+
+            let initRequest = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                    .utf8)
+            let initSend = Task { try await transport.send(initRequest) }
+            await #expect(throws: CancellationError.self) {
+                try await initSend.value
+            }
+            #expect(await transport.sessionID == nil)
+
+            // 2. Resumed non-initialize SSE cancelled on the resumed GET's event must also
+            // propagate CancellationError instead of returning normally with no delivered response.
+            logHandler.reset(target: 2)
+            await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                if request.httpMethod == "POST" {
+                    return (
+                        HTTPURLResponse(
+                            url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Type": "text/event-stream"])!,
+                        Data("id: p1\nretry: 1\ndata: \n\n".utf8)
+                    )
+                }
+                return (
+                    HTTPURLResponse(
+                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"])!,
+                    Data("id: p2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n".utf8)
+                )
+            }
+
+            let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+            let pingSend = Task { try await transport.send(pingRequest) }
+            await #expect(throws: CancellationError.self) {
+                try await pingSend.value
+            }
+
+            await transport.disconnect()
+            _ = try? await reader.value
+            #expect(received.withLock { $0 }.isEmpty)
+        }
     }
 #endif
