@@ -3,6 +3,9 @@
     import Dispatch
     import Foundation
     import Logging
+    #if os(macOS)
+        import Security
+    #endif
     import Synchronization
     import Testing
     import XPC
@@ -900,7 +903,7 @@
             }
         }
 
-        @Test("Listener termination flushes pending and suppressed backlog drops and coalesces rejection/unexpected floods")
+        @Test("Listener termination flushes pending and suppressed backlog drops, ignores peer rejection errors, and coalesces unexpected floods")
         func listenerTerminateFlushesDropsAndCoalescesWarnings() async throws {
             // 1. terminateListener(throwing:) flushes queued callback drops and suppressed counts
             //    on both XPC_ERROR_TERMINATION_IMMINENT and XPC_ERROR_CONNECTION_INVALID.
@@ -930,8 +933,8 @@
                 #expect(recoveryWarnings.first?.metadata["suppressedDrops"] == "2")
             }
 
-            // 2. Coalesced peerRejected and unexpectedEventType events account for all deliveries
-            //    without tearing down the listener.
+            // 2. XPC_ERROR_PEER_CODE_SIGNING_REQUIREMENT is ignored without tearing down the
+            //    listener, and unexpectedEventType floods are coalesced cleanly.
             let floodCollector = XPCLogCollector()
             let floodLogger = Logger(label: "mcp.test.xpc.coalesce") { _ in floodCollector }
             let floodMock = MockXPCConnection()
@@ -948,13 +951,10 @@
 
             let coalescedLogged = await eventually {
                 let entries = floodCollector.entries()
-                let rejectedTotal = entries
-                    .filter { $0.message.contains("Rejected incoming XPC peer") }
-                    .reduce(0) { $0 + (Int($1.metadata["count"]?.description ?? "1") ?? 0) }
                 let unexpectedTotal = entries
                     .filter { $0.message.contains("Ignored unexpected non-connection event") }
                     .reduce(0) { $0 + (Int($1.metadata["count"]?.description ?? "1") ?? 0) }
-                return rejectedTotal == 5 && unexpectedTotal == 5
+                return unexpectedTotal == 5
             }
             #expect(coalescedLogged)
 
@@ -964,37 +964,31 @@
             await floodListener.stop()
         }
 
-        @Test("Listener propagates peerRequirement to accepted peer connections")
-        func listenerPropagatesPeerRequirementToAcceptedPeers() async throws {
+        @Test("Listener enforces peerRequirement on itself and does not re-apply it on accepted peers")
+        func listenerDoesNotReapplyPeerRequirementOnAcceptedPeers() async throws {
             let mock = MockXPCConnection()
-            // Use an entitlement name containing NUL so setPeerRequirement would throw if applied,
-            // OR use a valid requirement on mock (which records it) and verify on real peer connection
-            // that an invalid code-signing requirement (or NUL-rejected LWCR) fails peer connect().
-            let invalidPeerRequirement = XPCTransport.PeerRequirement.lightweightCodeRequirement([
+            // Use an LWCR that fails Swift-side validation if applied on a real LiveXPCConnection.
+            // Mock listener records the requirement on itself, then delivers an accepted peer:
+            // accepted.connect() must succeed without redundantly calling setPeerRequirement again
+            // (libxpc documents repeated set_peer_*_requirement calls per connection as a
+            // programming error, and the listener already enforces the requirement at check-in).
+            let requirement = XPCTransport.PeerRequirement.lightweightCodeRequirement([
                 "bad": .null
             ])
-            // Mock listener succeeds setPeerRequirement on mock, then delivers a real LiveXPCConnection peer.
             let listener = XPCTransport.Listener(
                 connection: mock,
                 endpoint: MockXPCConnection.makeSyntheticEndpoint(),
-                peerRequirement: invalidPeerRequirement
+                peerRequirement: requirement
             )
             let stream = try await listener.start()
-            #expect(mock.configuredRequirements == [invalidPeerRequirement])
+            #expect(mock.configuredRequirements == [requirement])
 
             let peerConn = xpc_connection_create(nil, nil)
             mock.deliver(peerConn)
 
             var iterator = stream.makeAsyncIterator()
             let accepted = try #require(try await iterator.next())
-            // Connecting the accepted transport must attempt to apply the inherited peerRequirement
-            // to the peer LiveXPCConnection (which fails with invalidPeerRequirement for `.null`).
-            do {
-                try await accepted.connect()
-                Issue.record("Expected accepted transport to apply inherited peerRequirement")
-            } catch MCPError.transportError(let error as XPCTransportError) {
-                #expect(error.reason == .invalidPeerRequirement)
-            }
+            try await accepted.connect()
             await accepted.disconnect()
             await listener.stop()
         }
@@ -1546,7 +1540,7 @@
             for requirement in nulCases {
                 let queue = DispatchQueue(label: "mcp.test.xpc.nul")
                 let live = LiveXPCConnection(
-                    connection: xpc_connection_create(nil, queue), queue: queue
+                    connection: xpc_connection_create(nil, queue)
                 )
                 defer { live.cancel() }
                 do {
@@ -1565,7 +1559,7 @@
             ] {
                 let queue = DispatchQueue(label: "mcp.test.xpc.signing-id")
                 let live = LiveXPCConnection(
-                    connection: xpc_connection_create(nil, queue), queue: queue
+                    connection: xpc_connection_create(nil, queue)
                 )
                 defer { live.cancel() }
                 #if targetEnvironment(simulator)
@@ -1583,7 +1577,7 @@
             // 3. Post-activation setPeerRequirement fails with invalidPeerRequirement.
             let activeQueue = DispatchQueue(label: "mcp.test.xpc.post-activate")
             let activeLive = LiveXPCConnection(
-                connection: xpc_connection_create(nil, activeQueue), queue: activeQueue
+                connection: xpc_connection_create(nil, activeQueue)
             )
             defer { activeLive.cancel() }
             activeLive.setEventHandler { _ in }
@@ -2212,7 +2206,7 @@
 
         @Test("Large 4 MiB payload transfers cleanly and oversized payload is rejected over real XPC")
         func largeAndOversizedPayloadsOverRealXPC() async throws {
-            let rawBlob = Data((0..<(3 << 20)).map { UInt8($0 & 0xFF) })
+            let rawBlob = Data((0..<(4 << 20)).map { UInt8($0 & 0xFF) })
 
             let server = Server(name: "blob-server", version: "1.0.0", capabilities: [.tools])
             await server.addTool(
@@ -2732,7 +2726,111 @@
             await probeClient.disconnect()
         }
 
-        @Test("Real PeerRequirement factories apply cleanly and reject unentitled peers in kernel")
+        #if os(macOS)
+            /// Returns the running test process's own designated code-signing requirement string
+            /// (e.g. `cdhash H"..."` for ad-hoc signed test hosts), guaranteed to be satisfied by
+            /// this process in real Mach IPC.
+            private static func currentProcessCodeSigningRequirement() throws -> String {
+                var selfCode: SecCode?
+                let copySelfStatus = SecCodeCopySelf([], &selfCode)
+                try #require(
+                    copySelfStatus == errSecSuccess, "SecCodeCopySelf failed: \(copySelfStatus)"
+                )
+                let code = try #require(selfCode)
+
+                var staticCode: SecStaticCode?
+                let staticStatus = SecCodeCopyStaticCode(code, [], &staticCode)
+                try #require(
+                    staticStatus == errSecSuccess, "SecCodeCopyStaticCode failed: \(staticStatus)"
+                )
+
+                var designated: SecRequirement?
+                let reqStatus = SecCodeCopyDesignatedRequirement(
+                    try #require(staticCode), [], &designated
+                )
+                try #require(
+                    reqStatus == errSecSuccess,
+                    "SecCodeCopyDesignatedRequirement failed: \(reqStatus)"
+                )
+
+                var reqString: CFString?
+                let strStatus = SecRequirementCopyString(try #require(designated), [], &reqString)
+                try #require(
+                    strStatus == errSecSuccess, "SecRequirementCopyString failed: \(strStatus)"
+                )
+                return try #require(reqString) as String
+            }
+
+            @Test("PeerRequirement admits matching peer on both listener and outbound client over real XPC")
+            func realPeerRequirementAdmitsMatchingPeerEndToEnd() async throws {
+                let requirementString = try Self.currentProcessCodeSigningRequirement()
+                let requirement = XPCTransport.PeerRequirement.codeSigningRequirement(
+                    requirementString
+                )
+
+                let server = Server(
+                    name: "admitted-xpc-server",
+                    version: "1.0.0",
+                    capabilities: [.tools]
+                )
+                await server.addTool(
+                    Tool(
+                        name: "whoami",
+                        description: "Returns ok for admitted peers",
+                        inputSchema: ["type": "object"]
+                    )
+                ) { _, _ in .text("admitted") }
+
+                let listener = XPCTransport.Listener(peerRequirement: requirement)
+                let incoming = try await listener.start()
+                let acceptedTask = Task<XPCTransport, Swift.Error> {
+                    for try await transport in incoming {
+                        return transport
+                    }
+                    throw MCPError.connectionClosed
+                }
+
+                let endpoint = try #require(listener.endpoint)
+                let clientTransport = XPCTransport(
+                    endpoint: endpoint,
+                    peerRequirement: requirement
+                )
+                let client = Client(name: "admitted-xpc-client", version: "1.0.0")
+                var serverTransport: XPCTransport?
+
+                do {
+                    async let connectClient = client.connect(transport: clientTransport)
+                    let accepted = try await acceptedTask.value
+                    serverTransport = accepted
+                    try await server.start(transport: accepted)
+                    _ = try await connectClient
+
+                    let result = try await client.callTool(name: "whoami")
+                    #expect(result.content.compactMap(\.textValue) == ["admitted"])
+                    #expect(await accepted.peerIdentity?.effectiveUserIdentifier == geteuid())
+                    #expect(await clientTransport.peerIdentity?.effectiveUserIdentifier == geteuid())
+                } catch {
+                    acceptedTask.cancel()
+                    await client.disconnect()
+                    await server.stop()
+                    if let serverTransport {
+                        await serverTransport.disconnect()
+                    }
+                    await listener.stop()
+                    _ = try? await acceptedTask.value
+                    throw error
+                }
+
+                await client.disconnect()
+                await server.stop()
+                if let serverTransport {
+                    await serverTransport.disconnect()
+                }
+                await listener.stop()
+            }
+        #endif
+
+        @Test("Real PeerRequirement factories apply cleanly and reject unentitled peers via libxpc")
         func realPeerRequirementFactoriesAndKernelRejection() async throws {
             let factories: [XPCTransport.PeerRequirement] = [
                 .sameTeam(),

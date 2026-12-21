@@ -180,16 +180,28 @@ import MCP
             return client
         }
 
-        /// Serves a LaunchAgent Mach service with kernel-enforced peer requirements and
-        /// `PeerIdentity`-based admission control and principal resolution.
-        func serveMachService(name: String, allowedEUID: uid_t) async throws {
+        /// Serves a LaunchAgent Mach service with `libxpc`-enforced peer requirements, bounded
+        /// concurrent peer servers, and `PeerIdentity`-based admission control and principal
+        /// resolution.
+        func serveMachService(
+            name: String,
+            allowedEUID: uid_t,
+            maximumConcurrentPeers: Int = 64
+        ) async throws {
             // snippet: transport-xpc-listener
             let listener = XPCTransport.Listener(
                 machServiceName: name,
                 peerRequirement: .sameTeam()
             )
-            try await withThrowingDiscardingTaskGroup { group in
+            // Bound active peer servers on shared Mach services (see Examples/xpc/main.swift).
+            var activePeers = 0
+            try await withThrowingTaskGroup(of: Void.self) { group in
                 for try await transport in try await listener.start() {
+                    while activePeers >= maximumConcurrentPeers {
+                        try await group.next()
+                        activePeers -= 1
+                    }
+                    activePeers += 1
                     group.addTask {
                         let principal = PrincipalResolver { _ in
                             guard let identity = await transport.peerIdentity else { return nil }

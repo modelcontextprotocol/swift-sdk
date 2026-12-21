@@ -4,10 +4,12 @@
 # Apple platform other than macOS, then runs the test bundles (MCPTests,
 # SnippetTests) on a simulator of that platform.
 #
-# Usage: scripts/ci/apple-platform.sh <platform> [<destination id>]
+# Usage: scripts/ci/apple-platform.sh <platform> [--build-only | <destination id>]
 #
 #   <platform>        iOS, tvOS, watchOS, visionOS or macCatalyst: one of the
 #                     platforms of Package.swift.
+#   --build-only      Build every target (including test bundles) for the
+#                     device SDK without booting or running a simulator.
 #   <destination id>  The simulator to test on (`xcrun simctl list devices`).
 #                     Default: the first one xcodebuild offers for the
 #                     scheme. Mac Catalyst tests on this Mac.
@@ -24,8 +26,16 @@
 set -euo pipefail
 source "$(dirname "$0")/lib.sh"
 
-PLATFORM="${1:?usage: scripts/ci/apple-platform.sh <iOS|tvOS|watchOS|visionOS|macCatalyst> [<destination id>]}"
-DESTINATION_ID="${2:-}"
+PLATFORM="${1:?usage: scripts/ci/apple-platform.sh <iOS|tvOS|watchOS|visionOS|macCatalyst> [--build-only | <destination id>]}"
+BUILD_ONLY=0
+DESTINATION_ID=""
+shift
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --build-only) BUILD_ONLY=1; shift ;;
+        *) DESTINATION_ID="$1"; shift ;;
+    esac
+done
 
 if [[ "$(uname -s)" != Darwin ]]; then
     echo "apple-platform: needs Xcode; skipped on $(uname -s)"
@@ -80,6 +90,10 @@ xcodebuild -version
 # The device SDK: no device needed, and no signing (nothing is installed).
 ci_step "xcodebuild build-for-testing ($BUILD_DESTINATION)"
 "${XCODEBUILD[@]}" build-for-testing -destination "$BUILD_DESTINATION" CODE_SIGNING_ALLOWED=NO
+
+if [[ $BUILD_ONLY -eq 1 ]]; then
+    exit 0
+fi
 
 if [[ -z "$DESTINATION_ID" ]]; then
     # Lines such as `{ platform:iOS Simulator, arch:arm64, id:<UDID>, OS:27.0, name:iPhone 17 }`

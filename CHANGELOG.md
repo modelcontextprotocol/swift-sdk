@@ -9,10 +9,11 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 - Native Apple XPC transport (`#if canImport(XPC)`): `XPCTransport`, `XPCTransport.Listener`,
   `XPCTransportError`, `XPCTransport.Endpoint`, `XPCTransport.PeerIdentity`, and
-  `XPCTransport.PeerRequirement` carry JSON-RPC messages over C `xpc_connection_t` with kernel-verified
-  peer requirements, pre-copy message size enforcement, fail-closed interruption semantics, and
-  `runService` (`xpc_main`) support for bundled `.xpc` services (available on macOS 15+, Mac
-  Catalyst 18+, iOS 18+, and newer Apple SDKs exporting `XPC`).
+  `XPCTransport.PeerRequirement` carry JSON-RPC messages over C `xpc_connection_t` with
+  `libxpc`-enforced peer requirements (against kernel-supplied audit tokens), pre-copy message size
+  enforcement, fail-closed interruption semantics, and `runService` (`xpc_main`) support for bundled
+  `.xpc` services (available on macOS 15+, Mac Catalyst 18+, iOS 18+, tvOS 18+, watchOS 11+, and
+  visionOS 2+).
 
 ### Fixes
 

@@ -64,6 +64,12 @@ jobs:
         include:
           - platform: iOS
             job: apple-ios
+          - platform: macCatalyst
+            job: apple-maccatalyst
+          - platform: tvOS
+            job: apple-tvos-build
+          - platform: watchOS
+            job: apple-watchos-build
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

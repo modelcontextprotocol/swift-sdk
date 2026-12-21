@@ -9,13 +9,18 @@
 
     /// An error reported by ``XPCTransport`` or ``XPCTransport/Listener``.
     ///
-    /// Transports throw this error wrapped in ``MCPError/transportError(_:)``:
+    /// Transports throw this error wrapped in ``MCPError/transportError(_:)``. For example, when an
+    /// outbound client configures a ``XPCTransport/PeerRequirement`` and the remote service's reply
+    /// does not satisfy it, ``Client/connect(transport:)`` throws
+    /// ``XPCTransportError/Reason/peerRequirementRejected`` (whereas if a remote listener rejects
+    /// an unauthorized client, `libxpc` drops the connection and the client observes
+    /// ``MCPError/connectionClosed``):
     ///
     /// ```swift
     /// do {
     ///     try await client.connect(transport: transport)
     /// } catch XPCTransportError.Reason.peerRequirementRejected {
-    ///     // The remote process did not satisfy the configured PeerRequirement.
+    ///     // The remote service did not satisfy this client's configured PeerRequirement.
     /// }
     /// ```
     public struct XPCTransportError: LocalizedError, CustomStringConvertible, Hashable, Sendable {
@@ -185,16 +190,17 @@
         /// ``Server/AdmissionCheck`` or bind per-caller state via ``PrincipalResolver``.
         ///
         /// On macOS, ``processIdentifier`` and ``auditSessionIdentifier`` come from
-        /// `xpc_connection_get_pid` and `xpc_connection_get_asid`. On iOS, iPadOS, and Mac Catalyst
-        /// (and any other non-macOS platform where `XPC` can be imported)—where those C functions
-        /// are unavailable—both fields are `nil` while ``effectiveUserIdentifier`` and
-        /// ``effectiveGroupIdentifier`` are populated from `xpc_connection_get_euid` and
-        /// `xpc_connection_get_egid`.
+        /// `xpc_connection_get_pid` and `xpc_connection_get_asid`. On non-macOS Apple platforms
+        /// where `XPC` can be imported (iOS, iPadOS, Mac Catalyst, tvOS, watchOS, and visionOS)—
+        /// where those C functions are unavailable—both fields are `nil` while
+        /// ``effectiveUserIdentifier`` and ``effectiveGroupIdentifier`` are populated from
+        /// `xpc_connection_get_euid` and `xpc_connection_get_egid`.
         ///
         /// - Important: Process identifiers are recycled by Darwin after a process exits. Use
         ///   ``processIdentifier`` for logging and diagnostics only—never for code-signing,
         ///   binary-path, or privilege checks (use ``XPCTransport/PeerRequirement``, which
-        ///   evaluates the immutable Mach `audit_token_t` in the kernel).
+        ///   instructs `libxpc` to evaluate the peer's immutable, kernel-supplied Mach
+        ///   `audit_token_t`).
         public struct PeerIdentity: Hashable, Sendable {
             /// The peer's process identifier (`pid_t`), or `nil` on platforms where
             /// `xpc_connection_get_pid` is unavailable.
@@ -248,8 +254,8 @@
             }
         }
 
-        /// A kernel-enforced code-signing or entitlement requirement applied to an XPC peer before
-        /// messages are accepted.
+        /// A `libxpc`-enforced code-signing or entitlement requirement evaluated against the
+        /// remote XPC peer's kernel-supplied audit token before messages are accepted.
         ///
         /// On ``XPCTransport/Listener``, `libxpc` verifies incoming peers during connection
         /// check-in and drops unauthorized connections before any message reaches ``Server``. On
@@ -262,12 +268,12 @@
         /// Mach service names (`<app-group-id>.<service>`) to members of that group. Combine OS
         /// scoping with a `PeerRequirement`—such as ``sameTeam(signingIdentifier:)``,
         /// ``hasEntitlement(_:)``, or ``lightweightCodeRequirement(_:)`` (including array
-        /// entitlements like `com.apple.security.application-groups`)—to enforce kernel-verified
-        /// caller authorization.
+        /// entitlements like `com.apple.security.application-groups`)—for `libxpc`-verified caller
+        /// authorization based on kernel-supplied credentials.
         ///
-        /// - Note: iOS Simulator runtimes lack the embedded AMFI/LWCR subsystem and may return
+        /// - Note: Simulator runtimes lack the embedded AMFI/LWCR subsystem and may return
         ///   `ENOTSUP` (`invalidPeerRequirement`) when configuring a `PeerRequirement`; real Apple
-        ///   devices and macOS enforce requirements in the kernel.
+        ///   devices and macOS evaluate requirements via `libxpc`.
         ///
         /// Open type: new static factories can appear in minor releases without breaking source
         /// compatibility.
@@ -422,22 +428,8 @@
             static func encode(_ data: Data) -> xpc_object_t {
                 let dictionary = xpc_dictionary_create_empty()
                 xpc_dictionary_set_uint64(dictionary, versionKey, XPCTransport.wireVersion)
-                let xpcData: xpc_object_t
-                if data.isEmpty {
-                    var zero: UInt8 = 0
-                    xpcData = withUnsafeBytes(of: &zero) { buffer in
-                        xpc_data_create(buffer.baseAddress!, 0)
-                    }
-                } else {
-                    xpcData = data.withUnsafeBytes { buffer in
-                        if let baseAddress = buffer.baseAddress {
-                            return xpc_data_create(baseAddress, buffer.count)
-                        }
-                        var zero: UInt8 = 0
-                        return withUnsafeBytes(of: &zero) { empty in
-                            xpc_data_create(empty.baseAddress!, 0)
-                        }
-                    }
+                let xpcData = data.withUnsafeBytes { buffer in
+                    xpc_data_create(buffer.baseAddress, buffer.count)
                 }
                 xpc_dictionary_set_value(dictionary, payloadKey, xpcData)
                 return dictionary
@@ -615,16 +607,13 @@
         }
 
         private let connection: xpc_connection_t
-        private let queue: DispatchQueue
         private let state: Mutex<State>
 
         init(
             connection: xpc_connection_t,
-            queue: DispatchQueue,
             hasInitialPeerCredentials: Bool = false
         ) {
             self.connection = connection
-            self.queue = queue
             self.state = Mutex(State(hasPeerCredentials: hasInitialPeerCredentials))
         }
 
@@ -712,7 +701,7 @@
             let probeQueue = DispatchQueue(label: "mcp.transport.xpc.probe")
             let probeConnection = xpc_connection_create(nil, probeQueue)
             let probe = LiveXPCConnection(
-                connection: probeConnection, queue: probeQueue, hasInitialPeerCredentials: false
+                connection: probeConnection, hasInitialPeerCredentials: false
             )
             defer { probe.cancel() }
             try probe.setPeerRequirement(requirement)

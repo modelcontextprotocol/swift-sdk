@@ -2,7 +2,7 @@ import Foundation
 import MCP
 
 #if canImport(XPC) && (os(macOS) || targetEnvironment(macCatalyst))
-    /// Connects to a bundled `.xpc` service embedded in the app bundle, verifying in the kernel
+    /// Connects to a bundled `.xpc` service embedded in the app bundle, verifying via `libxpc`
     /// that the service is signed by the same Apple development team.
     func connectToBundledXPCService() async throws {
         let transport = XPCTransport(

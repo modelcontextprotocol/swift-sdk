@@ -1,8 +1,8 @@
 @Tutorial(time: 15) {
     @Intro(title: "Connect a server and client over XPC") {
-        Isolate MCP tool servers into separate, least-privilege processes on Apple platforms using native `libxpc` (`xpc_connection_t`)—with kernel-enforced code-signing checks, caller identity inspection, and zero localhost attack surface.
+        Isolate MCP tool servers into separate, least-privilege processes on Apple platforms using native `libxpc` (`xpc_connection_t`)—with `libxpc`-enforced code-signing checks against kernel-supplied audit tokens, caller identity inspection, and zero localhost attack surface.
 
-        This tutorial walks through the runnable `XPCExample` target in `Examples/xpc`. Anonymous XPC listeners run wherever the target Apple SDK exports `XPC` (`macOS 15+`, `Mac Catalyst 18+`, `iOS 18+`, and newer visionOS SDKs), and named XPC / Mach services run on macOS and Mac Catalyst.
+        This tutorial walks through the runnable `XPCExample` target in `Examples/xpc`. Anonymous XPC listeners run wherever the target Apple SDK exports `XPC` (`macOS 15+`, `Mac Catalyst 18+`, `iOS 18+`, `tvOS 18+`, `watchOS 11+`, and `visionOS 2+`), and named XPC / Mach services run on macOS and Mac Catalyst.
 
         @Image(source: "chapter-xpc", alt: "Native Apple XPC connecting an MCP Client and Server across kernel-isolated processes.")
     }
@@ -11,9 +11,9 @@
         @ContentAndMedia {
             `XPCTransport.Listener` accepts incoming XPC client connections and yields one unactivated `XPCTransport` per peer. Start one ``Server`` per accepted transport so each client gets an isolated session and clean teardown when its process exits.
 
-            Combine kernel-enforced `PeerRequirement` checks (such as `.sameTeam()`) with `transport.peerIdentity` inside ``Server/AdmissionCheck`` and ``PrincipalResolver`` to authenticate callers before any tool runs.
+            Combine `libxpc`-enforced `PeerRequirement` checks (such as `.sameTeam()`) with `transport.peerIdentity` inside ``Server/AdmissionCheck`` and ``PrincipalResolver`` to authenticate callers before any tool runs.
 
-            @Image(source: "section-xpc-listener", alt: "XPCTransport.Listener checking PeerRequirement in the kernel and vending one Server per accepted XPCTransport.")
+            @Image(source: "section-xpc-listener", alt: "XPCTransport.Listener checking PeerRequirement via libxpc and vending one Server per accepted XPCTransport.")
         }
 
         @Steps {
@@ -57,7 +57,7 @@
         @ContentAndMedia {
             For a bundled macOS `.xpc` service embedded in `Contents/XPCServices/`, call `XPCTransport.Listener.runService(peerRequirement:handler:)` from the service's entry point. It bridges `xpc_main`'s C callback into Swift Concurrency and delivers one unactivated `XPCTransport` per client connection.
 
-            Bundled `.xpc` services are scoped by `launchd` to their host app's bootstrap namespace, and App Sandbox restricts App Group–prefixed Mach service names (`<app-group-id>.<service>`) to members of that group. Pass `peerRequirement:` (such as `.sameTeam()`, `.hasEntitlement(_:)`, or `.lightweightCodeRequirement(_:)` for compound rules and array entitlements like `com.apple.security.application-groups`) for kernel-enforced caller verification.
+            Bundled `.xpc` services are scoped by `launchd` to their host app's bootstrap namespace, and App Sandbox restricts App Group–prefixed Mach service names (`<app-group-id>.<service>`) to members of that group. Pass `peerRequirement:` (such as `.sameTeam()`, `.hasEntitlement(_:)`, or `.lightweightCodeRequirement(_:)` for compound rules and array entitlements like `com.apple.security.application-groups`) for `libxpc`-enforced caller verification against kernel-supplied audit tokens.
 
             Run the self-contained anonymous walkthrough from the command line:
 

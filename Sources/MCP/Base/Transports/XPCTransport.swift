@@ -19,11 +19,11 @@
     ///
     /// Because XPC is message-oriented and kernel-mediated, large payloads such as base64 images
     /// and binary resources automatically benefit from Mach out-of-line memory, and peers can be
-    /// authenticated in the kernel with ``PeerRequirement`` before any JSON-RPC bytes reach
-    /// ``Server``. Each incoming payload is bounded by `maximumMessageLength` (16 MiB by default)
-    /// before copying bytes into Swift `Data`; valid complete messages are queued on the
-    /// ``receive()`` stream without a count limit (matching ``StdioTransport`` and
-    /// `NetworkTransport`).
+    /// authenticated by `libxpc` against kernel-supplied audit tokens with ``PeerRequirement``
+    /// before any JSON-RPC bytes reach ``Server``. Each incoming payload is bounded by
+    /// `maximumMessageLength` (16 MiB by default) before copying bytes into Swift `Data`; valid
+    /// complete messages are queued on the ``receive()`` stream without a count limit (matching
+    /// ``StdioTransport`` and `NetworkTransport`).
     ///
     /// ## Fail-Closed Interruption Semantics
     ///
@@ -32,19 +32,22 @@
     /// connection can no longer be used. `XPCTransport` fails closed on all three—cancelling the
     /// underlying connection, failing any in-flight sends with ``MCPError/connectionClosed``, and
     /// finishing the ``receive()`` stream with ``MCPError/connectionClosed``—so handshake session
-    /// state never silently diverges across a service restart. Create a new transport (and client)
-    /// to reconnect.
+    /// state never silently diverges across a service restart. There is a narrow race window on
+    /// named services where a ``send(_:options:)`` call that passes the closed check just before
+    /// the interruption handler cancels the connection may still hand its frame to `libxpc` and
+    /// reach a relaunched service instance; handshake state still cannot diverge because the
+    /// relaunched instance has no `initialize` session. Create a new transport (and client) to
+    /// reconnect.
     ///
     /// ## Platform Availability
     ///
     /// Available whenever the target Apple SDK exports the `XPC` module (`#if canImport(XPC)`):
-    /// guaranteed across all supported toolchains on `macOS 15+`, `Mac Catalyst 18+`, and
-    /// `iOS 18+` (including iPadOS), and automatically compiled in on any other Apple platform
-    /// whose SDK ships `XPC` (such as visionOS on newer SDKs). Named service initializers
-    /// (`serviceName:` and `machServiceName:`) are available on macOS and Mac Catalyst; anonymous
-    /// endpoints (``init(endpoint:peerRequirement:maximumMessageLength:logger:)``) and pre-existing
+    /// `macOS 15+`, `Mac Catalyst 18+`, `iOS 18+` (including iPadOS), `tvOS 18+`, `watchOS 11+`,
+    /// and `visionOS 2+` (on SDKs exporting `XPC`). Named service initializers (`serviceName:` and
+    /// `machServiceName:`) are available on macOS and Mac Catalyst; anonymous endpoints
+    /// (``init(endpoint:peerRequirement:maximumMessageLength:logger:)``) and pre-existing
     /// connections (``init(connection:peerRequirement:maximumMessageLength:logger:)``) work
-    /// wherever `XPC` can be imported. On Linux and on Apple SDKs without an `XPC` module,
+    /// wherever `XPC` can be imported. On Linux, Windows, and Apple SDKs without an `XPC` module,
     /// `XPCTransport` compiles out cleanly.
     ///
     /// - SeeAlso: ``XPCTransport/Listener``
@@ -117,9 +120,9 @@
             /// - Parameters:
             ///   - serviceName: The bundle identifier of the `.xpc` service embedded in the app.
             ///     Must be non-empty and must not contain NUL (`\0`) bytes.
-            ///   - peerRequirement: An optional kernel-enforced code-signing or entitlement
-            ///     requirement the remote service must satisfy (verified by `libxpc` when receiving
-            ///     a reply).
+            ///   - peerRequirement: An optional `libxpc`-enforced code-signing or entitlement
+            ///     requirement the remote service must satisfy (evaluated against the peer's
+            ///     kernel-supplied audit token when receiving a reply).
             ///   - maximumMessageLength: The maximum byte length accepted for a single received
             ///     payload. Defaults to 16 MiB; must be positive.
             ///   - logger: An optional logger. Defaults to a no-op logger labeled `mcp.transport.xpc`.
@@ -139,7 +142,7 @@
                         let queue = DispatchQueue(label: "mcp.transport.xpc")
                         let raw = serviceName.withCString { xpc_connection_create($0, queue) }
                         return LiveXPCConnection(
-                            connection: raw, queue: queue, hasInitialPeerCredentials: false
+                            connection: raw, hasInitialPeerCredentials: false
                         )
                     },
                     peerRequirement: peerRequirement,
@@ -169,9 +172,9 @@
             ///   - isPrivileged: Pass `true` to connect to a privileged Mach service (such as a
             ///     `LaunchDaemon` in `/Library/LaunchDaemons`); `false` (the default) connects to
             ///     a per-user `LaunchAgent`.
-            ///   - peerRequirement: A kernel-enforced code-signing or entitlement requirement the
-            ///     remote service must satisfy (verified by `libxpc` when receiving a reply), or
-            ///     `nil` to intentionally skip peer verification.
+            ///   - peerRequirement: A `libxpc`-enforced code-signing or entitlement requirement the
+            ///     remote service must satisfy (evaluated against the peer's kernel-supplied audit
+            ///     token when receiving a reply), or `nil` to intentionally skip peer verification.
             ///   - maximumMessageLength: The maximum byte length accepted for a single received
             ///     payload. Defaults to 16 MiB; must be positive.
             ///   - logger: An optional logger. Defaults to a no-op logger labeled `mcp.transport.xpc`.
@@ -196,7 +199,7 @@
                             xpc_connection_create_mach_service($0, queue, flags)
                         }
                         return LiveXPCConnection(
-                            connection: raw, queue: queue, hasInitialPeerCredentials: false
+                            connection: raw, hasInitialPeerCredentials: false
                         )
                     },
                     peerRequirement: peerRequirement,
@@ -214,9 +217,9 @@
         /// - Parameters:
         ///   - endpoint: An endpoint obtained from ``XPCTransport/Listener/endpoint`` or brokered
         ///     over another XPC channel.
-        ///   - peerRequirement: An optional kernel-enforced code-signing or entitlement
-        ///     requirement the remote listener must satisfy (verified by `libxpc` when receiving
-        ///     a reply).
+        ///   - peerRequirement: An optional `libxpc`-enforced code-signing or entitlement
+        ///     requirement the remote listener must satisfy (evaluated against the peer's
+        ///     kernel-supplied audit token when receiving a reply).
         ///   - maximumMessageLength: The maximum byte length accepted for a single received
         ///     payload. Defaults to 16 MiB; must be positive.
         ///   - logger: An optional logger. Defaults to a no-op logger labeled `mcp.transport.xpc`.
@@ -233,7 +236,7 @@
                     let raw = xpc_connection_create_from_endpoint(endpoint.rawValue)
                     xpc_connection_set_target_queue(raw, queue)
                     return LiveXPCConnection(
-                        connection: raw, queue: queue, hasInitialPeerCredentials: false
+                        connection: raw, hasInitialPeerCredentials: false
                     )
                 },
                 peerRequirement: peerRequirement,
@@ -250,10 +253,17 @@
         /// deallocated before ``connect()`` is called. Do not mutate or activate `connection`
         /// directly after passing it to this initializer.
         ///
+        /// - Precondition: `connection` must have runtime type `XPC_TYPE_CONNECTION` and **must be
+        ///   unactivated** (neither `xpc_connection_activate` nor `xpc_connection_resume` may have
+        ///   been called on it). Runtime validation can only check the XPC object type; passing an
+        ///   already-activated connection causes `libxpc` to abort when the transport configures
+        ///   the target queue, event handler, or peer requirement.
+        ///
         /// On platforms where `xpc_connection_get_pid` is unavailable (iOS, iPadOS, Mac Catalyst,
-        /// and visionOS), `XPCTransport(connection:)` treats `connection` as outbound or of unknown
-        /// origin and defers ``peerIdentity`` until the first incoming message arrives (preventing
-        /// unpopulated outbound tokens from reporting `euid == 0`). Both this initializer and
+        /// tvOS, watchOS, and visionOS), `XPCTransport(connection:)` treats `connection` as
+        /// outbound or of unknown origin and defers ``peerIdentity`` until the first incoming
+        /// message arrives (preventing unpopulated outbound tokens from reporting `euid == 0`).
+        /// Both this initializer and
         /// ``accepted(connection:peerRequirement:maximumMessageLength:logger:)`` accept a
         /// non-`sending` `xpc_connection_t` directly in Swift 6; when wrapping an incoming peer
         /// connection received from `xpc_main` or `xpc_connection_set_event_handler`, prefer
@@ -261,9 +271,9 @@
         /// is reported immediately after ``connect()`` on all Apple platforms.
         ///
         /// - Parameters:
-        ///   - connection: An unactivated `xpc_connection_t` handle transferred to this actor.
-        ///     Must have runtime XPC type `XPC_TYPE_CONNECTION`.
-        ///   - peerRequirement: An optional kernel-enforced code-signing or entitlement
+        ///   - connection: A freshly created, unactivated `xpc_connection_t` handle transferred to
+        ///     this actor. Must have runtime XPC type `XPC_TYPE_CONNECTION`.
+        ///   - peerRequirement: An optional `libxpc`-enforced code-signing or entitlement
         ///     requirement the peer must satisfy.
         ///   - maximumMessageLength: The maximum byte length accepted for a single received
         ///     payload. Defaults to 16 MiB; must be positive.
@@ -282,7 +292,7 @@
             let queue = DispatchQueue(label: "mcp.transport.xpc")
             xpc_connection_set_target_queue(connection, queue)
             let live = LiveXPCConnection(
-                connection: connection, queue: queue, hasInitialPeerCredentials: false
+                connection: connection, hasInitialPeerCredentials: false
             )
             self.init(
                 source: .existing(live),
@@ -309,16 +319,22 @@
         /// calling this method, and pass only listener-accepted peer connections (not outbound
         /// client connections).
         ///
+        /// - Precondition: `connection` must have runtime type `XPC_TYPE_CONNECTION` and **must be
+        ///   unactivated** (neither `xpc_connection_activate` nor `xpc_connection_resume` may have
+        ///   been called on it). Runtime validation can only check the XPC object type; passing an
+        ///   already-activated connection causes `libxpc` to abort when the transport configures
+        ///   the target queue, event handler, or peer requirement.
+        ///
         /// - Parameters:
         ///   - connection: An unactivated peer `xpc_connection_t` accepted by a listener or
         ///     `xpc_main`. Must have runtime XPC type `XPC_TYPE_CONNECTION`.
-        ///   - peerRequirement: An optional kernel-enforced code-signing or entitlement
+        ///   - peerRequirement: An optional `libxpc`-enforced code-signing or entitlement
         ///     requirement the peer must satisfy.
         ///   - maximumMessageLength: The maximum byte length accepted for a single received
         ///     payload. Defaults to 16 MiB; must be positive.
         ///   - logger: An optional logger. Defaults to a no-op logger labeled `mcp.transport.xpc`.
         /// - Returns: An unactivated ``XPCTransport`` owning `connection`.
-        public nonisolated static func accepted(
+        public static func accepted(
             connection: xpc_connection_t,
             peerRequirement: PeerRequirement? = nil,
             maximumMessageLength: Int = 16 << 20,
@@ -332,7 +348,7 @@
             let queue = DispatchQueue(label: "mcp.transport.xpc")
             xpc_connection_set_target_queue(connection, queue)
             let live = LiveXPCConnection(
-                connection: connection, queue: queue, hasInitialPeerCredentials: true
+                connection: connection, hasInitialPeerCredentials: true
             )
             return XPCTransport(
                 liveConnection: live,
@@ -544,10 +560,14 @@
         ///   ``MCPError/connectionClosed`` or the terminal transport error after ``disconnect()``
         ///   or peer invalidation, or `CancellationError` if the calling task is cancelled.
         public func send(_ data: Data, options: TransportSendOptions) async throws {
-            try await sendForTesting(data, afterEncode: nil)
+            try await performSend(data, afterEncode: nil)
         }
 
         func sendForTesting(_ data: Data, afterEncode: (() -> Void)? = nil) async throws {
+            try await performSend(data, afterEncode: afterEncode)
+        }
+
+        private func performSend(_ data: Data, afterEncode: (() -> Void)?) async throws {
             guard !isClosed else {
                 throw terminalError ?? terminalErrorBox.error ?? MCPError.connectionClosed
             }
