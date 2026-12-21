@@ -1678,7 +1678,7 @@ public actor HTTPClientTransport: Transport {
         sentHandshakeGeneration: UInt64? = nil,
         isPendingInitializeServerReply: Bool = false
     ) {
-        guard isConnected else { return }
+        guard isConnected, !Task.isCancelled else { return }
         let isStaleInitialized =
             message.method == InitializedNotification.name
             && message.requestID == nil
@@ -1745,13 +1745,19 @@ public actor HTTPClientTransport: Transport {
         sentHandshakeGeneration: UInt64?,
         isPendingInitializeServerReply: Bool,
         initializedInFlightToken: UInt64?
-    ) -> (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)? {
-        guard isConnected else {
+    ) throws -> (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)? {
+        defer {
+            // Release in-flight tracking once the 2xx response status has been processed (or on
+            // disconnect/cancellation) so an SSE response body or aborted send cannot keep the
+            // standalone GET stalled.
             if let initializedInFlightToken {
                 endInitializedInFlight(initializedInFlightToken)
             }
-            return nil
         }
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
         var standaloneStreamDispatchWait: (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)?
         let isInitializedNotification =
             message.method == InitializedNotification.name && message.requestID == nil
@@ -1813,11 +1819,6 @@ public actor HTTPClientTransport: Transport {
             logger.warning("Ignoring notifications/initialized on a response redirected across origins")
         } else if isStaleInitialized, !isStateless {
             logger.debug("Ignoring stale notifications/initialized reply from an earlier handshake")
-        }
-        // Release in-flight tracking once the 2xx response status has been processed so an SSE
-        // response body to notifications/initialized cannot keep the standalone GET stalled.
-        if let initializedInFlightToken {
-            endInitializedInFlight(initializedInFlightToken)
         }
         return standaloneStreamDispatchWait
     }
@@ -1945,7 +1946,7 @@ public actor HTTPClientTransport: Transport {
 
         let standaloneStreamDispatchWait: (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)?
         if handlesInitializedAtomically {
-            standaloneStreamDispatchWait = await completeInitializedNotification(
+            standaloneStreamDispatchWait = try await completeInitializedNotification(
                 sessionIDHeader: responseSessionID,
                 inReplyTo: message,
                 acceptSessionID: acceptSessionID,
@@ -2073,6 +2074,7 @@ public actor HTTPClientTransport: Transport {
                     guard !streamingSession.lifetime.isInvalidated else {
                         throw MCPError.connectionClosed
                     }
+                    try Task.checkCancellation()
                 } else if pendingInitializeSessionID != nil {
                     logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
                 }
@@ -2118,7 +2120,7 @@ public actor HTTPClientTransport: Transport {
     /// stream from a superseded session. Awaited on the actor right before yielding a
     /// verified JSON-RPC `result` for `POST initialize`.
     private func beginAwaitingInitialized(newSessionID: String?, for message: OutgoingMessage) {
-        guard isConnected, acceptsSessionID(inReplyTo: message) else { return }
+        guard isConnected, !Task.isCancelled, acceptsSessionID(inReplyTo: message) else { return }
         let replaceOpenStreamAfterInitialize =
             standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
         handshakeGeneration &+= 1
@@ -2258,6 +2260,10 @@ public actor HTTPClientTransport: Transport {
 
         case 404 where sentSessionID != nil:
             await sessionExpired(sentSessionID)
+            guard !streamingSession.lifetime.isInvalidated else {
+                throw MCPError.connectionClosed
+            }
+            try Task.checkCancellation()
             throw Self.statusError(response, isSessionExpired: true)
 
         default:
@@ -2394,7 +2400,7 @@ public actor HTTPClientTransport: Transport {
         if status == 404 {
             await sessionExpired(sentSessionID)
         }
-        guard !streamingSession.lifetime.isInvalidated else { return false }
+        guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return false }
         messageContinuation.yield(body)
         return true
     }
@@ -2415,7 +2421,7 @@ public actor HTTPClientTransport: Transport {
     /// a request without a session ID, or when another reply already dropped
     /// the session ID or a new session replaced it.
     private func sessionExpired(_ sentSessionID: String?) {
-        guard let sentSessionID else { return }
+        guard isConnected, let sentSessionID else { return }
         logger.warning("Session has expired")
         guard sessionID == sentSessionID else { return }
         sessionID = nil
@@ -3263,6 +3269,7 @@ public actor HTTPClientTransport: Transport {
         onMatchingResponse: ((Data, String?) async -> Void)? = nil
     ) async throws {
         let config = await resumptionConfig
+        guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
         let version: String? = message.protocolVersion ?? config.protocolVersion ?? Version.latestHandshake
         guard !config.isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
             deliverStreamLoss(for: id, reason: "The server closed the response stream without a response")
@@ -3548,6 +3555,9 @@ public actor HTTPClientTransport: Transport {
                     }
                     guard !streamingSession.lifetime.isInvalidated else {
                         throw MCPError.connectionClosed
+                    }
+                    if Task.isCancelled {
+                        break
                     }
                     messageContinuation.yield(data)
                     if let responseID, delivered == responseID {

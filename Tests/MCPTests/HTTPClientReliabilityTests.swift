@@ -2659,18 +2659,23 @@ struct HTTPClientConnectionLimitTests {
                 try await group.waitForAll()
             }
 
-            // Cancel the first stalled request via abandonRequest.
+            // Cancel the first stalled request via abandonRequest while its handler is still gated.
             await transport.abandonRequest(.string("stall-cancel"))
-            // Disconnect ends the second stalled request promptly.
+            let cancelOutcome = await outcome(within: .seconds(30)) { try await cancelledSend.value }
+            #expect(!cancelOutcome.didTimeOut)
+            let abandonedCancelled =
+                cancelOutcome.error is CancellationError
+                || (cancelOutcome.error as? URLError)?.code == .cancelled
+            #expect(abandonedCancelled, "Expected cancellation error, got \(String(describing: cancelOutcome.error))")
+            #expect(!(await transport.hasInFlightPost(for: .string("stall-cancel"))))
+
+            // Disconnect ends the second stalled request promptly while its handler is still gated.
             await transport.disconnect()
+            let disconnectOutcome = await outcome(within: .seconds(30)) { try await disconnectedSend.value }
+            #expect(!disconnectOutcome.didTimeOut && disconnectOutcome.error != nil)
             cancelGate.continuation.finish()
             disconnectGate.continuation.finish()
             supersedeGate.continuation.finish()
-
-            let cancelOutcome = await outcome(within: .seconds(30)) { try await cancelledSend.value }
-            let disconnectOutcome = await outcome(within: .seconds(30)) { try await disconnectedSend.value }
-            #expect(!cancelOutcome.didTimeOut && cancelOutcome.error != nil)
-            #expect(!disconnectOutcome.didTimeOut && disconnectOutcome.error != nil)
 
             _ = try? await reader.value
             let delivered = receivedByID.withLock { $0 }
