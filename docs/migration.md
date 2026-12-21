@@ -195,7 +195,9 @@ declares the same name, qualify the type with its module name:
   0.12.1 code that already writes `MCP.Method` compiles unchanged.
 - **`HTTPRequest` and `HTTPResponse`**: `swift-http-types` (`HTTPTypes`)
   declares both names. In a Hummingbird, Vapor, or SwiftNIO adapter that
-  imports `HTTPTypes`, write `MCP.HTTPRequest` and `MCP.HTTPResponse`.
+  imports `HTTPTypes`, write `MCP.HTTPRequest` and `MCP.HTTPResponse`, and copy
+  `HTTPTypes.HTTPRequest.authority` into a `Host` header field so
+  `OriginValidator` runs `Host` validation.
 - **`Tool` and `Prompt`**: `FoundationModels` declares both names. Write
   `MCP.Tool` / `FoundationModels.Tool` and `MCP.Prompt` /
   `FoundationModels.Prompt`.

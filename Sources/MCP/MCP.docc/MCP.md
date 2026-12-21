@@ -97,7 +97,9 @@ module name:
   (`Foundation.Notification(name:)` continues to work).
 - **`HTTPRequest` and `HTTPResponse`**: `swift-http-types` (`HTTPTypes`)
   declares both names. In a Hummingbird, Vapor, or SwiftNIO adapter that
-  imports `HTTPTypes`, write `MCP.HTTPRequest` and `MCP.HTTPResponse`.
+  imports `HTTPTypes`, write `MCP.HTTPRequest` and `MCP.HTTPResponse`, and copy
+  `HTTPTypes.HTTPRequest.authority` into a `Host` header field so
+  ``OriginValidator`` runs `Host` validation.
 - **`Tool` and `Prompt`**: `FoundationModels` declares both names. In a file
   that imports both modules, write `MCP.Tool` / `FoundationModels.Tool` and
   `MCP.Prompt` / `FoundationModels.Prompt`.

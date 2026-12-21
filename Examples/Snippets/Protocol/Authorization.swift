@@ -181,9 +181,9 @@ func protectedValidators() -> [any HTTPRequestValidator] {
         })
 
     let validators: [any HTTPRequestValidator] = [
-        metadata,  // before the bearer check: discovery is unauthenticated
-        bearer,
+        metadata,  // first: RFC 9728 discovery is public and unauthenticated
         OriginValidator(allowedHosts: ["mcp.example.com"], allowedOrigins: ["https://app.example.com"]),
+        bearer,
         AcceptHeaderValidator(mode: .requiresEventStream),
         ContentTypeValidator(),
         ProtocolVersionValidator(),

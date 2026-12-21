@@ -39,7 +39,14 @@ import Logging
     /// The transport frames messages by newlines, and reads a close by the peer from a completed
     /// final content context, the end of the stream on TCP. On a protocol whose messages each
     /// complete a context that isn't final, such as UDP or WebSocket, it keeps reading after
-    /// each message.
+    /// each message. `NetworkTransport` sees only framed messages and never inspects HTTP headers:
+    /// a WebSocket server on `NWListener` that browsers can reach must inspect the upgrade headers
+    /// in `NWProtocolWebSocket.Options.setClientRequestHandler(_:handler:)` (returning a `.reject`
+    /// response when `Origin` or `Host` is disallowed) or terminate WebSocket in an HTTP server
+    /// that enforces `Origin` and `Host`; a raw TCP listener has no HTTP headers to validate and
+    /// can be reached by cross-protocol browser requests on loopback, so authenticate peers at the
+    /// transport layer (for example TLS with client certificates) rather than exposing it
+    /// unauthenticated where a browser can reach it.
     ///
     /// A received message longer than `maximumMessageLength` (16 MiB by default) ends the receive
     /// stream with `internalError` and cancels the connection. The 12-byte heartbeat frames that a
