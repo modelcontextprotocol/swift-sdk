@@ -859,6 +859,19 @@ struct ToolTests {
         let overflowViaPending: ListTools.Result = try decodeResponseResult(fromResultData: overflowTTLData)
         #expect(overflowViaPending == overflowExpected)
 
+        // Parameterized bit-width coverage ensures the 32-bit Double(Int64.max) fallback
+        // branch is exercised on 64-bit CI too.
+        #expect(
+            Duration.decodeWireMilliseconds(from: .double(Double(Int64.max)), intBitWidth: 32)
+                == .needsRawInt64Fallback)
+        #expect(
+            Duration.decodeWireMilliseconds(from: .double(Double(Int64.max)), intBitWidth: 64)
+                == .decoded(nil))
+        let belowInt64MaxDouble = Double(Int64.max).nextDown
+        #expect(
+            Duration.decodeWireMilliseconds(from: .double(belowInt64MaxDouble), intBitWidth: 32)
+                == .decoded(Duration(wireMilliseconds: Int(clamping: Int64(belowInt64MaxDouble)))))
+
         // Direct Value ttlMs .double edge cases (whole, negative, non-finite).
         let doubleTTLCases: [(Double, Duration?)] = [
             (1.0, .milliseconds(1)),
@@ -1007,7 +1020,7 @@ struct ToolTests {
             try await Task.sleep(for: .milliseconds(20))
         }
         let sent1 = await mockStateless.sentData
-        #expect(sent1.count == 2)
+        try #require(sent1.count >= 2)
 
         var strippedA = toolA
         strippedA.execution = nil
@@ -1037,7 +1050,9 @@ struct ToolTests {
         while await mockStateless.sentData.count < 3 && ContinuousClock.now < deadline2 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let res3 = try JSONDecoder().decode(Response<ListTools>.self, from: await mockStateless.sentData[2])
+        let sent2 = await mockStateless.sentData
+        try #require(sent2.count >= 3)
+        let res3 = try JSONDecoder().decode(Response<ListTools>.self, from: sent2[2])
         #expect(try res3.result.get().tools.map(\.name) == ["alpha", "beta"])
 
         // Replace toolA in place with the same name -> cache invalidates and wire bytes update while preserving order.
@@ -1053,6 +1068,8 @@ struct ToolTests {
         while await mockStateless.sentData.count < 4 && ContinuousClock.now < deadlineReplace {
             try await Task.sleep(for: .milliseconds(20))
         }
+        let sentReplace = await mockStateless.sentData
+        try #require(sentReplace.count >= 4)
         var strippedAUpdated = toolAUpdated
         strippedAUpdated.execution = nil
         let expectedAfterReplace = try MCPJSON.makeSortedEncoder().encode(
@@ -1062,7 +1079,7 @@ struct ToolTests {
                 serverInfoValue: try Value(encoding: serverInfo),
                 serverInfoMeta: nil,
                 cacheHint: cacheHint))
-        #expect(await mockStateless.sentData[3] == expectedAfterReplace)
+        #expect(sentReplace[3] == expectedAfterReplace)
 
         // Removing stale regA must have no effect on toolAUpdated or the cache.
         await regA.remove()
@@ -1072,6 +1089,8 @@ struct ToolTests {
         while await mockStateless.sentData.count < 5 && ContinuousClock.now < deadlineStale {
             try await Task.sleep(for: .milliseconds(20))
         }
+        let sentStale = await mockStateless.sentData
+        try #require(sentStale.count >= 5)
         let expectedAfterStaleRemove = try MCPJSON.makeSortedEncoder().encode(
             DirectAnnotatedResponse(
                 id: .number(40),
@@ -1079,7 +1098,7 @@ struct ToolTests {
                 serverInfoValue: try Value(encoding: serverInfo),
                 serverInfoMeta: nil,
                 cacheHint: cacheHint))
-        #expect(await mockStateless.sentData[4] == expectedAfterStaleRemove)
+        #expect(sentStale[4] == expectedAfterStaleRemove)
 
         // Remove replaced toolA -> cache invalidates again.
         await regAUpdated.remove()
@@ -1089,7 +1108,9 @@ struct ToolTests {
         while await mockStateless.sentData.count < 6 && ContinuousClock.now < deadline3 {
             try await Task.sleep(for: .milliseconds(20))
         }
-        let res5 = try JSONDecoder().decode(Response<ListTools>.self, from: await mockStateless.sentData[5])
+        let sentRemove = await mockStateless.sentData
+        try #require(sentRemove.count >= 6)
+        let res5 = try JSONDecoder().decode(Response<ListTools>.self, from: sentRemove[5])
         #expect(try res5.result.get().tools.map(\.name) == ["beta"])
         await server.stop()
 
@@ -1327,6 +1348,25 @@ struct ToolTests {
         await handshakeClient.disconnect()
         await server.stop()
 
+        // Handshake (2025-06-18): strips execution and matches literal wire golden on custom typed handler.
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        _ = try await wire.send(
+            #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+        )
+        await wire.transport.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+        let legacyReply = try await wire.send(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        expectWire(
+            legacyReply[0],
+            matches: try wireJSON(
+                #"{"jsonrpc":"2.0","id":2,"result":{"nextCursor":"page-2","tools":[{"inputSchema":{"type":"object"},"name":"good_tool"},{"inputSchema":{"properties":{"x":{"type":"string","x-mcp-header":"not valid!"}},"type":"object"},"name":"bad_header_tool"}]}}"#
+            ))
+        let legacyResult = try #require(legacyReply[0].objectValue?["result"])
+        expectWireLacks(legacyResult, "resultType", "ttlMs", "cacheScope", "_meta")
+        let legacyGoodTool = try #require(legacyResult.objectValue?["tools"]?.arrayValue?.first)
+        expectWireLacks(legacyGoodTool, "execution")
+        await wire.stop()
+
         // Invalid params (`cursor: 123`) returns -32602 invalidParams.
         let mock = MockTransport()
         try await server.start(transport: mock)
@@ -1492,7 +1532,7 @@ struct ToolTests {
         }
     }
 
-    @Test("Tool.Annotations and Tool.Execution explicit CodingKeys cover every stored property on the wire")
+    @Test("Tool, Icon, Tool.Annotations, and Tool.Execution explicit CodingKeys cover every stored property on the wire")
     func testAnnotationsAndExecutionCodingKeysCompleteness() throws {
         let annotations = Tool.Annotations(
             title: "All Hints",
@@ -1518,5 +1558,115 @@ struct ToolTests {
         #expect(Set(decodedExecutionObj.keys) == expectedExecutionKeys)
         #expect(Set(Tool.Execution.CodingKeys.allCases.map(\.rawValue)) == expectedExecutionKeys)
         #expect(Mirror(reflecting: execution).children.count == Tool.Execution.CodingKeys.allCases.count)
+
+        let icon = Icon(
+            src: "https://example.com/icon.png",
+            mimeType: "image/png",
+            sizes: ["48x48"],
+            theme: .light)
+        let encodedIcon = try MCPJSON.makeSortedEncoder().encode(icon)
+        let decodedIconObj = try #require(
+            try JSONDecoder().decode(Value.self, from: encodedIcon).objectValue)
+        let expectedIconKeys: Set<String> = ["src", "mimeType", "sizes", "theme"]
+        #expect(Set(decodedIconObj.keys) == expectedIconKeys)
+        #expect(Set(Icon.CodingKeys.allCases.map(\.rawValue)) == expectedIconKeys)
+        #expect(Mirror(reflecting: icon).children.count == Icon.CodingKeys.allCases.count)
+
+        let tool = Tool(
+            name: "complete",
+            description: "All fields set",
+            inputSchema: ["type": "object"],
+            title: "Complete Tool",
+            annotations: annotations,
+            outputSchema: ["type": "object"],
+            icons: [icon],
+            execution: execution,
+            meta: Metadata(fields: ["vendor.example/k": .string("v")]))
+        let encodedTool = try MCPJSON.makeSortedEncoder().encode(tool)
+        let decodedToolObj = try #require(
+            try JSONDecoder().decode(Value.self, from: encodedTool).objectValue)
+        let expectedToolKeys: Set<String> = [
+            "name", "title", "description", "inputSchema", "outputSchema",
+            "annotations", "icons", "_meta", "execution",
+        ]
+        #expect(Set(decodedToolObj.keys) == expectedToolKeys)
+        #expect(Set(Tool.CodingKeys.allCases.map(\.rawValue)) == expectedToolKeys)
+        #expect(Mirror(reflecting: tool).children.count == Tool.CodingKeys.allCases.count)
+    }
+
+    @Test("Cached ToolRegistry tools/list encode enforces enclosing result depth matching Value.maximumCodingDepth", .timeLimit(.minutes(2)))
+    func testToolRegistryCachedEncodeEnforcesResultDepthOffset() async throws {
+        func nestedSchema(depth: Int) -> Value {
+            var value: Value = .int(1)
+            for _ in 0..<depth {
+                value = .object(["n": value])
+            }
+            return value
+        }
+
+        // In {"id":...,"jsonrpc":"2.0","result":{"tools":[{"inputSchema":<S>}]}}:
+        // enclosing containers before <S> are result (1) -> tools (2) -> tool (3) -> inputSchema (4).
+        // So 76 nested containers inside inputSchema reach depth 80 (valid), while 77 reach 81 (rejected).
+        let maxValidDepth = Value.maximumCodingDepth - 4 // 76
+        let overLimitDepth = maxValidDepth + 1 // 77
+
+        for stateless in [false, true] {
+            // 1. Depth 76 succeeds on the cached registry path and decodes cleanly on the client.
+            let okServer = Server(info: .init(name: "depth-ok", version: "1"))
+            await okServer.addTool(Tool(name: "deep_ok", inputSchema: nestedSchema(depth: maxValidDepth))) { _, _ in
+                .text("ok")
+            }
+            let (c1, s1) = InMemoryTransport.makePair()
+            try await okServer.start(transport: s1)
+            let client = Client(
+                info: .init(name: "c", version: "1"),
+                configuration: stateless ? .init(protocolMode: .automatic) : .handshake)
+            try await client.connect(transport: c1)
+            let listed = try await client.listTools()
+            #expect(listed.tools.map(\.name) == ["deep_ok"])
+            await client.disconnect()
+            await okServer.stop()
+
+            // 2. Depth 77 fails with JSON-RPC -32603 on the server instead of emitting an 81-deep frame.
+            let overServer = Server(info: .init(name: "depth-over", version: "1"))
+            await overServer.addTool(Tool(name: "deep_over", inputSchema: nestedSchema(depth: overLimitDepth))) { _, _ in
+                .text("ok")
+            }
+            let mock = MockTransport()
+            try await overServer.start(transport: mock)
+            if stateless {
+                let statelessMeta =
+                    #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+                await mock.queue(
+                    data: Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":\#(statelessMeta)}}"#.utf8))
+            } else {
+                await mock.queue(
+                    data: Data(
+                        #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                            .utf8))
+                let initDeadline = ContinuousClock.now + .seconds(30)
+                while await mock.sentData.count < 1 && ContinuousClock.now < initDeadline {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                try #require(await mock.sentData.count >= 1)
+                await mock.queue(data: Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                await mock.queue(data: Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8))
+            }
+            let expectedReplyCount = stateless ? 1 : 2
+            let deadline = ContinuousClock.now + .seconds(30)
+            while await mock.sentData.count < expectedReplyCount && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            let sent = await mock.sentData
+            try #require(sent.count >= expectedReplyCount)
+            let reply = try JSONDecoder().decode(Response<AnyMethod>.self, from: sent[expectedReplyCount - 1])
+            #expect(reply.id == .number(2))
+            if case .failure(let error) = reply.result {
+                #expect(error.code == MCPError.Code.internalError)
+            } else {
+                Issue.record("Expected -32603 internalError for 77-level inputSchema (stateless=\(stateless))")
+            }
+            await overServer.stop()
+        }
     }
 }

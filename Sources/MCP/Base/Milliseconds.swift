@@ -41,9 +41,27 @@ extension Duration {
         return T(clamping: Int64(value))
     }
 
+    /// Outcome of decoding a lenient wire millisecond ``Value``.
+    enum WireMillisecondsResult: Equatable {
+        /// The `Value` resolved unambiguously to the given optional duration.
+        case decoded(Duration?)
+        /// On 32-bit `Int` platforms, integers in `[Int64.max - 511, Int64.max]` round to
+        /// `Double(Int64.max)` (`2^63`) when parsed into `Value`, making them indistinguishable
+        /// from `Int64.max + 1`; callers with raw JSON bytes should fall back to `JSONDecoder`
+        /// so `decodeMilliseconds` reads `Int64` first and saturates to `Int.max`.
+        case needsRawInt64Fallback
+    }
+
     /// Decodes a lenient wire millisecond `Value` using the exact same rules as
-    /// `KeyedDecodingContainer.decodeDuration(forKey:)`.
-    static func decodeWireMilliseconds(from value: Value?) -> Duration? {
+    /// `KeyedDecodingContainer.decodeDuration(forKey:)`, returning `.needsRawInt64Fallback`
+    /// when a 32-bit `Value` lost `Int64.max` precision.
+    static func decodeWireMilliseconds(
+        from value: Value?,
+        intBitWidth: Int = Int.bitWidth
+    ) -> WireMillisecondsResult {
+        if intBitWidth < 64, case .double(let d)? = value, d == Double(Int64.max) {
+            return .needsRawInt64Fallback
+        }
         let milliseconds: Int? = switch value {
         case .int(let n):
             wireMilliseconds(fromInt64: Int64(n), as: Int.self)
@@ -52,7 +70,7 @@ extension Duration {
         default:
             nil
         }
-        return milliseconds.map(Duration.init(wireMilliseconds:))
+        return .decoded(milliseconds.map(Duration.init(wireMilliseconds:)))
     }
 }
 

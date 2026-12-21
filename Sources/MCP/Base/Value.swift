@@ -26,10 +26,22 @@ public enum Value: Hashable, Sendable {
     /// Tracks active ``Value`` container nesting depth during `encode(to:)`.
     private static let encodingDepth = TaskLocal(wrappedValue: 0)
 
+    /// Enclosing container depth supplied by fast-path slice encoders (for example,
+    /// pre-encoded `tools/list` results wrapped later in `{"id":...,"jsonrpc":"2.0","result":...}`)
+    /// so their nesting bound matches full-envelope encoding.
+    private static let encodingDepthOffset = TaskLocal(wrappedValue: 0)
+
     /// Runs `operation` with `offset` enclosing containers counted toward
     /// ``maximumCodingDepth`` when decoding a ``Value`` from a JSON slice.
     static func withDecodingDepthOffset<T>(_ offset: Int, operation: () throws -> T) rethrows -> T {
         try decodingDepthOffset.withValue(offset, operation: operation)
+    }
+
+    /// Runs `operation` with `offset` enclosing containers counted toward
+    /// ``maximumCodingDepth`` when encoding a ``Value`` for a JSON slice that will be
+    /// embedded inside an outer envelope.
+    static func withEncodingDepthOffset<T>(_ offset: Int, operation: () throws -> T) rethrows -> T {
+        try encodingDepthOffset.withValue(offset, operation: operation)
     }
 
     /// JSON `null`.
@@ -60,7 +72,9 @@ public enum Value: Hashable, Sendable {
             self = valueAsValue
         } else {
             let data = try Self.encodingDepth.withValue(0) {
-                try MCPJSON.makeEncoder().encode(value)
+                try Self.encodingDepthOffset.withValue(0) {
+                    try MCPJSON.makeEncoder().encode(value)
+                }
             }
             if let parsed = MCPJSON.parseValue(data) {
                 self = parsed
@@ -515,7 +529,7 @@ extension Value: Codable {
 
         func encodeContainer<C: Collection & Encodable>(_ value: C) throws {
             let current = Self.encodingDepth.get()
-            let nextDepth = (current > 0 ? current : encoder.codingPath.count) + 1
+            let nextDepth = (current > 0 ? current : (encoder.codingPath.count + Self.encodingDepthOffset.get())) + 1
             guard nextDepth <= Self.maximumCodingDepth else {
                 throw EncodingError.invalidValue(
                     self,

@@ -306,7 +306,7 @@ public struct Tool: Hashable, Codable, Sendable {
     /// Content types that can be returned by a tool.
     public typealias Content = ContentBlock
 
-    enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case name
         case title
         case description
@@ -556,7 +556,7 @@ public enum ListTools: Method {
     }
 }
 
-private func optionalStringField(_ fields: [String: Value], _ key: String) -> String?? {
+func optionalStringField(_ fields: [String: Value], _ key: String) -> String?? {
     guard let value = fields[key], value != .null else { return .some(nil) }
     guard let string = value.stringValue else { return nil }
     return .some(string)
@@ -670,14 +670,9 @@ extension ListTools.Result {
             tools.append(tool)
         }
         // Lenient duration & cacheScope matching `decodeDuration` and `decodeCacheScope`.
-        // On 32-bit `Int`, integers in `[Int64.max - 511, Int64.max]` round to `Double(Int64.max)`
-        // in `Value`; fall back to `JSONDecoder` so `decodeMilliseconds` reads `Int64` and
-        // saturates to `Int.max` instead of dropping the TTL.
-        let rawTimeToLive = fields[CodingKeys.timeToLive.rawValue]
-        if Int.bitWidth < 64, case .double(let d)? = rawTimeToLive, d == Double(Int64.max) {
-            return nil
-        }
-        let timeToLive = Duration.decodeWireMilliseconds(from: rawTimeToLive)
+        guard case .decoded(let timeToLive) = Duration.decodeWireMilliseconds(
+            from: fields[CodingKeys.timeToLive.rawValue])
+        else { return nil }
         let cacheScope =
             fields[CodingKeys.cacheScope.rawValue]?.stringValue.map(CacheScope.init(rawValue:))
         self.init(

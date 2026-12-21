@@ -5739,18 +5739,14 @@ public actor Server {
 
         if usesRegistry && typedRequest.params.cursor == nil {
             let currentGeneration = toolRegistry.generation
-            let needsNameWarning = warnedToolRegistryGeneration != currentGeneration
             let cacheKey = ToolRegistry.ListCacheKey(
                 isStateless: context.isStateless,
                 stripExecution: policy.stripExecution)
             let resultData: Data
             if let cached = toolRegistry.cachedListResult(for: cacheKey) {
-                if needsNameWarning {
-                    warnAboutToolNames(in: toolRegistry.tools.map(\.name))
-                    warnedToolRegistryGeneration = currentGeneration
-                }
                 resultData = cached
             } else {
+                let needsNameWarning = warnedToolRegistryGeneration != currentGeneration
                 let checkRegistryHeaders = policy.dropInvalidHeaderTools && toolRegistry.hasAnyHeaderAnnotations
                 let tools = postProcessListedTools(
                     toolRegistry.orderedEntries,
@@ -5768,15 +5764,19 @@ public actor Server {
                     warnedToolRegistryGeneration = currentGeneration
                 }
                 let result = ListTools.Result(tools: tools)
-                if let statelessAnnotation {
-                    resultData = try encoder.encode(
-                        StatelessAnnotatedResultBox(
-                            result: result,
-                            serverInfoValue: statelessAnnotation.serverInfoValue,
-                            serverInfoMeta: statelessAnnotation.serverInfoMeta,
-                            cacheHint: statelessAnnotation.effectiveCacheHint))
-                } else {
-                    resultData = try encoder.encode(result)
+                // `resultData` is wrapped inside `{"id":...,"jsonrpc":"2.0","result":<resultData>}`,
+                // so count the enclosing `result` container toward `Value.maximumCodingDepth`.
+                resultData = try Value.withEncodingDepthOffset(1) {
+                    if let statelessAnnotation {
+                        try encoder.encode(
+                            StatelessAnnotatedResultBox(
+                                result: result,
+                                serverInfoValue: statelessAnnotation.serverInfoValue,
+                                serverInfoMeta: statelessAnnotation.serverInfoMeta,
+                                cacheHint: statelessAnnotation.effectiveCacheHint))
+                    } else {
+                        try encoder.encode(result)
+                    }
                 }
                 toolRegistry.storeCachedListResult(resultData, for: cacheKey)
             }

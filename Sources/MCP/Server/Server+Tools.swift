@@ -24,7 +24,6 @@ struct ToolRegistry: Sendable {
     private var cachedListResults: [ListCacheKey: Data] = [:]
 
     var isEmpty: Bool { entries.isEmpty }
-    var count: Int { entries.count }
 
     /// Whether any registered tool has `x-mcp-header` parameters or an invalid header annotation.
     var hasAnyHeaderAnnotations: Bool { toolsWithHeaderAnnotations > 0 }
