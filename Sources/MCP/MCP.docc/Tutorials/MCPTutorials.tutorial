@@ -22,12 +22,13 @@
     }
 
     @Chapter(name: "Advanced Workflows and Integrations") {
-        Orchestrate long-running tasks with mid-task elicitation, serve sandboxed HTML views with MCP Apps, and bridge MCP tools directly with Apple's on-device Foundation Models.
+        Orchestrate long-running tasks with mid-task elicitation, serve sandboxed HTML views with MCP Apps, bridge MCP tools with Apple's on-device Foundation Models, and isolate tool servers over native Apple XPC.
 
         @Image(source: "chapter-foundation-models", alt: "Shared FoundationModels tools powering both a local LanguageModelSession and an MCP server backed by a shared checklist store.")
 
         @TutorialReference(tutorial: "doc:LongRunningTasks")
         @TutorialReference(tutorial: "doc:MCPApps")
         @TutorialReference(tutorial: "doc:FoundationModelsIntegration")
+        @TutorialReference(tutorial: "doc:XPCServerAndClient")
     }
 }

@@ -1,0 +1,85 @@
+@Tutorial(time: 15) {
+    @Intro(title: "Connect a server and client over XPC") {
+        Isolate MCP tool servers into separate, least-privilege processes on Apple platforms using native `libxpc` (`xpc_connection_t`)—with `libxpc`-enforced code-signing checks against kernel-supplied audit tokens, caller identity inspection, and zero localhost attack surface.
+
+        This tutorial walks through the runnable `XPCExample` target in `Examples/xpc`. Anonymous XPC listeners run wherever the target Apple SDK exports `XPC` (`macOS 15+`, `Mac Catalyst 18+`, `iOS 18+`, `tvOS 18+`, `watchOS 11+`, and `visionOS 2+`), and named XPC / Mach services run on macOS and Mac Catalyst.
+
+        @Image(source: "chapter-xpc", alt: "Native Apple XPC connecting an MCP Client and Server across kernel-isolated processes.")
+    }
+
+    @Section(title: "Accept XPC connections with XPCTransport.Listener") {
+        @ContentAndMedia {
+            `XPCTransport.Listener` accepts incoming XPC client connections and yields one unactivated `XPCTransport` per peer. Start one ``Server`` per accepted transport so each client gets an isolated session and clean teardown when its process exits.
+
+            Combine `libxpc`-enforced `PeerRequirement` checks (such as `.sameTeam()`) with `transport.peerIdentity` inside ``Server/AdmissionCheck`` and ``PrincipalResolver`` to authenticate callers before any tool runs.
+
+            @Image(source: "section-xpc-listener", alt: "XPCTransport.Listener checking PeerRequirement via libxpc and vending one Server per accepted XPCTransport.")
+        }
+
+        @Steps {
+            @Step {
+                Build a `makeXPCServer(for:allowedEUID:)` factory that reads `transport.peerIdentity` inside ``Server/AdmissionCheck`` and ``PrincipalResolver``, and registers `greet` and `inspect_caller` tools.
+
+                @Code(name: "XPCServer.swift", file: "xpc-server-01.swift")
+            }
+
+            @Step {
+                Iterate the stream returned by `listener.start()` to start one ``Server`` per accepted `XPCTransport`. On macOS and Mac Catalyst, pass `machServiceName:` and `peerRequirement: .sameTeam()` to host a `launchd` Mach service.
+
+                @Code(name: "XPCListener.swift", file: "xpc-server-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Connect a Swift client over XPC") {
+        @ContentAndMedia {
+            `XPCTransport` carries each JSON-RPC message inside a versioned XPC dictionary (`"version": 1`, `"payload": Data`), leveraging Mach out-of-line memory for large payloads and failing closed on `XPC_ERROR_CONNECTION_INTERRUPTED` so session state never diverges across service restarts.
+
+            @Image(source: "section-xpc-client", alt: "Swift MCP Client connecting over XPCTransport to an anonymous endpoint or named macOS XPC service.")
+        }
+
+        @Steps {
+            @Step {
+                Connect a ``Client`` to an anonymous `XPCTransport.Listener` via `listener.endpoint`, discover and call `greet` and `inspect_caller`, and tear down cleanly. This runs anywhere Apple's `XPC` framework is available, including `swift test` on macOS and iOS Simulator.
+
+                @Code(name: "AnonymousWalkthrough.swift", file: "xpc-client-01.swift")
+            }
+
+            @Step {
+                In a sandboxed macOS or Mac Catalyst app, connect to a bundled `.xpc` service with `XPCTransport(serviceName:peerRequirement:)` or to a LaunchAgent/LaunchDaemon with `XPCTransport(machServiceName:isPrivileged:peerRequirement:)`.
+
+                @Code(name: "NamedServiceClient.swift", file: "xpc-client-02.swift")
+            }
+        }
+    }
+
+    @Section(title: "Host inside a bundled .xpc service and run XPCExample") {
+        @ContentAndMedia {
+            For a bundled macOS `.xpc` service embedded in `Contents/XPCServices/`, call `XPCTransport.Listener.runService(peerRequirement:handler:)` from the service's entry point. It bridges `xpc_main`'s C callback into Swift Concurrency and delivers one unactivated `XPCTransport` per client connection.
+
+            Bundled `.xpc` services are scoped by `launchd` to their host app's bootstrap namespace, and App Sandbox restricts App Group–prefixed Mach service names (`<app-group-id>.<service>`) to members of that group. Pass `peerRequirement:` (such as `.sameTeam()`, `.hasEntitlement(_:)`, or `.lightweightCodeRequirement(_:)` for compound rules and array entitlements like `com.apple.security.application-groups`) for `libxpc`-enforced caller verification against kernel-supplied audit tokens.
+
+            Run the self-contained anonymous walkthrough from the command line:
+
+            ```bash
+            swift run XPCExample
+            ```
+
+            @Image(source: "section-xpc-run", alt: "Terminal running swift run XPCExample and printing greet and inspect_caller results over Mach IPC.")
+        }
+
+        @Steps {
+            @Step {
+                Wire a bundled `.xpc` service target's entry point with `XPCTransport.Listener.runService`, passing `.sameTeam()` so only binaries signed by your team can invoke its MCP tools.
+
+                @Code(name: "XPCServiceMain.swift", file: "xpc-service-01.swift")
+            }
+
+            @Step {
+                Review the expected console output from running `swift run XPCExample`.
+
+                @Code(name: "Output.txt", file: "xpc-output.txt")
+            }
+        }
+    }
+}

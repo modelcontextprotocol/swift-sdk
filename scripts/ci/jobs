@@ -18,6 +18,9 @@
 # watchOS, visionOS, macCatalyst) is one more line here and in ci.yml.
 build-test                     gate      build-test
 apple-ios                      gate      apple-platform iOS
+apple-maccatalyst              gate      apple-platform macCatalyst
+apple-tvos-build               gate      apple-platform tvOS --build-only
+apple-watchos-build            gate      apple-platform watchOS --build-only
 docs                           gate      docs
 api-breakage                   gate      api-breakage
 fuzz                           gate      fuzz

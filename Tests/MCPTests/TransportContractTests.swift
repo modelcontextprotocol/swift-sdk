@@ -18,6 +18,10 @@ import Testing
     import Network
 #endif
 
+#if canImport(XPC)
+    import XPC
+#endif
+
 // The contract of `Transport`, checked on every SDK transport.
 
 /// An SDK transport the contract tests run on.
@@ -31,6 +35,9 @@ enum TransportKind: String, CaseIterable, Sendable, CustomTestStringConvertible 
     case statelessServer
     #if canImport(Network)
         case network
+    #endif
+    #if canImport(XPC)
+        case xpc
     #endif
 
     var testDescription: String { rawValue }
@@ -134,6 +141,17 @@ private struct TransportFixture: Sendable {
                 return TransportFixture(
                     transport: NetworkTransport(connection),
                     deliver: { message in connection.queueDataForReceiving(Data((message + "\n").utf8)) },
+                    tearDown: {})
+        #endif
+
+        #if canImport(XPC)
+            case .xpc:
+                let connection = MockXPCConnection()
+                return TransportFixture(
+                    transport: XPCTransport(liveConnection: connection),
+                    deliver: { message in
+                        connection.deliver(XPCTransport.WireFormat.encode(Data(message.utf8)))
+                    },
                     tearDown: {})
         #endif
         }

@@ -64,7 +64,7 @@ Once you have a basic server and client running, layer in the capabilities your 
 
 - **Core primitives**: Expose model-invoked actions with ``Tool``, URI-addressed context and real-time subscriptions with ``Resource``, reusable user templates with ``Prompt``, and human-in-the-loop input requests with ``Elicitation``.
 - **One API across both protocol eras**: MCP spans both the `initialize` handshake era (`2025-11-25` and earlier) and self-contained stateless requests (`2026-07-28`, carrying protocol version and client capabilities in `_meta`). A single ``Server`` serves both simultaneously, and ``Client`` automatically discovers `2026-07-28` and falls back to `initialize` when connecting to older servers (see ``Client/ProtocolMode``).
-- **Transports and authorization**: Run locally over ``StdioTransport``, connect to remote Streamable HTTP services with ``HTTPClientTransport`` (including built-in OAuth 2.1, PKCE, DPoP, and CIMD via ``OAuthAuthorizer``), embed ``StatelessHTTPServerTransport`` or ``StatefulHTTPServerTransport`` in any Swift HTTP framework, or use `NetworkTransport` on Apple platforms.
+- **Transports and authorization**: Run locally over ``StdioTransport``, isolate Apple-platform services over native `XPCTransport` (`xpc_connection_t`) with `libxpc`-enforced peer code-signing checks, connect to remote Streamable HTTP services with ``HTTPClientTransport`` (including built-in OAuth 2.1, PKCE, DPoP, and CIMD via ``OAuthAuthorizer``), embed ``StatelessHTTPServerTransport`` or ``StatefulHTTPServerTransport`` in any Swift HTTP framework, or use `NetworkTransport` on Apple platforms.
 - **Rich extensions**: Package cryptographically verified agent skills with ``SkillPackage``, orchestrate long-running tools with progress and mid-task elicitation via ``TaskManager`` and ``TaskHandle``, publish sandboxed HTML app views with ``UIResource`` and ``UIToolMetadata``, advertise pre-connection metadata with ``ServerCard``, and bridge directly with Apple's on-device Foundation Models (<doc:FoundationModelsGuide>).
 
 ### Learn by Building
@@ -78,6 +78,7 @@ Ready to build something end to end? Follow the interactive tutorials in <doc:MC
 - <doc:LongRunningTasks> — Report progress and request mid-task user confirmation with ``TaskManager`` and ``TaskHandle``.
 - <doc:MCPApps> — Pair tools with sandboxed HTML views and Content Security Policies.
 - <doc:FoundationModelsIntegration> — Share `@Generable` tools between an on-device `LanguageModelSession` and an MCP server.
+- <doc:XPCServerAndClient> — Isolate MCP tool servers over native Apple XPC with `libxpc`-enforced peer requirements.
 
 For deeper reference guides with compiled examples (protocol mechanics, servers, clients, protocol versions, migration, testing, and troubleshooting), see the repository's [docs directory](https://github.com/modelcontextprotocol/swift-sdk/tree/main/docs).
 
