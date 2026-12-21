@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"req-1","method":"tools/call","params":{"name":"echo","arguments":{"msg":"hi","n":42,"f":0.5,"nested":[true,false,null]},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}},"requestState":null,"task":null,"extra":1}}

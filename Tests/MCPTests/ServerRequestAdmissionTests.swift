@@ -837,7 +837,7 @@ struct ServerRequestAdmissionTests {
         #expect(await server.listenRequestCount == 0)
     }
 
-    @Test("Batched listeners release application capacity after registration")
+    @Test("Batched subscriptions/listen is rejected with -32600 and releases application capacity")
     func batchedListenCapacity() async throws {
         let server = Server(name: "batch-listen", version: "1", capabilities: [.tools(listChanged: true)],
                             configuration: .init(maximumSubscriptionStreams: 1, maximumConcurrentRequests: 1))
@@ -849,15 +849,22 @@ struct ServerRequestAdmissionTests {
             MetaKey.protocolVersion: "2026-07-28", MetaKey.clientCapabilities: [:],
         ]]
         try await transport.feed(.array([["jsonrpc": "2.0", "id": "listen", "method": "subscriptions/listen", "params": params]]))
-        #expect(await eventually { await transport.outgoing(SubscriptionsAcknowledgedNotification.name) != nil })
-        #expect(await server.activeApplicationRequestCount == 0)
+        #expect(await eventually {
+            await transport.messages.contains {
+                $0.arrayValue?.first?.objectValue?["id"] == "listen"
+                    && $0.arrayValue?.first?.objectValue?["error"]?.objectValue?["code"] == -32600
+            }
+        })
+        #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        #expect(await server.openSubscriptionCount == 0)
         try await transport.feed(request("ordinary", stateless: true))
         let ordinary = try await reply("ordinary", from: transport)
         #expect(ordinary.objectValue?["result"] != nil)
         #expect(await eventually { await server.activeApplicationRequestCount == 0 })
         try await transport.feed(["jsonrpc": "2.0", "id": "second", "method": "subscriptions/listen", "params": params])
-        let second = try await reply("second", from: transport)
-        #expect(second.objectValue?["error"]?.objectValue?["code"] == -32600)
+        #expect(await eventually { await transport.outgoing(SubscriptionsAcknowledgedNotification.name) != nil })
+        #expect(await eventually { await server.activeApplicationRequestCount == 0 })
+        #expect(await server.openSubscriptionCount == 1)
     }
 
     @Test("Malformed fast-path parameters are decoded only after queued work is admitted")

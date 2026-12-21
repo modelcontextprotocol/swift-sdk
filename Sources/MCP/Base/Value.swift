@@ -62,9 +62,13 @@ public enum Value: Hashable, Sendable {
             let data = try Self.encodingDepth.withValue(0) {
                 try MCPJSON.makeEncoder().encode(value)
             }
-            self = try Self.decodingDepth.withValue(0) {
-                try Self.decodingDepthOffset.withValue(0) {
-                    try JSONDecoder().decode(Value.self, from: data)
+            if let parsed = MCPJSON.parseValue(data) {
+                self = parsed
+            } else {
+                self = try Self.decodingDepth.withValue(0) {
+                    try Self.decodingDepthOffset.withValue(0) {
+                        try MCPJSON.makeDecoder().decode(Value.self, from: data)
+                    }
                 }
             }
         }
@@ -415,8 +419,9 @@ extension Value {
 extension Value: Codable {
     /// Creates a value from a decoder.
     ///
-    /// The decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an object
-    /// and an array, in this order.
+    /// Decoders try `null`, `Bool`, `Int`, `Double`, `String`, an object and an
+    /// array, in this order (internal strict-JSON paths may reorder scalar probes
+    /// while preserving identical results for RFC 8259 JSON tokens).
     ///
     /// A string is always ``Value/string(_:)``, as written, including `data:`
     /// URLs. A number is an `Int` when it is a whole number in `Int`'s range,
@@ -434,43 +439,66 @@ extension Value: Codable {
 
         if container.decodeNil() {
             self = .null
+            return
+        }
+
+        if !decoder.userInfo.isEmpty, decoder.userInfo[MCPJSON.strictJSONKey] as? Bool == true {
+            // Strict JSON never coerces Bool/Int/Double into String or 0/1 into Bool, so
+            // probe String then Bool before numeric types to minimize speculative throws.
+            if let value = try? container.decode(String.self) {
+                self = .string(value)
+                return
+            } else if let value = try? container.decode(Bool.self) {
+                self = .bool(value)
+                return
+            } else if let value = try? container.decode(Int.self) {
+                self = .int(value)
+                return
+            } else if let value = try? container.decode(Double.self) {
+                self = .double(value)
+                return
+            }
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
+            return
         } else if let value = try? container.decode(Int.self) {
             self = .int(value)
+            return
         } else if let value = try? container.decode(Double.self) {
             self = .double(value)
+            return
         } else if let value = try? container.decode(String.self) {
             self = .string(value)
-        } else {
-            let current = Self.decodingDepth.get()
-            let nextDepth = (current > 0 ? current : (decoder.codingPath.count + Self.decodingDepthOffset.get())) + 1
-            guard nextDepth <= Self.maximumCodingDepth else {
-                throw DecodingError.dataCorrupted(
-                    DecodingError.Context(
-                        codingPath: decoder.codingPath,
-                        debugDescription:
-                            "Maximum JSON nesting depth of \(Self.maximumCodingDepth) exceeded"
-                    ))
+            return
+        }
+
+        let current = Self.decodingDepth.get()
+        let nextDepth = (current > 0 ? current : (decoder.codingPath.count + Self.decodingDepthOffset.get())) + 1
+        guard nextDepth <= Self.maximumCodingDepth else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(
+                    codingPath: decoder.codingPath,
+                    debugDescription:
+                        "Maximum JSON nesting depth of \(Self.maximumCodingDepth) exceeded"
+                ))
+        }
+        self = try Self.decodingDepth.withValue(nextDepth) {
+            do {
+                return .object(try container.decode([String: Value].self))
+            } catch DecodingError.typeMismatch(_, let context)
+                where context.codingPath.count <= decoder.codingPath.count
+            {
+                // Not a JSON object at this level; fall through to try an array.
             }
-            self = try Self.decodingDepth.withValue(nextDepth) {
-                do {
-                    return .object(try container.decode([String: Value].self))
-                } catch DecodingError.typeMismatch(_, let context)
-                    where context.codingPath.count <= decoder.codingPath.count
-                {
-                    // Not a JSON object at this level; fall through to try an array.
-                }
-                do {
-                    return .array(try container.decode([Value].self))
-                } catch DecodingError.typeMismatch(_, let context)
-                    where context.codingPath.count <= decoder.codingPath.count
-                {
-                    // Neither an object nor an array.
-                }
-                throw DecodingError.dataCorruptedError(
-                    in: container, debugDescription: "Value type not found")
+            do {
+                return .array(try container.decode([Value].self))
+            } catch DecodingError.typeMismatch(_, let context)
+                where context.codingPath.count <= decoder.codingPath.count
+            {
+                // Neither an object nor an array.
             }
+            throw DecodingError.dataCorruptedError(
+                in: container, debugDescription: "Value type not found")
         }
     }
 

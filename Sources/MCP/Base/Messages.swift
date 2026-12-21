@@ -32,9 +32,10 @@ extension Value: NotRequired {
 
 /// A method that can be used to send requests and receive responses.
 ///
-/// `Parameters` must encode as a JSON object. When the request carries
-/// `_meta`, the parameters are re-encoded through ``Value`` to merge it, so
-/// their numbers must fit `Int` or `Double`.
+/// `Parameters` must encode as a JSON object. For custom methods (and built-in
+/// methods without direct `_meta` merging), when the request carries `_meta`,
+/// the parameters are re-encoded through ``Value`` to merge it, so their
+/// numbers must fit `Int` or `Double`.
 ///
 /// Outside this module on Apple platforms, in a file that imports Foundation
 /// or SwiftUI, write `MCP.Method`: the Objective-C runtime declares a `Method`
@@ -150,8 +151,9 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// keys twice: equality with a request built without `meta` fails, and
     /// a key is removed from the wire only by clearing it in both.
     ///
-    /// When it is set, the parameters are re-encoded through ``Value``, so
-    /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
+    /// For custom methods, when `meta` is set, the parameters are re-encoded
+    /// through ``Value``, so an integer beyond `Int` or a decimal beyond
+    /// `Double` loses precision; most built-in methods merge `_meta` directly.
     public var meta: Metadata?
 
     init(
@@ -229,6 +231,25 @@ extension Empty: MetaMergingParameters {
     }
 }
 
+private enum AppendedMetaCodingKey: String, CodingKey {
+    case meta = "_meta"
+}
+
+/// A parameters struct whose `encode(to:)` writes a keyed JSON object and **never**
+/// encodes a `_meta` key of its own (types carrying a `meta: Metadata?` property MUST
+/// conform to ``MutableMetaParameters`` instead so own fields merge rather than being
+/// overwritten). Conforming types inherit direct `_meta` encoding without duplicating
+/// their `CodingKeys`.
+protocol PlainObjectMetaParameters: MetaMergingParameters {}
+
+extension PlainObjectMetaParameters {
+    func encode(to encoder: any Encoder, mergingMeta meta: Metadata) throws {
+        try encode(to: encoder)
+        var extra = encoder.container(keyedBy: AppendedMetaCodingKey.self)
+        try extra.encode(meta, forKey: .meta)
+    }
+}
+
 /// A method result that can encode itself directly with 2026-07-28 stateless annotations
 /// (`resultType`, `_meta.serverInfo`, and cache hints when applicable) without an
 /// intermediate `Value` round-trip.
@@ -236,17 +257,122 @@ protocol StatelessDirectEncodable: Encodable {
     func encodeWithStatelessAnnotation(
         to encoder: any Encoder,
         serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
         cacheHint: CacheHint?
     ) throws
+}
+
+/// Applies `serverInfoValue` (using pre-built `serverInfoMeta` when `meta == nil` to avoid
+/// allocating a new dictionary) without overwriting a handler-supplied `serverInfo`.
+func applyStatelessServerInfo(
+    value serverInfoValue: Value?,
+    cachedMeta serverInfoMeta: Metadata?,
+    to meta: inout Metadata?
+) {
+    guard let serverInfoValue else { return }
+    if meta == nil {
+        meta = serverInfoMeta ?? Metadata(fields: [MetaKey.serverInfo: serverInfoValue])
+    } else if meta?.fields[MetaKey.serverInfo] == nil {
+        meta?.fields[MetaKey.serverInfo] = serverInfoValue
+    }
+}
+
+private enum StatelessResultTypeCodingKey: String, CodingKey {
+    case resultType
+}
+
+private enum StatelessEmptyResultCodingKeys: String, CodingKey {
+    case resultType
+    case meta = "_meta"
+}
+
+extension Empty: StatelessDirectEncodable {
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
+        cacheHint: CacheHint?
+    ) throws {
+        var container = encoder.container(keyedBy: StatelessEmptyResultCodingKeys.self)
+        try container.encode(ResultType.complete, forKey: .resultType)
+        if let meta = serverInfoMeta ?? serverInfoValue.map({ Metadata(fields: [MetaKey.serverInfo: $0]) }) {
+            try container.encode(meta, forKey: .meta)
+        }
+    }
+}
+
+/// A non-cacheable result whose `resultType` is always `.complete` and whose `_meta` lives in `var meta: Metadata?`.
+protocol SimpleStatelessResult: StatelessDirectEncodable {
+    var meta: Metadata? { get set }
+}
+
+extension SimpleStatelessResult {
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
+        cacheHint: CacheHint?
+    ) throws {
+        var copy = self
+        applyStatelessServerInfo(value: serverInfoValue, cachedMeta: serverInfoMeta, to: &copy.meta)
+        try copy.encode(to: encoder)
+        var extra = encoder.container(keyedBy: StatelessResultTypeCodingKey.self)
+        try extra.encode(ResultType.complete, forKey: .resultType)
+    }
+}
+
+/// A cacheable result whose `resultType` is always `.complete` and whose `_meta` lives in `var meta: Metadata?`.
+protocol CacheableStatelessResult: StatelessDirectEncodable, CacheableResult {
+    var meta: Metadata? { get set }
+}
+
+extension CacheableStatelessResult {
+    func encodeWithStatelessAnnotation(
+        to encoder: any Encoder,
+        serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
+        cacheHint: CacheHint?
+    ) throws {
+        var copy = self
+        applyStatelessServerInfo(value: serverInfoValue, cachedMeta: serverInfoMeta, to: &copy.meta)
+        if let cacheHint {
+            if copy.timeToLive == nil {
+                copy.timeToLive = cacheHint.timeToLive
+            }
+            if copy.cacheScope == nil {
+                copy.cacheScope = cacheHint.scope
+            }
+        }
+        try copy.encode(to: encoder)
+        var extra = encoder.container(keyedBy: StatelessResultTypeCodingKey.self)
+        try extra.encode(ResultType.complete, forKey: .resultType)
+    }
 }
 
 /// Annotation parameters applied when encoding a 2026-07-28 stateless response directly.
 struct StatelessResponseAnnotation: Sendable {
     let serverInfo: Implementation
     let serverInfoValue: Value?
+    let serverInfoMeta: Metadata?
     let method: String
     let cacheHint: CacheHint
     let isCacheable: Bool
+
+    init(
+        serverInfo: Implementation,
+        serverInfoValue: Value?,
+        serverInfoMeta: Metadata? = nil,
+        method: String,
+        cacheHint: CacheHint,
+        isCacheable: Bool
+    ) {
+        self.serverInfo = serverInfo
+        self.serverInfoValue = serverInfoValue
+        self.serverInfoMeta = serverInfoMeta ?? serverInfoValue.map { Metadata(fields: [MetaKey.serverInfo: $0]) }
+        self.method = method
+        self.cacheHint = cacheHint
+        self.isCacheable = isCacheable
+    }
 }
 
 /// Outcome of invoking a `RequestHandlerBox` via its direct-encoding fast path.
@@ -260,11 +386,15 @@ enum EncodedHandlerResponse: Sendable {
 private struct StatelessAnnotatedResultBox: Encodable {
     let result: any StatelessDirectEncodable
     let serverInfoValue: Value?
+    let serverInfoMeta: Metadata?
     let cacheHint: CacheHint?
 
     func encode(to encoder: any Encoder) throws {
         try result.encodeWithStatelessAnnotation(
-            to: encoder, serverInfoValue: serverInfoValue, cacheHint: cacheHint)
+            to: encoder,
+            serverInfoValue: serverInfoValue,
+            serverInfoMeta: serverInfoMeta,
+            cacheHint: cacheHint)
     }
 }
 
@@ -273,6 +403,7 @@ private struct DirectAnnotatedResponse: Encodable {
     let id: ID
     let result: any StatelessDirectEncodable
     let serverInfoValue: Value?
+    let serverInfoMeta: Metadata?
     let cacheHint: CacheHint?
 
     private enum CodingKeys: String, CodingKey {
@@ -285,7 +416,10 @@ private struct DirectAnnotatedResponse: Encodable {
         try container.encode(id, forKey: .id)
         try container.encode(
             StatelessAnnotatedResultBox(
-                result: result, serverInfoValue: serverInfoValue, cacheHint: cacheHint),
+                result: result,
+                serverInfoValue: serverInfoValue,
+                serverInfoMeta: serverInfoMeta,
+                cacheHint: cacheHint),
             forKey: .result)
     }
 }
@@ -385,10 +519,23 @@ extension Request {
 /// A type-erased request for request/response handling
 typealias AnyRequest = Request<AnyMethod>
 
+/// A method whose JSON-RPC request can be decoded directly from raw UTF-8 JSON bytes
+/// without `JSONDecoder` overhead, returning `nil` to fall back to `JSONDecoder` for
+/// unusual fields or error diagnostics.
+protocol RawJSONRequestDecodable: Method {
+    static func decodeRequestFromRawJSON(_ data: Data) -> Request<Self>?
+}
+
+private func decodeRawJSONRequest<T: RawJSONRequestDecodable, M: Method>(
+    _ type: T.Type, from data: Data, as _: Request<M>.Type
+) -> Request<M>? {
+    type.decodeRequestFromRawJSON(data) as? Request<M>
+}
+
 extension AnyRequest {
     init<T: Method>(_ request: Request<T>) throws {
         let encoder = MCPJSON.makeEncoder()
-        let decoder = JSONDecoder()
+        let decoder = MCPJSON.makeDecoder()
 
         let data = try encoder.encode(request)
         self = try decoder.decode(AnyRequest.self, from: data)
@@ -430,13 +577,19 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
     ) {
         self._call = { request, context in
             let encoder = MCPJSON.makeEncoder()
-            let decoder = JSONDecoder()
 
             // Create a concrete request from the type-erased one.
             let data = try encoder.encode(request)
             let typedRequest: Request<M>
             do {
-                typedRequest = try decoder.decode(Request<M>.self, from: data)
+                if let fastMethod = M.self as? any RawJSONRequestDecodable.Type,
+                    let fastDecoded = decodeRawJSONRequest(fastMethod, from: data, as: Request<M>.self)
+                {
+                    typedRequest = fastDecoded
+                } else {
+                    let decoder = MCPJSON.makeDecoder()
+                    typedRequest = try decoder.decode(Request<M>.self, from: data)
+                }
             } catch {
                 throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
             }
@@ -454,7 +607,6 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
         }
 
         self._callEncoded = { rawData, request, context, annotation in
-            let decoder = JSONDecoder()
             let requestData: Data
             if let rawData {
                 requestData = rawData
@@ -465,10 +617,17 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
             }
 
             let typedRequest: Request<M>
-            do {
-                typedRequest = try decoder.decode(Request<M>.self, from: requestData)
-            } catch {
-                throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
+            if let fastMethod = M.self as? any RawJSONRequestDecodable.Type,
+                let fastDecoded = decodeRawJSONRequest(fastMethod, from: requestData, as: Request<M>.self)
+            {
+                typedRequest = fastDecoded
+            } else {
+                let decoder = MCPJSON.makeDecoder()
+                do {
+                    typedRequest = try decoder.decode(Request<M>.self, from: requestData)
+                } catch {
+                    throw MCPError.invalidParams("Invalid params for \(M.name)\(Self.problem(in: error))")
+                }
             }
 
             let response = try await handler(typedRequest, context)
@@ -486,6 +645,7 @@ struct RequestHandlerBox<Context: Sendable>: Sendable {
                         id: id,
                         result: direct,
                         serverInfoValue: annotation.serverInfoValue,
+                        serverInfoMeta: annotation.serverInfoMeta,
                         cacheHint: annotation.isCacheable ? annotation.cacheHint : nil)
                     return .encoded(try sortedEncoder.encode(envelope))
                 }
@@ -852,7 +1012,7 @@ struct NotificationHandlerBox: Sendable {
         self._call = { notification in
             // Create a concrete notification from the type-erased one
             let data = try MCPJSON.makeEncoder().encode(notification)
-            let typedNotification = try JSONDecoder().decode(Message<N>.self, from: data)
+            let typedNotification = try MCPJSON.makeDecoder().decode(Message<N>.self, from: data)
 
             try await handler(typedNotification)
         }

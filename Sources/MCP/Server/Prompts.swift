@@ -523,6 +523,11 @@ extension GetPrompt.Result: InputRequiringResult {
     var hasContent: Bool { !messages.isEmpty || description != nil }
 }
 
+extension ListPrompts.Parameters: PlainObjectMetaParameters {}
+extension ListPrompts.Result: CacheableStatelessResult {}
+
+extension GetPrompt.Parameters: PlainObjectMetaParameters {}
+
 extension GetPrompt.Result: StatelessDirectEncodable {
     private enum StatelessAnnotationKeys: String, CodingKey {
         case resultType
@@ -531,16 +536,11 @@ extension GetPrompt.Result: StatelessDirectEncodable {
     func encodeWithStatelessAnnotation(
         to encoder: any Encoder,
         serverInfoValue: Value?,
+        serverInfoMeta: Metadata?,
         cacheHint: CacheHint?
     ) throws {
         var copy = self
-        if let serverInfoValue {
-            var fields = copy.meta?.fields ?? [:]
-            if fields[MetaKey.serverInfo] == nil {
-                fields[MetaKey.serverInfo] = serverInfoValue
-                copy.meta = Metadata(fields: fields)
-            }
-        }
+        applyStatelessServerInfo(value: serverInfoValue, cachedMeta: serverInfoMeta, to: &copy.meta)
         try copy.encode(to: encoder)
         if copy.resultType != .inputRequired {
             var extra = encoder.container(keyedBy: StatelessAnnotationKeys.self)
