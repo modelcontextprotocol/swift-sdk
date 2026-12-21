@@ -8,6 +8,8 @@ struct ToolRegistry: Sendable {
         var tool: Tool
         let toolInfo: Server.ToolInfo
         let hasHeaderAnnotation: Bool
+        /// The tool's compiled schemas; `nil` when the server has no validator.
+        let schemaChecks: ToolSchemaChecks?
         let handler: @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     }
 
@@ -50,6 +52,7 @@ struct ToolRegistry: Sendable {
 
     mutating func register(
         _ tool: Tool,
+        schemaChecks: ToolSchemaChecks? = nil,
         handler: @escaping @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     ) -> UInt64 {
         nextID &+= 1
@@ -78,7 +81,7 @@ struct ToolRegistry: Sendable {
         }
         entries[key] = Entry(
             id: id, tool: tool, toolInfo: toolInfo,
-            hasHeaderAnnotation: hasHeaderAnnotation, handler: handler)
+            hasHeaderAnnotation: hasHeaderAnnotation, schemaChecks: schemaChecks, handler: handler)
         return id
     }
 
@@ -349,7 +352,46 @@ extension Server {
         if callContext.requestState == nil {
             callContext.requestState = params.requestState
         }
-        return try await entry.handler(params, callContext, logger)
+        guard let checks = entry.schemaChecks else {
+            return try await entry.handler(params, callContext, logger)
+        }
+        return try await Self.callValidated(entry, checks: checks, params: params, context: callContext, logger: logger)
+    }
+
+    /// Runs a registered tool between its schema checks, off the server's actor.
+    private static func callValidated(
+        _ entry: ToolRegistry.Entry,
+        checks: ToolSchemaChecks,
+        params: CallTool.Parameters,
+        context: HandlerContext,
+        logger: Logger?
+    ) async throws -> CallTool.Result {
+        var callContext = context
+        let toolName = params.name
+        // An unusable schema is the server's fault and a retry cannot fix it: -32603.
+        if let (kind, error) = checks.unusable {
+            logger?.error(
+                "A tool schema cannot be used",
+                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "schema": "\(kind)", "error": "\(error)"])
+            throw MCPError.internalError("Tool schema cannot be used")
+        }
+        if let message = checks.checkArguments(params.arguments, tool: toolName) {
+            return try await deliverToolErrorResult(.error(message), context: callContext)
+        }
+        let objectOnly = !(context.profile?.usesResultType ?? false)
+        // A task-backed call is checked in runAsTask, when its work finishes.
+        // A result that breaks the tool's own output schema is a server fault, not a tool
+        // error the model could retry: -32603 with a generic message, the issues in the log.
+        callContext.toolResultCheck = { result throws(MCPError) in
+            guard let issues = checks.checkResult(result, objectOnly: objectOnly) else { return result }
+            logger?.error(
+                "Tool result does not match its output schema",
+                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "issues": "\(issues.prefix(20))"])
+            throw MCPError.internalError("Tool result does not match its output schema")
+        }
+        let result = try await entry.handler(params, callContext, logger)
+        guard let check = callContext.toolResultCheck else { return result }
+        return try check(result)
     }
 
     // MARK: - Internal helpers
@@ -364,7 +406,15 @@ extension Server {
             )
         }
 
-        let id = toolRegistry.register(tool, handler: handler)
+        let checks = schemaValidator.map { ToolSchemaChecks(tool: tool, validator: $0) }
+        if let (kind, error) = checks?.unusable {
+            // Tools are usually added before start(), when there is no logger yet;
+            // logRegistryWarning keeps the message until there is one.
+            logRegistryWarning(
+                "The \(kind) schema of tool \"\(MCPRequestHeaders.sanitized(tool.name))\" cannot be used (\(error)); calls to the tool will fail with -32603."
+            )
+        }
+        let id = toolRegistry.register(tool, schemaChecks: checks, handler: handler)
         if derivesCapabilities {
             capabilities.tools = .init(listChanged: true)
         }

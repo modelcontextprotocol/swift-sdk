@@ -190,7 +190,7 @@ A change that implements a SEP updates its row.
 | 1319 | Request payloads decoupled from method definitions | Standards | Not applicable | A schema refactor. The SDK already models each method's `Parameters` as its own type (`Method`). |
 | 1330 | Elicitation enum schemas | Standards | Implemented | The requested schema is `Value`; conformance `elicitation-sep1330-*` |
 | 1577 | Sampling with tools | Standards | Implemented | `HandlerContext.requestSampling(...tools:toolChoice:...)`, `Server.requestSampling(...tools:toolChoice:...)`, and sampling input requests; `sampling.tools` and `sampling.context` checks at both eras; the rules for tool uses and tool results, checked by server and client. [Sampling with tools](docs/server.md#sampling-with-tools) |
-| 1613 | JSON Schema 2020-12 as the default dialect | Standards | Partial | Schemas are `Value`. The SDK does not validate them. |
+| 1613 | JSON Schema 2020-12 as the default dialect | Standards | Partial | Schemas are `Value`. Validation available opt-in with an application-supplied engine (`JSONSchemaEngine`); the SDK ships none. [Schema validation](docs/server.md#schema-validation) |
 | 1686 | Tasks (2025-11-25) | Standards | Implemented | [Tasks](#tasks) |
 | 1699 | SSE polling through server-side disconnect | Standards | Implemented | `HTTPClientTransport` resumes a closed stream with a GET and its last event ID; `StatefulHTTPServerTransport` sends priming events (`retryInterval`) |
 | 1730 | SDK tiering | Standards | Not applicable | Asks something of the SDK project, which the tooling meets: `scripts/run-conformance.sh --requirements <revision>` scores the tier sets, and CI gates on them. |
@@ -199,7 +199,7 @@ A change that implements a SEP updates its row.
 | 1932 | DPoP | Not in the index | Implemented | [Authorization](#authorization) |
 | 1933 | Workload identity federation | Not in the index | Implemented | [Authorization](#authorization) |
 | 2085 | Governance succession and amendment | Process | Not applicable | Governance. |
-| 2106 | `inputSchema` and `outputSchema` as JSON Schema 2020-12 | Standards | Partial | Schemas are `Value`, so any keyword is kept, and the client never fetches a network `$ref`. The SDK does not resolve `$ref` or bound composition keywords, because it does not validate. |
+| 2106 | `inputSchema` and `outputSchema` as JSON Schema 2020-12 | Standards | Partial | Schemas are `Value`, so any keyword is kept, and the client never fetches a network `$ref`. Validation available opt-in with an application-supplied engine: the server checks registered tools' arguments and results, refuses network `$ref` and bounds schema depth itself; resolving and bounding the rest is the engine's contract. The client does not validate yet. |
 | 2127 | Server Cards | Extensions | Implemented | [Server Cards](#server-cards); no AI Catalog discovery |
 | 2133 | Extensions | Standards | Implemented | `extensions` on both capability structs |
 | 2148 | Contributor ladder | Process | Not applicable | Governance. |

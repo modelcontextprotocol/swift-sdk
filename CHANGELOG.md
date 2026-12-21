@@ -405,6 +405,10 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Features
 
+- Add opt-in JSON Schema validation for registered tools (SEP-2106, [#233](https://github.com/modelcontextprotocol/swift-sdk/issues/233)):
+  pass a `JSONSchemaEngine` as `schemaValidator` to `Server.init`. Invalid arguments become
+  tool errors, results that break `outputSchema` and unusable schemas become -32603, and the
+  SDK refuses network `$ref` before the engine sees a schema. The SDK ships no engine.
 - Add opt-in server request admission with `maximumConcurrentRequests` and
   `maximumQueuedRequests`, bounded FIFO waiting, and independent ping capacity.
 - Configure received-message limits on `StdioTransport` and `HTTPClientTransport` with

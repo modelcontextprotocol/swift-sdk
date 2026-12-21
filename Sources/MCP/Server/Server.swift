@@ -944,6 +944,9 @@ public actor Server {
     /// Runs before requests not covered by an initialized session; set at `Server.init`.
     private let admissionCheck: AdmissionCheck?
 
+    /// Checks tool arguments and results against their schemas; `nil` when off.
+    nonisolated let schemaValidator: (any JSONSchemaEngine)?
+
     /// A check that runs before requests not covered by an initialized session, with the
     /// request's context. Throwing refuses the request: an ``MCPError`` is sent as is, any other
     /// error as -32600.
@@ -1021,7 +1024,47 @@ public actor Server {
             capabilities: capabilities,
             configuration: configuration,
             requestStateProtection: requestStateProtection,
-            admissionCheck: admissionCheck
+            admissionCheck: admissionCheck,
+            schemaValidator: nil
+        )
+    }
+
+    /// Creates a server that checks tool arguments and results against their schemas.
+    ///
+    /// The same as ``init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
+    /// plus `schemaValidator`.
+    ///
+    /// - Parameters:
+    ///   - name: The server's implementation name.
+    ///   - version: The server's implementation version.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    ///   - schemaValidator: The JSON Schema engine that registered tools use to check
+    ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
+    public init(
+        name: String,
+        version: String,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities? = nil,
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil,
+        schemaValidator: (any JSONSchemaEngine)?
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck,
+            schemaValidator: schemaValidator
         )
     }
 
@@ -1064,6 +1107,44 @@ public actor Server {
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
     ) {
+        self.init(
+            info: info,
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck,
+            schemaValidator: nil
+        )
+    }
+
+    /// Creates a server that checks tool arguments and results against their schemas.
+    ///
+    /// The same as ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
+    /// plus `schemaValidator`.
+    ///
+    /// - Parameters:
+    ///   - info: The server's name, version, and display details.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    ///   - schemaValidator: The JSON Schema engine that registered tools use to check
+    ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
+    public init(
+        info: Implementation,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities? = nil,
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil,
+        schemaValidator: (any JSONSchemaEngine)?
+    ) {
+        self.schemaValidator = schemaValidator
         self.info = info
         let serverInfoValue = try? Value(encoding: info)
         self.encodedServerInfoValue = serverInfoValue
