@@ -2758,5 +2758,95 @@ struct HTTPClientConnectionLimitTests {
             await transport.disconnect()
             _ = try? await reader.value
         }
+
+        @Test(
+            "Cancellation during SSE event delivery throws CancellationError without yielding or committing initialize session",
+            .timeLimit(.minutes(2)))
+        func cancellationDuringSSEEventThrowsAndDoesNotCommitInitialize() async throws {
+            final class CancelOnStoredEventIDHandler: LogHandler, Sendable {
+                private let state = Mutex<(metadata: Logger.Metadata, logLevel: Logger.Level)>(([:], .debug))
+                var metadata: Logger.Metadata {
+                    get { state.withLock { $0.metadata } }
+                    set { state.withLock { $0.metadata = newValue } }
+                }
+                var logLevel: Logger.Level {
+                    get { state.withLock { $0.logLevel } }
+                    set { state.withLock { $0.logLevel = newValue } }
+                }
+                subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+                    get { state.withLock { $0.metadata[key] } }
+                    set { state.withLock { $0.metadata[key] = newValue } }
+                }
+                func log(event: LogEvent) {
+                    guard "\(event.message)" == "Stored event ID for resumability" else { return }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+
+            let testURL = URL(string: "http://127.0.0.1:9/mcp")!
+            let key = UUID().uuidString
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [IsolatedMockURLProtocol.self]
+            configuration.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: key]
+
+            let sseBody =
+                "id: e1\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"serverInfo\":{\"name\":\"srv\",\"version\":\"1\"}}}\n\n"
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                (
+                    HTTPURLResponse(
+                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "text/event-stream",
+                            HTTPHeaderName.sessionID: "sess-cancelled-init",
+                        ])!,
+                    Data(sseBody.utf8)
+                )
+            }
+
+            let logger = Logger(label: "mcp.test.sse.cancel") { _ in CancelOnStoredEventIDHandler() }
+            let transport = HTTPClientTransport(
+                endpoint: testURL, configuration: configuration, opensStandaloneStream: false,
+                protocolVersion: Version.v2025_11_25, logger: logger)
+            try await transport.connect()
+
+            let received = Mutex<[Data]>([])
+            let reader = Task {
+                for try await message in await transport.receive() {
+                    received.withLock { $0.append(message) }
+                }
+            }
+            defer { reader.cancel() }
+
+            let initRequest = Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                    .utf8)
+            let initSend = Task { try await transport.send(initRequest) }
+            await #expect(throws: CancellationError.self) {
+                try await initSend.value
+            }
+            #expect(await transport.sessionID == nil)
+
+            // Non-initialize SSE request cancelled after event ID storage must also throw
+            // CancellationError (exercising processSSE's post-callback cancellation check)
+            // instead of returning normally while dropping the response.
+            let pingSSEBody = "id: e2\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n\n"
+            await IsolatedMockURLProtocol.setHandler(key: key) { _ in
+                (
+                    HTTPURLResponse(
+                        url: testURL, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: ["Content-Type": "text/event-stream"])!,
+                    Data(pingSSEBody.utf8)
+                )
+            }
+            let pingRequest = Data(#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#.utf8)
+            let pingSend = Task { try await transport.send(pingRequest) }
+            await #expect(throws: CancellationError.self) {
+                try await pingSend.value
+            }
+
+            await transport.disconnect()
+            _ = try? await reader.value
+            #expect(received.withLock { $0 }.isEmpty)
+        }
     }
 #endif

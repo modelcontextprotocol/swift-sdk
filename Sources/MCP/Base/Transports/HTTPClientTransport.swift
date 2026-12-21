@@ -1990,15 +1990,18 @@ public actor HTTPClientTransport: Transport {
                                 streamToken: initializeStreamToken)
                         },
                     onResponse: { id, data in
-                        guard id == awaited else { return }
-                        responded = true
+                        guard id == awaited else { return false }
                         if isCandidateInitializeReply,
                             Self.isSuccessfulInitializeResponse(data, for: id)
                         {
+                            try await self.beginAwaitingInitialized(
+                                newSessionID: pendingInitializeSessionID, for: message, delivering: data)
                             initializeSucceeded = true
-                            await self.beginAwaitingInitialized(
-                                newSessionID: pendingInitializeSessionID, for: message)
+                            responded = true
+                            return true
                         }
+                        responded = true
+                        return false
                     })
             } catch where awaited != nil && lastEventID != nil && !Task.isCancelled
                 && !streamingSession.lifetime.isInvalidated && !Self.isOversizedEvent(error)
@@ -2032,10 +2035,12 @@ public actor HTTPClientTransport: Transport {
                         onMatchingResponse: !isCandidateInitializeReply
                             ? nil
                             : { data, replySessionID in
-                                guard Self.isSuccessfulInitializeResponse(data, for: awaited) else { return }
+                                guard Self.isSuccessfulInitializeResponse(data, for: awaited) else { return false }
+                                try await self.beginAwaitingInitialized(
+                                    newSessionID: pendingInitializeSessionID ?? replySessionID, for: message,
+                                    delivering: data)
                                 initializeSucceeded = true
-                                await self.beginAwaitingInitialized(
-                                    newSessionID: pendingInitializeSessionID ?? replySessionID, for: message)
+                                return true
                             })
                 } catch {
                     if let initializeStreamToken {
@@ -2068,18 +2073,19 @@ public actor HTTPClientTransport: Transport {
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             logger.trace("Received JSON response", metadata: ["size": "\(buffer.count)"])
+            var deliveredInitializeResult = false
             if isCandidateInitializeReply, let requestID = message.requestID {
                 if Self.isSuccessfulInitializeResponse(buffer, for: requestID) {
-                    await beginAwaitingInitialized(newSessionID: pendingInitializeSessionID, for: message)
-                    guard !streamingSession.lifetime.isInvalidated else {
-                        throw MCPError.connectionClosed
-                    }
-                    try Task.checkCancellation()
+                    try await beginAwaitingInitialized(
+                        newSessionID: pendingInitializeSessionID, for: message, delivering: buffer)
+                    deliveredInitializeResult = true
                 } else if pendingInitializeSessionID != nil {
                     logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
                 }
             }
-            messageContinuation.yield(buffer)
+            if !deliveredInitializeResult {
+                messageContinuation.yield(buffer)
+            }
         } else if httpResponse.statusCode != 202 || message.requestID != nil {
             // 202 Accepted has no body: how a server accepts a notification or a response.
             // A request is owed JSON or SSE.
@@ -2116,41 +2122,52 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Transitions handshake state to `.awaitingInitialized`, records any session ID
-    /// assigned by the `initialize` reply, and replaces an already-open standalone GET
-    /// stream from a superseded session. Awaited on the actor right before yielding a
-    /// verified JSON-RPC `result` for `POST initialize`.
-    private func beginAwaitingInitialized(newSessionID: String?, for message: OutgoingMessage) {
-        guard isConnected, !Task.isCancelled, acceptsSessionID(inReplyTo: message) else { return }
-        let replaceOpenStreamAfterInitialize =
-            standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
-        handshakeGeneration &+= 1
-        handshakeState = .awaitingInitialized
-        handshakeAuthRequestID = message.requestID
-        awaitingInitializedTimedOut = false
-        awaitingInitializedSignal?.signal()
-        awaitingInitializedSignal = SessionIDSignal()
-        clearInitializedInFlight()
-        acceptedStandaloneStreamBinding = nil
-        lastEventID = nil
-        if let newSessionID {
-            self.sessionID = newSessionID
-            logger.debug("Session ID received")
+    /// assigned by the `initialize` reply, replaces an already-open standalone GET
+    /// stream from a superseded session, and yields the verified `InitializeResult`
+    /// payload in the same actor turn so cancellation cannot commit handshake state
+    /// without delivering the response.
+    private func beginAwaitingInitialized(
+        newSessionID: String?,
+        for message: OutgoingMessage,
+        delivering data: Data
+    ) throws {
+        guard isConnected else {
+            throw MCPError.connectionClosed
         }
-        if replaceOpenStreamAfterInitialize {
-            // Stop an open standalone stream from a superseded session immediately so it
-            // cannot deliver events for the old session while awaiting notifications/initialized.
-            streamingTask?.cancel()
-            streamingTask = nil
-            standaloneStreamExited = false
-            standaloneStreamHasDispatchedGET = false
-            standaloneStreamOpen = false
+        try Task.checkCancellation()
+        if acceptsSessionID(inReplyTo: message) {
+            let replaceOpenStreamAfterInitialize =
+                standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
+            handshakeGeneration &+= 1
+            handshakeState = .awaitingInitialized
+            handshakeAuthRequestID = message.requestID
+            awaitingInitializedTimedOut = false
+            awaitingInitializedSignal?.signal()
+            awaitingInitializedSignal = SessionIDSignal()
+            clearInitializedInFlight()
             acceptedStandaloneStreamBinding = nil
-            startStreamingIfNeeded()
-        } else {
-            // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
-            // directly to awaitingInitializedSignal with a single timeout.
-            sessionIDSignal.signal()
+            lastEventID = nil
+            if let newSessionID {
+                self.sessionID = newSessionID
+                logger.debug("Session ID received")
+            }
+            if replaceOpenStreamAfterInitialize {
+                // Stop an open standalone stream from a superseded session immediately so it
+                // cannot deliver events for the old session while awaiting notifications/initialized.
+                streamingTask?.cancel()
+                streamingTask = nil
+                standaloneStreamExited = false
+                standaloneStreamHasDispatchedGET = false
+                standaloneStreamOpen = false
+                acceptedStandaloneStreamBinding = nil
+                startStreamingIfNeeded()
+            } else {
+                // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
+                // directly to awaitingInitializedSignal with a single timeout.
+                sessionIDSignal.signal()
+            }
         }
+        messageContinuation.yield(data)
     }
 
     /// Whether `data` is a JSON-RPC 2.0 `result` response (with an object `result`
@@ -3266,7 +3283,7 @@ public actor HTTPClientTransport: Transport {
         sessionIDOverride: String? = nil,
         latchResumedSessionID: Bool = false,
         onBeforeYieldMessage: ((Data, String?) async -> Void)? = nil,
-        onMatchingResponse: ((Data, String?) async -> Void)? = nil
+        onMatchingResponse: ((Data, String?) async throws -> Bool)? = nil
     ) async throws {
         let config = await resumptionConfig
         guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return }
@@ -3380,12 +3397,13 @@ public actor HTTPClientTransport: Transport {
                         { data in await callback(data, activeSessionIDOverride) }
                     },
                     onResponse: { responseID, data in
-                        guard responseID == id else { return }
+                        guard responseID == id else { return false }
+                        let delivered = try await onMatchingResponse?(data, activeSessionIDOverride) ?? false
                         responded = true
-                        await onMatchingResponse?(data, activeSessionIDOverride)
+                        return delivered
                     })
             } catch {
-                if Task.isCancelled { return }
+                if Task.isCancelled || streamingSession.lifetime.isInvalidated { return }
                 // The replay would fail the same way.
                 if Self.isOversizedEvent(error) { throw error }
                 logger.debug("Resumed response stream failed", metadata: ["error": "\(LogRedaction.error(error))"])
@@ -3483,13 +3501,14 @@ public actor HTTPClientTransport: Transport {
     /// `onRetry` see each event's `id` (empty when the event resets it) and
     /// `retry`, `onMessage` each message, `onBeforeYieldMessage` each payload
     /// before yielding, and `onResponse` the ID and raw payload of each
-    /// response when `until` is set. With `until`, once that response is
-    /// delivered reading drains to EOF for up to `eofGraceTimeout`
-    /// (cancelling immediately on any trailing event) so HTTP/1.1 keep-alive
-    /// connections are reused cleanly. Messages are only parsed for their ID
-    /// when `until` is set. Returns whether any event arrived. A line or event
-    /// over the configured limit throws `MCPError.internalError` with a
-    /// limit-specific diagnostic.
+    /// response when `until` is set (returning `true` when `onResponse`
+    /// already delivered the payload to `messageContinuation`). With `until`,
+    /// once that response is delivered reading drains to EOF for up to
+    /// `eofGraceTimeout` (cancelling immediately on any trailing event) so
+    /// HTTP/1.1 keep-alive connections are reused cleanly. Messages are only
+    /// parsed for their ID when `until` is set. Returns whether any event
+    /// arrived. A line or event over the configured limit throws
+    /// `MCPError.internalError` with a limit-specific diagnostic.
     @discardableResult
     private nonisolated func processSSE(
         _ stream: ResponseBody,
@@ -3500,7 +3519,7 @@ public actor HTTPClientTransport: Transport {
         onRetry: (Int) -> Void = { _ in },
         onMessage: () -> Void = {},
         onBeforeYieldMessage: ((Data) async -> Void)? = nil,
-        onResponse: (ID, Data) async -> Void = { _, _ in }
+        onResponse: (ID, Data) async throws -> Bool = { _, _ in false }
     ) async throws -> Bool {
         logger.debug("📥 Starting SSE event processing")
         var eventCount = 0
@@ -3515,7 +3534,7 @@ public actor HTTPClientTransport: Transport {
 
                 if Task.isCancelled {
                     logger.debug("⏹️ SSE processing cancelled", metadata: ["eventsProcessed": "\(eventCount)"])
-                    break
+                    throw CancellationError()
                 }
 
                 logger.trace(
@@ -3546,20 +3565,21 @@ public actor HTTPClientTransport: Transport {
                     if let onBeforeYieldMessage {
                         await onBeforeYieldMessage(data)
                     }
+                    var alreadyDelivered = false
                     var delivered: ID?
                     if responseID != nil,
                         let id = Self.answeredRequestID(in: data)
                     {
-                        await onResponse(id, data)
+                        alreadyDelivered = try await onResponse(id, data)
                         delivered = id
                     }
-                    guard !streamingSession.lifetime.isInvalidated else {
-                        throw MCPError.connectionClosed
+                    if !alreadyDelivered {
+                        guard !streamingSession.lifetime.isInvalidated else {
+                            throw MCPError.connectionClosed
+                        }
+                        try Task.checkCancellation()
+                        messageContinuation.yield(data)
                     }
-                    if Task.isCancelled {
-                        break
-                    }
-                    messageContinuation.yield(data)
                     if let responseID, delivered == responseID {
                         if !stream.isCompleted {
                             if let onBeforeDrain = eofDrainHooks?.onBeforeDrain {
