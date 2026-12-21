@@ -4076,7 +4076,7 @@ public actor Client {
                     "Failed to decode queued notification",
                     metadata: [
                         "queue": kind == .general ? "general" : "progress",
-                        "error": "\(error)",
+                        "error": "\(LogRedaction.error(error))",
                     ]
                 )
                 message = nil
@@ -4170,7 +4170,7 @@ public actor Client {
                     "Dropped incoming notification because client notification queue is full",
                     metadata: [
                         "queue": "general",
-                        "method": "\(message.method)",
+                        "method": "\(LogRedaction.peerText(message.method))",
                         "capacity": "\(Self.notificationQueueCapacity)",
                         "byteCapacity": "\(liveNotificationQueueByteCapacity)",
                     ]
@@ -4184,7 +4184,7 @@ public actor Client {
                     "Dropped incoming progress notification because client progress queue is full",
                     metadata: [
                         "queue": "progress",
-                        "method": "\(message.method)",
+                        "method": "\(LogRedaction.peerText(message.method))",
                         "capacity": "\(Self.notificationQueueCapacity)",
                         "byteCapacity": "\(liveNotificationQueueByteCapacity)",
                     ]
