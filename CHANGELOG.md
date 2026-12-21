@@ -23,6 +23,9 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 - `StatelessHTTPServerTransport.send(_:options:)` now throws `MCPError.internalError(_:)` when
   sending a server-to-client request to a client that did not accept `text/event-stream`, or when
   pending server-to-client requests fill the exchange's SSE output buffer (1,024 messages or 16 MiB).
+- Batched `subscriptions/listen` requests on `Server` are now rejected with `-32600`
+  (`invalidRequest`) instead of opening a streaming subscription inside a JSON-RPC batch and
+  hanging sibling items in the batch.
 
 ## 1.0.0
 
@@ -529,9 +532,6 @@ Behavior that can break working code ([docs/migration.md](docs/migration.md#beha
 
 ### Fixes
 
-- Batched `subscriptions/listen` requests on `Server` are now rejected with `-32600`
-  (`invalidRequest`) instead of opening a streaming subscription inside a JSON-RPC batch and
-  hanging sibling items in the batch.
 - `HTTPClientTransport.defaultConfiguration` sets `urlCache = nil` and
   `requestCachePolicy = .reloadIgnoringLocalCacheData`, avoiding on-disk `URLCache` I/O for
   uncacheable JSON-RPC traffic while leaving cookies unchanged.
