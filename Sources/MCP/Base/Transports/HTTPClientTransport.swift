@@ -1383,8 +1383,15 @@ public actor HTTPClientTransport: Transport {
             // with the credentials.
             var respondedURL: URL?
             var redirectChain = HTTPRedirectChain()
+            let maxMessageBytes = maximumMessageLength
             do {
-                let (body, response) = try await session.responseBody(for: request, streaming: streamingSession)
+                let (body, response) = try await session.responseBody(
+                    for: request,
+                    streaming: streamingSession,
+                    maximumBytesForResponse: { response in
+                        Self.postResponseByteLimit(for: response, maximumMessageLength: maxMessageBytes)
+                    }
+                )
                 if Task.isCancelled {
                     body.cancel()
                     throw CancellationError()
@@ -1512,6 +1519,58 @@ public actor HTTPClientTransport: Transport {
         pendingInitializeServerRequestOrder.removeAll()
     }
 
+    /// Linux delegate-queue byte cap derived from response headers for MCP POST requests:
+    /// `nil` for 2xx (other than 202) `text/event-stream` responses, `streamByteCap` for
+    /// 2xx (other than 202) `application/json` (up to `maximumMessageLength`) or peer-error
+    /// `application/json` bodies (`mayCarryPeerError`, i.e. 4xx other than 401/403/408/429,
+    /// capped at `min(maximumMessageLength, 1 MiB)`), and `0` (headers only) for non-HTTP
+    /// responses, missing `Content-Type`, 202, 3xx redirects, unknown-type 2xx,
+    /// 401/403/408/429/5xx responses (even JSON), and non-JSON error responses.
+    nonisolated static func postResponseByteLimit(
+        for response: URLResponse,
+        maximumMessageLength: Int
+    ) -> Int? {
+        guard let httpResponse = response as? HTTPURLResponse,
+            let rawContentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType)
+        else { return 0 }
+        if Self.mayCarryPeerError(httpResponse.statusCode),
+            HTTPMediaType.matchesResponseContentType(ContentType.json, value: rawContentType)
+        {
+            return ResponseBody.streamByteCap(forLimit: min(maximumMessageLength, 1 << 20))
+        }
+        if case 200..<300 = httpResponse.statusCode, httpResponse.statusCode != 202 {
+            if HTTPMediaType.matchesResponseContentType(ContentType.sse, value: rawContentType) {
+                return nil
+            }
+            if HTTPMediaType.matchesResponseContentType(ContentType.json, value: rawContentType) {
+                return ResponseBody.streamByteCap(forLimit: maximumMessageLength)
+            }
+        }
+        return 0
+    }
+
+    /// Whether `rawContentType` is accepted on an HTTP 200 SSE GET response:
+    /// absent/OWS-only (for lenient servers that omit `Content-Type` on SSE GET) or
+    /// `text/event-stream` (case-insensitive media type with optional RFC 9110 parameters).
+    nonisolated static func acceptsEventStreamContentType(_ rawContentType: String?) -> Bool {
+        guard let rawContentType,
+            !rawContentType.utf8.allSatisfy({ $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\t") })
+        else { return true }
+        return HTTPMediaType.matchesResponseContentType(ContentType.sse, value: rawContentType)
+    }
+
+    /// Linux delegate-queue byte cap derived from response headers for SSE GET requests:
+    /// `nil` for HTTP 200 responses accepted by ``acceptsEventStreamContentType(_:)``
+    /// (matching ``acceptStandaloneStream(_:generation:)`` and ``resumeResponseStream``),
+    /// and `0` (headers only) for everything else.
+    nonisolated static func eventStreamResponseByteLimit(for response: URLResponse) -> Int? {
+        guard let httpResponse = response as? HTTPURLResponse,
+            httpResponse.statusCode == 200,
+            Self.acceptsEventStreamContentType(httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType))
+        else { return 0 }
+        return nil
+    }
+
     private func processResponse(
         response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?,
         acceptSessionID: Bool, initializedInFlightToken: UInt64? = nil,
@@ -1527,7 +1586,8 @@ public actor HTTPClientTransport: Transport {
             throw MCPError.internalError("Invalid HTTP response")
         }
 
-        let contentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType) ?? ""
+        let rawContentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType)
+        let contentType = rawContentType ?? ""
 
         let isInitializeRequest = message.method == Initialize.name && message.requestID != nil
         let isCandidateInitializeReply =
@@ -1655,7 +1715,7 @@ public actor HTTPClientTransport: Transport {
             endInitializedInFlight(initializedInFlightToken)
         }
 
-        if HTTPMediaType.matchesResponseContentType(ContentType.sse, value: contentType) {
+        if httpResponse.statusCode != 202, HTTPMediaType.matchesResponseContentType(ContentType.sse, value: contentType) {
             logger.trace("Received SSE response, processing in streaming task")
             // The response this stream owes, if the POST carried a request.
             let awaited = message.requestID
@@ -1726,7 +1786,7 @@ public actor HTTPClientTransport: Transport {
             if isCandidateInitializeReply, !initializeSucceeded, pendingInitializeSessionID != nil {
                 logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
             }
-        } else if HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType) {
+        } else if httpResponse.statusCode != 202, HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType) {
             // As on the SSE path, a body over the limit is not read whole:
             // the read stops past the limit, the request fails, and its
             // download is cancelled.
@@ -1755,7 +1815,26 @@ public actor HTTPClientTransport: Transport {
             if isCandidateInitializeReply, pendingInitializeSessionID != nil {
                 logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
             }
-            logger.warning("Unexpected content type: \(contentType)")
+            if httpResponse.statusCode == 202 {
+                let metadata: Logger.Metadata? =
+                    if let rawContentType, !rawContentType.isEmpty {
+                        ["contentType": "\(MCPRequestHeaders.sanitized(rawContentType))"]
+                    } else {
+                        nil
+                    }
+                logger.warning("Unexpected HTTP 202 Accepted for JSON-RPC request", metadata: metadata)
+            } else {
+                logger.warning("Unexpected content type: \(MCPRequestHeaders.sanitized(rawContentType ?? ""))")
+            }
+            if let requestID = message.requestID {
+                deliverStreamLoss(
+                    for: requestID,
+                    reason: httpResponse.statusCode == 202
+                        ? "The server replied 202 Accepted to a request instead of a response"
+                        : "The server replied to a request with an unexpected content type",
+                    logWarning: false
+                )
+            }
         }
 
         if let standaloneStreamDispatchWait {
@@ -2455,6 +2534,11 @@ public actor HTTPClientTransport: Transport {
             }
             throw reply.statusError()
         }
+        guard Self.acceptsEventStreamContentType(reply.contentType) else {
+            reply.stream.cancel()
+            let sanitized = MCPRequestHeaders.sanitized(reply.contentType ?? "")
+            throw MCPError.internalError("Unexpected content type on SSE stream: \(sanitized)")
+        }
 
         if let newSessionID = reply.sessionID {
             if reply.acceptSessionID {
@@ -2543,6 +2627,11 @@ public actor HTTPClientTransport: Transport {
             self.sentSessionID = sentSessionID
             self.acceptSessionID = acceptSessionID
             self.sentHandshakeGeneration = sentHandshakeGeneration
+        }
+
+        /// The raw `Content-Type` header value, if present.
+        var contentType: String? {
+            headers.first { $0.key.caseInsensitiveCompare(HTTPHeaderName.contentType) == .orderedSame }?.value
         }
 
         /// The ``HTTPStatusError`` of the reply, as the transport throws it.
@@ -2694,7 +2783,10 @@ public actor HTTPClientTransport: Transport {
             request = finished.request
             let sentHandshakeGeneration: UInt64? = requestID == nil ? finished.handshakeGeneration : nil
             let (stream, response) = try await inputs.session.responseBody(
-                for: request, streaming: inputs.streamingSession, onResumed: onRequestResumed)
+                for: request,
+                streaming: inputs.streamingSession,
+                maximumBytesForResponse: Self.eventStreamResponseByteLimit(for:),
+                onResumed: onRequestResumed)
             if let failure = stream.redirectChain.failure {
                 // The authorizer's error stopped a redirect; the 3xx is not the answer.
                 stream.cancel()
@@ -2922,6 +3014,14 @@ public actor HTTPClientTransport: Transport {
                     metadata: ["status": "\(reply.statusCode)"])
                 break
             }
+            guard Self.acceptsEventStreamContentType(reply.contentType) else {
+                reply.stream.cancel()
+                refused = true
+                logger.warning(
+                    "The server answered a response stream resumption with an unexpected content type",
+                    metadata: ["contentType": "\(MCPRequestHeaders.sanitized(reply.contentType ?? ""))"])
+                break
+            }
             if latchResumedSessionID, activeSessionIDOverride == nil,
                 reply.acceptSessionID, let replySessionID = reply.sessionID
             {
@@ -2996,7 +3096,7 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Fails the request of a response stream that cannot be resumed.
-    private func deliverStreamLoss(for requestID: ID, reason: String) {
+    private func deliverStreamLoss(for requestID: ID, reason: String, logWarning: Bool = true) {
         let jsonID: Any =
             switch requestID {
             case .string(let s): s
@@ -3007,7 +3107,9 @@ public actor HTTPClientTransport: Transport {
             "error": ["code": MCPError.internalError(nil).code.rawValue, "message": reason],
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: error) else { return }
-        logger.warning("\(reason)")
+        if logWarning {
+            logger.warning("\(reason)")
+        }
         messageContinuation.yield(data)
     }
 

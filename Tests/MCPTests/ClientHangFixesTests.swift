@@ -10,6 +10,7 @@ private actor RecordedBox<T: Sendable> {
     var value: T
     init(_ value: T) { self.value = value }
     func set(_ newValue: T) { value = newValue }
+    func modify<R: Sendable>(_ body: (inout T) -> R) -> R { body(&value) }
 }
 
 /// Captures log entries emitted through `Logger` in a Swift 6.1 `Sendable`-safe way.
@@ -4221,5 +4222,838 @@ struct ClientHangFixesTests {
         #expect(await transport.disconnectCount == 1)
         #expect(await transport.disconnectSawCancelled == false)
         #expect(await cancelledAfterDisconnect.isSet)
+    }
+
+    // MARK: - Wave B1.2: Bounded Client Notification Queues
+
+    @Test("B1.2: inboundQueue bounds flood with rate-limited warning while preserving inline control notifications, progress, and RPCs")
+    func inboundQueueBoundsFloodAndPreservesInlineAndRPCs() async throws {
+        let recorder = BatchLogRecorder()
+        let transport = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-inbound"))
+        let client = try await connectHandshake(
+            transport,
+            capabilities: #"{"tools":{},"logging":{},"experimental":{},"extensions":{"io.modelcontextprotocol/tasks":{}}}"#,
+            configuration: .init(protocolMode: .handshake, tasks: .init())
+        )
+        defer { Task { await client.disconnect() } }
+
+        let capacity = Client.notificationQueueCapacity
+        let overflowCount = 500
+        let firstLogEntered = Flag()
+        let logGate = AsyncStream<Void>.makeStream()
+        defer { logGate.continuation.finish() }
+        let singleDropEntered = Flag()
+        let singleDropGate = AsyncStream<Void>.makeStream()
+        defer { singleDropGate.continuation.finish() }
+        let handledPayloads = RecordedBox<[String]>([])
+
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
+            let text = message.params.data.stringValue ?? ""
+            let count = await handledPayloads.modify { list -> Int in
+                list.append(text)
+                return list.count
+            }
+            if count == 1 {
+                await firstLogEntered.set()
+                for await _ in logGate.stream { break }
+            } else if text == "single-drop-0" {
+                await singleDropEntered.set()
+                for await _ in singleDropGate.stream { break }
+            }
+        }
+
+        let progressSeen = Flag()
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
+            await progressSeen.set()
+        }
+
+        // 1. Trigger the slow log handler on `inboundTask`.
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"log-0"}}"#
+        )
+        #expect(await eventually { await firstLogEntered.isSet })
+
+        // 2. Flood `capacity + overflowCount` notifications while `inboundTask` is blocked.
+        for index in 1...(capacity + overflowCount) {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"log-\#(index)"}}"#
+            )
+        }
+
+        // 3. While `inboundQueue` is completely full and blocked, verify RPCs, progress,
+        //    inline `notifications/cancelled`, and inline task wakeups all work promptly.
+        let pingHandle = try await client.send(Request<Ping>(id: "b12-ping", method: Ping.name, params: .init()))
+        let pingReq = try await transport.message(3)
+        #expect(pingReq["id"] == "b12-ping")
+        try await transport.reply(to: pingReq, body: #""result":{}"#)
+        let pingOutcome = await outcome(within: .seconds(30)) { try await pingHandle.value }
+        #expect(!pingOutcome.didTimeOut && pingOutcome.error == nil)
+
+        // Now we know the receive loop has processed all flooded notifications ahead of `ping`.
+        #expect(await client.droppedInboundNotificationCount == overflowCount)
+
+        // Rate-limited logging: only ONE warning emitted for the entire 500-message drop burst.
+        let initialWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("client notification queue is full")
+        }
+        #expect(initialWarnings.count == 1)
+        #expect(initialWarnings.first?.metadata["queue"] == "general")
+        #expect(initialWarnings.first?.metadata["method"] == LogMessageNotification.name)
+        #expect(initialWarnings.first?.metadata["capacity"] == "\(capacity)")
+        #expect(initialWarnings.first?.metadata["byteCapacity"] == "\(Client.notificationQueueByteCapacity)")
+
+        // Progress + CallTool still run on their isolated queue without blocking.
+        let toolHandle = try await client.startToolCall(
+            name: "fast",
+            meta: Metadata(progressToken: .string("b12-tok"))
+        )
+        let toolReq = try await transport.message(4)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"b12-tok","progress":1,"total":1}}"#
+        )
+        try await transport.reply(
+            to: toolReq,
+            body: #""result":{"content":[{"type":"text","text":"ok"}]}"#
+        )
+        let toolOutcome = await outcome(within: .seconds(30)) { try await toolHandle.value }
+        #expect(!toolOutcome.didTimeOut && toolOutcome.error == nil)
+        #expect(await progressSeen.isSet)
+
+        // Inline `notifications/cancelled` is never dropped under a general notification flood.
+        let cancelTarget = try await client.send(Request<Ping>(id: "b12-cancel", method: Ping.name, params: .init()))
+        _ = try await transport.message(5)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"b12-cancel","reason":"abort"}}"#
+        )
+        let cancelOutcome = await outcome(within: .seconds(30)) { try await cancelTarget.value }
+        #expect(!cancelOutcome.didTimeOut)
+        #expect(cancelOutcome.error is CancellationError)
+
+        // Inline `notifications/tasks/status` wakeup is never dropped under a general notification flood.
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/tasks/status","params":{"taskId":"b12-task","status":"working","createdAt":"2026-09-21T14:13:20Z","lastUpdatedAt":"2026-09-21T14:13:20Z","ttlMs":null}}"#
+        )
+        let wakeOutcome = await outcome(within: .seconds(30)) {
+            try await client.waitForTask("b12-task", timeout: .seconds(60))
+        }
+        #expect(!wakeOutcome.didTimeOut && wakeOutcome.error == nil)
+
+        // 4. Unblock the log handler, drain the bounded 1 + capacity messages, and verify exact
+        //    FIFO `.bufferingOldest` payload ordering (`log-0` through `log-\(capacity)`).
+        logGate.continuation.finish()
+        #expect(await eventually { await handledPayloads.value.count == 1 + capacity })
+        let expectedFIFO = (0...capacity).map { "log-\($0)" }
+        #expect(await handledPayloads.value == expectedFIFO)
+
+        // Draining the general queue to empty must flush the burst summary immediately,
+        // without waiting for another notification or disconnect().
+        #expect(
+            await eventually {
+                recorder.entries.contains {
+                    $0.level == .warning
+                        && $0.message.contains("while client notification queue was full")
+                        && $0.metadata["queue"] == "general"
+                }
+            }
+        )
+        let summaryAfterDrain = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(summaryAfterDrain.count == 1)
+        #expect(summaryAfterDrain.first?.metadata["queue"] == "general")
+        #expect(summaryAfterDrain.first?.metadata["droppedCount"] == "\(overflowCount)")
+
+        // Delivering follow-up notifications must not emit a duplicate burst summary.
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"after-burst-1"}}"#
+        )
+        #expect(await eventually { await handledPayloads.value.count == 2 + capacity })
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"after-burst-2"}}"#
+        )
+        #expect(await eventually { await handledPayloads.value.count == 3 + capacity })
+
+        let summaryWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(summaryWarnings.count == 1)
+
+        // 5. A subsequent single-drop burst emits one fresh initial warning and NO summary warning
+        //    (since droppedCount == 1 was already reported by the initial warning).
+        let beforeSingleBurstCount = await handledPayloads.value.count
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"single-drop-0"}}"#
+        )
+        #expect(await eventually { await singleDropEntered.isSet })
+        for index in 1...(capacity + 1) {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"single-drop-\#(index)"}}"#
+            )
+        }
+        let ping2 = try await client.send(Request<Ping>(id: "b12-ping-2", method: Ping.name, params: .init()))
+        let pingReq2 = try await transport.message(6)
+        try await transport.reply(to: pingReq2, body: #""result":{}"#)
+        _ = try await ping2.value
+        #expect(await client.droppedInboundNotificationCount == overflowCount + 1)
+
+        singleDropGate.continuation.finish()
+        #expect(await eventually { await handledPayloads.value.count == beforeSingleBurstCount + 1 + capacity })
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"after-single-drop"}}"#
+        )
+        #expect(await eventually { await handledPayloads.value.count == beforeSingleBurstCount + 2 + capacity })
+
+        let allInitialWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("client notification queue is full")
+        }
+        let allSummaryWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(allInitialWarnings.count == 2)
+        #expect(allSummaryWarnings.count == 1)
+    }
+
+    @Test("B1.2: progressInboundQueue bounds flood without stranding parkedResponses or RequestHandle.progress")
+    func progressInboundQueueBoundsFloodWithoutStrandingParkedResponses() async throws {
+        let recorder = BatchLogRecorder()
+        let transport = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-progress"))
+        let client = try await connectHandshake(transport)
+        defer { Task { await client.disconnect() } }
+
+        let capacity = Client.notificationQueueCapacity
+        let overflowA = 200
+        let overflowB = 5
+        let firstProgressEntered = Flag()
+        let progressGate = AsyncStream<Void>.makeStream()
+        defer { progressGate.continuation.finish() }
+        let handledProgress = Counter()
+
+        await client.addNotificationHandler(for: ProgressNotification.self) { _ in
+            await handledProgress.increment()
+            if await handledProgress.value == 1 {
+                await firstProgressEntered.set()
+                for await _ in progressGate.stream { break }
+            }
+        }
+
+        let handleA = try await client.startToolCall(
+            name: "work-a",
+            meta: Metadata(progressToken: .string("tok-a"))
+        )
+        let reqA = try await transport.message(3)
+        let handleB = try await client.startToolCall(
+            name: "work-b",
+            meta: Metadata(progressToken: .string("tok-b"))
+        )
+        let reqB = try await transport.message(4)
+
+        // Collect handleB's inline per-request progress stream concurrently while `progressInboundQueue` floods.
+        let handleBProgressTask = Task {
+            var values: [Double] = []
+            for await update in handleB.progress {
+                values.append(update.progress)
+            }
+            return values
+        }
+
+        // 1. Block `progressInboundTask` on the first progress notification for tok-a.
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-a","progress":0}}"#
+        )
+        #expect(await eventually { await firstProgressEntered.isSet })
+
+        // 2. Fill `progressInboundQueue` with `capacity` queued + `overflowA` dropped for tok-a.
+        for index in 1...(capacity + overflowA) {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-a","progress":\#(index)}}"#
+            )
+        }
+
+        // 3. Deliver `overflowB` progress notifications for tok-b while queue is full (all dropped
+        //    from `progressInboundQueue`, so `queuedProgress["tok-b"]` must remain 0, while
+        //    `handleB.progress` still receives every update inline).
+        for index in 1...overflowB {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-b","progress":\#(index)}}"#
+            )
+        }
+
+        // 4. Reply to both Call B and Call A while `progressGate` is still blocked.
+        try await transport.reply(
+            to: reqB,
+            body: #""result":{"content":[{"type":"text","text":"b-done"}]}"#
+        )
+        try await transport.reply(
+            to: reqA,
+            body: #""result":{"content":[{"type":"text","text":"a-done"}]}"#
+        )
+
+        // Call B MUST resolve immediately despite its dropped global progress notifications,
+        // and its inline RequestHandle.progress stream MUST have delivered all 5 updates.
+        let outcomeB = await outcome(within: .seconds(30)) { try await handleB.value }
+        #expect(!outcomeB.didTimeOut && outcomeB.error == nil)
+        if case .returned(let resultB) = outcomeB {
+            #expect(resultB.content == [.text("b-done")])
+        }
+        let inlineProgressB = await outcome(within: .seconds(30)) { await handleBProgressTask.value }
+        #expect(!inlineProgressB.didTimeOut)
+        if case .returned(let values) = inlineProgressB {
+            #expect(values == (1...overflowB).map(Double.init))
+        }
+
+        // Verify exact drop count, single parked response (Call A), and rate-limited warning metadata.
+        #expect(await eventually { await client.parkedResponseCount == 1 })
+        #expect(await client.droppedProgressNotificationCount == overflowA + overflowB)
+        let initialWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("client progress queue is full")
+        }
+        #expect(initialWarnings.count == 1)
+        #expect(initialWarnings.first?.metadata["queue"] == "progress")
+        #expect(initialWarnings.first?.metadata["method"] == ProgressNotification.name)
+        #expect(initialWarnings.first?.metadata["capacity"] == "\(capacity)")
+        #expect(initialWarnings.first?.metadata["byteCapacity"] == "\(Client.notificationQueueByteCapacity)")
+
+        // 5. Unblock `progressGate`: Call A's `1 + capacity` queued notifications drain and
+        //    Call A's parked response unparks cleanly (the `overflowA` dropped notifications
+        //    never inflated `queuedProgress["tok-a"]`).
+        progressGate.continuation.finish()
+        let outcomeA = await outcome(within: .seconds(30)) { try await handleA.value }
+        #expect(!outcomeA.didTimeOut && outcomeA.error == nil)
+        if case .returned(let resultA) = outcomeA {
+            #expect(resultA.content == [.text("a-done")])
+        }
+        #expect(await handledProgress.value == 1 + capacity)
+        #expect(await client.parkedResponseCount == 0)
+
+        // Burst summary flushes as soon as the queue drains empty (without waiting for disconnect).
+        #expect(
+            await eventually {
+                recorder.entries.contains {
+                    $0.level == .warning && $0.message.contains("while client notification queue was full")
+                }
+            }
+        )
+        let summaryWarningsBeforeDisconnect = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(summaryWarningsBeforeDisconnect.count == 1)
+        #expect(summaryWarningsBeforeDisconnect.first?.metadata["queue"] == "progress")
+        #expect(summaryWarningsBeforeDisconnect.first?.metadata["droppedCount"] == "\(overflowA + overflowB)")
+
+        // Disconnecting must not emit a duplicate burst summary.
+        await client.disconnect()
+        let summaryWarnings = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(summaryWarnings.count == 1)
+    }
+
+    @Test("B1.2: notification queues enforce per-queue byte cap below entry-count cap, allow single oversized item on empty queue, and reclaim bytes on drain")
+    func notificationQueueByteCapBoundsLargePayloadsAndReclaimsBytes() async throws {
+        let recorder = BatchLogRecorder()
+        let transport = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-bytecap"))
+        let client = try await connectHandshake(transport)
+        defer { Task { await client.disconnect() } }
+
+        let byteCap = 2048
+        await client.setNotificationQueueByteCapacity(byteCap)
+
+        // 1. General inboundQueue byte cap (< 1024 entries, > 2 KiB bytes).
+        let logEntered = Flag()
+        let logGate = AsyncStream<Void>.makeStream()
+        defer { logGate.continuation.finish() }
+        let oversizedLogEntered = Flag()
+        let oversizedLogGate = AsyncStream<Void>.makeStream()
+        defer { oversizedLogGate.continuation.finish() }
+        let handledLogTexts = RecordedBox<[String]>([])
+
+        await client.addNotificationHandler(for: LogMessageNotification.self) { message in
+            let text = message.params.data.stringValue ?? ""
+            let count = await handledLogTexts.modify { list -> Int in
+                list.append(text)
+                return list.count
+            }
+            if count == 1 {
+                await logEntered.set()
+                for await _ in logGate.stream { break }
+            } else if text == "oversized-seed" {
+                await oversizedLogEntered.set()
+                for await _ in oversizedLogGate.stream { break }
+            }
+        }
+
+        let padding = String(repeating: "x", count: 800)
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed"}}"#
+        )
+        #expect(await eventually { await logEntered.isSet })
+
+        let totalLargeLogs = 12
+        for index in 0..<totalLargeLogs {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"big-\#(index)-\#(padding)"}}"#
+            )
+        }
+
+        // Fence with a Ping so all 12 deliveries have been processed by the receive loop.
+        let ping1 = try await client.send(Request<Ping>(id: "byte-ping-1", method: Ping.name, params: .init()))
+        let pingReq1 = try await transport.message(3)
+        try await transport.reply(to: pingReq1, body: #""result":{}"#)
+        _ = try await ping1.value
+
+        let droppedLogs = await client.droppedInboundNotificationCount
+        #expect(droppedLogs > 0)
+        #expect(droppedLogs < totalLargeLogs)
+        let queuedLogs = totalLargeLogs - droppedLogs
+
+        // Unblock and drain; verify bytes were reclaimed by delivering 2 more ~900 B notifications
+        // without triggering any new drops.
+        logGate.continuation.finish()
+        #expect(await eventually { await handledLogTexts.value.count == 1 + queuedLogs })
+
+        for index in 0..<2 {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"after-\#(index)-\#(padding)"}}"#
+            )
+        }
+        #expect(await eventually { await handledLogTexts.value.count == 3 + queuedLogs })
+        #expect(await client.droppedInboundNotificationCount == droppedLogs)
+
+        // 1b. Empty-queue oversized notification exemption on general queue: a single payload
+        //     exceeding `byteCap` (3,000 B > 2,048 B) is accepted on an empty blocked queue,
+        //     while a subsequent small notification is dropped until the oversized item drains.
+        let oversizedPayload = String(repeating: "z", count: 3000)
+        let countBeforeOversizedLog = await handledLogTexts.value.count
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"oversized-seed"}}"#
+        )
+        #expect(await eventually { await oversizedLogEntered.isSet })
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"huge-\#(oversizedPayload)"}}"#
+        )
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"dropped-after-huge"}}"#
+        )
+        let ping2 = try await client.send(Request<Ping>(id: "byte-ping-2", method: Ping.name, params: .init()))
+        let pingReq2 = try await transport.message(4)
+        try await transport.reply(to: pingReq2, body: #""result":{}"#)
+        _ = try await ping2.value
+        #expect(await client.droppedInboundNotificationCount == droppedLogs + 1)
+
+        oversizedLogGate.continuation.finish()
+        #expect(await eventually { await handledLogTexts.value.count == countBeforeOversizedLog + 2 })
+        let logTexts = await handledLogTexts.value
+        #expect(logTexts.contains("huge-\(oversizedPayload)"))
+        #expect(!logTexts.contains("dropped-after-huge"))
+
+        // 2. Progress queue byte cap also drops excess large progress payloads without stranding parkedResponses.
+        let progEntered = Flag()
+        let progGate = AsyncStream<Void>.makeStream()
+        defer { progGate.continuation.finish() }
+        let oversizedProgEntered = Flag()
+        let oversizedProgGate = AsyncStream<Void>.makeStream()
+        defer { oversizedProgGate.continuation.finish() }
+        let handledProgMessages = RecordedBox<[String]>([])
+
+        await client.addNotificationHandler(for: ProgressNotification.self) { message in
+            let text = message.params.message ?? ""
+            let count = await handledProgMessages.modify { list -> Int in
+                list.append(text)
+                return list.count
+            }
+            if count == 1 {
+                await progEntered.set()
+                for await _ in progGate.stream { break }
+            } else if text == "oversized-prog-seed" {
+                await oversizedProgEntered.set()
+                for await _ in oversizedProgGate.stream { break }
+            }
+        }
+
+        let handle = try await client.startToolCall(
+            name: "big-progress",
+            meta: Metadata(progressToken: .string("tok-big"))
+        )
+        let toolReq = try await transport.message(5)
+
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-big","progress":0}}"#
+        )
+        #expect(await eventually { await progEntered.isSet })
+
+        let totalLargeProg = 10
+        for index in 1...totalLargeProg {
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-big","progress":\#(index),"message":"\#(padding)"}}"#
+            )
+        }
+        try await transport.reply(
+            to: toolReq,
+            body: #""result":{"content":[{"type":"text","text":"big-ok"}]}"#
+        )
+
+        #expect(await eventually { await client.parkedResponseCount == 1 })
+        let droppedProg = await client.droppedProgressNotificationCount
+        #expect(droppedProg > 0)
+        #expect(droppedProg < totalLargeProg)
+
+        progGate.continuation.finish()
+        let callOutcome = await outcome(within: .seconds(30)) { try await handle.value }
+        #expect(!callOutcome.didTimeOut && callOutcome.error == nil)
+        #expect(await handledProgMessages.value.count == 1 + (totalLargeProg - droppedProg))
+        #expect(await client.parkedResponseCount == 0)
+
+        // 2b. Empty-queue oversized notification exemption on progress queue.
+        let countBeforeOversizedProg = await handledProgMessages.value.count
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-huge","progress":0,"message":"oversized-prog-seed"}}"#
+        )
+        #expect(await eventually { await oversizedProgEntered.isSet })
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-huge","progress":1,"message":"huge-prog-\#(oversizedPayload)"}}"#
+        )
+        await transport.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"tok-huge","progress":2,"message":"dropped-prog-after-huge"}}"#
+        )
+        let ping3 = try await client.send(Request<Ping>(id: "byte-ping-3", method: Ping.name, params: .init()))
+        let pingReq3 = try await transport.message(6)
+        try await transport.reply(to: pingReq3, body: #""result":{}"#)
+        _ = try await ping3.value
+        #expect(await client.droppedProgressNotificationCount == droppedProg + 1)
+
+        oversizedProgGate.continuation.finish()
+        #expect(await eventually { await handledProgMessages.value.count == countBeforeOversizedProg + 2 })
+        let progTexts = await handledProgMessages.value
+        #expect(progTexts.contains("huge-prog-\(oversizedPayload)"))
+        #expect(!progTexts.contains("dropped-prog-after-huge"))
+
+        let initialByteCapWarnings = recorder.entries.filter {
+            $0.level == .warning
+                && $0.metadata["byteCapacity"] == "\(byteCap)"
+                && !$0.message.contains("while client notification queue was full")
+        }
+        // Two bursts per queue (regular byte-cap burst + empty-queue oversized follow-up drop).
+        #expect(initialByteCapWarnings.count == 4)
+        #expect(Set(initialByteCapWarnings.compactMap { $0.metadata["queue"] }) == ["general", "progress"])
+    }
+
+    @Test(
+        "B1.2: sustained notification flood logs one warning until drain and byte cap accepts exact fill",
+        .timeLimit(.minutes(2))
+    )
+    func sustainedFloodWarningHysteresisAndExactByteFillBoundary() async throws {
+        // 1. Sustained flood hysteresis: handler processes notifications one-by-one while the
+        //    queue remains saturated at byteCapacity; must log only 1 initial drop warning and
+        //    0 mid-burst summaries until the queue actually drains empty.
+        do {
+            let recorder = BatchLogRecorder()
+            let transport = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-hysteresis"))
+            let client = try await connectHandshake(transport)
+            defer { Task { await client.disconnect() } }
+
+            let sampleFrame = Data(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"step-00"}}"#.utf8
+            )
+            // Byte cap holds exactly 2 frames in the queue (while 1 is in the handler).
+            let byteCap = sampleFrame.count * 2
+            await client.setNotificationQueueByteCapacity(byteCap)
+
+            let stepGates = Mutex<[AsyncStream<Void>.Continuation]>([])
+            let handledCount = Counter()
+            await client.addNotificationHandler(for: LogMessageNotification.self) { _ in
+                let gate = AsyncStream<Void>.makeStream()
+                stepGates.withLock { $0.append(gate.continuation) }
+                for await _ in gate.stream {}
+                await handledCount.increment()
+            }
+
+            // Deliver 1 item into the handler, wait until it enters the handler so the queue is
+            // empty, then deliver 5 more frames (2 enqueue, 3 drop).
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"step-00"}}"#
+            )
+            #expect(await eventually { stepGates.withLock { !$0.isEmpty } })
+            for index in 1..<6 {
+                let tag = String(format: "step-%02d", index)
+                await transport.deliver(
+                    #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"\#(tag)"}}"#
+                )
+            }
+            let ping1 = try await client.send(Request<Ping>(id: "hyst-1", method: Ping.name, params: .init()))
+            let req1 = try await transport.message(3)
+            try await transport.reply(to: req1, body: #""result":{}"#)
+            _ = try await ping1.value
+            #expect(await client.droppedInboundNotificationCount == 3)
+
+            // Step through 4 handled items while flooding 2 more frames each step (1 enqueues, 1 drops).
+            for round in 0..<4 {
+                #expect(await eventually { stepGates.withLock { !$0.isEmpty } })
+                let cont = stepGates.withLock { $0.removeFirst() }
+                cont.finish()
+                let expectedHandled = round + 1
+                #expect(await eventually { await handledCount.value == expectedHandled })
+                // Wait for the next buffered item to enter the handler before flooding.
+                #expect(await eventually { stepGates.withLock { !$0.isEmpty } })
+                for offset in 0..<2 {
+                    let tag = String(format: "step-%02d", 10 + round * 2 + offset)
+                    await transport.deliver(
+                        #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"\#(tag)"}}"#
+                    )
+                }
+                let ping = try await client.send(
+                    Request<Ping>(id: .string("hyst-r-\(round)"), method: Ping.name, params: .init())
+                )
+                let req = try await transport.message(4 + round)
+                try await transport.reply(to: req, body: #""result":{}"#)
+                _ = try await ping.value
+            }
+
+            let midBurstInitial = recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("Dropped incoming notification because")
+            }
+            let midBurstSummary = recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("while client notification queue was full")
+            }
+            #expect(midBurstInitial.count == 1)
+            #expect(midBurstSummary.isEmpty)
+
+            // Drain remaining queued items (1 in handler + 2 queued = 3 remaining -> 7 total)
+            // and verify exactly 1 summary warning fires with total dropped count.
+            let totalDropped = await client.droppedInboundNotificationCount
+            #expect(totalDropped == 7)
+            for target in 5...7 {
+                #expect(await eventually { stepGates.withLock { !$0.isEmpty } })
+                let cont = stepGates.withLock { $0.removeFirst() }
+                cont.finish()
+                #expect(await eventually { await handledCount.value == target })
+            }
+            #expect(
+                await eventually {
+                    recorder.entries.contains {
+                        $0.level == .warning && $0.message.contains("while client notification queue was full")
+                    }
+                }
+            )
+            let finalInitial = recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("Dropped incoming notification because")
+            }
+            let finalSummary = recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("while client notification queue was full")
+            }
+            #expect(finalInitial.count == 1)
+            #expect(finalSummary.count == 1)
+            #expect(finalSummary.first?.metadata["droppedCount"] == "\(totalDropped)")
+        }
+
+        // 2. Exact-fill byte-cap boundary: sum of queued frames == byteCap fits (0 drops);
+        //    1 additional notification over byteCap drops.
+        do {
+            let transport = ScriptedClientTransport()
+            let client = try await connectHandshake(transport)
+            defer { Task { await client.disconnect() } }
+
+            let f1 = #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"exact-1"}}"#
+            let f2 = #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"exact-2"}}"#
+            let f3 = #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"x"}}"#
+            let exactCap = f1.utf8.count + f2.utf8.count
+            await client.setNotificationQueueByteCapacity(exactCap)
+
+            let gate = AsyncStream<Void>.makeStream()
+            defer { gate.continuation.finish() }
+            let entered = Flag()
+            let received = RecordedBox<[String]>([])
+            await client.addNotificationHandler(for: LogMessageNotification.self) { msg in
+                let text = msg.params.data.stringValue ?? ""
+                if text == "seed" {
+                    await entered.set()
+                    for await _ in gate.stream { break }
+                }
+                await received.modify { $0.append(text) }
+            }
+
+            await transport.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed"}}"#
+            )
+            #expect(await eventually { await entered.isSet })
+
+            await transport.deliver(f1)
+            await transport.deliver(f2)
+            let pingExact = try await client.send(Request<Ping>(id: "exact-1", method: Ping.name, params: .init()))
+            let reqExact = try await transport.message(3)
+            try await transport.reply(to: reqExact, body: #""result":{}"#)
+            _ = try await pingExact.value
+            #expect(await client.droppedInboundNotificationCount == 0)
+
+            await transport.deliver(f3)
+            let pingOver = try await client.send(Request<Ping>(id: "exact-2", method: Ping.name, params: .init()))
+            let reqOver = try await transport.message(4)
+            try await transport.reply(to: reqOver, body: #""result":{}"#)
+            _ = try await pingOver.value
+            #expect(await client.droppedInboundNotificationCount == 1)
+
+            gate.continuation.finish()
+            #expect(await eventually { await received.value == ["seed", "exact-1", "exact-2"] })
+        }
+    }
+
+    @Test(
+        "B1.2: disconnect mid-burst flushes drop summaries for both queues and resets queued bytes across reconnect",
+        .timeLimit(.minutes(2))
+    )
+    func disconnectMidBurstFlushesDropSummariesAndResetsQueuedBytesOnReconnect() async throws {
+        let recorder = BatchLogRecorder()
+        let transport1 = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-disc-1"))
+        let client = try await connectHandshake(transport1)
+        defer { Task { await client.disconnect() } }
+
+        let logSample = #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c1-1"}}"#
+        let progSample = #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t1","progress":1}}"#
+        // Exact byte capacity to hold 2 frames on either queue (Connection 1 and Connection 2 frames match byte length).
+        let byteCap = max(logSample.utf8.count * 2, progSample.utf8.count * 2)
+        await client.setNotificationQueueByteCapacity(byteCap)
+
+        let c1LogEntered = Flag()
+        let c1LogGate = AsyncStream<Void>.makeStream()
+        defer { c1LogGate.continuation.finish() }
+        let c1ProgEntered = Flag()
+        let c1ProgGate = AsyncStream<Void>.makeStream()
+        defer { c1ProgGate.continuation.finish() }
+        let c2LogEntered = Flag()
+        let c2LogGate = AsyncStream<Void>.makeStream()
+        defer { c2LogGate.continuation.finish() }
+        let c2ProgEntered = Flag()
+        let c2ProgGate = AsyncStream<Void>.makeStream()
+        defer { c2ProgGate.continuation.finish() }
+        let c2LogsHandled = RecordedBox<[String]>([])
+        let c2ProgsHandled = RecordedBox<[Double]>([])
+
+        await client.addNotificationHandler(for: LogMessageNotification.self) { msg in
+            let text = msg.params.data.stringValue ?? ""
+            if text == "seed-c1" {
+                await c1LogEntered.set()
+                for await _ in c1LogGate.stream { break }
+            } else if text == "seed-c2" {
+                await c2LogEntered.set()
+                for await _ in c2LogGate.stream { break }
+            } else if text.hasPrefix("c2-") {
+                await c2LogsHandled.modify { $0.append(text) }
+            }
+        }
+        await client.addNotificationHandler(for: ProgressNotification.self) { msg in
+            if msg.params.message == "seed-c1" {
+                await c1ProgEntered.set()
+                for await _ in c1ProgGate.stream { break }
+            } else if msg.params.message == "seed-c2" {
+                await c2ProgEntered.set()
+                for await _ in c2ProgGate.stream { break }
+            } else if msg.params.progressToken == .string("t2") {
+                await c2ProgsHandled.modify { $0.append(msg.params.progress) }
+            }
+        }
+
+        // Block both queues on Connection 1.
+        await transport1.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed-c1"}}"#
+        )
+        await transport1.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":0,"message":"seed-c1"}}"#
+        )
+        #expect(await eventually {
+            let logReady = await c1LogEntered.isSet
+            let progReady = await c1ProgEntered.isSet
+            return logReady && progReady
+        })
+
+        // Enqueue 2 frames (fills byteCap) + drop 3 frames on each queue.
+        for i in 1...5 {
+            await transport1.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c1-\#(i)"}}"#
+            )
+            await transport1.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t1","progress":\#(i)}}"#
+            )
+        }
+        let ping1 = try await client.send(Request<Ping>(id: "disc-fence-1", method: Ping.name, params: .init()))
+        let req1 = try await transport1.message(3)
+        try await transport1.reply(to: req1, body: #""result":{}"#)
+        _ = try await ping1.value
+
+        let generalDropped = await client.droppedInboundNotificationCount
+        let progressDropped = await client.droppedProgressNotificationCount
+        #expect(generalDropped == 3)
+        #expect(progressDropped == 3)
+        // Mid-burst before disconnect: no summary warning yet.
+        #expect(
+            recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("while client notification queue was full")
+            }.isEmpty
+        )
+
+        // Disconnect mid-burst without draining the blocked handlers.
+        await client.disconnect()
+        c1LogGate.continuation.finish()
+        c1ProgGate.continuation.finish()
+
+        let summaries = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        let generalSummaries = summaries.filter { $0.metadata["queue"] == "general" }
+        let progressSummaries = summaries.filter { $0.metadata["queue"] == "progress" }
+        #expect(summaries.count == 2)
+        #expect(generalSummaries.count == 1)
+        #expect(progressSummaries.count == 1)
+        #expect(generalSummaries.first?.metadata["droppedCount"] == "\(generalDropped)")
+        #expect(progressSummaries.first?.metadata["droppedCount"] == "\(progressDropped)")
+
+        // Reconnect the same Client on a fresh transport; queued byte counters must be reset to 0
+        // so 2 frames fitting within byteCap enqueue on each queue with 0 new drops.
+        let transport2 = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-disc-2"))
+        let reconnecting = Task { try await client.connect(transport: transport2) }
+        let initReq2 = try await transport2.message(1)
+        try await transport2.reply(
+            to: initReq2,
+            body: #""result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}"#
+        )
+        _ = try await reconnecting.value
+        _ = try await transport2.message(2) // notifications/initialized
+
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed-c2"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":0,"message":"seed-c2"}}"#
+        )
+        #expect(await eventually {
+            let logReady = await c2LogEntered.isSet
+            let progReady = await c2ProgEntered.isSet
+            return logReady && progReady
+        })
+
+        // Deliver 2 frames per queue (each pair <= byteCap). If stale bytes from Connection 1 had
+        // leaked across disconnect(), these would drop immediately.
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c2-1"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c2-2"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":1}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":2}}"#
+        )
+        let ping2 = try await client.send(Request<Ping>(id: "disc-fence-2", method: Ping.name, params: .init()))
+        let req2 = try await transport2.message(3)
+        try await transport2.reply(to: req2, body: #""result":{}"#)
+        _ = try await ping2.value
+
+        #expect(await client.droppedInboundNotificationCount == generalDropped)
+        #expect(await client.droppedProgressNotificationCount == progressDropped)
+
+        c2LogGate.continuation.finish()
+        c2ProgGate.continuation.finish()
+        #expect(await eventually { await c2LogsHandled.value == ["c2-1", "c2-2"] })
+        #expect(await eventually { await c2ProgsHandled.value == [1, 2] })
     }
 }

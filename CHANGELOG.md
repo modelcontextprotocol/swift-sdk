@@ -3,6 +3,27 @@
 Release notes, newest first. Each release lists breaking changes, features, fixes, dependency
 changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
+## Unreleased (1.1.0)
+
+### Fixes
+
+- `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
+  of queued wire bytes each (retaining raw wire bytes while backed up, allowing a single oversized
+  notification on an empty queue, dropping newest notifications on overflow with one initial
+  warning per burst and a summary when the queue drains or disconnects). `StatefulHTTPServerTransport`
+  and `StatelessHTTPServerTransport` bound live SSE streams to 16 MiB of buffered events (preserving
+  server-to-client requests and terminal responses), and `HTTPClientTransport` applies
+  response-header-driven byte caps on Linux.
+- `HTTPClientTransport` now fails JSON-RPC requests immediately (synthesizing `-32603`) when the
+  server answers with HTTP `202 Accepted` or an unexpected `Content-Type`, instead of logging and
+  waiting until `requestTimeout`.
+- `HTTPClientTransport` now rejects non-`text/event-stream` `Content-Type` headers on HTTP 200 GET
+  SSE streams (while still allowing omitted `Content-Type`) and ignores `Content-Type` on HTTP 202
+  responses when routing POST replies.
+- `StatelessHTTPServerTransport.send(_:options:)` now throws `MCPError.internalError(_:)` when
+  sending a server-to-client request to a client that did not accept `text/event-stream`, or when
+  pending server-to-client requests fill the exchange's SSE output buffer (1,024 messages or 16 MiB).
+
 ## 1.0.0
 
 The first release with the 1.x stability promise ([VERSIONING.md](VERSIONING.md)). It adds the

@@ -920,9 +920,8 @@ import Testing
                     #expect(!requestBody.contains("access_token="))
 
                     let response = HTTPURLResponse(
-                        url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                        url: request.url!, statusCode: 202, httpVersion: "HTTP/1.1",
                         headerFields: [
-                            "Content-Type": "text/plain",
                             "MCP-Session-Id": "stream-session-id",
                         ])!
                     return (response, Data())
@@ -952,7 +951,7 @@ import Testing
             return OAuthScenarioContext(
                 testEndpoint: testEndpoint,
                 oauthConfiguration: .clientCredentials(authentication: .publicClient(clientID: "test-client")),
-                messageData: #"{"jsonrpc":"2.0","method":"ping","id":41}"#.data(
+                messageData: #"{"jsonrpc":"2.0","method":"notifications/ping"}"#.data(
                     using: .utf8)!,
                 expectedResponseData: expectedEventPayload,
                 opensStandaloneStream: true,
