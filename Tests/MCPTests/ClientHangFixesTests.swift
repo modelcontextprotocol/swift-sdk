@@ -5092,6 +5092,8 @@ struct ClientHangFixesTests {
                     && msg["params"]?.objectValue?["taskId"]?.stringValue == "abandoned-task-42"
             }
         })
+        // Even with `tasks/cancel` left unanswered, the extraction task finishes and releases `resultData`.
+        #expect(await eventually { await client.abandonedToolTaskExitCount == 1 })
 
         // Deliver a large abandoned non-task result (no `tasks/cancel`) and a large abandoned
         // response with an escaped `\u0074askId` key exercising the off-actor fallback decoder.
@@ -5158,6 +5160,7 @@ struct ClientHangFixesTests {
                     && msg["params"]?.objectValue?["taskId"]?.stringValue == "abandoned-escaped-99"
             }
         })
+        #expect(await eventually { await client.abandonedToolTaskExitCount == 3 })
     }
 
     @Test("B3a: disconnect and reconnect cancels stale off-actor abandoned taskId extraction")

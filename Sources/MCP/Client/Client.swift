@@ -814,6 +814,9 @@ public actor Client {
     /// Number of off-actor abandoned task extractions that reached `finishAbandonedTaskExtraction`
     /// (incremented before the generation guard, for deterministic tests).
     private(set) var abandonedToolTaskFinishCount = 0
+    /// Number of off-actor abandoned task extractions whose `finishAbandonedTaskExtraction` call
+    /// returned so the extraction task can exit and release `resultData` (for deterministic tests).
+    private(set) var abandonedToolTaskExitCount = 0
     /// Number of large abandoned tool call responses processed via the saturated inline backpressure
     /// branch (`abandonedTaskExtractions.count >= maxConcurrentAbandonedTaskExtractions`, for tests).
     private(set) var abandonedToolTaskSaturatedCount = 0
@@ -5750,6 +5753,7 @@ public actor Client {
     private func finishAbandonedTaskExtraction(
         token: UInt64, taskID: String?, generation: Int
     ) {
+        defer { abandonedToolTaskExitCount += 1 }
         abandonedToolTaskFinishCount += 1
         abandonedTaskExtractions.removeValue(forKey: token)
         guard connectionGeneration == generation else { return }

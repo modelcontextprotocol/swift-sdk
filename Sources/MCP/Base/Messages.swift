@@ -32,9 +32,10 @@ extension Value: NotRequired {
 
 /// A method that can be used to send requests and receive responses.
 ///
-/// `Parameters` must encode as a JSON object. When the request carries
-/// `_meta`, the parameters are re-encoded through ``Value`` to merge it, so
-/// their numbers must fit `Int` or `Double`.
+/// `Parameters` must encode as a JSON object. For custom methods (and built-in
+/// methods without direct `_meta` merging), when the request carries `_meta`,
+/// the parameters are re-encoded through ``Value`` to merge it, so their
+/// numbers must fit `Int` or `Double`.
 ///
 /// Outside this module on Apple platforms, in a file that imports Foundation
 /// or SwiftUI, write `MCP.Method`: the Objective-C runtime declares a `Method`
@@ -152,7 +153,7 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     ///
     /// For custom methods, when `meta` is set, the parameters are re-encoded
     /// through ``Value``, so an integer beyond `Int` or a decimal beyond
-    /// `Double` loses precision; built-in methods merge `_meta` directly.
+    /// `Double` loses precision; most built-in methods merge `_meta` directly.
     public var meta: Metadata?
 
     init(

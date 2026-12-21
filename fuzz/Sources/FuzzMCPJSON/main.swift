@@ -81,10 +81,20 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
 
     // 5. TopLevelJSONScanner.scan vs Foundation JSONSerialization (depth-512 parity) and Value
     //    (id, errorCode, and inspectParams fields without NSNumber Bool/Int bridging ambiguity).
+    var cachedObj: [String: Any]?
+    var decodedRootValue = false
+    var cachedRootObj: [String: Value]?
     for inspectParams in [false, true] {
         if let scanned = TopLevelJSONScanner.scan(slice, inspectParams: inspectParams) {
-            guard let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
-                fatalError("TopLevelJSONScanner accepted input that JSONSerialization rejected")
+            let obj: [String: Any]
+            if let existing = cachedObj {
+                obj = existing
+            } else {
+                guard let parsed = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
+                    fatalError("TopLevelJSONScanner accepted input that JSONSerialization rejected")
+                }
+                cachedObj = parsed
+                obj = parsed
             }
             precondition(
                 scanned.jsonrpcIs2_0 == ((obj["jsonrpc"] as? String) == "2.0"),
@@ -94,7 +104,11 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
             precondition(scanned.method == (obj["method"] as? String), "TopLevelJSONScanner method mismatch")
             precondition(scanned.hasResult == (obj["result"] != nil), "TopLevelJSONScanner hasResult mismatch")
             precondition(scanned.hasError == (obj["error"] != nil), "TopLevelJSONScanner hasError mismatch")
-            if let rootObj = (try? referenceDecoder.decode(Value.self, from: raw))?.objectValue {
+            if !decodedRootValue {
+                decodedRootValue = true
+                cachedRootObj = (try? referenceDecoder.decode(Value.self, from: raw))?.objectValue
+            }
+            if let rootObj = cachedRootObj {
                 switch rootObj["id"] {
                 case .string(let s):
                     precondition(scanned.id == .string(s) && !scanned.idIsNull, "TopLevelJSONScanner string id mismatch")
