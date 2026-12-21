@@ -5749,14 +5749,18 @@ public actor Client {
 
     private func finishAbandonedTaskExtraction(
         token: UInt64, taskID: String?, generation: Int
-    ) async {
+    ) {
         abandonedToolTaskFinishCount += 1
         abandonedTaskExtractions.removeValue(forKey: token)
         guard connectionGeneration == generation else { return }
         abandonedToolTaskInspectionCount += 1
         if let taskID {
             abandonedToolTaskCancelCount += 1
-            _ = try? await cancelTask(id: taskID)
+            // Dispatch `cancelTask` in a separate task so the extraction task finishes immediately
+            // and releases its captured `resultData` buffer before the network round-trip.
+            Task { [weak self] in
+                await self?.cancelAbandonedTask(id: taskID, generation: generation)
+            }
         }
     }
 

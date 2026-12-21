@@ -70,7 +70,7 @@ scripts/ci-linux.sh fuzz
     `MetaMergingParameters` (`MutableMetaParameters` and `PlainObjectMetaParameters` — conformers of
     `PlainObjectMetaParameters` must **never** encode a `_meta` key of their own) with `mergingMeta`
     (`Messages.swift`); `RawJSONDecodable` (`PendingRequest.swift`, `Tools.swift`) and
-    `RawJSONRequestDecodable` (`Messages.swift`, `Tools.swift`, `Server.swift`) with standard
+    `RawJSONRequestDecodable` (`Messages.swift`, `Tools.swift`, `MCPJSON.swift`) with standard
     `Codable` decoding; and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`,
     `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
@@ -178,7 +178,9 @@ duplicate id. Cancelling the task that awaits `RequestHandle.value` cancels the 
 delivers JSON-RPC error bodies of non-2xx replies, and `didNegotiate(protocolVersion:)` at
 2026-07-28 drops the session and GET stream. `Client` and `Server` reach transport features only
 through `Transport` hooks (`didNegotiate`, `abandonRequest`, `authorizationEnd`, `prepare`,
-`isSessionless`, `httpRequest`, `consumesHTTPHeaders` / `HeaderlessTransport`), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
+`isSessionless`, `httpRequest`, forwarded by `TransportWrapper`; plus `consumesHTTPHeaders` /
+`HeaderlessTransport`, which `TransportWrapper` intentionally does not forward so wrappers still
+observe outgoing SEP-2243 headers), never by downcasting; wrappers adopt `TransportWrapper`. A handshake POST stream that ends before its response is resumed
 with a GET carrying that stream's own `Last-Event-ID` (-32603 when it cannot be); at
 2026-07-28 it fails at once. `HTTPClientTransport.defaultConfiguration` allows 64
 connections per host: server-to-client replies need a connection while each call holds

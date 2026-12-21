@@ -419,10 +419,9 @@ extension Value {
 extension Value: Codable {
     /// Creates a value from a decoder.
     ///
-    /// By default the decoder tries `null`, `Bool`, `Int`, `Double`, `String`, an
-    /// object and an array, in this order. Internal strict-JSON decoders created by
-    /// `MCPJSON.makeDecoder()` probe `String` and `Bool` before `Int` and `Double`
-    /// while preserving identical results for RFC 8259 JSON tokens.
+    /// Decoders try `null`, `Bool`, `Int`, `Double`, `String`, an object and an
+    /// array, in this order (internal strict-JSON paths may reorder scalar probes
+    /// while preserving identical results for RFC 8259 JSON tokens).
     ///
     /// A string is always ``Value/string(_:)``, as written, including `data:`
     /// URLs. A number is an `Int` when it is a whole number in `Int`'s range,

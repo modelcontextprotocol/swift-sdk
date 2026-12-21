@@ -18,24 +18,40 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     padded.append(0xFE)
     let slice = padded[1..<(1 + count)]
 
-    // 1. MCPJSON.parseValue vs Foundation JSONDecoder (and strict MCPJSON.makeDecoder).
-    if let fast = MCPJSON.parseValue(slice) {
-        guard let reference = try? referenceDecoder.decode(Value.self, from: raw) else {
-            fatalError("parseValue accepted input that JSONDecoder rejected")
+    // 1. MCPJSON.parseValue vs Foundation JSONDecoder across enclosingDepth 0, 1, and 2.
+    for depth in [0, 1, 2] {
+        if let fast = MCPJSON.parseValue(slice, enclosingDepth: depth) {
+            guard
+                let reference = try? Value.withDecodingDepthOffset(depth, operation: {
+                    try referenceDecoder.decode(Value.self, from: raw)
+                })
+            else {
+                fatalError("parseValue(enclosingDepth: \(depth)) accepted input that JSONDecoder rejected")
+            }
+            precondition(fast == reference, "parseValue(enclosingDepth: \(depth)) decoded differently from JSONDecoder")
+            if depth == 0 {
+                guard let strict = try? strictDecoder.decode(Value.self, from: raw) else {
+                    fatalError("strict MCPJSON.makeDecoder rejected input that parseValue accepted")
+                }
+                precondition(strict == reference, "strict MCPJSON.makeDecoder decoded differently from JSONDecoder")
+            }
         }
-        precondition(fast == reference, "parseValue decoded differently from JSONDecoder")
-        guard let strict = try? strictDecoder.decode(Value.self, from: raw) else {
-            fatalError("strict MCPJSON.makeDecoder rejected input that parseValue accepted")
-        }
-        precondition(strict == reference, "strict MCPJSON.makeDecoder decoded differently from JSONDecoder")
     }
 
-    // 2. MCPJSON.parseCallToolResult vs Foundation JSONDecoder (covers content-block fast path).
-    if let fast = MCPJSON.parseCallToolResult(slice, using: strictDecoder) {
-        guard let reference = try? referenceDecoder.decode(CallTool.Result.self, from: raw) else {
-            fatalError("parseCallToolResult accepted input that JSONDecoder rejected")
+    // 2. MCPJSON.parseCallToolResult vs Foundation JSONDecoder across enclosingDepth 0 and 1.
+    for depth in [0, 1] {
+        if let fast = MCPJSON.parseCallToolResult(slice, using: strictDecoder, enclosingDepth: depth) {
+            guard
+                let reference = try? Value.withDecodingDepthOffset(depth, operation: {
+                    try referenceDecoder.decode(CallTool.Result.self, from: raw)
+                })
+            else {
+                fatalError("parseCallToolResult(enclosingDepth: \(depth)) accepted input that JSONDecoder rejected")
+            }
+            precondition(
+                fast == reference,
+                "parseCallToolResult(enclosingDepth: \(depth)) decoded differently from JSONDecoder")
         }
-        precondition(fast == reference, "parseCallToolResult decoded differently from JSONDecoder")
     }
 
     // 3. MCPJSON.parseCallToolRequest vs Foundation JSONDecoder.
@@ -46,19 +62,25 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
         precondition(fast == reference, "parseCallToolRequest decoded differently from JSONDecoder")
     }
 
-    // 4. MCPJSON.extractTaskID vs Foundation JSONDecoder (depth-80 parity).
-    if let fast = MCPJSON.extractTaskID(from: slice) {
-        guard let reference = try? referenceDecoder.decode(Value.self, from: raw),
-            case .object(let dict) = reference
-        else {
-            fatalError("extractTaskID accepted input that JSONDecoder rejected as a Value object")
+    // 4. MCPJSON.extractTaskID vs Foundation JSONDecoder across enclosingDepth 0 and 1 (depth-80 parity).
+    for depth in [0, 1] {
+        if let fast = MCPJSON.extractTaskID(from: slice, enclosingDepth: depth) {
+            guard
+                let reference = try? Value.withDecodingDepthOffset(depth, operation: {
+                    try referenceDecoder.decode(Value.self, from: raw)
+                }),
+                case .object(let dict) = reference
+            else {
+                fatalError("extractTaskID(enclosingDepth: \(depth)) accepted input that JSONDecoder rejected")
+            }
+            let expected = dict["taskId"]?.stringValue
+                ?? dict["task"]?.objectValue?["taskId"]?.stringValue
+            precondition(fast == expected, "extractTaskID(enclosingDepth: \(depth)) disagreed with JSONDecoder")
         }
-        let expected = dict["taskId"]?.stringValue
-            ?? dict["task"]?.objectValue?["taskId"]?.stringValue
-        precondition(fast == expected, "extractTaskID disagreed with JSONDecoder")
     }
 
-    // 5. TopLevelJSONScanner.scan vs Foundation JSONSerialization (depth-512 parity).
+    // 5. TopLevelJSONScanner.scan vs Foundation JSONSerialization (depth-512 parity) and Value
+    //    (id, errorCode, and inspectParams fields without NSNumber Bool/Int bridging ambiguity).
     for inspectParams in [false, true] {
         if let scanned = TopLevelJSONScanner.scan(slice, inspectParams: inspectParams) {
             guard let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] else {
@@ -72,6 +94,38 @@ public func fuzz(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
             precondition(scanned.method == (obj["method"] as? String), "TopLevelJSONScanner method mismatch")
             precondition(scanned.hasResult == (obj["result"] != nil), "TopLevelJSONScanner hasResult mismatch")
             precondition(scanned.hasError == (obj["error"] != nil), "TopLevelJSONScanner hasError mismatch")
+            if let rootObj = (try? referenceDecoder.decode(Value.self, from: raw))?.objectValue {
+                switch rootObj["id"] {
+                case .string(let s):
+                    precondition(scanned.id == .string(s) && !scanned.idIsNull, "TopLevelJSONScanner string id mismatch")
+                case .int(let n):
+                    precondition(scanned.id == .number(n) && !scanned.idIsNull, "TopLevelJSONScanner int id mismatch")
+                case .null:
+                    precondition(scanned.idIsNull && scanned.id == nil, "TopLevelJSONScanner null id mismatch")
+                case nil:
+                    precondition(!scanned.hasID && scanned.id == nil && !scanned.idIsNull, "TopLevelJSONScanner absent id mismatch")
+                default:
+                    fatalError("TopLevelJSONScanner accepted non-string/int/null id")
+                }
+                let expectedErrorCode = rootObj["error"]?.objectValue?["code"]?.intValue
+                precondition(scanned.errorCode == expectedErrorCode, "TopLevelJSONScanner errorCode mismatch")
+                if inspectParams {
+                    let paramsObj = rootObj["params"]?.objectValue
+                    precondition(scanned.paramsName == paramsObj?["name"]?.stringValue, "TopLevelJSONScanner paramsName mismatch")
+                    precondition(scanned.paramsURI == paramsObj?["uri"]?.stringValue, "TopLevelJSONScanner paramsURI mismatch")
+                    precondition(scanned.paramsTaskID == paramsObj?["taskId"]?.stringValue, "TopLevelJSONScanner paramsTaskID mismatch")
+                    let pv = paramsObj?["_meta"]?.objectValue?[MetaKey.protocolVersion]?.stringValue
+                    if pv == "" {
+                        precondition(
+                            scanned.hasEmptyMetaProtocolVersion && scanned.metaProtocolVersion == nil,
+                            "TopLevelJSONScanner empty protocolVersion mismatch")
+                    } else {
+                        precondition(
+                            !scanned.hasEmptyMetaProtocolVersion && scanned.metaProtocolVersion == pv,
+                            "TopLevelJSONScanner protocolVersion mismatch")
+                    }
+                }
+            }
             if let idRange = scanned.idValueRange {
                 let spliced = TopLevelJSONScanner.splice(
                     slice, range: idRange, with: MCPJSON.encodeID(.string("fuzz-id")))

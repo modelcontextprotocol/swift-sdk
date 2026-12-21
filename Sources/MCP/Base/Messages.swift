@@ -150,8 +150,9 @@ public struct Request<M: Method>: Hashable, Identifiable, Codable, Sendable {
     /// keys twice: equality with a request built without `meta` fails, and
     /// a key is removed from the wire only by clearing it in both.
     ///
-    /// When it is set, the parameters are re-encoded through ``Value``, so
-    /// an integer beyond `Int` or a decimal beyond `Double` loses precision.
+    /// For custom methods, when `meta` is set, the parameters are re-encoded
+    /// through ``Value``, so an integer beyond `Int` or a decimal beyond
+    /// `Double` loses precision; built-in methods merge `_meta` directly.
     public var meta: Metadata?
 
     init(
