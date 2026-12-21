@@ -833,6 +833,10 @@ public actor HTTPClientTransport: Transport {
     public func disconnect() async {
         guard !streamingSession.lifetime.isInvalidated else { return }
         isConnected = false
+        // Publish invalidation before cancelling off-actor POST tasks so any task
+        // woken by cancellation observes `isInvalidated` and throws `connectionClosed`
+        // rather than `CancellationError`.
+        streamingSession.lifetime.markInvalidated()
 
         resetHandshakeState()
 
@@ -952,6 +956,10 @@ public actor HTTPClientTransport: Transport {
                 cancelledBeforeSend.remove(at: cancelled)
                 throw CancellationError()
             }
+            guard isConnected else {
+                throw notConnectedError
+            }
+            try Task.checkCancellation()
             // A second send with an id still in flight replaces the first, which
             // is cancelled so that its POST is not orphaned beyond the reach of
             // cancelRequest(_:) and disconnect().
@@ -970,7 +978,7 @@ public actor HTTPClientTransport: Transport {
             if completedAuthorizations.removeValue(forKey: id) != nil {
                 completedAuthorizationOrder.removeAll { $0 == id }
             }
-            let task = Task { try await self.post(message, headers: headers) }
+            let task = makePostTask(message, headers: headers, snapshot: postSnapshot)
             inFlightPosts[id] = InFlightPost(generation: generation, task: task)
             defer {
                 // The first send's cleanup must not drop a superseding send's entry
@@ -1004,6 +1012,10 @@ public actor HTTPClientTransport: Transport {
         if let cancelled = message.cancelledRequestID {
             inFlightPosts[cancelled]?.task.cancel()
         }
+        guard isConnected else {
+            throw notConnectedError
+        }
+        try Task.checkCancellation()
         let isInitializedNotification =
             message.method == InitializedNotification.name && message.requestID == nil
         let sentHandshakeGeneration: UInt64? = isInitializedNotification ? handshakeGeneration : nil
@@ -1020,13 +1032,11 @@ public actor HTTPClientTransport: Transport {
         }
         // In a task of its own, so that disconnect() can end it.
         let key = UUID()
-        let task = Task {
-            try await self.post(
-                message, headers: headers,
-                sentHandshakeGeneration: sentHandshakeGeneration,
-                initializedInFlightToken: initializedInFlightToken,
-                pendingInitializeServerRequest: pendingInitializeServerRequest)
-        }
+        let task = makePostTask(
+            message, headers: headers, snapshot: postSnapshot,
+            sentHandshakeGeneration: sentHandshakeGeneration,
+            initializedInFlightToken: initializedInFlightToken,
+            pendingInitializeServerRequest: pendingInitializeServerRequest)
         otherPosts[key] = task
         defer { otherPosts[key] = nil }
         try await withTaskCancellationHandler {
@@ -1237,21 +1247,81 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    /// Runs an authorizer or `requestModifier` call for the POST of `message`,
-    /// recording its end timestamp and `[start, end]` interval for
-    /// ``authorizationEnd(of:)`` and ``authorizationDuration(of:since:)``.
-    private func authorizing<T: Sendable>(_ message: OutgoingMessage, _ body: () async throws -> T) async throws -> T {
+    /// Immutable snapshot of actor state captured when starting or refreshing a POST,
+    /// allowing the happy path to execute off-actor without actor-mailbox contention.
+    private struct PostSnapshot: Sendable {
+        let isStateless: Bool
+        let protocolVersion: String?
+        let sessionID: String?
+        let sseEOFGraceTimeout: Duration
+        let sseEOFDrainHooks: SSEEOFDrainHooks?
+    }
+
+    private var postSnapshot: PostSnapshot {
+        PostSnapshot(
+            isStateless: isStateless,
+            protocolVersion: protocolVersion,
+            sessionID: sessionID,
+            sseEOFGraceTimeout: sseEOFGraceTimeoutOverride ?? Self.sseEOFGraceTimeout,
+            sseEOFDrainHooks: sseEOFDrainHooks
+        )
+    }
+
+    /// Spawns the POST task from a `nonisolated` context so it inherits caller
+    /// priority and task-locals without inheriting `HTTPClientTransport` isolation.
+    private nonisolated func makePostTask(
+        _ message: OutgoingMessage,
+        headers: [String: String],
+        snapshot: PostSnapshot,
+        sentHandshakeGeneration: UInt64? = nil,
+        initializedInFlightToken: UInt64? = nil,
+        pendingInitializeServerRequest: PendingInitializeServerRequest? = nil
+    ) -> Task<Void, Swift.Error> {
+        Task {
+            try await self.performPost(
+                message, headers: headers, snapshot: snapshot,
+                sentHandshakeGeneration: sentHandshakeGeneration,
+                initializedInFlightToken: initializedInFlightToken,
+                pendingInitializeServerRequest: pendingInitializeServerRequest)
+        }
+    }
+
+    private func beginAuthorizationChecked(
+        for id: ID?
+    ) throws -> (started: ContinuousClock.Instant, generation: UInt64)? {
         guard isConnected else {
             throw notConnectedError
         }
         try Task.checkCancellation()
-        guard let id = message.requestID, let token = beginAuthorization(for: id) else {
-            return try await body()
+        guard let id else { return nil }
+        return beginAuthorization(for: id)
+    }
+
+    /// Runs an authorizer or `requestModifier` call for the POST of `message`,
+    /// recording its end timestamp and `[start, end]` interval for
+    /// ``authorizationEnd(of:)`` and ``authorizationDuration(of:since:)``.
+    /// Errors thrown by `body` are wrapped with ``authorizerError(_:)``;
+    /// connection-state and cancellation errors from the pre-checks propagate unwrapped.
+    private nonisolated func runAuthorizing<T: Sendable>(
+        _ message: OutgoingMessage,
+        _ body: () async throws -> T
+    ) async throws -> T {
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
         }
-        defer {
-            endAuthorization(for: id, started: token.started, generation: token.generation)
+        let token = try await beginAuthorizationChecked(for: message.requestID)
+        do {
+            let result = try await body()
+            if let id = message.requestID, let token {
+                await endAuthorization(for: id, started: token.started, generation: token.generation)
+            }
+            return result
+        } catch {
+            if let id = message.requestID, let token {
+                await endAuthorization(for: id, started: token.started, generation: token.generation)
+            }
+            throw Self.authorizerError(error)
         }
-        return try await body()
     }
 
     /// Runs an authorizer or `requestModifier` call during a POST SSE resumption
@@ -1282,52 +1352,41 @@ public actor HTTPClientTransport: Transport {
     /// The error of a send while the transport is not connected:
     /// ``MCPError/connectionClosed`` after ``disconnect()``, ``MCPError/notConnected``
     /// before ``connect()``.
-    private var notConnectedError: MCPError {
+    private nonisolated var notConnectedError: MCPError {
         streamingSession.lifetime.isInvalidated ? .connectionClosed : .notConnected
     }
 
-    private func post(
+    private nonisolated func performPost(
         _ message: OutgoingMessage,
         headers: [String: String],
+        snapshot initialSnapshot: PostSnapshot,
         sentHandshakeGeneration: UInt64? = nil,
         initializedInFlightToken: UInt64? = nil,
         pendingInitializeServerRequest: PendingInitializeServerRequest? = nil
     ) async throws {
-        guard isConnected else {
-            throw notConnectedError
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
         }
         try Task.checkCancellation()
 
-        defer {
-            if let initializedInFlightToken {
-                endInitializedInFlight(initializedInFlightToken)
-            }
-            if let responseID = message.responseID, let pendingInitializeServerRequest {
-                removePendingInitializeServerRequest(
-                    responseID, matchingStreamToken: pendingInitializeServerRequest.streamToken)
-            }
-        }
-
+        var snapshot = initialSnapshot
         if let authorizer {
             try Self.requireAuthorizableEndpoint(endpoint)
-            do {
-                try await authorizing(message) {
-                    try await authorizer.prepare(for: endpoint, session: session)
-                }
-            } catch {
-                throw Self.authorizerError(error)
+            try await runAuthorizing(message) {
+                try await authorizer.prepare(for: endpoint, session: session)
             }
+            snapshot = await postSnapshot
         }
 
         var attempts = 0
         var retriedNonce = false
         let operationKey = message.operationKey
         // A stateless request names its version in `_meta`; the header must match.
-        let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
+        let version: String? = message.protocolVersion ?? snapshot.protocolVersion ?? Version.latestHandshake
 
         while true {
-            guard isConnected else {
-                throw notConnectedError
+            guard !streamingSession.lifetime.isInvalidated else {
+                throw MCPError.connectionClosed
             }
             try Task.checkCancellation()
             var request = URLRequest(url: endpoint)
@@ -1349,33 +1408,38 @@ public actor HTTPClientTransport: Transport {
                 request.setValue(value, forHTTPHeaderField: name)
             }
 
-            // The modifier sees the session ID current now ...
-            setSessionHeader(on: &request, override: pendingInitializeServerRequest?.sessionID)
+            // The modifier sees the send-time snapshot's session ID ...
+            Self.setSessionHeader(
+                on: &request,
+                isStateless: snapshot.isStateless,
+                sessionID: pendingInitializeServerRequest?.sessionID ?? snapshot.sessionID)
             // Its time, such as a Keychain read that waits for the user, is
             // authorization time, as the authorizer's is.
             if let requestModifier {
-                do {
-                    try await authorizing(message) { try await requestModifier(&request) }
-                } catch {
-                    throw Self.authorizerError(error)
-                }
+                try await runAuthorizing(message) { try await requestModifier(&request) }
             }
             if authorizer != nil {
                 // The token goes where the request goes: the modifier may
                 // have pointed it at another URL.
                 try Self.requireAuthorizableEndpoint(request.url ?? endpoint)
-                try await authorizing(message) { try await applyAuthorization(to: &request) }
+                try await runAuthorizing(message) { try await applyAuthorization(to: &request) }
             }
 
-            // ... but the actor may have run other requests while this one
-            // waited: disconnect() may have run, and a response or a 404 may
-            // have replaced or dropped the session ID, or the connection may
+            // ... if we awaited modifier or authorizer, the actor may have run other
+            // requests while this one waited: disconnect() may have run, and a response
+            // or a 404 may have replaced or dropped the session ID, or the connection may
             // have switched to a stateless revision. Read the state again now.
-            guard isConnected else {
-                throw notConnectedError
+            if requestModifier != nil || authorizer != nil {
+                snapshot = await postSnapshot
+                guard !streamingSession.lifetime.isInvalidated else {
+                    throw MCPError.connectionClosed
+                }
+                try Task.checkCancellation()
+                Self.setSessionHeader(
+                    on: &request,
+                    isStateless: snapshot.isStateless,
+                    sessionID: pendingInitializeServerRequest?.sessionID ?? snapshot.sessionID)
             }
-            try Task.checkCancellation()
-            setSessionHeader(on: &request, override: pendingInitializeServerRequest?.sessionID)
             HTTPRedirect.addingCredentials(configurationCredentials, to: &request)
             // What the server answers about.
             let sentSessionID = request.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
@@ -1403,18 +1467,20 @@ public actor HTTPClientTransport: Transport {
                     body.cancel()
                     throw Self.authorizerError(failure)
                 }
-                await noteResponse(response, to: request)
+                if authorizer != nil {
+                    await noteResponse(response, to: request)
+                }
                 let effectiveSessionID = redirectChain.sentSessionID ?? sentSessionID
                 try await processResponse(
                     response: response, body: body, request: message, sentSessionID: effectiveSessionID,
-                    acceptSessionID: redirectChain.leftOrigin == nil,
+                    acceptSessionID: redirectChain.leftOrigin == nil, snapshot: snapshot,
                     initializedInFlightToken: initializedInFlightToken,
                     sentHandshakeGeneration: sentHandshakeGeneration,
                     isPendingInitializeServerReply: pendingInitializeServerRequest != nil)
                 return
             } catch let authError as HTTPAuthenticationChallengeError {
                 guard let authorizer else {
-                    throw mapAuthenticationChallengeError(authError)
+                    throw Self.mapAuthenticationChallengeError(authError)
                 }
                 if let respondedURL, let error = Self.redirectedChallengeError(
                     sentTo: request.url ?? endpoint, answeredBy: respondedURL, chain: redirectChain)
@@ -1427,28 +1493,23 @@ public actor HTTPClientTransport: Transport {
                     operationKey: operationKey,
                     sentAuthorization: redirectChain.sentAuthorization
                         ?? request.value(forHTTPHeaderField: HTTPHeaderName.authorization))
-                guard isConnected else {
-                    throw notConnectedError
+                guard !streamingSession.lifetime.isInvalidated else {
+                    throw MCPError.connectionClosed
                 }
                 try Task.checkCancellation()
-                let handled: HTTPChallengeResult
-                do {
-                    handled = try await authorizing(message) {
-                        try await authorizer.handleChallenge(challenge, session: session)
-                    }
-                } catch {
-                    throw Self.authorizerError(error)
+                let handled = try await runAuthorizing(message) {
+                    try await authorizer.handleChallenge(challenge, session: session)
                 }
 
                 guard handled.shouldRetry else {
-                    throw mapAuthenticationChallengeError(authError)
+                    throw Self.mapAuthenticationChallengeError(authError)
                 }
 
                 // RFC 9449 §9: the authorizer says whether the retry only
                 // answers a DPoP nonce challenge, retried once per request.
                 if handled.isDPoPNonceRetry {
                     if retriedNonce {
-                        throw mapAuthenticationChallengeError(authError)
+                        throw Self.mapAuthenticationChallengeError(authError)
                     }
                     retriedNonce = true
                 } else {
@@ -1456,10 +1517,11 @@ public actor HTTPClientTransport: Transport {
                 }
 
                 if attempts < authorizer.maximumAuthorizationAttempts {
+                    snapshot = await postSnapshot
                     continue
                 }
 
-                throw mapAuthenticationChallengeError(authError)
+                throw Self.mapAuthenticationChallengeError(authError)
             }
         }
     }
@@ -1571,94 +1633,144 @@ public actor HTTPClientTransport: Transport {
         return nil
     }
 
-    private func processResponse(
-        response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?,
-        acceptSessionID: Bool, initializedInFlightToken: UInt64? = nil,
+    private enum ResponseSessionIDDecision {
+        case accept
+        case ignoreCrossOriginRedirect
+        case ignoreStaleInitialized
+        case deferPendingInitializeServerReply
+        case ignoreStatelessRevision
+    }
+
+    private static func responseSessionIDDecision(
+        inReplyTo message: OutgoingMessage,
+        acceptSessionID: Bool,
+        isStaleInitialized: Bool,
+        isPendingInitializeServerReply: Bool,
+        isStateless: Bool,
+        protocolVersion: String?,
+        isAwaitingInitialized: Bool = false
+    ) -> ResponseSessionIDDecision {
+        if !acceptSessionID {
+            return .ignoreCrossOriginRedirect
+        }
+        if isStaleInitialized {
+            return .ignoreStaleInitialized
+        }
+        if isPendingInitializeServerReply {
+            return .deferPendingInitializeServerReply
+        }
+        guard
+            acceptsSessionID(
+                inReplyTo: message,
+                isStateless: isStateless,
+                protocolVersion: protocolVersion,
+                isAwaitingInitialized: isAwaitingInitialized)
+        else {
+            return .ignoreStatelessRevision
+        }
+        return .accept
+    }
+
+    private func handleResponseSessionID(
+        _ newSessionID: String,
+        inReplyTo message: OutgoingMessage,
+        acceptSessionID: Bool,
         sentHandshakeGeneration: UInt64? = nil,
         isPendingInitializeServerReply: Bool = false
-    ) async throws {
-        defer { body.cancel() }
-        guard isConnected else {
-            throw notConnectedError
-        }
-        try Task.checkCancellation()
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw MCPError.internalError("Invalid HTTP response")
-        }
-
-        let rawContentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType)
-        let contentType = rawContentType ?? ""
-
-        let isInitializeRequest = message.method == Initialize.name && message.requestID != nil
-        let isCandidateInitializeReply =
-            acceptSessionID
-            && isInitializeRequest
-            && (200..<300).contains(httpResponse.statusCode)
-            && acceptsSessionID(inReplyTo: message)
-        let pendingInitializeSessionID =
-            isCandidateInitializeReply
-            ? httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
-            : nil
-
+    ) {
+        guard isConnected, !Task.isCancelled else { return }
         let isStaleInitialized =
             message.method == InitializedNotification.name
             && message.requestID == nil
             && sentHandshakeGeneration != handshakeGeneration
-
-        if !isInitializeRequest, let newSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) {
-            if acceptSessionID, acceptsSessionID(inReplyTo: message), !isStaleInitialized, !isPendingInitializeServerReply {
-                let wasReady = isReadyForStandaloneStream
-                self.sessionID = newSessionID
-                if !wasReady, isReadyForStandaloneStream {
-                    triggerSessionReadySignal()
-                }
-                logger.debug("Session ID received")
-            } else if !acceptSessionID {
-                logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
-            } else if isStaleInitialized {
-                logger.warning("Ignoring Mcp-Session-Id on a stale notifications/initialized reply")
-            } else if isPendingInitializeServerReply {
-                logger.debug("Deferring Mcp-Session-Id on a mid-initialize server request reply")
-            } else {
-                logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
-            }
-        } else if isInitializeRequest, !isCandidateInitializeReply,
-            httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID) != nil
+        switch Self.responseSessionIDDecision(
+            inReplyTo: message,
+            acceptSessionID: acceptSessionID,
+            isStaleInitialized: isStaleInitialized,
+            isPendingInitializeServerReply: isPendingInitializeServerReply,
+            isStateless: isStateless,
+            protocolVersion: protocolVersion,
+            isAwaitingInitialized: handshakeState == .awaitingInitialized)
         {
+        case .accept:
+            let wasReady = isReadyForStandaloneStream
+            self.sessionID = newSessionID
+            if !wasReady, isReadyForStandaloneStream {
+                triggerSessionReadySignal()
+            }
+            logger.debug("Session ID received")
+        case .ignoreCrossOriginRedirect:
+            logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
+        case .ignoreStaleInitialized:
+            logger.warning("Ignoring Mcp-Session-Id on a stale notifications/initialized reply")
+        case .deferPendingInitializeServerReply:
+            logger.debug("Deferring Mcp-Session-Id on a mid-initialize server request reply")
+        case .ignoreStatelessRevision:
+            logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
+        }
+    }
+
+    private func evaluateInitializeReplyHeader(
+        statusCode: Int,
+        sessionIDHeader: String?,
+        inReplyTo message: OutgoingMessage,
+        acceptSessionID: Bool
+    ) -> (isCandidateInitializeReply: Bool, pendingInitializeSessionID: String?) {
+        let isCandidate =
+            acceptSessionID
+            && (200..<300).contains(statusCode)
+            && acceptsSessionID(inReplyTo: message)
+        if isCandidate {
+            return (true, sessionIDHeader)
+        }
+        if sessionIDHeader != nil {
             if !acceptSessionID {
                 logger.warning("Ignoring Mcp-Session-Id on a response redirected across origins")
             } else if !acceptsSessionID(inReplyTo: message) {
                 logger.warning("Ignoring Mcp-Session-Id on a reply at a revision without sessions")
             }
         }
+        return (false, nil)
+    }
 
-        if message.requestID != nil, Self.mayCarryPeerError(httpResponse.statusCode),
-            HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType)
-        {
-            let errorLimit = min(maximumMessageLength, 1 << 20)
-            // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
-            if httpResponse.expectedContentLength <= Int64(errorLimit) {
-                let errorBody = try await body.collect(limit: errorLimit + 1)
-                try Task.checkCancellation()
-                if errorBody.count <= errorLimit,
-                    deliverErrorResponse(
-                        errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
-                        sentSessionID: sentSessionID)
-                {
-                    return
-                }
+    private func nextInitializeStreamToken() -> UInt64 {
+        nextInitializeSSEStreamToken &+= 1
+        return nextInitializeSSEStreamToken
+    }
+
+    private func completeInitializedNotification(
+        sessionIDHeader: String?,
+        inReplyTo message: OutgoingMessage,
+        acceptSessionID: Bool,
+        sentHandshakeGeneration: UInt64?,
+        isPendingInitializeServerReply: Bool,
+        initializedInFlightToken: UInt64?
+    ) throws -> (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)? {
+        defer {
+            // Release in-flight tracking once the 2xx response status has been processed (or on
+            // disconnect/cancellation) so an SSE response body or aborted send cannot keep the
+            // standalone GET stalled.
+            if let initializedInFlightToken {
+                endInitializedInFlight(initializedInFlightToken)
             }
-            body.cancel()
+        }
+        guard isConnected else {
+            throw notConnectedError
         }
         try Task.checkCancellation()
-        try processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
-        guard case 200..<300 = httpResponse.statusCode else { return }
-
-        var standaloneStreamDispatchWait: SessionIDSignal?
-        var clearHandshakeAuthGeneration: UInt64?
-        if acceptSessionID,
-            message.method == InitializedNotification.name,
-            message.requestID == nil,
+        var standaloneStreamDispatchWait: (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)?
+        let isInitializedNotification =
+            message.method == InitializedNotification.name && message.requestID == nil
+        let isStaleInitialized =
+            isInitializedNotification && sentHandshakeGeneration != handshakeGeneration
+        if let sessionIDHeader {
+            handleResponseSessionID(
+                sessionIDHeader, inReplyTo: message, acceptSessionID: acceptSessionID,
+                sentHandshakeGeneration: sentHandshakeGeneration,
+                isPendingInitializeServerReply: isPendingInitializeServerReply)
+        }
+        if isInitializedNotification,
+            acceptSessionID,
             !isStateless,
             usesSessions || handshakeState == .awaitingInitialized,
             !isStaleInitialized
@@ -1692,16 +1804,15 @@ public actor HTTPClientTransport: Transport {
             }
             if priorHandshakeState == .awaitingInitialized,
                 opensStandaloneStream, isConnected, usesSessions, sessionIDWaitTimeout > .zero,
-                streamingTask != nil, !streamMatchesCurrentSession
+                streamingTask != nil, !streamMatchesCurrentSession,
+                let signal = standaloneStreamDispatchedSignal
             {
-                standaloneStreamDispatchWait = standaloneStreamDispatchedSignal
-                clearHandshakeAuthGeneration = handshakeGeneration
+                standaloneStreamDispatchWait = (signal, handshakeGeneration)
             } else {
                 handshakeAuthRequestID = nil
             }
-        } else if !acceptSessionID,
-            message.method == InitializedNotification.name,
-            message.requestID == nil,
+        } else if isInitializedNotification,
+            !acceptSessionID,
             !isStateless,
             usesSessions || handshakeState == .awaitingInitialized
         {
@@ -1709,10 +1820,141 @@ public actor HTTPClientTransport: Transport {
         } else if isStaleInitialized, !isStateless {
             logger.debug("Ignoring stale notifications/initialized reply from an earlier handshake")
         }
-        // Release in-flight tracking once the 2xx response status has been processed so an SSE
-        // response body to notifications/initialized cannot keep the standalone GET stalled.
-        if let initializedInFlightToken {
-            endInitializedInFlight(initializedInFlightToken)
+        return standaloneStreamDispatchWait
+    }
+
+    private func awaitStandaloneStreamDispatch(
+        _ signal: SessionIDSignal,
+        clearHandshakeAuthGeneration: UInt64
+    ) async throws {
+        defer {
+            if handshakeGeneration == clearHandshakeAuthGeneration {
+                handshakeAuthRequestID = nil
+            }
+        }
+        let outcome = await signal.wait(timeout: sessionIDWaitTimeout, sleeper: sleeper)
+        guard isConnected else { throw notConnectedError }
+        switch outcome {
+        case .signalled:
+            try Task.checkCancellation()
+        case .timedOut:
+            try Task.checkCancellation()
+            logger.debug(
+                "⏱️ Timeout waiting for initial standalone GET dispatch (\(sessionIDWaitTimeout)); proceeding anyway"
+            )
+        case .cancelled:
+            throw CancellationError()
+        }
+    }
+
+    private nonisolated func processResponse(
+        response: URLResponse, body: ResponseBody, request message: OutgoingMessage, sentSessionID: String?,
+        acceptSessionID: Bool, snapshot: PostSnapshot,
+        initializedInFlightToken: UInt64? = nil,
+        sentHandshakeGeneration: UInt64? = nil,
+        isPendingInitializeServerReply: Bool = false
+    ) async throws {
+        defer { body.cancel() }
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
+        }
+        try Task.checkCancellation()
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw MCPError.internalError("Invalid HTTP response")
+        }
+
+        let rawContentType = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.contentType)
+        let contentType = rawContentType ?? ""
+
+        let isInitializeRequest = message.method == Initialize.name && message.requestID != nil
+        let isInitializedNotification =
+            message.method == InitializedNotification.name && message.requestID == nil
+        let isCandidateInitializeReply: Bool
+        let pendingInitializeSessionID: String?
+        if isInitializeRequest {
+            let evaluated = await evaluateInitializeReplyHeader(
+                statusCode: httpResponse.statusCode,
+                sessionIDHeader: httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID),
+                inReplyTo: message,
+                acceptSessionID: acceptSessionID)
+            isCandidateInitializeReply = evaluated.isCandidateInitializeReply
+            pendingInitializeSessionID = evaluated.pendingInitializeSessionID
+        } else {
+            isCandidateInitializeReply = false
+            pendingInitializeSessionID = nil
+        }
+
+        let is2xx = (200..<300).contains(httpResponse.statusCode)
+        let responseSessionID = httpResponse.value(forHTTPHeaderField: HTTPHeaderName.sessionID)
+        // A 2xx notifications/initialized reply handles both Mcp-Session-Id and handshake completion
+        // atomically in completeInitializedNotification so handshakeGeneration cannot change in between.
+        let handlesInitializedAtomically = is2xx && (isInitializedNotification || initializedInFlightToken != nil)
+
+        if !isInitializeRequest, !handlesInitializedAtomically, let newSessionID = responseSessionID {
+            let canSkipActorHop =
+                newSessionID == snapshot.sessionID
+                && !isInitializedNotification
+                && Self.responseSessionIDDecision(
+                    inReplyTo: message,
+                    acceptSessionID: acceptSessionID,
+                    isStaleInitialized: false,
+                    isPendingInitializeServerReply: isPendingInitializeServerReply,
+                    isStateless: snapshot.isStateless,
+                    protocolVersion: snapshot.protocolVersion) == .accept
+            if !canSkipActorHop {
+                await handleResponseSessionID(
+                    newSessionID, inReplyTo: message, acceptSessionID: acceptSessionID,
+                    sentHandshakeGeneration: sentHandshakeGeneration,
+                    isPendingInitializeServerReply: isPendingInitializeServerReply)
+            }
+        }
+
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
+        }
+        try Task.checkCancellation()
+
+        if !is2xx {
+            if message.requestID != nil, Self.mayCarryPeerError(httpResponse.statusCode),
+                HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType)
+            {
+                let errorLimit = min(maximumMessageLength, 1 << 20)
+                // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
+                if httpResponse.expectedContentLength <= Int64(errorLimit) {
+                    let errorBody = try await body.collect(limit: errorLimit + 1)
+                    guard !streamingSession.lifetime.isInvalidated else {
+                        throw MCPError.connectionClosed
+                    }
+                    try Task.checkCancellation()
+                    if errorBody.count <= errorLimit,
+                        await deliverErrorResponse(
+                            errorBody, contentType: contentType, status: httpResponse.statusCode, request: message,
+                            sentSessionID: sentSessionID)
+                    {
+                        return
+                    }
+                }
+                body.cancel()
+            }
+            guard !streamingSession.lifetime.isInvalidated else {
+                throw MCPError.connectionClosed
+            }
+            try Task.checkCancellation()
+            try await processHTTPResponse(httpResponse, sentSessionID: sentSessionID)
+            return
+        }
+
+        let standaloneStreamDispatchWait: (signal: SessionIDSignal, clearHandshakeAuthGeneration: UInt64)?
+        if handlesInitializedAtomically {
+            standaloneStreamDispatchWait = try await completeInitializedNotification(
+                sessionIDHeader: responseSessionID,
+                inReplyTo: message,
+                acceptSessionID: acceptSessionID,
+                sentHandshakeGeneration: sentHandshakeGeneration,
+                isPendingInitializeServerReply: isPendingInitializeServerReply,
+                initializedInFlightToken: initializedInFlightToken)
+        } else {
+            standaloneStreamDispatchWait = nil
         }
 
         if httpResponse.statusCode != 202, HTTPMediaType.matchesResponseContentType(ContentType.sse, value: contentType) {
@@ -1723,65 +1965,93 @@ public actor HTTPClientTransport: Transport {
             var retry: Int?
             var responded = false
             var initializeSucceeded = false
-            let initializeStreamToken: UInt64?
-            if isCandidateInitializeReply {
-                nextInitializeSSEStreamToken &+= 1
-                initializeStreamToken = nextInitializeSSEStreamToken
-            } else {
-                initializeStreamToken = nil
-            }
-            defer {
-                if let initializeStreamToken {
-                    clearPendingInitializeServerRequests(forStreamToken: initializeStreamToken)
+            let initializeStreamToken: UInt64? =
+                if isCandidateInitializeReply {
+                    await nextInitializeStreamToken()
+                } else {
+                    nil
                 }
-            }
             do {
                 try await processSSE(
                     body, until: awaited,
+                    eofGraceTimeout: snapshot.sseEOFGraceTimeout,
+                    eofDrainHooks: snapshot.sseEOFDrainHooks,
                     onEventID: { lastEventID = $0.isEmpty ? nil : $0 },
                     onRetry: { retry = Self.clampedRetryInterval($0) },
-                    onBeforeYieldMessage: { data in
-                        guard let initializeStreamToken,
-                            let pendingInitializeSessionID,
-                            let serverRequestID = Self.incomingRequestID(in: data)
-                        else { return }
-                        recordPendingInitializeServerRequest(
-                            serverRequestID, sessionID: pendingInitializeSessionID, streamToken: initializeStreamToken)
-                    },
+                    onBeforeYieldMessage: initializeStreamToken == nil
+                        ? nil
+                        : { data in
+                            guard let initializeStreamToken,
+                                let pendingInitializeSessionID,
+                                let serverRequestID = Self.incomingRequestID(in: data)
+                            else { return }
+                            await self.recordPendingInitializeServerRequest(
+                                serverRequestID, sessionID: pendingInitializeSessionID,
+                                streamToken: initializeStreamToken)
+                        },
                     onResponse: { id, data in
-                        guard id == awaited else { return }
-                        responded = true
+                        guard id == awaited else { return false }
                         if isCandidateInitializeReply,
                             Self.isSuccessfulInitializeResponse(data, for: id)
                         {
+                            try await self.beginAwaitingInitialized(
+                                newSessionID: pendingInitializeSessionID, for: message, delivering: data)
                             initializeSucceeded = true
-                            beginAwaitingInitialized(newSessionID: pendingInitializeSessionID, for: message)
+                            responded = true
+                            return true
                         }
+                        responded = true
+                        return false
                     })
-            } catch where awaited != nil && lastEventID != nil && !Task.isCancelled && !Self.isOversizedEvent(error) {
-                logger.debug("POST SSE stream failed before its response", metadata: ["error": "\(LogRedaction.error(error))"])
+            } catch where awaited != nil && lastEventID != nil && !Task.isCancelled
+                && !streamingSession.lifetime.isInvalidated && !Self.isOversizedEvent(error)
+            {
+                logger.debug(
+                    "POST SSE stream failed before its response",
+                    metadata: ["error": "\(LogRedaction.error(error))"])
+            } catch {
+                if let initializeStreamToken {
+                    await clearPendingInitializeServerRequests(forStreamToken: initializeStreamToken)
+                }
+                throw error
             }
-            if let awaited, !responded, !Task.isCancelled {
-                try await resumeResponseStream(
-                    after: lastEventID, retry: retry, awaiting: awaited, request: message,
-                    sessionIDOverride: pendingInitializeSessionID,
-                    latchResumedSessionID: isCandidateInitializeReply,
-                    onBeforeYieldMessage: { data, replySessionID in
-                        guard let initializeStreamToken,
-                            let effectiveSessionID = pendingInitializeSessionID ?? replySessionID,
-                            let serverRequestID = Self.incomingRequestID(in: data)
-                        else { return }
-                        recordPendingInitializeServerRequest(
-                            serverRequestID, sessionID: effectiveSessionID, streamToken: initializeStreamToken)
-                    },
-                    onMatchingResponse: { data, replySessionID in
-                        guard isCandidateInitializeReply,
-                            Self.isSuccessfulInitializeResponse(data, for: awaited)
-                        else { return }
-                        initializeSucceeded = true
-                        beginAwaitingInitialized(
-                            newSessionID: pendingInitializeSessionID ?? replySessionID, for: message)
-                    })
+            if let awaited, !responded {
+                do {
+                    try checkActiveConnection()
+                    try await resumeResponseStream(
+                        after: lastEventID, retry: retry, awaiting: awaited, request: message,
+                        sessionIDOverride: pendingInitializeSessionID,
+                        latchResumedSessionID: isCandidateInitializeReply,
+                        onBeforeYieldMessage: initializeStreamToken == nil
+                            ? nil
+                            : { data, replySessionID in
+                                guard let initializeStreamToken,
+                                    let effectiveSessionID = pendingInitializeSessionID ?? replySessionID,
+                                    let serverRequestID = Self.incomingRequestID(in: data)
+                                else { return }
+                                await self.recordPendingInitializeServerRequest(
+                                    serverRequestID, sessionID: effectiveSessionID,
+                                    streamToken: initializeStreamToken)
+                            },
+                        onMatchingResponse: !isCandidateInitializeReply
+                            ? nil
+                            : { data, replySessionID in
+                                guard Self.isSuccessfulInitializeResponse(data, for: awaited) else { return false }
+                                try await self.beginAwaitingInitialized(
+                                    newSessionID: pendingInitializeSessionID ?? replySessionID, for: message,
+                                    delivering: data)
+                                initializeSucceeded = true
+                                return true
+                            })
+                } catch {
+                    if let initializeStreamToken {
+                        await clearPendingInitializeServerRequests(forStreamToken: initializeStreamToken)
+                    }
+                    throw error
+                }
+            }
+            if let initializeStreamToken {
+                await clearPendingInitializeServerRequests(forStreamToken: initializeStreamToken)
             }
             if isCandidateInitializeReply, !initializeSucceeded, pendingInitializeSessionID != nil {
                 logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
@@ -1795,20 +2065,28 @@ public actor HTTPClientTransport: Transport {
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             let buffer = try await body.collect(limit: maximumMessageLength == .max ? .max : maximumMessageLength + 1)
+            guard !streamingSession.lifetime.isInvalidated else {
+                throw MCPError.connectionClosed
+            }
             try Task.checkCancellation()
             guard buffer.count <= maximumMessageLength else {
                 body.cancel()
                 throw MCPError.internalError(Self.sizeError(.jsonResponseBody, limit: maximumMessageLength))
             }
             logger.trace("Received JSON response", metadata: ["size": "\(buffer.count)"])
+            var deliveredInitializeResult = false
             if isCandidateInitializeReply, let requestID = message.requestID {
                 if Self.isSuccessfulInitializeResponse(buffer, for: requestID) {
-                    beginAwaitingInitialized(newSessionID: pendingInitializeSessionID, for: message)
+                    try await beginAwaitingInitialized(
+                        newSessionID: pendingInitializeSessionID, for: message, delivering: buffer)
+                    deliveredInitializeResult = true
                 } else if pendingInitializeSessionID != nil {
                     logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
                 }
             }
-            messageContinuation.yield(buffer)
+            if !deliveredInitializeResult {
+                messageContinuation.yield(buffer)
+            }
         } else if httpResponse.statusCode != 202 || message.requestID != nil {
             // 202 Accepted has no body: how a server accepts a notification or a response.
             // A request is owed JSON or SSE.
@@ -1838,63 +2116,59 @@ public actor HTTPClientTransport: Transport {
         }
 
         if let standaloneStreamDispatchWait {
-            defer {
-                if let clearHandshakeAuthGeneration, handshakeGeneration == clearHandshakeAuthGeneration {
-                    handshakeAuthRequestID = nil
-                }
-            }
-            let outcome = await standaloneStreamDispatchWait.wait(timeout: sessionIDWaitTimeout, sleeper: sleeper)
-            guard isConnected else { throw notConnectedError }
-            switch outcome {
-            case .signalled:
-                try Task.checkCancellation()
-            case .timedOut:
-                try Task.checkCancellation()
-                logger.debug(
-                    "⏱️ Timeout waiting for initial standalone GET dispatch (\(sessionIDWaitTimeout)); proceeding anyway"
-                )
-            case .cancelled:
-                throw CancellationError()
-            }
+            try await awaitStandaloneStreamDispatch(
+                standaloneStreamDispatchWait.signal,
+                clearHandshakeAuthGeneration: standaloneStreamDispatchWait.clearHandshakeAuthGeneration)
         }
     }
 
     /// Transitions handshake state to `.awaitingInitialized`, records any session ID
-    /// assigned by the `initialize` reply, and replaces an already-open standalone GET
-    /// stream from a superseded session. Called synchronously right before yielding a
-    /// verified JSON-RPC `result` for `POST initialize`.
-    private func beginAwaitingInitialized(newSessionID: String?, for message: OutgoingMessage) {
-        guard isConnected, acceptsSessionID(inReplyTo: message) else { return }
-        let replaceOpenStreamAfterInitialize =
-            standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
-        handshakeGeneration &+= 1
-        handshakeState = .awaitingInitialized
-        handshakeAuthRequestID = message.requestID
-        awaitingInitializedTimedOut = false
-        awaitingInitializedSignal?.signal()
-        awaitingInitializedSignal = SessionIDSignal()
-        clearInitializedInFlight()
-        acceptedStandaloneStreamBinding = nil
-        lastEventID = nil
-        if let newSessionID {
-            self.sessionID = newSessionID
-            logger.debug("Session ID received")
+    /// assigned by the `initialize` reply, replaces an already-open standalone GET
+    /// stream from a superseded session, and yields the verified `InitializeResult`
+    /// payload in the same actor turn so cancellation cannot commit handshake state
+    /// without delivering the response.
+    private func beginAwaitingInitialized(
+        newSessionID: String?,
+        for message: OutgoingMessage,
+        delivering data: Data
+    ) throws {
+        guard isConnected else {
+            throw MCPError.connectionClosed
         }
-        if replaceOpenStreamAfterInitialize {
-            // Stop an open standalone stream from a superseded session immediately so it
-            // cannot deliver events for the old session while awaiting notifications/initialized.
-            streamingTask?.cancel()
-            streamingTask = nil
-            standaloneStreamExited = false
-            standaloneStreamHasDispatchedGET = false
-            standaloneStreamOpen = false
+        try Task.checkCancellation()
+        if acceptsSessionID(inReplyTo: message) {
+            let replaceOpenStreamAfterInitialize =
+                standaloneStreamOpen && streamingTask != nil && streamingTask?.isCancelled == false
+            handshakeGeneration &+= 1
+            handshakeState = .awaitingInitialized
+            handshakeAuthRequestID = message.requestID
+            awaitingInitializedTimedOut = false
+            awaitingInitializedSignal?.signal()
+            awaitingInitializedSignal = SessionIDSignal()
+            clearInitializedInFlight()
             acceptedStandaloneStreamBinding = nil
-            startStreamingIfNeeded()
-        } else {
-            // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
-            // directly to awaitingInitializedSignal with a single timeout.
-            sessionIDSignal.signal()
+            lastEventID = nil
+            if let newSessionID {
+                self.sessionID = newSessionID
+                logger.debug("Session ID received")
+            }
+            if replaceOpenStreamAfterInitialize {
+                // Stop an open standalone stream from a superseded session immediately so it
+                // cannot deliver events for the old session while awaiting notifications/initialized.
+                streamingTask?.cancel()
+                streamingTask = nil
+                standaloneStreamExited = false
+                standaloneStreamHasDispatchedGET = false
+                standaloneStreamOpen = false
+                acceptedStandaloneStreamBinding = nil
+                startStreamingIfNeeded()
+            } else {
+                // Wake any pre-initialize wait on sessionIDSignal so the loop transitions
+                // directly to awaitingInitializedSignal with a single timeout.
+                sessionIDSignal.signal()
+            }
         }
+        messageContinuation.yield(data)
     }
 
     /// Whether `data` is a JSON-RPC 2.0 `result` response (with an object `result`
@@ -1960,10 +2234,23 @@ public actor HTTPClientTransport: Transport {
     /// transport configured with `2026-07-28` still records its session ID.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http#backward-compatibility
     private func acceptsSessionID(inReplyTo message: OutgoingMessage) -> Bool {
+        Self.acceptsSessionID(
+            inReplyTo: message,
+            isStateless: isStateless,
+            protocolVersion: protocolVersion,
+            isAwaitingInitialized: handshakeState == .awaitingInitialized)
+    }
+
+    private static func acceptsSessionID(
+        inReplyTo message: OutgoingMessage,
+        isStateless: Bool,
+        protocolVersion: String?,
+        isAwaitingInitialized: Bool = false
+    ) -> Bool {
         guard !isStateless else { return false }
         if message.method == Initialize.name, message.protocolVersion == nil { return true }
         if message.method == InitializedNotification.name, message.requestID == nil,
-            message.protocolVersion == nil, handshakeState == .awaitingInitialized
+            message.protocolVersion == nil, isAwaitingInitialized
         {
             return true
         }
@@ -1972,7 +2259,7 @@ public actor HTTPClientTransport: Transport {
 
     /// Throws the error of a non-2xx reply to a POST that carried
     /// `sentSessionID` as its `Mcp-Session-Id`.
-    private func processHTTPResponse(_ response: HTTPURLResponse, sentSessionID: String?) throws {
+    private nonisolated func processHTTPResponse(_ response: HTTPURLResponse, sentSessionID: String?) async throws {
         switch response.statusCode {
         case 200..<300:
             return
@@ -1980,42 +2267,41 @@ public actor HTTPClientTransport: Transport {
         case 401:
             throw HTTPAuthenticationChallengeError(
                 statusCode: response.statusCode,
-                headers: responseHeaders(from: response)
+                headers: Self.headers(of: response)
             )
 
         case 403:
             throw HTTPAuthenticationChallengeError(
                 statusCode: response.statusCode,
-                headers: responseHeaders(from: response)
+                headers: Self.headers(of: response)
             )
 
         case 404 where sentSessionID != nil:
-            sessionExpired(sentSessionID)
-            throw statusError(response, isSessionExpired: true)
+            await sessionExpired(sentSessionID)
+            guard !streamingSession.lifetime.isInvalidated else {
+                throw MCPError.connectionClosed
+            }
+            try Task.checkCancellation()
+            throw Self.statusError(response, isSessionExpired: true)
 
         default:
-            throw statusError(response)
+            throw Self.statusError(response)
         }
     }
 
     /// The ``HTTPStatusError`` of `response`, as the transport throws it.
-    private func statusError(_ response: HTTPURLResponse, isSessionExpired: Bool = false) -> MCPError {
+    private static func statusError(_ response: HTTPURLResponse, isSessionExpired: Bool = false) -> MCPError {
         .transportError(
             HTTPStatusError(
-                statusCode: response.statusCode, headers: responseHeaders(from: response),
+                statusCode: response.statusCode, headers: Self.headers(of: response),
                 isSessionExpired: isSessionExpired))
     }
 
     /// Sets the authorizer's headers for the final URL and method of `request`.
-    private func applyAuthorization(to request: inout URLRequest) async throws {
+    private nonisolated func applyAuthorization(to request: inout URLRequest) async throws {
         guard let authorizer else { return }
-        let headers: [String: String]
-        do {
-            headers = try await authorizer.authorizationHeaders(
-                for: request.url ?? endpoint, method: request.httpMethod ?? "POST")
-        } catch {
-            throw Self.authorizerError(error)
-        }
+        let headers = try await authorizer.authorizationHeaders(
+            for: request.url ?? endpoint, method: request.httpMethod ?? "POST")
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
@@ -2024,15 +2310,19 @@ public actor HTTPClientTransport: Transport {
     /// Sets `Mcp-Session-Id` to `override` (if provided) or the current session ID,
     /// or removes it on a connection without one.
     private func setSessionHeader(on request: inout URLRequest, override: String? = nil) {
-        request.setValue(isStateless ? nil : (override ?? sessionID), forHTTPHeaderField: HTTPHeaderName.sessionID)
+        Self.setSessionHeader(on: &request, isStateless: isStateless, sessionID: override ?? sessionID)
+    }
+
+    private static func setSessionHeader(on request: inout URLRequest, isStateless: Bool, sessionID: String?) {
+        request.setValue(isStateless ? nil : sessionID, forHTTPHeaderField: HTTPHeaderName.sessionID)
     }
 
     /// Shows the authorizer the headers of a response to `request`, for the
     /// URL that answered (a DPoP nonce belongs to its origin).
-    private func noteResponse(_ response: URLResponse, to request: URLRequest) async {
+    private nonisolated func noteResponse(_ response: URLResponse, to request: URLRequest) async {
         guard let authorizer, let response = response as? HTTPURLResponse else { return }
         await authorizer.didReceiveResponse(
-            headers: responseHeaders(from: response), for: response.url ?? request.url ?? endpoint)
+            headers: Self.headers(of: response), for: response.url ?? request.url ?? endpoint)
     }
 
     /// The error of a 401 or 403 from `answeredBy`, after redirects of the
@@ -2094,12 +2384,8 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
-    private func mapAuthenticationChallengeError(_ error: HTTPAuthenticationChallengeError) -> MCPError {
+    private static func mapAuthenticationChallengeError(_ error: HTTPAuthenticationChallengeError) -> MCPError {
         .transportError(HTTPStatusError(statusCode: error.statusCode, headers: error.headers))
-    }
-
-    private func responseHeaders(from response: HTTPURLResponse) -> [String: String] {
-        Self.headers(of: response)
     }
 
     /// The headers of `response` whose names and values are strings.
@@ -2120,9 +2406,9 @@ public actor HTTPClientTransport: Transport {
     /// batch) leaves the request to fail with the status error. Returns
     /// `true` when the error was delivered. Callers check
     /// `mayCarryPeerError(_:)` first.
-    private func deliverErrorResponse(
+    private nonisolated func deliverErrorResponse(
         _ body: Data, contentType: String, status: Int, request message: OutgoingMessage, sentSessionID: String?
-    ) -> Bool {
+    ) async -> Bool {
         guard HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType),
             let requestID = message.requestID,
             let json = MCPJSON.jsonObject(with: body),
@@ -2130,8 +2416,9 @@ public actor HTTPClientTransport: Transport {
             JSONRPCMessageKind.extractID(from: json) == requestID
         else { return false }
         if status == 404 {
-            sessionExpired(sentSessionID)
+            await sessionExpired(sentSessionID)
         }
+        guard !streamingSession.lifetime.isInvalidated, !Task.isCancelled else { return false }
         messageContinuation.yield(body)
         return true
     }
@@ -2152,7 +2439,7 @@ public actor HTTPClientTransport: Transport {
     /// a request without a session ID, or when another reply already dropped
     /// the session ID or a new session replaced it.
     private func sessionExpired(_ sentSessionID: String?) {
-        guard let sentSessionID else { return }
+        guard isConnected, let sentSessionID else { return }
         logger.warning("Session has expired")
         guard sessionID == sentSessionID else { return }
         sessionID = nil
@@ -2568,7 +2855,7 @@ public actor HTTPClientTransport: Transport {
         lastEventID = nil
     }
 
-    /// Handles one event of the standalone GET stream, as ``processSSE(_:until:onEventID:onRetry:onResponse:)``
+    /// Handles one event of the standalone GET stream, as ``processSSE(_:until:eofGraceTimeout:eofDrainHooks:onEventID:onRetry:onMessage:onBeforeYieldMessage:onResponse:)``
     /// does: records its ID and retry interval and yields its message.
     private func receiveStandaloneEvent(_ event: ServerSentEvent, generation: UInt64) -> Bool {
         guard isConnected && usesSessions && standaloneStreamGeneration == generation else { return false }
@@ -2936,6 +3223,66 @@ public actor HTTPClientTransport: Transport {
         }
     }
 
+    /// Bounded grace window to let a POST SSE response reach HTTP EOF cleanly
+    /// after delivering its awaited JSON-RPC response, preserving HTTP/1.1
+    /// keep-alive connection pooling before falling back to cancelling the task.
+    static let sseEOFGraceTimeout: Duration = .milliseconds(100)
+
+    /// Test hooks around the post-response SSE EOF drain in `processSSE`.
+    struct SSEEOFDrainHooks: Sendable {
+        /// Runs after yielding the awaited response and before the pre-drain cancellation/invalidation check.
+        var onBeforeDrain: (@Sendable () async -> Void)?
+        /// Runs only once the pre-drain check passes and the EOF drain actually starts.
+        var onEnterDrain: (@Sendable () -> Void)?
+    }
+
+    /// Test override for ``sseEOFGraceTimeout``.
+    private var sseEOFGraceTimeoutOverride: Duration?
+
+    /// Test hooks for deterministic EOF-drain coverage.
+    private var sseEOFDrainHooks: SSEEOFDrainHooks?
+
+    /// Overrides the POST SSE EOF grace timeout in tests.
+    func setSSEEOFGraceTimeout(_ timeout: Duration?) {
+        self.sseEOFGraceTimeoutOverride = timeout
+    }
+
+    /// Sets test hooks around the POST SSE EOF drain.
+    func setSSEEOFDrainHooks(_ hooks: SSEEOFDrainHooks?) {
+        self.sseEOFDrainHooks = hooks
+    }
+
+    private struct ResumptionConfig: Sendable {
+        let isStateless: Bool
+        let protocolVersion: String?
+        let maxTotalResumptions: Int
+        let seenEventIDLimit: Int
+        let sseEOFGraceTimeout: Duration
+        let sseEOFDrainHooks: SSEEOFDrainHooks?
+    }
+
+    private var resumptionConfig: ResumptionConfig {
+        ResumptionConfig(
+            isStateless: isStateless,
+            protocolVersion: protocolVersion,
+            maxTotalResumptions: max(0, maxTotalStreamResumptionsOverride ?? Self.maxTotalStreamResumptions),
+            seenEventIDLimit: max(1, maxSeenEventIDsOverride ?? Self.maxSeenEventIDs),
+            sseEOFGraceTimeout: sseEOFGraceTimeoutOverride ?? Self.sseEOFGraceTimeout,
+            sseEOFDrainHooks: sseEOFDrainHooks
+        )
+    }
+
+    /// Throws `MCPError.connectionClosed` if `disconnect()` invalidated the
+    /// session, or `CancellationError` if the current task was cancelled.
+    /// Checking invalidation before cancellation ensures disconnect wakes
+    /// report `connectionClosed` rather than `CancellationError`.
+    private nonisolated func checkActiveConnection() throws {
+        guard !streamingSession.lifetime.isInvalidated else {
+            throw MCPError.connectionClosed
+        }
+        try Task.checkCancellation()
+    }
+
     /// Resumes a POST stream that ended before its response (2025-11-25
     /// resumability, SEP-1699): a GET with the stream's own last event ID,
     /// repeated while the server closes the stream again. Without an event
@@ -2943,15 +3290,17 @@ public actor HTTPClientTransport: Transport {
     /// resumption cap is reached, the request fails with an error instead of
     /// waiting forever. Revisions without sessions (2026-07-28) have no
     /// resumability: the request fails at once.
-    private func resumeResponseStream(
+    private nonisolated func resumeResponseStream(
         after eventID: String?, retry: Int?, awaiting id: ID, request message: OutgoingMessage,
         sessionIDOverride: String? = nil,
         latchResumedSessionID: Bool = false,
-        onBeforeYieldMessage: (Data, String?) -> Void = { _, _ in },
-        onMatchingResponse: (Data, String?) -> Void = { _, _ in }
+        onBeforeYieldMessage: ((Data, String?) async -> Void)? = nil,
+        onMatchingResponse: ((Data, String?) async throws -> Bool)? = nil
     ) async throws {
-        let version: String? = message.protocolVersion ?? protocolVersion ?? Version.latestHandshake
-        guard !isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
+        let config = await resumptionConfig
+        try checkActiveConnection()
+        let version: String? = message.protocolVersion ?? config.protocolVersion ?? Version.latestHandshake
+        guard !config.isStateless, version.map({ Version.profile(for: $0).usesSessions }) ?? true else {
             deliverStreamLoss(for: id, reason: "The server closed the response stream without a response")
             return
         }
@@ -2962,24 +3311,29 @@ public actor HTTPClientTransport: Transport {
         var attempts = 0
         var totalAttempts = 0
         var refused = false
-        let maxTotalResumptions = max(0, maxTotalStreamResumptionsOverride ?? Self.maxTotalStreamResumptions)
-        let seenEventIDLimit = max(1, maxSeenEventIDsOverride ?? Self.maxSeenEventIDs)
+        let maxTotalResumptions = config.maxTotalResumptions
         // The event IDs the client has seen: the points it resumed from and
         // those of the messages the resumed streams delivered. Bounded in
         // size so a misbehaving server cannot grow memory unboundedly.
-        var seenEventIDs = BoundedEventIDSet(capacity: seenEventIDLimit)
+        var seenEventIDs = BoundedEventIDSet(capacity: config.seenEventIDLimit)
         while let resumeFrom = lastEventID,
             attempts < Self.maxStreamResumptions,
             totalAttempts < maxTotalResumptions
         {
-            guard isConnected, !Task.isCancelled else { return }
+            try checkActiveConnection()
             attempts += 1
             totalAttempts += 1
             let resumeDigest = lastEventIDDigest ?? BoundedEventIDSet.digest(for: resumeFrom)
             lastEventIDDigest = resumeDigest
             seenEventIDs.insert(digest: resumeDigest)
-            try await Task.sleep(for: .milliseconds(retry ?? retryInterval))
-            guard isConnected, !Task.isCancelled else { return }
+            let sleepMs: Int = if let retry { retry } else { await retryInterval }
+            do {
+                try await Task.sleep(for: .milliseconds(sleepMs))
+            } catch {
+                try checkActiveConnection()
+                throw error
+            }
+            try checkActiveConnection()
             logger.debug(
                 "Resuming a response stream",
                 metadata: [
@@ -3000,7 +3354,11 @@ public actor HTTPClientTransport: Transport {
                     )
                 else { return }
                 reply = opened
-            } catch where !Task.isCancelled && !(error is MCPError) && !(error is CancellationError) {
+            } catch {
+                try checkActiveConnection()
+                if error is MCPError || error is CancellationError {
+                    throw error
+                }
                 // A dropped connection is when resuming matters. Refusals,
                 // authorization failures and a closed transport are MCPErrors
                 // and still fail the request.
@@ -3023,6 +3381,7 @@ public actor HTTPClientTransport: Transport {
                     metadata: ["contentType": "\(MCPRequestHeaders.sanitized(reply.contentType ?? ""))"])
                 break
             }
+            defer { reply.stream.cancel() }
             if latchResumedSessionID, activeSessionIDOverride == nil,
                 reply.acceptSessionID, let replySessionID = reply.sessionID
             {
@@ -3033,6 +3392,8 @@ public actor HTTPClientTransport: Transport {
             do {
                 try await processSSE(
                     reply.stream, until: id,
+                    eofGraceTimeout: config.sseEOFGraceTimeout,
+                    eofDrainHooks: config.sseEOFDrainHooks,
                     onEventID: {
                         let next = $0.isEmpty ? nil : $0
                         let sameAsPrevious: Bool =
@@ -3053,16 +3414,17 @@ public actor HTTPClientTransport: Transport {
                         lastEventIDDigest = digest
                         if seenEventIDs.insert(digest: digest) { progressed = true }
                     },
-                    onBeforeYieldMessage: { data in
-                        onBeforeYieldMessage(data, activeSessionIDOverride)
+                    onBeforeYieldMessage: onBeforeYieldMessage.map { callback in
+                        { data in await callback(data, activeSessionIDOverride) }
                     },
                     onResponse: { responseID, data in
-                        guard responseID == id else { return }
+                        guard responseID == id else { return false }
+                        let delivered = try await onMatchingResponse?(data, activeSessionIDOverride) ?? false
                         responded = true
-                        onMatchingResponse(data, activeSessionIDOverride)
+                        return delivered
                     })
             } catch {
-                if Task.isCancelled { return }
+                try checkActiveConnection()
                 // The replay would fail the same way.
                 if Self.isOversizedEvent(error) { throw error }
                 logger.debug("Resumed response stream failed", metadata: ["error": "\(LogRedaction.error(error))"])
@@ -3077,9 +3439,8 @@ public actor HTTPClientTransport: Transport {
             // before, which a server that ignores Last-Event-ID replays.
             if progressed { attempts = 0 }
         }
-        // A cancelled read can end the last attempt's stream without an
-        // error: a cancelled request or a closed transport is no loss.
-        guard isConnected, !Task.isCancelled else { return }
+        // A cancelled read or closed transport does not deliver a stream-loss error.
+        try checkActiveConnection()
         if !refused, lastEventID != nil, totalAttempts >= maxTotalResumptions {
             logger.warning(
                 "Response stream total resumption limit reached",
@@ -3097,7 +3458,7 @@ public actor HTTPClientTransport: Transport {
     }
 
     /// Fails the request of a response stream that cannot be resumed.
-    private func deliverStreamLoss(for requestID: ID, reason: String, logWarning: Bool = true) {
+    private nonisolated func deliverStreamLoss(for requestID: ID, reason: String, logWarning: Bool = true) {
         let jsonID: Any =
             switch requestID {
             case .string(let s): s
@@ -3158,33 +3519,45 @@ public actor HTTPClientTransport: Transport {
 
     /// Reads SSE events and yields their messages. `onEventID` and
     /// `onRetry` see each event's `id` (empty when the event resets it) and
-    /// `retry`, `onMessage` each message, `onResponse` the ID and raw payload
-    /// of each response when `until` is set. With `until`, reading
-    /// stops once that response is delivered. Messages are only parsed for
-    /// their ID when `until` is set. Returns whether any
-    /// event arrived. A line or event over the configured limit throws
+    /// `retry`, `onMessage` each message, `onBeforeYieldMessage` each payload
+    /// before yielding, and `onResponse` the ID and raw payload of each
+    /// response when `until` is set (returning `true` when `onResponse`
+    /// already delivered the payload to `messageContinuation`). With `until`,
+    /// once that response is delivered reading drains to EOF for up to
+    /// `eofGraceTimeout` (cancelling immediately on any trailing event) so
+    /// HTTP/1.1 keep-alive connections are reused cleanly. Messages are only
+    /// parsed for their ID when `until` is set. Returns whether any event
+    /// arrived. A line or event over the configured limit throws
     /// `MCPError.internalError` with a limit-specific diagnostic.
     @discardableResult
-    private func processSSE(
+    private nonisolated func processSSE(
         _ stream: ResponseBody,
         until responseID: ID? = nil,
+        eofGraceTimeout: Duration = HTTPClientTransport.sseEOFGraceTimeout,
+        eofDrainHooks: SSEEOFDrainHooks? = nil,
         onEventID: (String) -> Void = { _ in },
         onRetry: (Int) -> Void = { _ in },
         onMessage: () -> Void = {},
-        onBeforeYieldMessage: (Data) -> Void = { _ in },
-        onResponse: (ID, Data) -> Void = { _, _ in }
+        onBeforeYieldMessage: ((Data) async -> Void)? = nil,
+        onResponse: (ID, Data) async throws -> Bool = { _, _ in false }
     ) async throws -> Bool {
         logger.debug("📥 Starting SSE event processing")
         var eventCount = 0
         var hadDataEvent = false
 
         do {
-            for try await event in ChunkedServerSentEvents(body: stream, maximumMessageLength: maximumMessageLength) {
+            var events = ChunkedServerSentEvents(
+                body: stream, maximumMessageLength: maximumMessageLength
+            ).makeAsyncIterator()
+            while let event = try await events.next() {
                 eventCount += 1
 
+                guard !streamingSession.lifetime.isInvalidated else {
+                    throw MCPError.connectionClosed
+                }
                 if Task.isCancelled {
                     logger.debug("⏹️ SSE processing cancelled", metadata: ["eventsProcessed": "\(eventCount)"])
-                    break
+                    throw CancellationError()
                 }
 
                 logger.trace(
@@ -3212,17 +3585,48 @@ public actor HTTPClientTransport: Transport {
                     let data = event.dataBytes
                     hadDataEvent = true
                     onMessage()
-                    onBeforeYieldMessage(data)
+                    if let onBeforeYieldMessage {
+                        await onBeforeYieldMessage(data)
+                    }
+                    var alreadyDelivered = false
                     var delivered: ID?
                     if responseID != nil,
                         let id = Self.answeredRequestID(in: data)
                     {
-                        onResponse(id, data)
+                        alreadyDelivered = try await onResponse(id, data)
                         delivered = id
                     }
-                    messageContinuation.yield(data)
+                    if !alreadyDelivered {
+                        guard !streamingSession.lifetime.isInvalidated else {
+                            throw MCPError.connectionClosed
+                        }
+                        try Task.checkCancellation()
+                        messageContinuation.yield(data)
+                    }
                     if let responseID, delivered == responseID {
-                        stream.cancel()
+                        if !stream.isCompleted {
+                            if let onBeforeDrain = eofDrainHooks?.onBeforeDrain {
+                                await onBeforeDrain()
+                            }
+                            // `disconnect()` cancels the POST task too; checking `isInvalidated`
+                            // covers the window between `markInvalidated()` and `post.task.cancel()`.
+                            if Task.isCancelled || streamingSession.lifetime.isInvalidated {
+                                stream.cancel()
+                            } else {
+                                eofDrainHooks?.onEnterDrain?()
+                                // Let a normal server close the HTTP chunked response cleanly so
+                                // URLSession can return the TCP socket to its HTTP/1.1 keep-alive
+                                // pool; cancel promptly on a trailing event or grace timeout.
+                                let drainTimer = Task {
+                                    try await Task.sleep(for: eofGraceTimeout)
+                                    stream.cancel()
+                                }
+                                defer { drainTimer.cancel() }
+                                if (try? await events.next()) != nil {
+                                    stream.cancel()
+                                }
+                            }
+                        }
                         break
                     }
                 }
@@ -3273,24 +3677,48 @@ struct OutgoingMessage: Sendable {
         return trimmed
     }
 
-    init(_ data: Data) {
+    private init(
+        data: Data,
+        requestID: ID?,
+        responseID: ID?,
+        method: String?,
+        nameValue: String?,
+        protocolVersion: String?,
+        cancelledRequestID: ID?
+    ) {
         self.data = data
+        self.requestID = requestID
+        self.responseID = responseID
+        self.method = method
+        self.nameValue = nameValue
+        self.protocolVersion = protocolVersion
+        self.cancelledRequestID = cancelledRequestID
+    }
+
+    init(_ data: Data) {
         if let scanned = TopLevelJSONScanner.scan(data, inspectParams: true),
             scanned.method != CancelledNotification.name
         {
-            self.method = scanned.method
-            self.nameValue = scanned.method.flatMap {
-                MCPRequestHeaders.nameValue(
-                    method: $0, name: scanned.paramsName, uri: scanned.paramsURI,
-                    taskID: scanned.paramsTaskID)
-            }
-            self.requestID = scanned.method != nil ? scanned.id : nil
-            self.responseID = !scanned.hasMethod && (scanned.hasResult || scanned.hasError) ? scanned.id : nil
-            self.protocolVersion = scanned.hasEmptyMetaProtocolVersion ? "" : scanned.metaProtocolVersion
-            self.cancelledRequestID = nil
+            self.init(
+                data: data,
+                requestID: scanned.method != nil ? scanned.id : nil,
+                responseID: !scanned.hasMethod && (scanned.hasResult || scanned.hasError) ? scanned.id : nil,
+                method: scanned.method,
+                nameValue: scanned.method.flatMap {
+                    MCPRequestHeaders.nameValue(
+                        method: $0, name: scanned.paramsName, uri: scanned.paramsURI,
+                        taskID: scanned.paramsTaskID)
+                },
+                protocolVersion: scanned.hasEmptyMetaProtocolVersion ? "" : scanned.metaProtocolVersion,
+                cancelledRequestID: nil)
             return
         }
+        self = Self.decodeFallback(data)
+    }
 
+    /// `JSONDecoder` fallback used when ``TopLevelJSONScanner`` skips an input
+    /// (such as `notifications/cancelled`, escaped keys, or duplicate keys).
+    static func decodeFallback(_ data: Data) -> OutgoingMessage {
         struct EnvelopeProbe: Decodable {
             let method: String?
             let requestID: ID?
@@ -3353,20 +3781,25 @@ struct OutgoingMessage: Sendable {
             }
         }
 
-        if let probe = try? JSONDecoder().decode(EnvelopeProbe.self, from: data) {
-            self.method = probe.method
-            self.requestID = probe.requestID
-            self.responseID = probe.responseID
-            self.nameValue = probe.nameValue
-            self.protocolVersion = probe.protocolVersion
-            self.cancelledRequestID = probe.cancelledRequestID
-        } else {
-            self.method = nil
-            self.requestID = nil
-            self.responseID = nil
-            self.nameValue = nil
-            self.protocolVersion = nil
-            self.cancelledRequestID = nil
+        if data.firstByteIndex(of: 0) == nil,
+            let probe = try? JSONDecoder().decode(EnvelopeProbe.self, from: data)
+        {
+            return OutgoingMessage(
+                data: data,
+                requestID: probe.requestID,
+                responseID: probe.responseID,
+                method: probe.method,
+                nameValue: probe.nameValue,
+                protocolVersion: probe.protocolVersion,
+                cancelledRequestID: probe.cancelledRequestID)
         }
+        return OutgoingMessage(
+            data: data,
+            requestID: nil,
+            responseID: nil,
+            method: nil,
+            nameValue: nil,
+            protocolVersion: nil,
+            cancelledRequestID: nil)
     }
 }
