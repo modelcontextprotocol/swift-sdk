@@ -936,7 +936,9 @@ struct HTTPClientConnectionLimitTests {
             #expect(auth.prefix(2) == ["Bearer old", "Bearer new"])
         }
 
-        @Test("A 202 without a body is quiet for a notification, not for a request or another content type")
+        @Test(
+            "A 202 without a body is quiet for a notification, not for a request or another content type",
+            .timeLimit(.minutes(2)))
         func acceptedWithoutBodyIsQuiet() async throws {
             let handler = CapturingLogHandler()
             let (transport, key) = makeTransport(logger: Logger(label: "mcp.test.accepted") { _ in handler })

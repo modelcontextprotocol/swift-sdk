@@ -35,7 +35,11 @@ import Synchronization
 ///   response: 202 Accepted, or the end of its SSE stream.
 /// - At most 1,024 messages and 16 MiB of formatted bytes are buffered per
 ///   request for a slow client; older notifications are dropped first, never
-///   the response.
+///   pending server-to-client requests or the final response. If buffered
+///   server-to-client requests leave no room for another notification, the
+///   incoming notification is dropped; if they leave no room for another
+///   server-to-client request, ``send(_:options:)`` throws
+///   ``MCPError/internalError(_:)``.
 /// - An open SSE stream carries a `: keep-alive` comment every
 ///   `keepAliveInterval` (15 seconds by default), so that idle streams such
 ///   as `subscriptions/listen` are not closed by client or proxy timeouts.
@@ -774,8 +778,9 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     ///   - options: The request the message belongs to. Headers are ignored.
     /// - Throws: ``MCPError/notConnected`` before ``connect()``,
     ///   ``MCPError/connectionClosed`` after ``disconnect()``, or
-    ///   ``MCPError/internalError(_:)`` when pending server-to-client requests
-    ///   saturate the exchange's SSE output buffer.
+    ///   ``MCPError/internalError(_:)`` when sending a server-to-client request
+    ///   whose client did not accept `text/event-stream` or when pending
+    ///   server-to-client requests saturate the exchange's SSE output buffer.
     public func send(_ data: Data, options: TransportSendOptions) async throws {
         guard !terminated else {
             throw MCPError.connectionClosed
@@ -1317,7 +1322,7 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     private func logInitialDropIfNeeded(_ firstDrop: Bool, for exchange: Exchange) {
         guard firstDrop else { return }
         logger.warning(
-            "Dropping oldest buffered SSE notifications for slow stateless client",
+            "Dropping buffered SSE notifications for slow stateless client",
             metadata: [
                 "requestID": "\(MCPRequestHeaders.sanitized("\(exchange.clientID)"))",
                 "capacity": "\(exchange.outgoing.capacity)",
@@ -1342,6 +1347,16 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
 
     private func deliverMessage(_ payload: Data, isDroppable: Bool, to exchange: Exchange) throws {
         guard exchange.acceptsSSE else {
+            if !isDroppable {
+                logger.warning(
+                    "Rejected outgoing server-to-client request: client does not accept SSE",
+                    metadata: [
+                        "requestID": "\(MCPRequestHeaders.sanitized("\(exchange.clientID)"))"
+                    ]
+                )
+                throw MCPError.internalError(
+                    "Cannot send server-to-client request: client does not accept text/event-stream")
+            }
             logger.debug("Notification dropped: client does not accept SSE")
             return
         }

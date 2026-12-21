@@ -5237,9 +5237,13 @@ import Testing
             for try await data in await transport200.receive() {
                 received200.append(data)
             }
-            #expect(received200.isEmpty, "Should not yield 2xx body for Content-Type: \(contentType)")
+            #expect(received200.count == 1, "Expected synthesized -32603 fast-fail for Content-Type: \(contentType)")
+            let fastFail = String(decoding: try #require(received200.first), as: UTF8.self)
             #expect(
-                logHandler.messages == ["Unexpected content type: \(contentType)"],
+                fastFail.contains(#""id":"r1""#) && fastFail.contains("-32603") && !fastFail.contains("tools"),
+                "Should fast-fail without yielding 2xx body for Content-Type: \(contentType), got \(fastFail)")
+            #expect(
+                logHandler.messages == ["Unexpected content type: \(MCPRequestHeaders.sanitized(contentType))"],
                 "Expected warning for Content-Type: \(contentType), got \(logHandler.messages)")
 
             let errorBody = Data(

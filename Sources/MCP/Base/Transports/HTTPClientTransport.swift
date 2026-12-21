@@ -2536,7 +2536,6 @@ public actor HTTPClientTransport: Transport {
         guard Self.acceptsEventStreamContentType(reply.contentType) else {
             reply.stream.cancel()
             let sanitized = MCPRequestHeaders.sanitized(reply.contentType ?? "")
-            logger.warning("Unexpected content type on SSE stream: \(sanitized)")
             throw MCPError.internalError("Unexpected content type on SSE stream: \(sanitized)")
         }
 

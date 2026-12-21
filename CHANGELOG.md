@@ -17,11 +17,11 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 - `HTTPClientTransport` now fails JSON-RPC requests immediately (synthesizing `-32603`) when the
   server answers with HTTP `202 Accepted` or an unexpected `Content-Type`, instead of logging and
   waiting until `requestTimeout`.
-- `HTTPClientTransport` now matches `Content-Type` by exact RFC 9110 media type rather than
-  substring (so non-standard types such as `application/json-rpc` and parameter-spoofed headers are
-  no longer accepted, and HTTP 200 GET SSE streams reject non-`text/event-stream` media types while
-  still allowing omitted `Content-Type`).
+- `HTTPClientTransport` now rejects non-`text/event-stream` `Content-Type` headers on HTTP 200 GET
+  SSE streams (while still allowing omitted `Content-Type`) and ignores `Content-Type` on HTTP 202
+  responses when routing POST replies.
 - `StatelessHTTPServerTransport.send(_:options:)` now throws `MCPError.internalError(_:)` when
+  sending a server-to-client request to a client that did not accept `text/event-stream`, or when
   pending server-to-client requests fill the exchange's SSE output buffer (1,024 messages or 16 MiB).
 
 ## 1.0.0

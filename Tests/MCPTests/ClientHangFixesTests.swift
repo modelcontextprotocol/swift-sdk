@@ -4895,4 +4895,167 @@ struct ClientHangFixesTests {
             #expect(await eventually { await received.value == ["seed", "exact-1", "exact-2"] })
         }
     }
+
+    @Test(
+        "B1.2: disconnect mid-burst flushes drop summaries for both queues and resets queued bytes across reconnect",
+        .timeLimit(.minutes(2))
+    )
+    func disconnectMidBurstFlushesDropSummariesAndResetsQueuedBytesOnReconnect() async throws {
+        let recorder = BatchLogRecorder()
+        let transport1 = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-disc-1"))
+        let client = try await connectHandshake(transport1)
+        defer { Task { await client.disconnect() } }
+
+        let logSample = #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c1-1"}}"#
+        let progSample = #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t1","progress":1}}"#
+        // Exact byte capacity to hold 2 frames on either queue (Connection 1 and Connection 2 frames match byte length).
+        let byteCap = max(logSample.utf8.count * 2, progSample.utf8.count * 2)
+        await client.setNotificationQueueByteCapacity(byteCap)
+
+        let c1LogEntered = Flag()
+        let c1LogGate = AsyncStream<Void>.makeStream()
+        defer { c1LogGate.continuation.finish() }
+        let c1ProgEntered = Flag()
+        let c1ProgGate = AsyncStream<Void>.makeStream()
+        defer { c1ProgGate.continuation.finish() }
+        let c2LogEntered = Flag()
+        let c2LogGate = AsyncStream<Void>.makeStream()
+        defer { c2LogGate.continuation.finish() }
+        let c2ProgEntered = Flag()
+        let c2ProgGate = AsyncStream<Void>.makeStream()
+        defer { c2ProgGate.continuation.finish() }
+        let c2LogsHandled = RecordedBox<[String]>([])
+        let c2ProgsHandled = RecordedBox<[Double]>([])
+
+        await client.addNotificationHandler(for: LogMessageNotification.self) { msg in
+            let text = msg.params.data.stringValue ?? ""
+            if text == "seed-c1" {
+                await c1LogEntered.set()
+                for await _ in c1LogGate.stream { break }
+            } else if text == "seed-c2" {
+                await c2LogEntered.set()
+                for await _ in c2LogGate.stream { break }
+            } else if text.hasPrefix("c2-") {
+                await c2LogsHandled.modify { $0.append(text) }
+            }
+        }
+        await client.addNotificationHandler(for: ProgressNotification.self) { msg in
+            if msg.params.message == "seed-c1" {
+                await c1ProgEntered.set()
+                for await _ in c1ProgGate.stream { break }
+            } else if msg.params.message == "seed-c2" {
+                await c2ProgEntered.set()
+                for await _ in c2ProgGate.stream { break }
+            } else if msg.params.progressToken == .string("t2") {
+                await c2ProgsHandled.modify { $0.append(msg.params.progress) }
+            }
+        }
+
+        // Block both queues on Connection 1.
+        await transport1.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed-c1"}}"#
+        )
+        await transport1.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t","progress":0,"message":"seed-c1"}}"#
+        )
+        #expect(await eventually {
+            let logReady = await c1LogEntered.isSet
+            let progReady = await c1ProgEntered.isSet
+            return logReady && progReady
+        })
+
+        // Enqueue 2 frames (fills byteCap) + drop 3 frames on each queue.
+        for i in 1...5 {
+            await transport1.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c1-\#(i)"}}"#
+            )
+            await transport1.deliver(
+                #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t1","progress":\#(i)}}"#
+            )
+        }
+        let ping1 = try await client.send(Request<Ping>(id: "disc-fence-1", method: Ping.name, params: .init()))
+        let req1 = try await transport1.message(3)
+        try await transport1.reply(to: req1, body: #""result":{}"#)
+        _ = try await ping1.value
+
+        let generalDropped = await client.droppedInboundNotificationCount
+        let progressDropped = await client.droppedProgressNotificationCount
+        #expect(generalDropped == 3)
+        #expect(progressDropped == 3)
+        // Mid-burst before disconnect: no summary warning yet.
+        #expect(
+            recorder.entries.filter {
+                $0.level == .warning && $0.message.contains("while client notification queue was full")
+            }.isEmpty
+        )
+
+        // Disconnect mid-burst without draining the blocked handlers.
+        await client.disconnect()
+        c1LogGate.continuation.finish()
+        c1ProgGate.continuation.finish()
+
+        let summaries = recorder.entries.filter {
+            $0.level == .warning && $0.message.contains("while client notification queue was full")
+        }
+        #expect(summaries.count == 2)
+        let byQueue = Dictionary(
+            uniqueKeysWithValues: summaries.compactMap { entry -> (String, String)? in
+                guard let q = entry.metadata["queue"], let count = entry.metadata["droppedCount"] else { return nil }
+                return (q, count)
+            }
+        )
+        #expect(byQueue["general"] == "\(generalDropped)")
+        #expect(byQueue["progress"] == "\(progressDropped)")
+
+        // Reconnect the same Client on a fresh transport; queued byte counters must be reset to 0
+        // so 2 frames fitting within byteCap enqueue on each queue with 0 new drops.
+        let transport2 = ScriptedClientTransport(logger: recorder.makeLogger(label: "b12-disc-2"))
+        let reconnecting = Task { try await client.connect(transport: transport2) }
+        let initReq2 = try await transport2.message(1)
+        try await transport2.reply(
+            to: initReq2,
+            body: #""result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}"#
+        )
+        _ = try await reconnecting.value
+        _ = try await transport2.message(2) // notifications/initialized
+
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"seed-c2"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":0,"message":"seed-c2"}}"#
+        )
+        #expect(await eventually {
+            let logReady = await c2LogEntered.isSet
+            let progReady = await c2ProgEntered.isSet
+            return logReady && progReady
+        })
+
+        // Deliver 2 frames per queue (each pair <= byteCap). If stale bytes from Connection 1 had
+        // leaked across disconnect(), these would drop immediately.
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c2-1"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info","data":"c2-2"}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":1}}"#
+        )
+        await transport2.deliver(
+            #"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"t2","progress":2}}"#
+        )
+        let ping2 = try await client.send(Request<Ping>(id: "disc-fence-2", method: Ping.name, params: .init()))
+        let req2 = try await transport2.message(3)
+        try await transport2.reply(to: req2, body: #""result":{}"#)
+        _ = try await ping2.value
+
+        #expect(await client.droppedInboundNotificationCount == generalDropped)
+        #expect(await client.droppedProgressNotificationCount == progressDropped)
+
+        c2LogGate.continuation.finish()
+        c2ProgGate.continuation.finish()
+        #expect(await eventually { await c2LogsHandled.value == ["c2-1", "c2-2"] })
+        #expect(await eventually { await c2ProgsHandled.value == [1, 2] })
+    }
 }

@@ -6737,7 +6737,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
         #expect(expectedDropped > 1)
 
         let initialWarnings = logHandler.entries.filter {
-            $0.message.contains("Dropping oldest buffered SSE notifications")
+            $0.message.contains("Dropping buffered SSE notifications")
         }
         let summaryWarnings = logHandler.entries.filter {
             $0.message.contains("Dropped buffered SSE notifications")
@@ -6802,7 +6802,7 @@ struct StatefulHTTPServerTransportBackpressureTests {
             #expect(chunks.count == 2) // 1 kept notification + 1 response => droppedCount == 1
 
             let initialWarnings = logHandler.entries.filter {
-                $0.message.contains("Dropping oldest buffered SSE notifications")
+                $0.message.contains("Dropping buffered SSE notifications")
             }
             let summaryWarnings = logHandler.entries.filter {
                 $0.message.contains("Dropped buffered SSE notifications")
@@ -7215,6 +7215,70 @@ struct StatefulHTTPServerTransportBackpressureTests {
             #expect(!chunks.contains { $0.contains(#""id":"srv-req-2""#) })
             #expect(chunks[2].contains(#""text":"ok""#))
         }
+    }
+
+    @Test("StatelessHTTPServerTransport rejects server-to-client request when client does not accept SSE")
+    func testStatelessRejectsServerRequestWithoutSSEAccept() async throws {
+        let logHandler = CapturingLogHandler()
+        let logger = Logger(label: "mcp.test.stateless.nosse") { _ in logHandler }
+        let transport = StatelessHTTPServerTransport(validators: [], keepAliveInterval: nil, logger: logger)
+        try await transport.connect()
+        defer { Task { await transport.disconnect() } }
+
+        let pending = Task {
+            await transport.handleRequest(
+                makeStatelessPOSTRequest(
+                    body: Data(#"{"jsonrpc":"2.0","id":"no-sse\r\n1","method":"tools/call","params":{"name":"elicit"}}"#.utf8),
+                    accept: ContentType.json
+                )
+            )
+        }
+        let internalID = try await nextServerRequestID(transport)
+
+        // Notifications are still dropped silently when the client does not accept SSE.
+        try await transport.send(
+            makeLargeNotification(seq: 1, payloadSize: 32),
+            options: TransportSendOptions(relatedRequestID: .string(internalID))
+        )
+
+        // Server-to-client requests fail explicitly instead of silently stranding the server handler.
+        let serverRequest = Data(
+            #"{"jsonrpc":"2.0","id":"srv-nosse-1","method":"elicitation/create","params":{"message":"confirm"}}"#.utf8
+        )
+        do {
+            try await transport.send(
+                serverRequest,
+                options: TransportSendOptions(relatedRequestID: .string(internalID))
+            )
+            Issue.record("Expected server-to-client request to throw when client does not accept SSE")
+        } catch let error as MCPError {
+            guard case .internalError(let message) = error else {
+                Issue.record("Expected MCPError.internalError, got \(error)")
+                return
+            }
+            #expect(message?.contains("text/event-stream") == true)
+        }
+
+        let warnings = logHandler.entries.filter {
+            $0.message.contains("Rejected outgoing server-to-client request: client does not accept SSE")
+        }
+        #expect(warnings.count == 1)
+        let loggedID = warnings.first?.metadata["requestID"]?.description ?? ""
+        #expect(!loggedID.isEmpty)
+        #expect(!loggedID.contains("\r") && !loggedID.contains("\n"))
+
+        // The exchange still finishes cleanly with its single JSON response.
+        try await transport.send(
+            Data(#"{"jsonrpc":"2.0","id":"\#(internalID)","result":{"content":[{"type":"text","text":"done"}]}}"#.utf8)
+        )
+        let response = await pending.value
+        #expect(response.statusCode == 200)
+        guard case .data(let body) = response.body else {
+            Issue.record("Expected single JSON response body")
+            return
+        }
+        let bodyText = String(decoding: body, as: UTF8.self)
+        #expect(bodyText.contains(#""text":"done""#))
     }
 
     @Test("Stateful and Stateless HTTP server transports honor exact-fill SSE byte boundaries")
