@@ -74,13 +74,25 @@ enum LogRedaction {
         peerText("\(id)")
     }
 
-    /// Strips user information, query, and fragment from hierarchical non-`file` `URLComponents`
-    /// with a non-empty scheme and non-empty host; returns `"<url>"` otherwise.
+    /// Strips user information, query, and fragment from hierarchical network `URLComponents`
+    /// with a non-empty scheme and non-empty host; returns `"<url>"` for non-network schemes
+    /// (`file`, `data`, `javascript`, `blob`), missing scheme/host, or paths containing embedded
+    /// URLs or userinfo-like segments.
     static func redactedURLComponents(_ components: URLComponents) -> String {
         guard let scheme = components.scheme, !scheme.isEmpty,
-            scheme.caseInsensitiveCompare("file") != .orderedSame,
             let host = components.host, !host.isEmpty
         else {
+            return "<url>"
+        }
+        switch scheme.lowercased() {
+        case "file", "data", "javascript", "blob":
+            return "<url>"
+        default:
+            break
+        }
+        if pathContainsEmbeddedURLOrUserInfo(components.path)
+            || pathContainsEmbeddedURLOrUserInfo(components.percentEncodedPath)
+        {
             return "<url>"
         }
         var copy = components
@@ -101,12 +113,58 @@ enum LogRedaction {
 
     /// Parses and redacts a hierarchical URL string without user information, query, or fragment.
     ///
-    /// Returns `""` for an empty string and `"<url>"` for opaque, schemeless, hostless, `file:`, or unparseable strings.
+    /// Returns `""` for an empty string and `"<url>"` for strings containing controls, whitespace,
+    /// or RFC 3986 invalid delimiters, or for opaque, schemeless, hostless, non-network (`file:`,
+    /// `data:`, `javascript:`, `blob:`), embedded-URL, or unparseable strings.
     static func urlString(_ raw: String) -> String {
         guard !raw.isEmpty else { return "" }
         if raw == "<url>" { return "<url>" }
-        guard let components = URLComponents(string: raw) else { return "<url>" }
+        guard !raw.unicodeScalars.contains(where: isDisallowedRawURLScalar),
+            let components = URLComponents(string: raw)
+        else {
+            return "<url>"
+        }
         return peerText(redactedURLComponents(components), limit: 256)
+    }
+
+    /// Whether `scalar` is a control, whitespace, or RFC 3986 invalid delimiter that
+    /// `URLComponents(string:)` would silently percent-encode into the path or query.
+    private static func isDisallowedRawURLScalar(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.value <= 0x20 || scalar.value == 0x7F
+            || (0x80...0x9F).contains(scalar.value)
+            || scalar.properties.isWhitespace
+            || isDisallowedDisplayScalar(scalar)
+        {
+            return true
+        }
+        switch scalar.value {
+        case 0x22,  // "
+            0x3C,  // <
+            0x3E,  // >
+            0x5C,  // \
+            0x5E,  // ^
+            0x60,  // `
+            0x7B,  // {
+            0x7C,  // |
+            0x7D:  // }
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Whether `path` contains an embedded scheme separator (`://`) or a `/`-delimited segment
+    /// with `:` before `@` (userinfo-like `user:pass@host` syntax).
+    private static func pathContainsEmbeddedURLOrUserInfo(_ path: String) -> Bool {
+        if path.contains("://") {
+            return true
+        }
+        for segment in path.split(separator: "/") {
+            if let lastAt = segment.lastIndex(of: "@"), segment[..<lastAt].contains(":") {
+                return true
+            }
+        }
+        return false
     }
 
     /// Redacts a client identifier when it looks like a URL (such as a Client ID Metadata Document),
@@ -134,7 +192,7 @@ enum LogRedaction {
     }
 
     static func looksLikeRedactedURL(_ raw: String) -> Bool {
-        let trimmedScalars = raw.unicodeScalars.drop { $0.value <= 0x20 || $0.value >= 0x7F }
+        let trimmedScalars = raw.unicodeScalars.drop(while: isIgnorablePrefixScalar)
         if let first = trimmedScalars.first, first == "/" || first == "\\" {
             let second = trimmedScalars.dropFirst().drop(while: isIgnorablePrefixScalar).first
             if second == "/" || second == "\\" {
@@ -164,11 +222,10 @@ enum LogRedaction {
         {
             return true
         }
-        if let firstAt = bytes.firstIndex(of: UInt8(ascii: "@")),
-            !bytes[..<firstAt].isEmpty,
-            bytes[firstAt...].contains(UInt8(ascii: "/"))
-                || bytes[firstAt...].contains(UInt8(ascii: "\\"))
-                || bytes[firstAt...].contains(UInt8(ascii: ":"))
+        if let nonLeadingAt = bytes.dropFirst().firstIndex(of: UInt8(ascii: "@")),
+            bytes[nonLeadingAt...].contains(UInt8(ascii: "/"))
+                || bytes[nonLeadingAt...].contains(UInt8(ascii: "\\"))
+                || bytes[nonLeadingAt...].contains(UInt8(ascii: ":"))
         {
             return true
         }
@@ -210,17 +267,23 @@ enum LogRedaction {
             .map(\.sanitized)
     }
 
-    /// Formats a `CodingKey` path using dot/bracket notation (for example, `contents[0].text`).
+    /// Formats a `CodingKey` path using dot/bracket notation (for example, `contents[0].text`),
+    /// redacting URL-like keys and capping the total length.
     static func formatCodingPath(_ codingPath: [any CodingKey]) -> String {
+        let limit = 256
         var path = ""
         for key in codingPath {
             if let index = key.intValue {
                 path += "[\(index)]"
             } else {
-                path += path.isEmpty ? key.stringValue : ".\(key.stringValue)"
+                let segment = urlIfPresent(key.stringValue)
+                path += path.isEmpty ? segment : ".\(segment)"
+            }
+            if path.unicodeScalars.count > limit {
+                return peerText(path, limit: limit)
             }
         }
-        return path
+        return peerText(path, limit: limit)
     }
 
     /// Formats an error for logs and debug descriptions without leaking failing `URLError`
@@ -241,7 +304,7 @@ enum LogRedaction {
             if let failingURL = urlError.failingURL {
                 return "URLError(code: \(urlError.code.rawValue), url: \(url(failingURL)))"
             }
-            if let failureURLString = urlError.failureURLString {
+            if let failureURLString = urlError.failureURLString, !failureURLString.isEmpty {
                 return "URLError(code: \(urlError.code.rawValue), url: \(urlString(failureURLString)))"
             }
             // Only surface SDK-authored OAuthRedirectGuard timeout/size messages; never echo arbitrary
@@ -323,7 +386,7 @@ enum LogRedaction {
             kind = "valueNotFound"
             context = ctx
         case .keyNotFound(let key, let ctx):
-            kind = "keyNotFound(\(peerText(key.stringValue)))"
+            kind = "keyNotFound(\(peerText(urlIfPresent(key.stringValue))))"
             context = ctx
         case .dataCorrupted(let ctx):
             kind = "dataCorrupted"

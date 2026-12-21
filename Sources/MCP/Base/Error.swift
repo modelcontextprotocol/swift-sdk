@@ -115,7 +115,7 @@ public enum MCPError: Swift.Error, Sendable {
 
     /// The connection is closed: -32000.
     case connectionClosed
-    /// The transport failed with this error: -32001, with its description as `data.error`.
+    /// The transport failed with this error: -32001, with a redacted summary as `data.error`.
     case transportError(Swift.Error)
 
     // Local lifecycle errors (never decoded from the wire; wire code is -32603)
@@ -184,15 +184,34 @@ public enum MCPError: Swift.Error, Sendable {
     }
 
     /// A redacted summary of an underlying transport error for JSON-RPC wire encoding (`message`
-    /// and `data.error`), omitting failing `URLError` URLs (including through nested
-    /// `.transportError` wrappers) so internal upstream hosts and paths are not exposed to
+    /// and `data.error`), omitting failing `URLError`, `OAuthAuthorizationError`, and
+    /// `ServerCardError` URLs (including through nested `.transportError` and
+    /// `ResultDecodingError` wrappers) so internal upstream hosts and paths are not exposed to
     /// downstream peers.
     fileprivate static func wireTransportErrorMessage(_ error: any Swift.Error) -> String {
         if let urlError = error as? URLError {
             return "URLError(code: \(urlError.code.rawValue))"
         }
+        if type(of: error) is NSError.Type,
+            let nsError = (error as Any) as? NSError,
+            nsError.domain == NSURLErrorDomain
+        {
+            return "URLError(code: \(nsError.code))"
+        }
         if case .transportError(let nested) = error as? MCPError {
             return "[\(MCPError.Code.transportError)] Transport error: \(Self.wireTransportErrorMessage(nested))"
+        }
+        if let decoding = error as? ResultDecodingError {
+            let typeName = LogRedaction.peerText(decoding.expectedTypeName)
+            return LogRedaction.peerText(
+                "ResultDecodingError(\(typeName)): \(Self.wireTransportErrorMessage(decoding.underlyingError))",
+                limit: 512)
+        }
+        if let oauth = error as? OAuthAuthorizationError {
+            return "OAuthAuthorizationError(code: \(LogRedaction.peerText(oauth.code.rawValue, limit: 128)))"
+        }
+        if let cardError = error as? ServerCardError {
+            return "ServerCardError(\(cardError.reason))"
         }
         return Self.redactedTransportErrorMessage(error)
     }
@@ -745,12 +764,15 @@ public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvert
     /// A `DecodingError` as its sanitized coding path and debug description, such as
     /// `content[0].text: Expected to decode String but found a number instead.`;
     /// a non-`NSError` `CustomStringConvertible` error via its sanitized description;
-    /// any other error (including `URLError`, `NSError`, `MCPError`, `OAuthAuthorizationError`,
+    /// any other error (including `URLError`, `NSError`, `CocoaError`, `POSIXError`,
+    /// `InvalidRequestStateError`, `MCPError`, `OAuthAuthorizationError`,
     /// `HTTPStatusError`, and `ResultDecodingError`) via ``LogRedaction``.
     private static func summary(of error: any Swift.Error) -> String {
         guard let error = error as? DecodingError else {
             if error is URLError || error is MCPError || error is OAuthAuthorizationError
-                || error is HTTPStatusError || error is ResultDecodingError || type(of: error) is NSError.Type
+                || error is HTTPStatusError || error is ResultDecodingError
+                || error is CocoaError || error is POSIXError || error is InvalidRequestStateError
+                || type(of: error) is NSError.Type
             {
                 return LogRedaction.error(error)
             }

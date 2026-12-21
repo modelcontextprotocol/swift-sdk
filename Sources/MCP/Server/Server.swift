@@ -2620,8 +2620,19 @@ public actor Server {
                 try Self.checkInputRequests(
                     asking.inputRequests ?? [:], method: M.name, declared: context.clientCapabilities)
                 if let state = asking.requestState, let boundary = requestStateBoundary {
-                    asking.requestState = try await boundary.seal(
-                        state, method: M.name, binding: binding(), context: context)
+                    do {
+                        asking.requestState = try await boundary.seal(
+                            state, method: M.name, binding: binding(), context: context)
+                    } catch let error as MCPError {
+                        throw error
+                    } catch let error as CancellationError {
+                        throw error
+                    } catch {
+                        await logger?.error(
+                            "requestState seal failed",
+                            metadata: ["method": "\(M.name)", "error": "\(LogRedaction.error(error))"])
+                        throw MCPError.internalError("Could not seal requestState")
+                    }
                 }
                 return asking as! M.Result
             }

@@ -802,12 +802,24 @@ extension OAuthAuthorizationError: CustomDebugStringConvertible {
         }
     }
 
+    private var usesURLMismatchValues: Bool {
+        switch code {
+        case .protectedResourceMismatch,
+            .authorizationResponseRedirectMismatch,
+            .authorizationServerIssuerMismatch,
+            .authorizationResponseIssuerMismatch:
+            return true
+        default:
+            return false
+        }
+    }
+
     var redactedExpected: [String] {
-        expected.map(LogRedaction.urlIfPresent)
+        expected.map(usesURLMismatchValues ? LogRedaction.urlString : LogRedaction.urlIfPresent)
     }
 
     var redactedActual: [String] {
-        actual.map(LogRedaction.urlIfPresent)
+        actual.map(usesURLMismatchValues ? LogRedaction.urlString : LogRedaction.urlIfPresent)
     }
 }
 

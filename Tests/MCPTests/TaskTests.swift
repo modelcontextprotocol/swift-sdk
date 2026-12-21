@@ -1195,6 +1195,74 @@ struct StatelessTaskServerTests {
         #expect(!statusMessage.contains("query-secret"))
     }
 
+    @Test("A task failing with an unwrapped URLError or NSURLErrorDomain NSError omits the failing URL")
+    func unwrappedURLErrorStatusMessageOmitsURL() async throws {
+        let manager = TaskManager()
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.serveTasks(with: manager)
+        await server.setHandler(for: ListTools.self) { _, _ in
+            .init(tools: [
+                Tool(name: "urlerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "nserr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+            ])
+        }
+        await server.setHandler(for: CallTool.self) { params, handlerContext in
+            try await handlerContext.runAsTask { _ in
+                let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
+                if params.name == "urlerr" {
+                    throw URLError(
+                        .timedOut,
+                        userInfo: [
+                            NSURLErrorFailingURLErrorKey: upstreamURL,
+                            NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                            NSLocalizedDescriptionKey: "timed out calling \(upstreamURL.absoluteString)",
+                        ]
+                    )
+                }
+                throw NSError(
+                    domain: NSURLErrorDomain,
+                    code: URLError.cannotFindHost.rawValue,
+                    userInfo: [
+                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                        NSLocalizedDescriptionKey: "cannot find \(upstreamURL.absoluteString)",
+                    ]
+                )
+            }
+        }
+        let wire = WireExchange(server: server)
+        try await wire.start()
+        defer { Task { await wire.stop() } }
+
+        for (reqID, toolName, expectedCode) in [
+            (1, "urlerr", URLError.timedOut.rawValue),
+            (3, "nserr", URLError.cannotFindHost.rawValue),
+        ] {
+            let created = try await wire.send(
+                message(id: reqID, method: CallTool.name, params: ["name": .string(toolName)], capabilities: tasksCapabilities)
+            )
+            let id = try #require(created.first?.objectValue?["result"]?.objectValue?["taskId"]?.stringValue)
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            var task: [String: Value] = [:]
+            while ContinuousClock.now < deadline {
+                let got = try await wire.send(
+                    message(
+                        id: reqID + 1, method: GetTask.name, params: ["taskId": .string(id)],
+                        capabilities: tasksCapabilities)
+                )
+                task = got.first?.objectValue?["result"]?.objectValue ?? [:]
+                if task["status"] == "failed" { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(task["status"] == "failed")
+            let statusMessage = try #require(task["statusMessage"]?.stringValue)
+            #expect(statusMessage == "Internal error: URLError(code: \(expectedCode))")
+            #expect(!statusMessage.contains("internal.example.com"))
+            #expect(!statusMessage.contains("pass-secret"))
+            #expect(!statusMessage.contains("query-secret"))
+        }
+    }
+
     @Test("Without a principal hook only the overall limit applies")
     func noPrincipalLimit() async throws {
         let manager = TaskManager(configuration: .init(maximumActiveTasks: 3, maximumActiveTasksPerPrincipal: 1))

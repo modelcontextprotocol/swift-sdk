@@ -173,7 +173,7 @@ struct LogRedactionTests {
         #expect(token.refreshToken == "refresh-token-secret-xyz")
 
         // Optional nil fields, non-finite dates, and out-of-range finite dates format cleanly without trapping.
-        for extremeInterval in [TimeInterval.nan, .infinity, -.infinity, 1e21, 1e300, -1e300, TimeInterval(Int.max)] {
+        for extremeInterval in [TimeInterval.nan, .infinity, -.infinity, 1e21, 1e300, -1e300, TimeInterval(Int64.max)] {
             let extremeToken = OAuthAccessToken(
                 value: "minimal-secret",
                 expiresAt: Date(timeIntervalSinceReferenceDate: extremeInterval),
@@ -2059,6 +2059,293 @@ struct LogRedactionTests {
             #expect(!codecErr.reason.contains("kms-q"))
             #expect(!codecErr.reason.contains("kms-frag"))
             #expect(codecErr.reason.contains("https://kms.example.com/unseal"))
+        }
+    }
+
+    @Test("LogRedaction rejects malformed, embedded, and unsafe-scheme URLs while preserving valid forms")
+    func urlStringAndLooksLikeRedactedURLHardening() {
+        // Malformed URLs with ASCII controls, whitespace, or RFC 3986 invalid delimiters fail closed.
+        let malformedInputs = [
+            "https://a.example.com/x https://u:space-pass@b.example.com/y?k=q",
+            "https://a.example.com/x\nhttps://u:nl-pass@b.example.com/y",
+            "https://a.example.com/x\thttps://u:tab-pass@b.example.com/y",
+            "https://a.example.com/x{\"url\":\"https://u:brace-pass@b.example.com/y\"}",
+            "https://a.example.com/x<https://u:angle-pass@b.example.com/y>",
+            "https://a.example.com/x\\https://u:slash-pass@b.example.com/y",
+            "https://a.example.com/x|https://u:pipe-pass@b.example.com/y",
+            "https://a.example.com/x`https://u:tick-pass@b.example.com/y`",
+            "https://a.example.com/x^https://u:caret-pass@b.example.com/y",
+        ]
+        for raw in malformedInputs {
+            #expect(LogRedaction.urlString(raw) == "<url>", "Expected <url> for \(raw)")
+        }
+
+        // RFC-valid paths containing embedded URLs or userinfo-like segments fail closed.
+        let embeddedPathInputs = [
+            "https://a.example.com/x,https://u:comma-pass@b.example.com/y",
+            "https://a.example.com/x/u:path-pass@b.example.com/y",
+            "https://a.example.com/x,https:%2F%2Fu:enc-pass@b.example.com/y",
+            "https://a.example.com/x/u%3Aenc2-pass%40b.example.com/y",
+        ]
+        for raw in embeddedPathInputs {
+            #expect(LogRedaction.urlString(raw) == "<url>", "Expected <url> for \(raw)")
+            if let components = URLComponents(string: raw) {
+                #expect(LogRedaction.redactedURLComponents(components) == "<url>", "Expected <url> for \(raw)")
+            }
+        }
+
+        // Non-network schemes fail closed even when given a host.
+        for unsafe in [
+            "javascript://host.example.com/%0aalert(1)",
+            "JAVASCRIPT://host.example.com/p",
+            "data://host.example.com/secret",
+            "blob://host.example.com/secret",
+            "file://localhost/etc/passwd",
+        ] {
+            #expect(LogRedaction.urlString(unsafe) == "<url>", "Expected <url> for \(unsafe)")
+        }
+
+        // Legitimate hierarchical URLs (IPv6, @handles, email path segments, colon segments) remain intact.
+        #expect(LogRedaction.urlString("https://[::1]:8080/mcp?token=s#f") == "https://[::1]:8080/mcp")
+        #expect(LogRedaction.urlString("https://api.example.com/users/@alice?t=1") == "https://api.example.com/users/@alice")
+        #expect(
+            LogRedaction.urlString("https://api.example.com/users/alice@example.com/profile?t=1")
+                == "https://api.example.com/users/alice@example.com/profile"
+        )
+        #expect(LogRedaction.urlString("https://api.example.com/v1/items/foo:bar?t=1") == "https://api.example.com/v1/items/foo:bar")
+        #expect(LogRedaction.urlString("https://api.example.com/v1/a:b/@alice") == "https://api.example.com/v1/a:b/@alice")
+
+        // looksLikeRedactedURL catches leading-@ userinfo and non-ASCII usernames without false positives.
+        #expect(LogRedaction.looksLikeRedactedURL("@secret@host.example.com/path"))
+        #expect(LogRedaction.looksLikeRedactedURL("ü@host.example.com/path"))
+        #expect(LogRedaction.looksLikeRedactedURL("üser@host.example.com:8443/path"))
+        #expect(LogRedaction.urlIfPresent("@secret@host.example.com/path") == "<url>")
+        #expect(LogRedaction.urlIfPresent("ü@host.example.com/path") == "<url>")
+        #expect(!LogRedaction.looksLikeRedactedURL("alice@example.com"))
+        #expect(!LogRedaction.looksLikeRedactedURL("@me/profile"))
+    }
+
+    @Test("OAuthAuthorizationError URL-only mismatch codes strictly use urlString")
+    func oauthURLMismatchCodesUseURLString() {
+        let doubleEncoded = "https%3A%2F%2Fu%3Adouble-pass%40evil.example.com%2Fp%3Fq%3D1"
+        let opaqueURI = "urn:secret:token-xyz"
+        let urlMismatchErrors: [OAuthAuthorizationError] = [
+            OAuthAuthorizationError(
+                code: .protectedResourceMismatch, expected: [opaqueURI], actual: [doubleEncoded]),
+            OAuthAuthorizationError(
+                code: .authorizationResponseRedirectMismatch, expected: [opaqueURI], actual: [doubleEncoded]),
+            OAuthAuthorizationError(
+                code: .authorizationServerIssuerMismatch, expected: [opaqueURI], actual: [doubleEncoded]),
+            OAuthAuthorizationError(
+                code: .authorizationResponseIssuerMismatch, expected: [opaqueURI], actual: [doubleEncoded]),
+        ]
+        for error in urlMismatchErrors {
+            for text in allRepresentationChannels(of: error) {
+                #expect(!text.contains("double-pass"), "\(error.code): \(text)")
+                #expect(!text.contains("token-xyz"), "\(error.code): \(text)")
+                #expect(text.contains("<url>"), "\(error.code): \(text)")
+            }
+        }
+
+        // Non-URL mismatch codes still surface plain values.
+        let pkce = OAuthAuthorizationError.makePKCES256NotSupported(advertisedMethods: ["plain"])
+        #expect(pkce.description.contains("plain"))
+        #expect(pkce.debugDescription.contains("plain"))
+    }
+
+    @Test("ResultDecodingError, coding paths, and empty URLError failureURLString redact safely")
+    func resultDecodingAndCodingPathRedaction() {
+        // CocoaError, POSIXError, and InvalidRequestStateError route through LogRedaction.error.
+        let cocoaErr = CocoaError(
+            .fileReadNoSuchFile,
+            userInfo: [NSFilePathErrorKey: "/Users/alice/cocoa-secret-path.pem"]
+        )
+        let cocoaWrapped = ResultDecodingError(
+            expectedTypeName: "Demo.Result", rawResult: ["k": "raw-secret"], underlyingError: cocoaErr)
+        for text in allRepresentationChannels(of: cocoaWrapped) {
+            #expect(!text.contains("cocoa-secret-path"), "\(text)")
+            #expect(!text.contains("raw-secret"), "\(text)")
+            #expect(text.contains("CocoaError(\(CocoaError.fileReadNoSuchFile.rawValue))"), "\(text)")
+        }
+
+        let posixErr = POSIXError(.EACCES)
+        let posixWrapped = ResultDecodingError(
+            expectedTypeName: "Demo.Result", rawResult: ["k": "raw-secret"], underlyingError: posixErr)
+        for text in allRepresentationChannels(of: posixWrapped) {
+            #expect(text.contains("POSIXError(\(POSIXErrorCode.EACCES.rawValue))"), "\(text)")
+            #expect(!text.contains("raw-secret"), "\(text)")
+        }
+
+        let stateErr = InvalidRequestStateError("internal-state-secret-reason")
+        let stateWrapped = ResultDecodingError(
+            expectedTypeName: "Demo.Result", rawResult: ["k": "raw-secret"], underlyingError: stateErr)
+        for text in allRepresentationChannels(of: stateWrapped) {
+            #expect(!text.contains("internal-state-secret-reason"), "\(text)")
+            #expect(!text.contains("raw-secret"), "\(text)")
+            #expect(text.contains("Invalid or expired requestState"), "\(text)")
+        }
+
+        // Empty failureURLString omits empty "url: ".
+        let emptyURLErr = URLError(
+            .cannotFindHost,
+            userInfo: [NSURLErrorFailingURLStringErrorKey: ""]
+        )
+        #expect(LogRedaction.error(emptyURLErr) == "URLError(code: \(URLError.cannotFindHost.rawValue))")
+
+        // Multi-segment DecodingError paths redact URL keys and cap path length.
+        struct DynamicKey: CodingKey {
+            var stringValue: String
+            var intValue: Int?
+            init(_ stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+            init(intValue: Int) { self.stringValue = "\(intValue)"; self.intValue = intValue }
+            init?(stringValue: String) { self.stringValue = stringValue; self.intValue = nil }
+        }
+        let multiPath: [any CodingKey] = [
+            DynamicKey("contents"),
+            DynamicKey(intValue: 0),
+            DynamicKey("https://u:path-key-pass@keys.example.com/item?tok=path-key-q#f"),
+            DynamicKey("text"),
+        ]
+        let formatted = LogRedaction.formatCodingPath(multiPath)
+        #expect(formatted == "contents[0].https://keys.example.com/item.text")
+        #expect(!formatted.contains("path-key-pass"))
+        #expect(!formatted.contains("path-key-q"))
+
+        let keyNotFoundErr = DecodingError.keyNotFound(
+            DynamicKey("https://u:missing-pass@keys.example.com/k?t=missing-q"),
+            .init(codingPath: multiPath, debugDescription: "missing key")
+        )
+        let loggedKeyErr = LogRedaction.error(keyNotFoundErr)
+        #expect(!loggedKeyErr.contains("missing-pass"))
+        #expect(!loggedKeyErr.contains("missing-q"))
+        #expect(!loggedKeyErr.contains("path-key-pass"))
+        #expect(loggedKeyErr.contains("contents[0].https://keys.example.com/item.text"))
+
+        let longPath: [any CodingKey] = (0..<100).map { DynamicKey("segment\($0)") }
+        let capped = LogRedaction.formatCodingPath(longPath)
+        #expect(capped.hasSuffix("..."))
+        #expect(capped.count <= 259)
+    }
+
+    @Test("MCPError.transportError wire encoding omits upstream URLs through nested wrappers")
+    func transportErrorWireEncodingWrappers() throws {
+        let upstreamURL = URL(string: "https://u:wrap-pass@upstream.internal.example/v1?k=wrap-q")!
+        let urlErr = URLError(
+            .cannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: upstreamURL,
+                NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+            ]
+        )
+        let nsURLErr = NSError(
+            domain: NSURLErrorDomain,
+            code: URLError.timedOut.rawValue,
+            userInfo: [NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString]
+        )
+        let decodingOfURL = ResultDecodingError(
+            expectedTypeName: "Tools.Result", rawResult: ["secret": "raw-body"], underlyingError: urlErr)
+        let oauthErr = OAuthAuthorizationError(
+            code: .authorizationServerMetadataDiscoveryFailed,
+            url: upstreamURL.absoluteString,
+            detail: "upstream failed"
+        )
+        let cardErr = ServerCardError(.insecureURL, "Rejected http://upstream.internal.example/card")
+        let statusErr = HTTPStatusError(
+            statusCode: 502,
+            headers: ["Authorization": "Bearer hdr-secret-val", "X-Request-Id": "req-1"]
+        )
+
+        let cases: [(MCPError, String)] = [
+            (.transportError(nsURLErr), "URLError(code: \(URLError.timedOut.rawValue))"),
+            (.transportError(decodingOfURL), "ResultDecodingError(Tools.Result): URLError(code: \(URLError.cannotConnectToHost.rawValue))"),
+            (.transportError(oauthErr), "OAuthAuthorizationError(code: authorizationServerMetadataDiscoveryFailed)"),
+            (.transportError(cardErr), "ServerCardError(insecureURL)"),
+            (.transportError(statusErr), "Server error: 502"),
+        ]
+        for (mcpError, expectedSnippet) in cases {
+            let wireData = try MCPJSON.makeEncoder().encode(mcpError)
+            let wireText = String(decoding: wireData, as: UTF8.self)
+            #expect(wireText.contains(expectedSnippet), "\(wireText)")
+            #expect(!wireText.contains("upstream.internal.example"), "\(wireText)")
+            #expect(!wireText.contains("wrap-pass"), "\(wireText)")
+            #expect(!wireText.contains("wrap-q"), "\(wireText)")
+            #expect(!wireText.contains("raw-body"), "\(wireText)")
+            #expect(!wireText.contains("hdr-secret-val"), "\(wireText)")
+        }
+    }
+
+    @Test("Server catches and redacts RequestStateBoundary.seal codec failures")
+    func serverRedactsRequestStateSealFailure() async throws {
+        struct SealFailingCodec: RequestStateCodec {
+            func seal(_ plaintext: Data) async throws -> String {
+                let kmsURL = URL(string: "https://u:seal-kms-pass@kms.internal.example/seal?k=seal-kms-q")!
+                throw URLError(
+                    .cannotConnectToHost,
+                    userInfo: [
+                        NSURLErrorFailingURLErrorKey: kmsURL,
+                        NSURLErrorFailingURLStringErrorKey: kmsURL.absoluteString,
+                        NSLocalizedDescriptionKey: "cannot reach \(kmsURL.absoluteString)",
+                    ]
+                )
+            }
+            func unseal(_ token: String) async throws -> Data { Data() }
+        }
+
+        let recorder = RedactionLogRecorder(level: .error)
+        let logger = Logger(label: "test.seal.redaction") { _ in recorder }
+        let server = Server(
+            info: .init(name: "s", version: "1"),
+            capabilities: .init(tools: .init()),
+            requestStateProtection: RequestStateProtection(codec: SealFailingCodec())
+        )
+        await server.setHandler(for: CallTool.self) { _, _ in
+            .inputRequired(
+                .requests(["confirm": .elicitation(message: "proceed?")], requestState: "pending-state"))
+        }
+        let (clientTransport, serverTransport) = InMemoryTransport.makePair(logger: logger)
+        try await server.start(transport: serverTransport)
+        defer { Task { await server.stop() } }
+
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            capabilities: .init(elicitation: .init(form: .init()))
+        )
+        try await client.connect(transport: clientTransport)
+        defer { Task { await client.disconnect() } }
+
+        let err = await #expect(throws: MCPError.self) {
+            _ = try await client.callTool(name: "ask")
+        }
+        if let err {
+            let errText = "\(err)"
+            #expect(errText.contains("Could not seal requestState"), "\(errText)")
+            #expect(!errText.contains("kms.internal.example"), "\(errText)")
+            #expect(!errText.contains("seal-kms-pass"), "\(errText)")
+            #expect(!errText.contains("seal-kms-q"), "\(errText)")
+        }
+        #expect(!recorder.containsSubstring("seal-kms-pass"))
+        #expect(!recorder.containsSubstring("seal-kms-q"))
+        #expect(recorder.containsSubstring("https://kms.internal.example/seal"))
+    }
+
+    @Test("OAuthConfiguration and privateKeyJWT mirrors redact signing keys and secrets")
+    func oauthConfigurationAndPrivateKeyJWTMirrors() {
+        let key = P256.Signing.PrivateKey()
+        let auth = OAuthConfiguration.TokenEndpointAuthentication.privateKeyJWT(
+            clientID: "https://u:jwt-cid-pass@client.example.com/meta.json?k=jwt-cid-q",
+            key: key
+        )
+        var config = OAuthConfiguration.clientCredentials(authentication: auth)
+        config.endpointOverrides = .init(
+            authorizationServer: URL(string: "https://u:as-pass@auth.example.com/as?k=as-q")!
+        )
+        for text in allRepresentationChannels(of: auth) + allRepresentationChannels(of: config) {
+            #expect(!text.contains("jwt-cid-pass"), "\(text)")
+            #expect(!text.contains("jwt-cid-q"), "\(text)")
+            #expect(!text.contains("as-pass"), "\(text)")
+            #expect(!text.contains("as-q"), "\(text)")
+            #expect(text.contains("private_key_jwt"), "\(text)")
+            #expect(text.contains("https://client.example.com/meta.json"), "\(text)")
         }
     }
 }
