@@ -53,6 +53,11 @@ public struct UUIDSessionIDGenerator: SessionIDGenerator {
 /// A file that imports both `MCP` and `HTTPTypes` (`swift-http-types`) sees two
 /// types named `HTTPRequest`; write `MCP.HTTPRequest`. See
 /// <doc:MCP#Name-Collisions>.
+///
+/// Adapters converting from `HTTPTypes.HTTPRequest` (such as Hummingbird) must
+/// copy `authority` into a `Host` header field, because `HTTPTypes` removes the
+/// HTTP/1.1 `Host` header from `headerFields` into `authority`; without it,
+/// ``OriginValidator`` sees no `Host` header and skips `Host` validation.
 public struct HTTPRequest: Sendable {
     /// The HTTP method (e.g., "GET", "POST", "DELETE").
     public let method: String
@@ -255,12 +260,10 @@ public struct HTTPRequest: Sendable {
         var li = l.startIndex
         var ri = r.startIndex
         while li < l.endIndex {
-            var a = l[li]
-            var b = r[ri]
-            if a != b {
-                if a >= 0x41 && a <= 0x5A { a &+= 32 }
-                if b >= 0x41 && b <= 0x5A { b &+= 32 }
-                if a != b { return false }
+            let a = l[li]
+            let b = r[ri]
+            if a != b, asciiLowercased(a) != asciiLowercased(b) {
+                return false
             }
             l.formIndex(after: &li)
             r.formIndex(after: &ri)
@@ -292,6 +295,12 @@ public struct HTTPRequest: Sendable {
         else { return nil }
         return version
     }
+}
+
+/// Lowercases an ASCII uppercase byte (`A`-`Z`); leaves every other byte unchanged.
+@inline(__always)
+func asciiLowercased(_ byte: UInt8) -> UInt8 {
+    (byte >= 0x41 && byte <= 0x5A) ? (byte &+ 32) : byte
 }
 
 /// HTTP status codes for JSON-RPC errors on stateless (2026-07-28) requests.

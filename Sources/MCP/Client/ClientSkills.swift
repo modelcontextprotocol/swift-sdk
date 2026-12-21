@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 // Skills on the client (SEP-2640): listing and retrieving entries, reading
@@ -44,9 +45,10 @@ public struct SkillVerificationError: Swift.Error, LocalizedError, Hashable, Sen
         public static let unlistedFile: Reason = "unlistedFile"
         /// The entry is not loadable: its `resources` is neither a manifest nor
         /// `dynamic`, its manifest does not list its `SKILL.md`, lists a file
-        /// outside the skill's root or a negative size, or its URI is not a
-        /// `SKILL.md` below a skill path (a root with an empty, `.` or `..`
-        /// segment, or an encoded `/`, is not one).
+        /// outside the skill's root, a negative size, an invalid digest, or a
+        /// duplicate file URI, or its URI is not a `SKILL.md` below a skill path
+        /// (a root with an empty, `.` or `..` segment, an encoded `/`, or an
+        /// ASCII control character is not one).
         public static let invalidEntry: Reason = "invalidEntry"
         /// The entry's `resources` is `dynamic`, which offers no integrity, and
         /// ``Client/SkillLoadingOptions/allowsDynamic`` is off.
@@ -87,11 +89,56 @@ extension Skill {
     /// to the content approved: it changes when any file does. `nil` when
     /// `resources` is not a manifest.
     ///
+    /// Entries are sorted lexicographically by the raw UTF-8 bytes of
+    /// `(uri, digest)` and framed with big-endian 64-bit byte lengths before
+    /// hashing. Values differ from those computed by 1.0.0; hosts that
+    /// persisted fingerprints should request approval again.
+    ///
     /// - Complexity: O(*n* log *n*), where *n* is the number of files in the manifest.
     public var manifestFingerprint: String? {
         guard case .manifest(let files) = resources else { return nil }
-        let lines = files.map { "\($0.uri)\u{0}\($0.digest)\n" }.sorted().joined()
-        return SkillResource.digest(of: Data(lines.utf8))
+        let sorted = files.sorted { lhs, rhs in
+            let uriOrder = Self.compareUTF8(lhs.uri, rhs.uri)
+            if uriOrder != 0 { return uriOrder < 0 }
+            return Self.compareUTF8(lhs.digest, rhs.digest) < 0
+        }
+        var hasher = SHA256()
+        for file in sorted {
+            Self.update(&hasher, lengthPrefixed: file.uri)
+            Self.update(&hasher, lengthPrefixed: file.digest)
+        }
+        return SkillResource.formatDigest(hasher.finalize())
+    }
+
+    private static func compareUTF8(_ lhs: String, _ rhs: String) -> Int {
+        var lhsIterator = lhs.utf8.makeIterator()
+        var rhsIterator = rhs.utf8.makeIterator()
+        while true {
+            switch (lhsIterator.next(), rhsIterator.next()) {
+            case (nil, nil): return 0
+            case (nil, .some): return -1
+            case (.some, nil): return 1
+            case let (l?, r?) where l != r: return l < r ? -1 : 1
+            case (.some, .some): continue
+            }
+        }
+    }
+
+    private static func update(_ hasher: inout SHA256, lengthPrefixed string: String) {
+        var length = UInt64(string.utf8.count).bigEndian
+        withUnsafeBytes(of: &length) { hasher.update(bufferPointer: $0) }
+        let hashed = string.utf8.withContiguousStorageIfAvailable { buffer -> Bool in
+            if !buffer.isEmpty {
+                hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            }
+            return true
+        }
+        if hashed != true {
+            let bytes = Array(string.utf8)
+            if !bytes.isEmpty {
+                bytes.withUnsafeBytes { hasher.update(bufferPointer: $0) }
+            }
+        }
     }
 }
 
@@ -156,7 +203,8 @@ public actor LoadedSkill {
     /// - Returns: The resolved resource URI.
     /// - Throws: ``SkillVerificationError`` with
     ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
-    ///   the skill's root or names the root itself.
+    ///   the skill's root, names the root itself, or contains an ASCII control
+    ///   character.
     public nonisolated func uri(of path: String) throws -> String {
         let components = try Self.components(of: path)
         guard !components.isEmpty else {
@@ -174,17 +222,19 @@ public actor LoadedSkill {
 
     /// The percent-decoded segments of `uri` below the root; `nil` outside it.
     private nonisolated func relativeComponents(of uri: String) -> [String]? {
-        guard Client.isInside(uri, root: rootURI) else { return nil }
-        return uri.dropFirst(rootURI.count + 1).split(separator: "/").map {
-            $0.removingPercentEncoding ?? String($0)
-        }
+        Client.relativeComponents(of: uri, root: rootURI)
     }
 
     /// The components of `path` below the root, after `.` and `..`; empty
     /// for the root itself.
     private static func components(of path: String) throws -> [String] {
+        guard !Client.containsASCIIControl(path) else {
+            throw SkillVerificationError(
+                .unlistedFile, uri: path, message: "The path contains ASCII control characters")
+        }
         var components: [String] = []
-        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+        for segment in path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: true) {
+            let component = path[segment.startIndex..<segment.endIndex]
             switch component {
             case ".": continue
             case "..":
@@ -217,7 +267,8 @@ public actor LoadedSkill {
     /// - Parameter uri: The resource URI of the file to read.
     /// - Returns: The verified bytes of the file.
     /// - Throws: ``SkillVerificationError`` when `uri` is not listed in the
-    ///   manifest (or is outside ``rootURI`` for a dynamic skill), fails size
+    ///   manifest (or is outside ``rootURI``, contains an invalid segment, or
+    ///   contains an ASCII control character for a dynamic skill), fails size
     ///   or digest verification, exceeds ``Skill/maximumTotalByteCount`` for a
     ///   dynamic skill, or the entry has invalid resources; or any
     ///   ``MCPError``, transport, or cancellation error from reading the
@@ -227,13 +278,16 @@ public actor LoadedSkill {
         case .manifest(let files):
             guard let file = files.first(where: { $0.uri == uri }) ?? relativeComponents(of: uri).flatMap(listed)
             else {
+                let label = Client.containsASCIIControl(uri) ? "The requested URI" : uri
                 throw SkillVerificationError(
-                    .unlistedFile, uri: uri, message: "\(uri) is not listed in the entry of \(skill.uri)")
+                    .unlistedFile, uri: uri, message: "\(label) is not listed in the entry of \(skill.uri)")
             }
             return try await Client.fetchVerified(file, client: client)
         case .dynamic:
             guard Client.isInside(uri, root: rootURI) else {
-                throw SkillVerificationError(.unlistedFile, uri: uri, message: "\(uri) is outside \(rootURI)")
+                let label = Client.containsASCIIControl(uri) ? "The requested URI" : uri
+                throw SkillVerificationError(
+                    .unlistedFile, uri: uri, message: "\(label) is not a valid file URI below \(rootURI)")
             }
             let data = try await Client.fetch(uri, client: client)
             bytesRead += data.count
@@ -258,7 +312,8 @@ public actor LoadedSkill {
     ///   subdirectory names sorted lexicographically.
     /// - Throws: ``SkillVerificationError`` with
     ///   ``SkillVerificationError/Reason/unlistedFile`` when `path` escapes
-    ///   the skill's root.
+    ///   the skill's root or contains an ASCII control character (for manifest
+    ///   skills).
     public nonisolated func contents(ofDirectory path: String = "") throws -> SkillDirectoryContents {
         guard let files else { return SkillDirectoryContents() }
         let components = try Self.components(of: path)
@@ -419,8 +474,9 @@ extension Client {
         frontmatterPool: SkillFrontmatter.ParsingWorkerPool
     ) async throws -> LoadedSkill {
         guard let rootURI = skill.rootURI, Self.isSkillRoot(rootURI) else {
+            let label = Self.containsASCIIControl(skill.uri) ? "The skill URI" : skill.uri
             throw SkillVerificationError(
-                .invalidEntry, uri: skill.uri, message: "\(skill.uri) is not the URI of a \(Skill.manifestFileName)")
+                .invalidEntry, uri: skill.uri, message: "\(label) is not the URI of a \(Skill.manifestFileName)")
         }
         let data: Data
         switch skill.resources {
@@ -431,12 +487,23 @@ extension Client {
                     .tooLarge, uri: skill.uri,
                     message: "\(skill.uri) has \(files.count) files; the limit is \(Skill.maximumResourceCount)")
             }
-            if let file = files.first(where: { $0.size < 0 || !Self.isInside($0.uri, root: rootURI) }) {
-                throw SkillVerificationError(
-                    .invalidEntry, uri: skill.uri,
-                    message: file.size < 0
-                        ? "The entry of \(skill.uri) gives \(file.uri) a negative size"
-                        : "The entry of \(skill.uri) lists \(file.uri), outside \(rootURI)")
+            var decodedPaths: [[String]] = []
+            decodedPaths.reserveCapacity(min(files.count, Skill.maximumResourceCount))
+            for file in files {
+                if file.size < 0 {
+                    let label = Self.containsASCIIControl(file.uri) ? "a file" : file.uri
+                    throw SkillVerificationError(
+                        .invalidEntry, uri: skill.uri,
+                        message: "The entry of \(skill.uri) gives \(label) a negative size")
+                }
+                guard let components = Self.relativeComponents(of: file.uri, root: rootURI) else {
+                    throw SkillVerificationError(
+                        .invalidEntry, uri: skill.uri,
+                        message: Self.containsASCIIControl(file.uri)
+                            ? "The entry of \(skill.uri) lists a URI containing control characters"
+                            : "The entry of \(skill.uri) lists \(file.uri), which is not a valid file URI below \(rootURI)")
+                }
+                decodedPaths.append(components)
             }
             if options.enforcesLimits {
                 var total = 0
@@ -450,7 +517,24 @@ extension Client {
                     total = sum
                 }
             }
-            guard let manifest = files.first(where: { $0.uri == skill.uri }) else {
+            var seenPaths = Set<[String]>()
+            var manifest: SkillResource?
+            for (file, components) in zip(files, decodedPaths) {
+                guard SkillResource.isValidDigest(file.digest) else {
+                    throw SkillVerificationError(
+                        .invalidEntry, uri: skill.uri,
+                        message: "The entry of \(skill.uri) gives \(file.uri) an invalid digest")
+                }
+                guard seenPaths.insert(components).inserted else {
+                    throw SkillVerificationError(
+                        .invalidEntry, uri: skill.uri,
+                        message: "The entry of \(skill.uri) lists \(file.uri) more than once")
+                }
+                if file.uri.isExactly(skill.uri) {
+                    manifest = file
+                }
+            }
+            guard let manifest else {
                 throw SkillVerificationError(
                     .invalidEntry, uri: skill.uri, message: "The entry of \(skill.uri) does not list it")
             }
@@ -523,15 +607,44 @@ extension Client {
             message: "The frontmatter of \(skill.uri) differs from its entry: \(fields.joined(separator: ", "))")
     }
 
-    /// Whether `uri` names something below `root`: it starts with the root
-    /// and a `/`, and every segment after it is non-empty and percent-decodes
-    /// to a name other than `.` or `..` without a `/`.
-    static func isInside(_ uri: String, root: String) -> Bool {
-        guard uri.hasPrefix(root + "/") else { return false }
-        return uri.dropFirst(root.count + 1).split(separator: "/", omittingEmptySubsequences: false).allSatisfy {
-            guard !$0.isEmpty, let decoded = $0.removingPercentEncoding else { return false }
-            return !decoded.contains("/") && decoded != "." && decoded != ".."
+    static func containsASCIIControl(_ string: some StringProtocol) -> Bool {
+        string.utf8.contains { $0 < 0x20 || $0 == 0x7F }
+    }
+
+    /// The percent-decoded segments of `uri` below `root`, or `nil` when `uri`
+    /// does not start with `root/` or any segment is empty, fails to decode,
+    /// contains `/` or an ASCII control character, or decodes to `.` or `..`.
+    static func relativeComponents(of uri: String, root: String) -> [String]? {
+        guard !containsASCIIControl(uri) else { return nil }
+        let uriUTF8 = uri.utf8
+        let rootUTF8 = root.utf8
+        guard uriUTF8.starts(with: rootUTF8),
+            let slashIndex = uriUTF8.index(uriUTF8.startIndex, offsetBy: rootUTF8.count, limitedBy: uriUTF8.endIndex),
+            slashIndex < uriUTF8.endIndex,
+            uriUTF8[slashIndex] == UInt8(ascii: "/")
+        else { return nil }
+        let afterSlash = uriUTF8.index(after: slashIndex)
+        guard afterSlash < uriUTF8.endIndex else { return nil }
+        var components: [String] = []
+        for segment in uriUTF8[afterSlash...].split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false) {
+            guard !segment.isEmpty,
+                let decoded = SkillPackage.percentDecoded(uri[segment.startIndex..<segment.endIndex])
+            else { return nil }
+            guard !containsASCIIControl(decoded),
+                !decoded.utf8.contains(UInt8(ascii: "/")),
+                !decoded.isExactly("."), !decoded.isExactly("..")
+            else { return nil }
+            components.append(decoded)
         }
+        return components
+    }
+
+    /// Whether `uri` names something below `root`: it starts with the root
+    /// and a `/`, contains no ASCII control characters, and every segment after
+    /// it is non-empty and percent-decodes to a name other than `.` or `..`
+    /// without a `/` or ASCII control character.
+    static func isInside(_ uri: String, root: String) -> Bool {
+        relativeComponents(of: uri, root: root) != nil
     }
 
     /// Whether `root` is a scheme, `://` and a skill path whose segments

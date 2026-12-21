@@ -185,7 +185,33 @@ public struct SkillResource: Hashable, Codable, Sendable {
     /// - Parameter data: The bytes to hash.
     /// - Returns: A digest string formatted as `sha256:<64 hex digits>`.
     public static func digest(of data: Data) -> String {
-        "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        formatDigest(SHA256.hash(data: data))
+    }
+
+    private static let digestPrefix = "sha256:"
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    /// Formats a SHA-256 digest as `sha256:` followed by 64 lowercase ASCII hex digits.
+    static func formatDigest(_ digest: SHA256Digest) -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(digestPrefix.utf8.count + 64)
+        bytes.append(contentsOf: digestPrefix.utf8)
+        for byte in digest {
+            bytes.append(hexDigits[Int(byte >> 4)])
+            bytes.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// Whether `digest` is `sha256:` followed by 64 lowercase ASCII hexadecimal digits.
+    static func isValidDigest(_ digest: String) -> Bool {
+        let utf8 = digest.utf8
+        let prefix = digestPrefix.utf8
+        guard utf8.count == prefix.count + 64, utf8.starts(with: prefix) else { return false }
+        return utf8.dropFirst(prefix.count).allSatisfy { byte in
+            (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "f"))
+        }
     }
 }
 

@@ -2750,6 +2750,184 @@ import Testing
             ])
             #expect(twoHopNestedSchema.objectValue?["$defs"]?.objectValue?.count == 3)
 
+            // (8h) Branch-transitive nullability in multi-branch `choice()` composes with
+            // `inProgressInlineNamed` promotion across property orders: when branch 0 self-references
+            // the enclosing inline multi-branch choice (or recurses via an unnamed array wrapper
+            // crossing a named `$defs` target) before nullable branch 1 (`type: ["string", "null"]`)
+            // converts, both the recursive property and any sibling `$ref` observe `nullable: true`
+            // regardless of property order.
+            for (props, required, expectedRequired) in [
+                (
+                    [
+                        "a_node": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": [
+                                        "self_ref": ["$ref": "#/properties/a_node"],
+                                        "tag": ["type": "string"],
+                                    ],
+                                    "required": ["self_ref", "tag"],
+                                ],
+                                ["type": ["string", "null"]],
+                            ],
+                        ],
+                        "z_ref": ["$ref": "#/properties/a_node"],
+                    ] as [String: Value],
+                    ["a_node", "z_ref"],
+                    [] as [String],
+                ),
+                (
+                    [
+                        "a_ref": ["$ref": "#/properties/z_node"],
+                        "z_node": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": [
+                                        "self_ref": ["$ref": "#/properties/z_node"],
+                                        "tag": ["type": "string"],
+                                    ],
+                                    "required": ["self_ref", "tag"],
+                                ],
+                                ["type": ["string", "null"]],
+                            ],
+                        ],
+                    ],
+                    ["a_ref", "z_node"],
+                    [] as [String],
+                ),
+            ] {
+                let branchNullableInline = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(required.map { .string($0) }),
+                ])
+                #expect(branchNullableInline.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                let selfObj = try #require(objectDeclaring("self_ref", in: branchNullableInline))
+                #expect(selfObj["required"] == ["tag"])
+            }
+
+            let arrayBranchNullableDefs: [String: Value] = [
+                "W": [
+                    "type": "array",
+                    "items": [
+                        "anyOf": [
+                            ["$ref": "#/$defs/Node"],
+                            ["type": ["string", "null"]],
+                        ],
+                    ],
+                ],
+                "Node": [
+                    "type": "object",
+                    "properties": [
+                        "w": ["$ref": "#/$defs/W"],
+                        "item": ["$ref": "#/$defs/W/items"],
+                        "tag": ["type": "string"],
+                    ],
+                    "required": ["w", "item", "tag"],
+                ],
+            ]
+            for (props, expectedRequired) in [
+                (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]] as [String: Value], ["a_x"]),
+                (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
+            ] {
+                let arrBranchNullable = try converted([
+                    "type": "object",
+                    "properties": .object(props),
+                    "required": .array(props.keys.sorted().map { .string($0) }),
+                    "$defs": .object(arrayBranchNullableDefs),
+                ])
+                #expect(arrBranchNullable.objectValue?["$defs"]?.objectValue?.count == 2)
+                #expect(arrBranchNullable.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                let nodeObj = try #require(objectDeclaring("item", in: arrBranchNullable))
+                #expect(nodeObj["required"] == ["tag", "w"])
+            }
+
+            // `choiceBranchesAcceptNull` must not treat `guardedActiveReferences` as blocked when
+            // probing a named `$defs` choice or inline-anchored multi-branch choice reached through
+            // a guarded nullable unnamed wrapper (`W`), so recursive `required` optionality stays
+            // independent of entry/property order.
+            let guardedNullableWrapperDefs: [String: Value] = [
+                "W": [
+                    "anyOf": [
+                        ["type": "array", "items": ["$ref": "#/$defs/InnerChoice"]],
+                        ["type": "null"],
+                    ],
+                ],
+                "InnerChoice": [
+                    "anyOf": [
+                        [
+                            "type": "object",
+                            "properties": [
+                                "next": ["$ref": "#/$defs/InnerChoice"],
+                                "tag": ["type": "string"],
+                            ],
+                            "required": ["next", "tag"],
+                        ],
+                        ["$ref": "#/$defs/W"],
+                    ],
+                ],
+            ]
+            for rootProp: [String: Value] in [
+                ["root": ["$ref": "#/$defs/W"]],
+                ["root": ["$ref": "#/$defs/InnerChoice"]],
+            ] {
+                let schema = try converted([
+                    "type": "object",
+                    "properties": .object(rootProp),
+                    "required": ["root"],
+                    "$defs": .object(guardedNullableWrapperDefs),
+                ])
+                #expect(schema.objectValue?["required"] == [])
+                let nextObj = try #require(objectDeclaring("next", in: schema))
+                #expect(nextObj["required"] == ["tag"])
+            }
+
+            let inlineGuardedNullableWrapperDefs: [String: Value] = [
+                "W": [
+                    "anyOf": [
+                        [
+                            "type": "array",
+                            "items": [
+                                "anyOf": [
+                                    [
+                                        "type": "object",
+                                        "properties": [
+                                            "selfItem": ["$ref": "#/$defs/W/anyOf/0/items"],
+                                            "tag": ["type": "string"],
+                                        ],
+                                        "required": ["selfItem", "tag"],
+                                    ],
+                                    ["$ref": "#/$defs/HelperChoice"],
+                                ],
+                            ],
+                        ],
+                        ["type": "null"],
+                    ],
+                ],
+                "HelperChoice": [
+                    "anyOf": [
+                        ["type": "integer"],
+                        ["$ref": "#/$defs/W"],
+                    ],
+                ],
+            ]
+            for rootProp: [String: Value] in [
+                ["root": ["$ref": "#/$defs/W"]],
+                ["root": ["$ref": "#/$defs/W/anyOf/0/items"]],
+            ] {
+                let schema = try converted([
+                    "type": "object",
+                    "properties": .object(rootProp),
+                    "required": ["root"],
+                    "$defs": .object(inlineGuardedNullableWrapperDefs),
+                ])
+                #expect(schema.objectValue?["required"] == [])
+                let selfItemObj = try #require(objectDeclaring("selfItem", in: schema))
+                #expect(selfItemObj["required"] == ["tag"])
+            }
+
             // (9) Adversarial negative controls: stale-guard non-leakage, unnamed-only cycles,
             // `defer` restoration across named targets, and unguarded choice cycles must all fail
             // closed with `.invalidReference` (never `.tooDeep` or `.tooLarge`).
@@ -6320,12 +6498,13 @@ import Testing
                 let singleChoiceRequired = singleChoiceNodeDef.objectValue?["required"]?.arrayValue ?? []
                 #expect(singleChoiceRequired.isEmpty)
 
-                // Multi-branch choices without an explicit null option convert with `nullable: false`
-                // even when branch 0 is typed `["object", "null"]`; `shallowNullable` must not unwrap
-                // branch 0 when `nonNullCount != 1`.
+                // Multi-branch choices with a nullable branch propagate `nullable: true` in both
+                // `choice()` and `classifyNamedTarget`, making both `root` and recursive `next`
+                // optional; a non-nullable multi-branch control keeps both required.
                 let multiBranchFirstNullable = try converted([
                     "type": "object",
                     "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
                     "$defs": [
                         "Node": [
                             choiceKeyword: [
@@ -6341,8 +6520,34 @@ import Testing
                         ]
                     ],
                 ])
+                let multiBranchFirstRootReq = multiBranchFirstNullable.objectValue?["required"]?.arrayValue ?? []
+                #expect(multiBranchFirstRootReq.isEmpty)
                 let multiBranchNext = try #require(objectDeclaring("next", in: multiBranchFirstNullable))
-                #expect(multiBranchNext["required"] == ["next"])
+                let multiBranchNextReq = multiBranchNext["required"]?.arrayValue ?? []
+                #expect(multiBranchNextReq.isEmpty)
+
+                let multiBranchNonNull = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "Node": [
+                            choiceKeyword: [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                [
+                                    "type": "object",
+                                ],
+                            ]
+                        ]
+                    ],
+                ])
+                #expect(multiBranchNonNull.objectValue?["required"] == ["root"])
+                let multiBranchNonNullNext = try #require(objectDeclaring("next", in: multiBranchNonNull))
+                #expect(multiBranchNonNullNext["required"] == ["next"])
 
                 // Multi-branch choices with a trailing explicit `null` option after >= 2 non-null
                 // branches convert with `nullable: true`; `shallowNullable` must scan past the
@@ -10683,6 +10888,869 @@ import Testing
             }
             #expect(serverErrorResult.isError)
             #expect(serverErrorResult.content == [.text("Invalid arguments for tool '\(expectedControlName)'.")])
+        }
+
+        @Test("Multi-branch anyOf and oneOf propagate branch nullability to required properties")
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        func multiBranchChoicePropagatesBranchNullability() throws {
+            for keyword in ["anyOf", "oneOf"] {
+                let doc: Value = [
+                    "type": "object",
+                    "properties": [
+                        "typedNull": [keyword: [["type": ["string", "null"]], ["type": "integer"]]],
+                        "multiTypeNull": [keyword: [["type": ["string", "boolean", "null"]], ["type": "integer"]]],
+                        "refNull": [keyword: [["$ref": "#/$defs/NullableStr"], ["type": "integer"]]],
+                        "refNullableUnion": [keyword: [["$ref": "#/$defs/NullableUnion"], ["type": "boolean"]]],
+                        "enumNull": [keyword: [["enum": ["a", "b", .null]], ["type": "integer"]]],
+                        "nestedChoiceNull": [
+                            keyword: [[keyword: [["type": "string"], ["type": "null"]]], ["type": "integer"]]
+                        ],
+                        "allOfNull": [keyword: [["allOf": [["type": ["string", "null"]]]], ["type": "integer"]]],
+                        "mergedObjNull": [
+                            "properties": ["shared": ["type": "string"]],
+                            keyword: [
+                                ["type": ["object", "null"], "properties": ["a": ["type": "string"]]],
+                                ["type": "object", "properties": ["b": ["type": "integer"]]],
+                            ],
+                        ],
+                        "nonNullableControl": [keyword: [["type": "string"], ["type": "integer"]]],
+                    ],
+                    "required": [
+                        "typedNull", "multiTypeNull", "refNull", "refNullableUnion",
+                        "enumNull", "nestedChoiceNull", "allOfNull", "mergedObjNull",
+                        "nonNullableControl",
+                    ],
+                    "$defs": [
+                        "NullableStr": ["type": ["string", "null"]],
+                        "NullableUnion": [keyword: [["type": ["string", "null"]], ["type": "integer"]]],
+                    ],
+                ]
+                let schema = try converted(doc)
+                #expect(schema.objectValue?["required"] == ["nonNullableControl"])
+
+                let backfilled = JSONSchemaConverter.backfillRequiredNulls(
+                    in: ["nonNullableControl": "ok"], schema: doc)
+                #expect(
+                    backfilled == [
+                        "typedNull": .null,
+                        "multiTypeNull": .null,
+                        "refNull": .null,
+                        "refNullableUnion": .null,
+                        "enumNull": .null,
+                        "nestedChoiceNull": .null,
+                        "allOfNull": .null,
+                        "mergedObjNull": .null,
+                        "nonNullableControl": "ok",
+                    ])
+
+                // Self-recursive named multi-branch choice where the recursive object branch appears
+                // BEFORE the nullable branch: `classifyNamedTarget` must reserve `nullable: true`
+                // so the recursive `required` property `"next"` is optional too.
+                let nullableBranches: [Value] = [
+                    ["type": ["string", "null"]],
+                    ["enum": ["leaf", .null]],
+                    [keyword: [["type": "string"], ["type": "null"]]],
+                    ["allOf": [["type": ["string", "null"]]]],
+                    ["$ref": "#/$defs/NullableLeaf"],
+                    ["$ref": "#/$defs/NullableUnionLeaf"],
+                ]
+                for nullableBranch in nullableBranches {
+                    let recursiveDoc: Value = [
+                        "type": "object",
+                        "properties": ["root": ["$ref": "#/$defs/Node"]],
+                        "required": ["root"],
+                        "$defs": [
+                            "NullableLeaf": ["type": ["string", "null"]],
+                            "NullableUnionLeaf": [keyword: [["type": ["string", "null"]], ["type": "integer"]]],
+                            "Node": [
+                                keyword: [
+                                    [
+                                        "type": "object",
+                                        "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                        "required": ["next"],
+                                    ],
+                                    nullableBranch,
+                                ]
+                            ],
+                        ],
+                    ]
+                    let recursiveConverted = try converted(recursiveDoc)
+                    let rootReq = recursiveConverted.objectValue?["required"]?.arrayValue ?? []
+                    #expect(rootReq.isEmpty)
+                    let nextObj = try #require(objectDeclaring("next", in: recursiveConverted))
+                    #expect(nextObj["properties"]?.objectValue?["next"] == ["$ref": "#/$defs/Node"])
+                    let nextReq = nextObj["required"]?.arrayValue ?? []
+                    #expect(nextReq.isEmpty)
+                    #expect(
+                        JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: recursiveDoc)
+                            == ["root": .null])
+                }
+
+                // Shadowed `type: "null"` beside `$ref` / `allOf` / `anyOf` / `oneOf` / `enum` /
+                // `const` (and `anyOf` shadowing `oneOf` containing `null`) inside a self-recursive
+                // multi-branch choice must stay non-nullable.
+                let shadowedRecursiveDoc: Value = [
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "NonNullStr": ["type": "string"],
+                        "Node": [
+                            keyword: [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                ["$ref": "#/$defs/NonNullStr", "type": "null"],
+                                ["allOf": [["type": "string"]], "type": "null"],
+                                [keyword: [["type": "string"], ["type": "integer"]], "type": "null"],
+                                [
+                                    "anyOf": [["type": "string"], ["type": "integer"]],
+                                    "oneOf": [["type": "string"], ["type": "null"]],
+                                ],
+                                ["enum": ["a"], "type": "null"],
+                                ["const": "a", "type": "null"],
+                            ]
+                        ],
+                    ],
+                ]
+                let shadowedConverted = try converted(shadowedRecursiveDoc)
+                #expect(shadowedConverted.objectValue?["required"] == ["root"])
+                let shadowedNextObj = try #require(objectDeclaring("next", in: shadowedConverted))
+                #expect(shadowedNextObj["required"] == ["next"])
+                #expect(JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: shadowedRecursiveDoc) == [:])
+            }
+
+            // Bounded linear traversal on a 10-level 4-way `$ref` DAG of named multi-branch choices
+            // (4^10 = 1,048,576 paths, 12 unique nodes, within `maxDepth = 32`): both non-nullable
+            // (full DAG traversal) and nullable leaves finish in linear work and propagate nullability.
+            for leafNullable in [false, true] {
+                var defs: [String: Value] = [:]
+                for i in 0..<10 {
+                    let ref: Value = ["$ref": "#/$defs/L\(i + 1)"]
+                    defs["L\(i)"] = ["anyOf": [ref, ref, ref, ref]]
+                }
+                defs["L10"] =
+                    leafNullable
+                    ? ["anyOf": [["type": ["string", "null"]], ["type": "integer"]]]
+                    : ["anyOf": [["type": "string"], ["type": "integer"]]]
+                defs["Node"] = [
+                    "anyOf": [
+                        [
+                            "type": "object",
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                            "required": ["next"],
+                        ],
+                        ["$ref": "#/$defs/L0"],
+                    ]
+                ]
+                let dagDoc: Value = [
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": .object(defs),
+                ]
+                let dagConverted = try converted(dagDoc)
+                let dagRootReq = dagConverted.objectValue?["required"]?.arrayValue ?? []
+                let dagNextObj = try #require(objectDeclaring("next", in: dagConverted))
+                let dagNextReq = dagNextObj["required"]?.arrayValue ?? []
+                if leafNullable {
+                    #expect(dagRootReq.isEmpty)
+                    #expect(dagNextReq.isEmpty)
+                } else {
+                    #expect(dagRootReq == ["root"])
+                    #expect(dagNextReq == ["next"])
+                }
+            }
+
+            // Depth-independent probe (F1): under sibling `ObjectBase`, a 32-hop `$ref` chain and
+            // a 32-hop `allOf` chain to a nullable leaf both succeed in `convert()` and reserve
+            // `nullable: true` in `classifyNamedTarget` so recursive `next` is optional.
+            do {
+                var refChainDefs: [String: Value] = [
+                    "Leaf": [
+                        "type": ["object", "null"],
+                        "properties": ["b": ["type": "string"]],
+                    ]
+                ]
+                for i in 0..<31 {
+                    refChainDefs["H\(i)"] = ["$ref": "#/$defs/\(i == 30 ? "Leaf" : "H\(i + 1)")"]
+                }
+                refChainDefs["Node"] = [
+                    "properties": ["shared": ["type": "string"]],
+                    "anyOf": [
+                        [
+                            "type": "object",
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                            "required": ["next"],
+                        ],
+                        ["$ref": "#/$defs/H0"],
+                    ],
+                ]
+                let refChainConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": .object(refChainDefs),
+                ])
+                let refChainRootReq = refChainConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(refChainRootReq.isEmpty)
+                let refChainNext = try #require(objectDeclaring("next", in: refChainConverted))
+                let refChainNextReq = refChainNext["required"]?.arrayValue ?? []
+                #expect(refChainNextReq.isEmpty)
+
+                var wrappedAllOf: Value = [
+                    "type": ["object", "null"],
+                    "properties": ["b": ["type": "string"]],
+                ]
+                for _ in 0..<32 {
+                    wrappedAllOf = ["allOf": [wrappedAllOf]]
+                }
+                let allOfChainConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "Node": [
+                            "properties": ["shared": ["type": "string"]],
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                wrappedAllOf,
+                            ],
+                        ]
+                    ],
+                ])
+                let allOfChainRootReq = allOfChainConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(allOfChainRootReq.isEmpty)
+                let allOfChainNext = try #require(objectDeclaring("next", in: allOfChainConverted))
+                let allOfChainNextReq = allOfChainNext["required"]?.arrayValue ?? []
+                #expect(allOfChainNextReq.isEmpty)
+            }
+
+            // Canonical-pointer deduplication (F2): an inline 8,192-entry (`maxKeywordListEntries / 2`)
+            // `enum` or multi-type array also referenced by a sibling `$ref` must be charged to probe
+            // `listEntries` only once; without deduplication, 8,192 + 8,192 exhausts all 16,384 list
+            // entries and causes the trailing `["type": ["string", "null"]]` branch to hit `leaf.capped`.
+            let halfListBudget = JSONSchemaConverter.maxKeywordListEntries / 2
+            for largeBranch: Value in [
+                ["enum": .array((0..<halfListBudget).map { .string("v\($0)") })],
+                [
+                    "type": .array(
+                        Array(repeating: Value.string("string"), count: halfListBudget - 1) + [.string("integer")])
+                ],
+            ] {
+                let dedupConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "Node": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["next": ["$ref": "#/$defs/Node"]],
+                                    "required": ["next"],
+                                ],
+                                ["$ref": "#/$defs/Node/anyOf/2"],
+                                largeBranch,
+                                ["type": ["string", "null"]],
+                            ]
+                        ]
+                    ],
+                ])
+                let dedupRootReq = dedupConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(dedupRootReq.isEmpty)
+                let dedupNext = try #require(objectDeclaring("next", in: dedupConverted))
+                let dedupNextReq = dedupNext["required"]?.arrayValue ?? []
+                #expect(dedupNextReq.isEmpty)
+            }
+
+            // Cross-call memoization & error-order isolation (F3):
+            // (a) A valid depth-14 chain sharing a max-budget `enum` (`16,381` + 1 root `required`
+            // + 2 `["string", "null"]` = `maxKeywordListEntries`) scans the enum once across all
+            // `classifyNamedTarget` calls.
+            // (b) A failing multi-branch choice with an invalid `$ref` on branch 0 and >4,096
+            // unique trailing `$ref`s preserves `.invalidReference` (not `.tooLarge`).
+            // (c) An oversized (>4,096-byte) `$ref` beside a valid trailing nullable branch is
+            // capped safely without mutating `resolvedPointers` or poisoning later branches.
+            do {
+                // `BigEnum` sits on branch 0 before `C_{i+1}` at every level so every
+                // `classifyNamedTarget` visits `BigEnum` first; exact budget is
+                // 1 (root `required`) + 2 (`["string", "null"]`) + 16,381 (`BigEnum`) = 16,384.
+                let maxEnum = (0..<(JSONSchemaConverter.maxKeywordListEntries - 3)).map { Value.string("e\($0)") }
+                var chainDefs: [String: Value] = [
+                    "BigEnum": ["enum": .array(maxEnum)],
+                    "C13": ["anyOf": [["$ref": "#/$defs/BigEnum"], ["type": ["string", "null"]]]],
+                ]
+                for i in 0..<13 {
+                    chainDefs["C\(i)"] = [
+                        "anyOf": [["$ref": "#/$defs/BigEnum"], ["$ref": "#/$defs/C\(i + 1)"]]
+                    ]
+                }
+                let chainConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/C0"]],
+                    "required": ["root"],
+                    "$defs": .object(chainDefs),
+                ])
+                let chainRootReq = chainConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(chainRootReq.isEmpty)
+
+                var trailingRefs: [Value] = [["$ref": "#/$defs/MissingBranch0"]]
+                trailingRefs.reserveCapacity(JSONSchemaConverter.maxResolvedPointers + 10)
+                for i in 0..<(JSONSchemaConverter.maxResolvedPointers + 5) {
+                    trailingRefs.append(["$ref": "#/$defs/Trailing\(i)"])
+                }
+                let errOrder = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/FailChoice"]],
+                            "$defs": ["FailChoice": ["anyOf": .array(trailingRefs)]],
+                        ],
+                        name: "t")
+                }
+                #expect(errOrder?.reason == .invalidReference)
+                #expect(errOrder?.pointer == "/$defs/FailChoice/anyOf/0/$ref")
+
+                let oversizedRef = "#/$defs/" + String(repeating: "a", count: 5_000)
+                let oversizedErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/Oversized"]],
+                            "$defs": [
+                                "Oversized": [
+                                    "anyOf": [
+                                        ["$ref": .string(oversizedRef)],
+                                        ["type": ["string", "null"]],
+                                    ]
+                                ]
+                            ],
+                        ],
+                        name: "t")
+                }
+                #expect(oversizedErr?.reason == .invalidReference)
+            }
+
+            // ObjectBase hop-envelope budget (F4): 90 branches x 25 inline `allOf` hops (2,250 hops
+            // > 2,048, < 1,024 converted nodes) preceding a wrapped trailing nullable `$ref` branch
+            // still propagates `nullable: true` into recursive `next`.
+            do {
+                var wrappedObj: Value = ["type": "object"]
+                for _ in 0..<25 {
+                    wrappedObj = ["allOf": [wrappedObj]]
+                }
+                var branches: [Value] = [
+                    [
+                        "type": "object",
+                        "properties": ["next": ["$ref": "#/$defs/Node"]],
+                        "required": ["next"],
+                    ]
+                ]
+                for _ in 0..<90 {
+                    branches.append(wrappedObj)
+                }
+                branches.append(["$ref": "#/$defs/NullableLeaf"])
+                let wideAllOfConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": [
+                        "NullableLeaf": ["type": ["object", "null"], "properties": ["leaf": ["type": "string"]]],
+                        "Node": [
+                            "properties": ["shared": ["type": "string"]],
+                            "anyOf": .array(branches),
+                        ],
+                    ],
+                ])
+                let wideAllOfRootReq = wideAllOfConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(wideAllOfRootReq.isEmpty)
+                let wideAllOfNext = try #require(objectDeclaring("next", in: wideAllOfConverted))
+                let wideAllOfNextReq = wideAllOfNext["required"]?.arrayValue ?? []
+                #expect(wideAllOfNextReq.isEmpty)
+            }
+
+            // Additional probe edge cases: warm `namedReferences` & `inlined` hits (nullable and
+            // non-nullable), mutual recursion `A <-> B`, nested `const: null`, non-string nullable
+            // `enum`, `"$ref": "#"`, single-branch `allOf`/`anyOf` wrapper into self-recursive
+            // multi-branch choice, percent-encoded `$ref` alias, and malformed non-string `type`.
+            do {
+                let warmAndEdgeDoc: Value = [
+                    "type": "object",
+                    "properties": [
+                        "aWarmNamedNull": ["$ref": "#/$defs/NamedNull"],
+                        "bWarmNamedNonNull": ["$ref": "#/$defs/NamedNonNull"],
+                        "cWarmInlinedNull": ["$ref": "#/$defs/InlinedNull"],
+                        "dWarmInlinedNonNull": ["$ref": "#/$defs/InlinedNonNull"],
+                        "eNodeFromNamedNull": ["$ref": "#/$defs/NodeWarmNamedNull"],
+                        "fNodeFromInlinedNull": ["$ref": "#/$defs/NodeWarmInlinedNull"],
+                        "gNodeNonNull": ["$ref": "#/$defs/NodeWarmNonNull"],
+                        "hMutualA": ["$ref": "#/$defs/MutualA"],
+                        "iNestedConstAndNonStrEnum": ["$ref": "#/$defs/NodeExtraNulls"],
+                        "jWrappedNode": ["$ref": "#/$defs/WrappedNode"],
+                        "kPercentAlias": ["$ref": "#/$defs/NodePercentAlias"],
+                    ],
+                    "x-order": [
+                        "aWarmNamedNull", "bWarmNamedNonNull", "cWarmInlinedNull", "dWarmInlinedNonNull",
+                        "eNodeFromNamedNull", "fNodeFromInlinedNull", "gNodeNonNull",
+                        "hMutualA", "iNestedConstAndNonStrEnum", "jWrappedNode", "kPercentAlias",
+                    ],
+                    "required": [
+                        "eNodeFromNamedNull", "fNodeFromInlinedNull", "gNodeNonNull",
+                        "hMutualA", "iNestedConstAndNonStrEnum", "jWrappedNode", "kPercentAlias",
+                    ],
+                    "$defs": [
+                        "NamedNull": ["anyOf": [["type": ["string", "null"]], ["type": "integer"]]],
+                        "NamedNonNull": ["anyOf": [["type": "string"], ["type": "integer"]]],
+                        "InlinedNull": ["type": ["string", "null"]],
+                        "InlinedNonNull": ["type": "string"],
+                        "NodeWarmNamedNull": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextNamed": ["$ref": "#/$defs/NodeWarmNamedNull"]],
+                                    "required": ["nextNamed"],
+                                ],
+                                ["$ref": "#/$defs/NamedNull"],
+                            ]
+                        ],
+                        "NodeWarmInlinedNull": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextInlined": ["$ref": "#/$defs/NodeWarmInlinedNull"]],
+                                    "required": ["nextInlined"],
+                                ],
+                                ["$ref": "#/$defs/InlinedNull"],
+                            ]
+                        ],
+                        "NodeWarmNonNull": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextNonNull": ["$ref": "#/$defs/NodeWarmNonNull"]],
+                                    "required": ["nextNonNull"],
+                                ],
+                                ["$ref": "#/$defs/NamedNonNull"],
+                                ["$ref": "#/$defs/InlinedNonNull"],
+                                ["$ref": "#"],
+                            ]
+                        ],
+                        "MutualA": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextA": ["$ref": "#/$defs/MutualA"]],
+                                    "required": ["nextA"],
+                                ],
+                                ["$ref": "#/$defs/MutualB"],
+                            ]
+                        ],
+                        "MutualB": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextB": ["$ref": "#/$defs/MutualA"]],
+                                    "required": ["nextB"],
+                                ],
+                                ["enum": [1, 2, .null]],
+                            ]
+                        ],
+                        "NodeExtraNulls": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextExtra": ["$ref": "#/$defs/NodeExtraNulls"]],
+                                    "required": ["nextExtra"],
+                                ],
+                                ["anyOf": [["type": "integer"], ["const": .null]]],
+                            ]
+                        ],
+                        "WrappedNode": [
+                            "allOf": [
+                                [
+                                    "anyOf": [
+                                        [
+                                            "anyOf": [
+                                                [
+                                                    "type": "object",
+                                                    "properties": ["nextWrapped": ["$ref": "#/$defs/WrappedNode"]],
+                                                    "required": ["nextWrapped"],
+                                                ],
+                                                ["type": ["string", "null"]],
+                                            ]
+                                        ]
+                                    ]
+                                ]
+                            ]
+                        ],
+                        "Leaf": ["type": ["string", "null"]],
+                        "NodePercentAlias": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextAlias": ["$ref": "#/$defs/NodePercentAlias"]],
+                                    "required": ["nextAlias"],
+                                ],
+                                ["$ref": "#/$defs/%4Ceaf"],
+                            ]
+                        ],
+                    ],
+                ]
+                let warmEdgeConverted = try converted(warmAndEdgeDoc)
+                #expect(warmEdgeConverted.objectValue?["required"] == ["gNodeNonNull"])
+                for optionalProp in [
+                    "nextNamed", "nextInlined", "nextA", "nextB", "nextExtra", "nextWrapped", "nextAlias",
+                ] {
+                    let obj = try #require(objectDeclaring(optionalProp, in: warmEdgeConverted))
+                    let objReq = obj["required"]?.arrayValue ?? []
+                    #expect(objReq.isEmpty)
+                }
+                let nonNullObj = try #require(objectDeclaring("nextNonNull", in: warmEdgeConverted))
+                #expect(nonNullObj["required"] == ["nextNonNull"])
+
+                let malformedTypeErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/BadType"]],
+                            "$defs": [
+                                "BadType": [
+                                    "anyOf": [
+                                        ["type": [1, "null"]],
+                                        ["type": "integer"],
+                                    ]
+                                ]
+                            ],
+                        ],
+                        name: "t")
+                }
+                #expect(malformedTypeErr?.reason == .invalidSchema)
+            }
+
+            // Probe hardening (D1-D4):
+            // (a) Call-local tainted memoization prevents exponential blowup on a 10-level 4-way
+            // `$ref` DAG (4^10 = 1,048,576 paths) whose leaf references a valid >4 KiB `$defs` key,
+            // preserving nullability from the trailing nullable branch.
+            // (b) Step charging before memo/blocked checks bounds repeated tainted DAG fanout
+            // pointing at a large branch without quadratic uncharged scanning.
+            // (c) Oversized `$defs` keys (20 KiB) and `~`-escaped >4 KiB canonical pointers stay
+            // bounded without allocating oversized memo keys.
+            // (d) An in-progress `namedReferences` provisional `false` entry cannot permanently
+            // poison `memoByPointer` for later self-recursive choices.
+            do {
+                let longNonNullKey = String(repeating: "k", count: 4_100)
+                var taintedDAGDefs: [String: Value] = [
+                    longNonNullKey: ["type": "string"]
+                ]
+                for i in 0..<10 {
+                    let ref: Value = ["$ref": "#/$defs/T\(i + 1)"]
+                    taintedDAGDefs["T\(i)"] = ["anyOf": [ref, ref, ref, ref]]
+                }
+                taintedDAGDefs["T10"] = [
+                    "anyOf": [["$ref": .string("#/$defs/\(longNonNullKey)")], ["type": "integer"]]
+                ]
+                taintedDAGDefs["Node"] = [
+                    "anyOf": [
+                        [
+                            "type": "object",
+                            "properties": ["next": ["$ref": "#/$defs/Node"]],
+                            "required": ["next"],
+                        ],
+                        ["$ref": "#/$defs/T0"],
+                        ["type": ["string", "null"]],
+                    ]
+                ]
+                let taintedDAGConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": "#/$defs/Node"]],
+                    "required": ["root"],
+                    "$defs": .object(taintedDAGDefs),
+                ])
+                let taintedDAGRootReq = taintedDAGConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(taintedDAGRootReq.isEmpty)
+                let taintedDAGNext = try #require(objectDeclaring("next", in: taintedDAGConverted))
+                let taintedDAGNextReq = taintedDAGNext["required"]?.arrayValue ?? []
+                #expect(taintedDAGNextReq.isEmpty)
+
+                // Tainted fanout into a large branch with cyclic blocked reference fails fast.
+                var bigBranches: [Value] = [["$ref": "#/$defs/RootChoice"]]
+                bigBranches.reserveCapacity(4_001)
+                for _ in 0..<4_000 {
+                    bigBranches.append([:])
+                }
+                let fanoutRefs = Array(repeating: Value.object(["$ref": "#/$defs/Big"]), count: 75)
+                let taintedFanoutErr = #expect(throws: GenerationSchema.JSONSchemaError.self) {
+                    try GenerationSchema(
+                        jsonSchema: [
+                            "type": "object",
+                            "properties": ["p": ["$ref": "#/$defs/RootChoice"]],
+                            "$defs": [
+                                "RootChoice": ["anyOf": [["$ref": "#/$defs/D0"], ["type": "string"]]],
+                                "D0": ["anyOf": .array(fanoutRefs)],
+                                "Big": ["anyOf": .array(bigBranches)],
+                            ],
+                        ],
+                        name: "t")
+                }
+                #expect(taintedFanoutErr?.reason == .tooLarge || taintedFanoutErr?.reason == .invalidReference)
+
+                // 20 KiB `$defs` key with recursive `required` property + bare-tilde `<= 4 KiB` `$ref`
+                // (`2,508` B input -> `5,007` B `~0`-escaped canonical pointer > `maxSinglePointerBytes`)
+                // exercises the post-resolution canonical-pointer cap without losing nullability, and a
+                // 4,000-byte key with 200 branches (~803 KiB > 512 KiB `maxMemoPointerBytes`) exercises
+                // memo-byte capping and pointer-length step throttling while preserving recursive optionality.
+                let hugeKey = String(repeating: "h", count: 20_000)
+                let tildeKey = String(repeating: "~", count: 2_500)
+                let bareTildeRef = "#/$defs/" + tildeKey
+                let longKeyConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": .string("#/$defs/\(hugeKey)")]],
+                    "required": ["root"],
+                    "$defs": [
+                        tildeKey: ["type": "string"],
+                        hugeKey: [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextHuge": ["$ref": .string("#/$defs/\(hugeKey)")]],
+                                    "required": ["nextHuge"],
+                                ],
+                                ["$ref": .string(bareTildeRef)],
+                                ["type": ["string", "null"]],
+                            ]
+                        ],
+                    ],
+                ])
+                let longKeyRootReq = longKeyConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(longKeyRootReq.isEmpty)
+                let nextHugeObj = try #require(objectDeclaring("nextHuge", in: longKeyConverted))
+                let nextHugeReq = nextHugeObj["required"]?.arrayValue ?? []
+                #expect(nextHugeReq.isEmpty)
+
+                let nearCapKey = String(repeating: "m", count: 4_000)
+                var nearCapBranches: [Value] = [
+                    [
+                        "type": "object",
+                        "properties": ["nextNearCap": ["$ref": .string("#/$defs/\(nearCapKey)")]],
+                        "required": ["nextNearCap"],
+                    ]
+                ]
+                for _ in 0..<200 {
+                    nearCapBranches.append([:])
+                }
+                nearCapBranches.append(["type": ["string", "null"]])
+                let nearCapConverted = try converted([
+                    "type": "object",
+                    "properties": ["root": ["$ref": .string("#/$defs/\(nearCapKey)")]],
+                    "required": ["root"],
+                    "$defs": [
+                        nearCapKey: ["anyOf": .array(nearCapBranches)]
+                    ],
+                ])
+                let nearCapRootReq = nearCapConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(nearCapRootReq.isEmpty)
+                let nextNearCapObj = try #require(objectDeclaring("nextNearCap", in: nearCapConverted))
+                let nextNearCapReq = nextNearCapObj["required"]?.arrayValue ?? []
+                #expect(nextNearCapReq.isEmpty)
+
+                // In-progress `namedReferences` non-poisoning: `A` provisionally reserves `false`
+                // because its nullable branch sits behind a valid >4 KiB `$ref` key; while `A` is
+                // still converting, `B/anyOf/1` references `A` and must not permanently memoize
+                // `false` once `A` finalizes as `nullable: true` before `C` references `B/anyOf/1`.
+                let longNullableKey = String(repeating: "n", count: 4_100)
+                let nonPoisonConverted = try converted([
+                    "type": "object",
+                    "properties": [
+                        "a": ["$ref": "#/$defs/A"],
+                        "c": ["$ref": "#/$defs/C"],
+                    ],
+                    "x-order": ["a", "c"],
+                    "required": ["a", "c"],
+                    "$defs": [
+                        longNullableKey: ["type": ["string", "null"]],
+                        "A": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["b": ["$ref": "#/$defs/B"]],
+                                ],
+                                ["$ref": .string("#/$defs/\(longNullableKey)")],
+                            ]
+                        ],
+                        "B": [
+                            "anyOf": [
+                                ["type": "integer"],
+                                ["$ref": "#/$defs/A"],
+                            ]
+                        ],
+                        "C": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextC": ["$ref": "#/$defs/C"]],
+                                    "required": ["nextC"],
+                                ],
+                                ["$ref": "#/$defs/B/anyOf/1"],
+                            ]
+                        ],
+                    ],
+                ])
+                let nonPoisonRootReq = nonPoisonConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(nonPoisonRootReq.isEmpty)
+                let nextCObj = try #require(objectDeclaring("nextC", in: nonPoisonConverted))
+                let nextCReq = nextCObj["required"]?.arrayValue ?? []
+                #expect(nextCReq.isEmpty)
+
+                // Trailing direct-null fast check after `nullabilityProbe.steps` saturation:
+                // an earlier 3,800-byte-key `ObjectBase` choice with 180 x 25 `allOf` hops spends
+                // > `maxSteps` (`33,792`) inside `choiceBranchesAcceptNull` while staying within
+                // `maxNodes`; a subsequent recursive choice with a trailing `{"type": "null"}`
+                // must still reserve `nullable: true` via the direct-null fast check.
+                var deepAllOfObj: Value = ["type": "object"]
+                for _ in 0..<25 {
+                    deepAllOfObj = ["allOf": [deepAllOfObj]]
+                }
+                let stepDrainKey = String(repeating: "s", count: 3_800)
+                let stepDrainBranches = Array(repeating: deepAllOfObj, count: 180)
+                let trailingAfterBudgetDoc: Value = [
+                    "type": "object",
+                    "properties": [
+                        "a": ["$ref": .string("#/$defs/\(stepDrainKey)")],
+                        "b": ["$ref": "#/$defs/TrailingNullNode"],
+                    ],
+                    "x-order": ["a", "b"],
+                    "required": ["b"],
+                    "$defs": [
+                        stepDrainKey: [
+                            "properties": ["shared": ["type": "string"]],
+                            "anyOf": .array(stepDrainBranches),
+                        ],
+                        "TrailingNullNode": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextTrailing": ["$ref": "#/$defs/TrailingNullNode"]],
+                                    "required": ["nextTrailing"],
+                                ],
+                                ["type": "string"],
+                                ["type": "null"],
+                            ]
+                        ],
+                    ],
+                ]
+                let trailingAfterBudget = try converted(trailingAfterBudgetDoc)
+                let trailingAfterBudgetRootReq = trailingAfterBudget.objectValue?["required"]?.arrayValue ?? []
+                #expect(trailingAfterBudgetRootReq.isEmpty)
+                let nextTrailingObj = try #require(objectDeclaring("nextTrailing", in: trailingAfterBudget))
+                let nextTrailingReq = nextTrailingObj["required"]?.arrayValue ?? []
+                #expect(nextTrailingReq.isEmpty)
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: trailingAfterBudgetDoc)
+                        == ["b": .null])
+
+                // Capped `probeLeafNullable` leaves are treated as tainted rather than aborting,
+                // and call-local `localCleanFalse` prevents duplicate re-charging after
+                // `memoPointerBytes` fills:
+                // (a) `memoFillKey` (4,000 B x 140 branches) leaves 2,188 B free in `memoPointerBytes`;
+                // `bigEnumKey` (`2,507` B > 2,188 B free, <= 4,096 B) overflows `storeMemo` in
+                // `OuterChoice` (spending 9,000 list entries without persisting to `memoByPointer`),
+                // then before `OuterChoice` converts branch 1 (`inlined` still empty), `CappedLeafNode`
+                // hits `leaf.capped` (9,000 > 7,384 remaining) and must continue to `["string", "null"]`.
+                let memoFillKey = String(repeating: "f", count: 4_000)
+                let memoFillBranches = Array(repeating: Value.object([:]), count: 140)
+                let bigEnumKey = String(repeating: "e", count: 2_500)
+                let bigNonStringEnum = (0..<9_000).map { Value.int($0) }
+                let cappedLeafDoc: Value = [
+                    "type": "object",
+                    "properties": [
+                        "a": ["$ref": .string("#/$defs/\(memoFillKey)")],
+                        "b": ["$ref": "#/$defs/OuterChoice"],
+                    ],
+                    "x-order": ["a", "b"],
+                    "required": ["b"],
+                    "$defs": [
+                        memoFillKey: ["anyOf": .array(memoFillBranches)],
+                        bigEnumKey: ["enum": .array(bigNonStringEnum)],
+                        "OuterChoice": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["inner": ["$ref": "#/$defs/CappedLeafNode"]],
+                                    "required": ["inner"],
+                                ],
+                                ["$ref": .string("#/$defs/\(bigEnumKey)")],
+                            ]
+                        ],
+                        "CappedLeafNode": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextCappedLeaf": ["$ref": "#/$defs/CappedLeafNode"]],
+                                    "required": ["nextCappedLeaf"],
+                                ],
+                                ["$ref": .string("#/$defs/\(bigEnumKey)")],
+                                ["type": ["string", "null"]],
+                            ]
+                        ],
+                    ],
+                ]
+                let cappedLeafConverted = try converted(cappedLeafDoc)
+                let innerObj = try #require(objectDeclaring("inner", in: cappedLeafConverted))
+                let innerReq = innerObj["required"]?.arrayValue ?? []
+                #expect(innerReq.isEmpty)
+                let nextCappedLeafObj = try #require(objectDeclaring("nextCappedLeaf", in: cappedLeafConverted))
+                let nextCappedLeafReq = nextCappedLeafObj["required"]?.arrayValue ?? []
+                #expect(nextCappedLeafReq.isEmpty)
+
+                // (b) Call-local `localCleanFalse` fallback when `storeMemo` overflows: three
+                // duplicate `$ref`s to a 5,461-entry non-string enum under a 2,500-byte key
+                // (5,461 * 3 = 16,383, leaving only 1 list entry if un-deduplicated) must charge
+                // once so the trailing 2-entry `["type": ["string", "null"]]` still propagates.
+                let midEnumKey = String(repeating: "d", count: 2_500)
+                let midNonStringEnum = (0..<5_461).map { Value.int($0) }
+                let localCleanFalseDoc: Value = [
+                    "type": "object",
+                    "properties": [
+                        "a": ["$ref": .string("#/$defs/\(memoFillKey)")],
+                        "b": ["$ref": "#/$defs/LocalCleanNode"],
+                    ],
+                    "x-order": ["a", "b"],
+                    "required": ["b"],
+                    "$defs": [
+                        memoFillKey: ["anyOf": .array(memoFillBranches)],
+                        midEnumKey: ["enum": .array(midNonStringEnum)],
+                        "LocalCleanNode": [
+                            "anyOf": [
+                                [
+                                    "type": "object",
+                                    "properties": ["nextLocalClean": ["$ref": "#/$defs/LocalCleanNode"]],
+                                    "required": ["nextLocalClean"],
+                                ],
+                                ["$ref": .string("#/$defs/\(midEnumKey)")],
+                                ["$ref": .string("#/$defs/\(midEnumKey)")],
+                                ["$ref": .string("#/$defs/\(midEnumKey)")],
+                                ["type": ["string", "null"]],
+                            ]
+                        ],
+                    ],
+                ]
+                let localCleanConverted = try converted(localCleanFalseDoc)
+                let localCleanRootReq = localCleanConverted.objectValue?["required"]?.arrayValue ?? []
+                #expect(localCleanRootReq.isEmpty)
+                let nextLocalCleanObj = try #require(objectDeclaring("nextLocalClean", in: localCleanConverted))
+                let nextLocalCleanReq = nextLocalCleanObj["required"]?.arrayValue ?? []
+                #expect(nextLocalCleanReq.isEmpty)
+                #expect(
+                    JSONSchemaConverter.backfillRequiredNulls(in: [:], schema: localCleanFalseDoc)
+                        == ["b": .null])
+            }
         }
     }
 #endif

@@ -1573,7 +1573,7 @@ public actor HTTPClientTransport: Transport {
         }
 
         if message.requestID != nil, Self.mayCarryPeerError(httpResponse.statusCode),
-            contentType.contains(ContentType.json)
+            HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType)
         {
             let errorLimit = min(maximumMessageLength, 1 << 20)
             // errorLimit is at most 1 MiB, so the sentinel byte cannot overflow.
@@ -1655,7 +1655,7 @@ public actor HTTPClientTransport: Transport {
             endInitializedInFlight(initializedInFlightToken)
         }
 
-        if contentType.contains(ContentType.sse) {
+        if HTTPMediaType.matchesResponseContentType(ContentType.sse, value: contentType) {
             logger.trace("Received SSE response, processing in streaming task")
             // The response this stream owes, if the POST carried a request.
             let awaited = message.requestID
@@ -1726,7 +1726,7 @@ public actor HTTPClientTransport: Transport {
             if isCandidateInitializeReply, !initializeSucceeded, pendingInitializeSessionID != nil {
                 logger.debug("Ignoring Mcp-Session-Id on an initialize reply without a result")
             }
-        } else if contentType.contains(ContentType.json) {
+        } else if HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType) {
             // As on the SSE path, a body over the limit is not read whole:
             // the read stops past the limit, the request fails, and its
             // download is cancelled.
@@ -2044,7 +2044,7 @@ public actor HTTPClientTransport: Transport {
     private func deliverErrorResponse(
         _ body: Data, contentType: String, status: Int, request message: OutgoingMessage, sentSessionID: String?
     ) -> Bool {
-        guard contentType.contains(ContentType.json),
+        guard HTTPMediaType.matchesResponseContentType(ContentType.json, value: contentType),
             let requestID = message.requestID,
             let json = MCPJSON.jsonObject(with: body),
             json["error"] is [String: Any], json["result"] == nil,

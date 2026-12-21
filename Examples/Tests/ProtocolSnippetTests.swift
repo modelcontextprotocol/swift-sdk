@@ -201,6 +201,37 @@ struct ProtocolSnippetTests {
         let getContext = HTTPValidationContext(
             method: "GET", sessionID: nil, isInitializeRequest: false)
         #expect(await pipeline.validate(get, context: getContext)?.statusCode == 200)
+
+        // PRM discovery intentionally runs ahead of OriginValidator so public metadata stays discoverable.
+        let crossOriginMetadataGet = HTTPRequest(
+            method: "GET",
+            headers: ["Host": "evil.example", "Origin": "https://other.example"],
+            path: "/.well-known/oauth-protected-resource")
+        #expect(await pipeline.validate(crossOriginMetadataGet, context: getContext)?.statusCode == 200)
+
+        // Cheap synchronous Host/Origin validation runs before Bearer challenge and async token verification.
+        for authHeader: String? in [nil, "Bearer unknown-token", "Bearer valid-token"] {
+            var badHostHeaders = [
+                "Host": "evil.example",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            ]
+            if let authHeader { badHostHeaders["Authorization"] = authHeader }
+            let foreignHost = HTTPRequest(
+                method: "POST", headers: badHostHeaders, body: post.body, path: "/mcp")
+            #expect(await pipeline.validate(foreignHost, context: context)?.statusCode == 421)
+
+            var badOriginHeaders = [
+                "Host": "mcp.example.com",
+                "Origin": "https://evil.example",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            ]
+            if let authHeader { badOriginHeaders["Authorization"] = authHeader }
+            let foreignOrigin = HTTPRequest(
+                method: "POST", headers: badOriginHeaders, body: post.body, path: "/mcp")
+            #expect(await pipeline.validate(foreignOrigin, context: context)?.statusCode == 403)
+        }
     }
 
     @Test func protectedTransportRejectsAnUnknownToken() async throws {
