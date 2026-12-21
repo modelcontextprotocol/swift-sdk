@@ -287,7 +287,7 @@ enum HTTPMediaType {
     ///
     /// `expectedLowercaseASCII` must be a pre-lowercased ASCII `type/subtype` string.
     static func matchesResponseContentType(_ expectedLowercaseASCII: String, value raw: String) -> Bool {
-        withUTF8Bytes(raw) { bytes in
+        withBorrowedUTF8Bytes(raw) { bytes in
             guard !bytes.isEmpty else { return false }
             var pos = 0
             while true {
