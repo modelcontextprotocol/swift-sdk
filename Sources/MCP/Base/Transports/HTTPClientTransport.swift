@@ -3634,24 +3634,48 @@ struct OutgoingMessage: Sendable {
         return trimmed
     }
 
-    init(_ data: Data) {
+    private init(
+        data: Data,
+        requestID: ID?,
+        responseID: ID?,
+        method: String?,
+        nameValue: String?,
+        protocolVersion: String?,
+        cancelledRequestID: ID?
+    ) {
         self.data = data
+        self.requestID = requestID
+        self.responseID = responseID
+        self.method = method
+        self.nameValue = nameValue
+        self.protocolVersion = protocolVersion
+        self.cancelledRequestID = cancelledRequestID
+    }
+
+    init(_ data: Data) {
         if let scanned = TopLevelJSONScanner.scan(data, inspectParams: true),
             scanned.method != CancelledNotification.name
         {
-            self.method = scanned.method
-            self.nameValue = scanned.method.flatMap {
-                MCPRequestHeaders.nameValue(
-                    method: $0, name: scanned.paramsName, uri: scanned.paramsURI,
-                    taskID: scanned.paramsTaskID)
-            }
-            self.requestID = scanned.method != nil ? scanned.id : nil
-            self.responseID = !scanned.hasMethod && (scanned.hasResult || scanned.hasError) ? scanned.id : nil
-            self.protocolVersion = scanned.hasEmptyMetaProtocolVersion ? "" : scanned.metaProtocolVersion
-            self.cancelledRequestID = nil
+            self.init(
+                data: data,
+                requestID: scanned.method != nil ? scanned.id : nil,
+                responseID: !scanned.hasMethod && (scanned.hasResult || scanned.hasError) ? scanned.id : nil,
+                method: scanned.method,
+                nameValue: scanned.method.flatMap {
+                    MCPRequestHeaders.nameValue(
+                        method: $0, name: scanned.paramsName, uri: scanned.paramsURI,
+                        taskID: scanned.paramsTaskID)
+                },
+                protocolVersion: scanned.hasEmptyMetaProtocolVersion ? "" : scanned.metaProtocolVersion,
+                cancelledRequestID: nil)
             return
         }
+        self = Self.decodeFallback(data)
+    }
 
+    /// `JSONDecoder` fallback used when ``TopLevelJSONScanner`` skips an input
+    /// (such as `notifications/cancelled`, escaped keys, or duplicate keys).
+    static func decodeFallback(_ data: Data) -> OutgoingMessage {
         struct EnvelopeProbe: Decodable {
             let method: String?
             let requestID: ID?
@@ -3714,20 +3738,25 @@ struct OutgoingMessage: Sendable {
             }
         }
 
-        if let probe = try? JSONDecoder().decode(EnvelopeProbe.self, from: data) {
-            self.method = probe.method
-            self.requestID = probe.requestID
-            self.responseID = probe.responseID
-            self.nameValue = probe.nameValue
-            self.protocolVersion = probe.protocolVersion
-            self.cancelledRequestID = probe.cancelledRequestID
-        } else {
-            self.method = nil
-            self.requestID = nil
-            self.responseID = nil
-            self.nameValue = nil
-            self.protocolVersion = nil
-            self.cancelledRequestID = nil
+        if data.firstByteIndex(of: 0) == nil,
+            let probe = try? JSONDecoder().decode(EnvelopeProbe.self, from: data)
+        {
+            return OutgoingMessage(
+                data: data,
+                requestID: probe.requestID,
+                responseID: probe.responseID,
+                method: probe.method,
+                nameValue: probe.nameValue,
+                protocolVersion: probe.protocolVersion,
+                cancelledRequestID: probe.cancelledRequestID)
         }
+        return OutgoingMessage(
+            data: data,
+            requestID: nil,
+            responseID: nil,
+            method: nil,
+            nameValue: nil,
+            protocolVersion: nil,
+            cancelledRequestID: nil)
     }
 }

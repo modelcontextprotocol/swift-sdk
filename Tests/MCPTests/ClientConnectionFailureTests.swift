@@ -363,34 +363,8 @@ struct OutgoingMessageTests {
         #expect(batch.requestID == nil)
     }
 
-    @Test("Fast-path scanner and JSONSerialization fallback agree across message shapes")
-    func scannerMatchesJSONSerializationFallback() {
-        func reference(_ data: Data) -> (
-            requestID: ID?, responseID: ID?, method: String?, nameValue: String?, protocolVersion: String?,
-            cancelledRequestID: ID?
-        ) {
-            let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            let method = json?["method"] as? String
-            let params = json?["params"] as? [String: Any]
-            let nameValue = method.flatMap {
-                MCPRequestHeaders.nameValue(
-                    method: $0, name: params?["name"] as? String, uri: params?["uri"] as? String,
-                    taskID: params?["taskId"] as? String)
-            }
-            let requestID = json.flatMap { json in
-                json["method"] is String ? JSONRPCMessageKind.extractID(from: json) : nil
-            }
-            let responseID = json.flatMap { json -> ID? in
-                guard json["method"] == nil, json["result"] != nil || json["error"] != nil else { return nil }
-                return JSONRPCMessageKind.extractID(from: json)
-            }
-            let protocolVersion = (params?["_meta"] as? [String: Any])?[MetaKey.protocolVersion] as? String
-            let cancelledRequestID =
-                method == CancelledNotification.name && json?["id"] == nil
-                ? JSONRPCMessageKind.extractID(from: ["id": params?["requestId"] as Any]) : nil
-            return (requestID, responseID, method, nameValue, protocolVersion, cancelledRequestID)
-        }
-
+    @Test("Fast-path scanner and JSONDecoder fallback agree across message shapes")
+    func scannerMatchesDecoderFallback() {
         let largePayload = String(repeating: "QUJDREVGR0hJSktMTU5PUA==", count: 8192)
         let cases: [String] = [
             // Large tools/call payload (exercises fast-path string skipping)
@@ -440,7 +414,7 @@ struct OutgoingMessageTests {
             let data = Data(json.utf8)
             let sliced = Data([0xFF, 0xFF] + data)[2...]
             #expect(sliced.startIndex == 2)
-            let expected = reference(data)
+            let expected = OutgoingMessage.decodeFallback(data)
             for input in [data, sliced] {
                 let actual = OutgoingMessage(input)
                 #expect(actual.requestID == expected.requestID, "requestID mismatch for \(json.prefix(80))")
@@ -451,6 +425,26 @@ struct OutgoingMessageTests {
                 #expect(actual.cancelledRequestID == expected.cancelledRequestID, "cancelledRequestID mismatch for \(json.prefix(80))")
             }
         }
+
+        // Duplicate keys resolve consistently (first-wins via swift-foundation JSONDecoder) across Darwin and Linux.
+        let duplicate = OutgoingMessage(
+            Data(#"{"jsonrpc":"2.0","id":1,"id":2,"method":"tools/call","params":{"name":"dup"}}"#.utf8))
+        #expect(duplicate.requestID == .number(1))
+        #expect(duplicate.method == CallTool.name)
+        #expect(duplicate.nameValue == "dup")
+
+        // Fallback rejects UTF-16 (NUL bytes) and over-512 nesting depth safely.
+        if let utf16 = #"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.data(using: .utf16BigEndian) {
+            let msg = OutgoingMessage(utf16)
+            #expect(msg.method == nil)
+            #expect(msg.requestID == nil)
+        }
+        let overDepth = Data(
+            (#"{"jsonrpc":"2.0","id":1,"method":"ping","params":"#
+                + String(repeating: #"{"a":"#, count: 520) + "0" + String(repeating: "}", count: 520) + "}").utf8)
+        let deepMsg = OutgoingMessage(overDepth)
+        #expect(deepMsg.method == nil)
+        #expect(deepMsg.requestID == nil)
     }
 }
 
