@@ -588,9 +588,8 @@
     /// Wraps a real `xpc_connection_t` and guards its `libxpc` lifecycle transitions so an
     /// inactive connection is never released without first being cancelled and activated.
     ///
-    /// `@unchecked Sendable` is sound because `connection` is an immutable `libxpc` handle,
-    /// `queue` is an immutable serial `DispatchQueue`, and every lifecycle transition is
-    /// serialized by `state: Mutex<State>`.
+    /// `@unchecked Sendable` is sound because `connection` is an immutable `libxpc` handle
+    /// and every lifecycle transition is serialized by `state: Mutex<State>`.
     final class LiveXPCConnection: XPCConnectionProtocol, @unchecked Sendable {
         private enum LifecycleState {
             case inactive

@@ -678,19 +678,31 @@ _ = try await client.connect(transport: transport)
 Host a `launchd` Mach service with `XPCTransport.Listener(machServiceName:peerRequirement:)`, starting one `Server` per accepted transport (bounding concurrent active peer servers on shared Mach services) and inspecting `transport.peerIdentity` inside `Server.AdmissionCheck` and `PrincipalResolver`:
 
 ```swift
+precondition(maximumConcurrentPeers > 0, "maximumConcurrentPeers must be positive")
+actor ActivePeers {
+    private let limit: Int
+    private var count = 0
+    init(limit: Int) { self.limit = limit }
+    func tryAcquire() -> Bool {
+        guard count < limit else { return false }
+        count += 1
+        return true
+    }
+    func release() { count = max(0, count - 1) }
+}
 let listener = XPCTransport.Listener(
     machServiceName: name,
     peerRequirement: .sameTeam()
 )
-// Bound active peer servers on shared Mach services (see Examples/xpc/main.swift).
-var activePeers = 0
-try await withThrowingTaskGroup(of: Void.self) { group in
+// Bound active peer servers on shared Mach services; disconnect excess peers
+// immediately so the accept loop keeps draining.
+let activePeers = ActivePeers(limit: maximumConcurrentPeers)
+try await withThrowingDiscardingTaskGroup { group in
     for try await transport in try await listener.start() {
-        while activePeers >= maximumConcurrentPeers {
-            try await group.next()
-            activePeers -= 1
+        guard await activePeers.tryAcquire() else {
+            await transport.disconnect()
+            continue
         }
-        activePeers += 1
         group.addTask {
             let principal = PrincipalResolver { _ in
                 guard let identity = await transport.peerIdentity else { return nil }
@@ -720,6 +732,7 @@ try await withThrowingTaskGroup(of: Void.self) { group in
                 transport.logger.error("Peer server failed: \(error)")
             }
             await server.stop()
+            await activePeers.release()
         }
     }
 }

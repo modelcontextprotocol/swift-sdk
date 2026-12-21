@@ -222,8 +222,8 @@
             ///
             /// Calling `start()` more than once throws ``MCPError/alreadyConnected``; calling it
             /// after ``stop()`` throws ``MCPError/connectionClosed``. Each yielded ``XPCTransport``
-            /// is unactivated, inherits `peerRequirement`, and is ready to pass to
-            /// ``Server/start(transport:)``.
+            /// is unactivated and ready to pass to ``Server/start(transport:)`` (`peerRequirement`
+            /// is enforced by the listener connection at check-in rather than re-applied per peer).
             ///
             /// The returned stream retains this listener until ``stop()`` is called, the listener
             /// terminates, the task iterating the stream is cancelled, or the stream is
