@@ -523,6 +523,22 @@ import Testing
             normalized(try Value(encoding: GenerationSchema(jsonSchema: schema, name: name)))
         }
 
+        /// Converts `schema` and returns both the ``normalized(_:)`` JSON encoding and the number
+        /// of converter-emitted dependencies.
+        ///
+        /// Prefer `dependencyCount` over raw encoded `$defs.count` for schemas with inline `anyOf`
+        /// object branches: macOS 27 hoists inline choice branches into `$defs`, whereas macOS 26
+        /// and iOS 26 encode them inline inside `anyOf`.
+        @available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *)
+        private func convertedWithDependencies(
+            _ schema: Value, name: String = "t"
+        ) throws -> (schema: Value, dependencyCount: Int) {
+            var converter = JSONSchemaConverter(document: schema, rootName: name)
+            let root = try converter.convertRoot()
+            let generated = try GenerationSchema(root: root, dependencies: converter.dependencies)
+            return (normalized(try Value(encoding: generated)), converter.dependencies.count)
+        }
+
         /// The encoding of a generation schema without what changes between OS releases.
         ///
         /// A converted schema goes to a `LanguageModelSession`, not on the wire, and the
@@ -2022,15 +2038,15 @@ import Testing
                     (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
                     (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
                 ] {
-                    let nestedSchema = try converted([
+                    let (nestedSchema, dependencyCount) = try convertedWithDependencies([
                         "type": "object",
                         "properties": .object(props),
                         "required": .array(props.keys.sorted().map { .string($0) }),
                         "$defs": .object(nestedDefs),
                     ])
-                    let defs = try #require(nestedSchema.objectValue?["$defs"]?.objectValue)
-                    #expect(defs.count == 3)
+                    #expect(dependencyCount == 1)
                     #expect(nestedSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                    #expect(objectDeclaring("w", in: nestedSchema) != nil)
                 }
             }
 
@@ -2136,14 +2152,15 @@ import Testing
                 (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]] as [String: Value], ["a_x"]),
                 (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
             ] {
-                let multiTypeLeafSchema = try converted([
+                let (multiTypeLeafSchema, dependencyCount) = try convertedWithDependencies([
                     "type": "object",
                     "properties": .object(props),
                     "required": .array(props.keys.sorted().map { .string($0) }),
                     "$defs": .object(multiTypeLeafDefs),
                 ])
-                // N0..N5 + promoted multi-type choice + its synthesized object branch = 8 `$defs`.
-                #expect(multiTypeLeafSchema.objectValue?["$defs"]?.objectValue?.count == 8)
+                // N0..N5 + promoted multi-type choice = 7 dependencies (its inline synthesized
+                // object branch is hoisted to `$defs` on macOS 27 and inlined on macOS 26 / iOS 26).
+                #expect(dependencyCount == 7)
                 #expect(multiTypeLeafSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
             }
 
@@ -2283,8 +2300,8 @@ import Testing
 
             // Multi-level `allOf` wrapping a single-branch nullable `anyOf` wrapping a multi-branch
             // choice: referencing outer, intermediate `/allOf/0`, and inner `/allOf/0/anyOf/0`
-            // pointers across property orders emits one promoted choice definition (plus its 2
-            // inline branch objects = 3 `$defs`) with exact per-pointer nullability.
+            // pointers across property orders emits one promoted choice dependency with exact
+            // per-pointer nullability.
             for (props, required, expectedRequired) in [
                 (
                     [
@@ -2349,14 +2366,14 @@ import Testing
                     ["a_inner"],
                 ),
             ] {
-                let chainedChoiceSchema = try converted([
+                let (chainedChoiceSchema, dependencyCount) = try convertedWithDependencies([
                     "type": "object",
                     "properties": .object(props),
                     "required": .array(required.map { .string($0) }),
                 ])
-                let defs = try #require(chainedChoiceSchema.objectValue?["$defs"]?.objectValue)
-                #expect(defs.count == 3)
+                #expect(dependencyCount == 1)
                 #expect(chainedChoiceSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                #expect(objectDeclaring("self_inner", in: chainedChoiceSchema) != nil)
             }
 
             // Outer-pointer self-reference triggers promotion and populates both outer (nullable)
@@ -2479,13 +2496,14 @@ import Testing
                     ["a_inner"],
                 ),
             ] {
-                let innerMultiTypeSchema = try converted([
+                let (innerMultiTypeSchema, dependencyCount) = try convertedWithDependencies([
                     "type": "object",
                     "properties": .object(props),
                     "required": .array(required.map { .string($0) }),
                 ])
-                // Promoted multi-type choice + its synthesized object branch = 2 `$defs`.
-                #expect(innerMultiTypeSchema.objectValue?["$defs"]?.objectValue?.count == 2)
+                // Promoted multi-type choice = 1 dependency (its inline synthesized object branch
+                // is hoisted to `$defs` on macOS 27 and inlined on macOS 26 / iOS 26).
+                #expect(dependencyCount == 1)
                 #expect(innerMultiTypeSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
                 let mtObj = try #require(objectDeclaring("self_inner", in: innerMultiTypeSchema))
                 #expect(mtObj["required"] == ["self_inner"])
@@ -2496,50 +2514,38 @@ import Testing
             // branches, direct `#/$defs/W` branches, single-branch nullable object choices (including
             // `x-order: []` empty-base resets), and `.notObject` multi-type leaves convert cleanly
             // across property orders.
-            for (innerChoiceDef, expectedDefCount): (Value, Int) in [
+            for innerChoiceDef: Value in [
                 // Multi-branch `$defs/InnerChoice` with inline object branches referencing `#/$defs/W`.
-                (
-                    [
-                        "anyOf": [
-                            ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
-                            ["type": "object", "properties": ["leaf": ["type": "string"]]],
-                        ],
+                [
+                    "anyOf": [
+                        ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                        ["type": "object", "properties": ["leaf": ["type": "string"]]],
                     ],
-                    3
-                ),
+                ],
                 // Multi-branch `$defs/InnerChoice` with a direct `#/$defs/W` branch.
-                (
-                    [
-                        "anyOf": [
-                            ["$ref": "#/$defs/W"],
-                            ["type": "string"],
-                        ],
+                [
+                    "anyOf": [
+                        ["$ref": "#/$defs/W"],
+                        ["type": "string"],
                     ],
-                    1
-                ),
+                ],
                 // Single-branch nullable `$defs/InnerChoice` with an inline object branch.
-                (
-                    [
-                        "anyOf": [
-                            ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
-                            ["type": "null"],
-                        ],
+                [
+                    "anyOf": [
+                        ["type": "object", "properties": ["w": ["$ref": "#/$defs/W"]]],
+                        ["type": "null"],
                     ],
-                    1
-                ),
+                ],
                 // Single-branch nullable `$defs/InnerChoice` with `.notObject` multi-type leaf.
-                (
-                    [
-                        "anyOf": [
-                            [
-                                "type": ["object", "string"],
-                                "properties": ["w": ["$ref": "#/$defs/W"]],
-                            ],
-                            ["type": "null"],
+                [
+                    "anyOf": [
+                        [
+                            "type": ["object", "string"],
+                            "properties": ["w": ["$ref": "#/$defs/W"]],
                         ],
+                        ["type": "null"],
                     ],
-                    2
-                ),
+                ],
             ] {
                 let nestedRefChoiceDefs: [String: Value] = [
                     "W": [
@@ -2556,13 +2562,13 @@ import Testing
                     (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
                     (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
                 ] {
-                    let schema = try converted([
+                    let (schema, dependencyCount) = try convertedWithDependencies([
                         "type": "object",
                         "properties": .object(props),
                         "required": .array(props.keys.sorted().map { .string($0) }),
                         "$defs": .object(nestedRefChoiceDefs),
                     ])
-                    #expect(schema.objectValue?["$defs"]?.objectValue?.count == expectedDefCount)
+                    #expect(dependencyCount == 1)
                     #expect(schema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
                 }
             }
@@ -2631,14 +2637,15 @@ import Testing
                 (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
                 (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
             ] {
-                let redirectedSchema = try converted([
+                let (redirectedSchema, dependencyCount) = try convertedWithDependencies([
                     "type": "object",
                     "properties": .object(props),
                     "required": .array(props.keys.sorted().map { .string($0) }),
                     "$defs": .object(allOfRedirectedDefs),
                 ])
-                #expect(redirectedSchema.objectValue?["$defs"]?.objectValue?.count == 4)
+                #expect(dependencyCount == 1)
                 #expect(redirectedSchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                #expect(objectDeclaring("w", in: redirectedSchema) != nil)
             }
 
             // `array()` twin of `allOfRedirectedDefs`: an `allOf`-redirected `.nestedChoice` whose
@@ -2683,14 +2690,15 @@ import Testing
                 (["a_items": ["$ref": "#/$defs/W/items"], "z_x": ["$ref": "#/$defs/W"]], ["z_x"]),
                 (["a_x": ["$ref": "#/$defs/W"], "z_items": ["$ref": "#/$defs/W/items"]], ["a_x"]),
             ] {
-                let redirectedArraySchema = try converted([
+                let (redirectedArraySchema, dependencyCount) = try convertedWithDependencies([
                     "type": "object",
                     "properties": .object(props),
                     "required": .array(props.keys.sorted().map { .string($0) }),
                     "$defs": .object(allOfRedirectedArrayDefs),
                 ])
-                #expect(redirectedArraySchema.objectValue?["$defs"]?.objectValue?.count == 3)
+                #expect(dependencyCount == 1)
                 #expect(redirectedArraySchema.objectValue?["required"] == .array(expectedRequired.map { .string($0) }))
+                #expect(objectDeclaring("w", in: redirectedArraySchema) != nil)
             }
 
             // `inheritedFollowedRef` flowing through `convertAllOf` (via `x-order: []` empty-base
@@ -2723,7 +2731,7 @@ import Testing
             ])
             #expect(allOfInheritedRefSchema.objectValue?["$defs"]?.objectValue?.count == 1)
 
-            let twoHopNestedSchema = try converted([
+            let (twoHopNestedSchema, twoHopDependencyCount) = try convertedWithDependencies([
                 "type": "object",
                 "properties": ["x": ["$ref": "#/$defs/W"]],
                 "required": ["x"],
@@ -2748,7 +2756,8 @@ import Testing
                     ],
                 ],
             ])
-            #expect(twoHopNestedSchema.objectValue?["$defs"]?.objectValue?.count == 3)
+            #expect(twoHopDependencyCount == 1)
+            #expect(objectDeclaring("w", in: twoHopNestedSchema) != nil)
 
             // (8h) Branch-transitive nullability in multi-branch `choice()` composes with
             // `inProgressInlineNamed` promotion across property orders: when branch 0 self-references
