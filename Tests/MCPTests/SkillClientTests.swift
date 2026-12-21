@@ -476,6 +476,255 @@ struct SkillClientTests {
         #expect(dynamic.manifestFingerprint == nil)
     }
 
+    @Test("The manifest fingerprint uses unambiguous length-prefixed UTF-8 framing")
+    func fingerprintCanonicalFraming() {
+        let frontmatter: [String: Value] = ["name": "pdf", "description": "Fill PDF forms"]
+        let s = SkillResource(uri: "skill://pdf/SKILL.md", data: pdfManifest)
+        let a = SkillResource(uri: "skill://pdf/a.md", data: data("a"))
+        let b = SkillResource(uri: "skill://pdf/b.md", data: data("b"))
+
+        // Distinct manifests serialize to distinct fingerprints.
+        let combined = SkillResource(
+            uri: a.uri,
+            digest: a.digest + "\n" + b.uri + "\u{0}" + b.digest,
+            size: a.size
+        )
+        let singleEntry = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, combined]))
+        let twoEntries = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, a, b]))
+        #expect(singleEntry.manifestFingerprint != twoEntries.manifestFingerprint)
+
+        // Field boundaries remain unambiguous across arbitrary characters.
+        let split1 = Skill(
+            uri: s.uri, frontmatter: frontmatter,
+            resources: .manifest([s, SkillResource(uri: "skill://pdf/a.md\u{0}foo", digest: "bar", size: 0)])
+        )
+        let split2 = Skill(
+            uri: s.uri, frontmatter: frontmatter,
+            resources: .manifest([s, SkillResource(uri: "skill://pdf/a.md", digest: "foo\u{0}bar", size: 0)])
+        )
+        #expect(split1.manifestFingerprint != split2.manifestFingerprint)
+
+        // Repeated entries must not produce the same fingerprint as a single entry.
+        let repeated = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, a, a]))
+        let unique = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, a]))
+        #expect(repeated.manifestFingerprint != unique.manifestFingerprint)
+
+        // Canonically equivalent Unicode URIs with distinct UTF-8 bytes must sort
+        // deterministically regardless of manifest order, even when their digests match.
+        let nfc = SkillResource(uri: "skill://pdf/\u{00E9}.md", data: data("same"))
+        let nfd = SkillResource(uri: "skill://pdf/e\u{0301}.md", data: data("same"))
+        let order1 = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, nfc, nfd]))
+        let order2 = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([s, nfd, nfc]))
+        #expect(order1.manifestFingerprint == order2.manifestFingerprint)
+
+        // An empty manifest hashes cleanly and differs from a non-empty manifest.
+        let empty = Skill(uri: s.uri, frontmatter: frontmatter, resources: .manifest([]))
+        #expect(empty.manifestFingerprint == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        #expect(empty.manifestFingerprint != unique.manifestFingerprint)
+
+        // Known-answer vector pinning the big-endian 64-bit length-prefixed UTF-8 framing.
+        let fixedA = SkillResource(uri: "skill://pdf/SKILL.md", digest: "sha256:" + String(repeating: "a", count: 64), size: 1)
+        let fixedB = SkillResource(uri: "skill://pdf/a.md", digest: "sha256:" + String(repeating: "b", count: 64), size: 1)
+        let fixed = Skill(uri: fixedA.uri, frontmatter: frontmatter, resources: .manifest([fixedB, fixedA]))
+        #expect(fixed.manifestFingerprint == "sha256:779b24048f0c3013f5c5f5d99fe1dd68e337a178b6b0e7eeb9a2798698e60f07")
+    }
+
+    @Test("Root confinement rejects raw and percent-encoded ASCII control characters")
+    func insideRootRejectsControlCharacters() {
+        for uri in [
+            "skill://pdf/a.md\u{0}b",
+            "skill://pdf/a\nb.md",
+            "skill://pdf/a\rb.md",
+            "skill://pdf/a\tb.md",
+            "skill://pdf/a\u{1F}b.md",
+            "skill://pdf/a\u{7F}b.md",
+            "skill://pdf/a%00b.md",
+            "skill://pdf/a%0Ab.md",
+            "skill://pdf/a%0Db.md",
+            "skill://pdf/a%09b.md",
+            "skill://pdf/a%1Fb.md",
+            "skill://pdf/a%7Fb.md",
+            "skill://pdf/a%2F\u{0301}b.md",
+        ] {
+            #expect(!Client.isInside(uri, root: "skill://pdf"), "\(uri)")
+        }
+
+        for root in [
+            "skill\n://pdf",
+            "skill\u{0}://pdf",
+            "skill://pdf\n/a",
+            "skill://pdf/%00",
+            "skill://pdf/%0a",
+        ] {
+            #expect(!Client.isSkillRoot(root), "\(root)")
+        }
+    }
+
+    @Test("Loading validates manifest entry digests, URI control characters, and uniqueness")
+    func loadSkillValidatesManifestEntries() async throws {
+        let catalog = AlteredCatalog(base: InMemorySkillCatalog([try pdfPackage()]), alter: { $0 })
+        let (client, server) = try await connect(catalog)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let skill = try #require(try await client.listSkills().skills.first)
+        guard case .manifest(let validFiles) = skill.resources else { Issue.record("no manifest"); return }
+        let validDigest = SkillResource.digest(of: data("x"))
+
+        func reason(_ entry: Skill, _ options: Client.SkillLoadingOptions = .default) async -> SkillVerificationError.Reason? {
+            do {
+                _ = try await client.loadSkill(entry, options: options)
+                return nil
+            } catch {
+                return (error as? SkillVerificationError)?.reason
+            }
+        }
+
+        // Malformed digests on a supporting entry are refused before any file is fetched.
+        let badDigests = [
+            "",
+            "sha256:00",
+            "sha256:" + String(repeating: "0", count: 63),
+            "sha256:" + String(repeating: "0", count: 65),
+            "sha256:" + String(repeating: "A", count: 64),
+            "SHA256:" + String(repeating: "a", count: 64),
+            "md5:" + String(repeating: "a", count: 32),
+            "sha256:" + String(repeating: "g", count: 64),
+            validDigest + "\nskill://pdf/extra.md\u{0}" + validDigest,
+        ]
+        for digest in badDigests {
+            var entry = skill
+            entry.resources = .manifest(validFiles + [SkillResource(uri: "skill://pdf/extra.md", digest: digest, size: 1)])
+            #expect(await reason(entry) == .invalidEntry, "default: \(digest)")
+            #expect(await reason(entry, .init(enforcesLimits: false)) == .invalidEntry, "no limits: \(digest)")
+        }
+
+        // A malformed digest on SKILL.md itself is also refused as invalidEntry before fetching.
+        let badManifestDigest = replacingManifest(skill) { $0.digest = "sha256:00" }
+        #expect(await reason(badManifestDigest) == .invalidEntry)
+
+        // Control characters in supporting-file URIs (raw and percent-encoded) are refused.
+        for badURI in [
+            "skill://pdf/a\u{0}b.md",
+            "skill://pdf/a\nb.md",
+            "skill://pdf/a%00b.md",
+            "skill://pdf/a%0Ab.md",
+            "skill://pdf/a\u{7F}b.md",
+        ] {
+            var entry = skill
+            entry.resources = .manifest(validFiles + [SkillResource(uri: badURI, digest: validDigest, size: 1)])
+            #expect(await reason(entry) == .invalidEntry, "default: \(badURI)")
+            #expect(await reason(entry, .init(enforcesLimits: false)) == .invalidEntry, "no limits: \(badURI)")
+        }
+
+        // Control characters in the skill root or scheme are refused without echoing raw controls in message.
+        var badScheme = skill
+        badScheme.uri = "skill\n://pdf/SKILL.md"
+        badScheme.resources = .manifest([SkillResource(uri: badScheme.uri, digest: validDigest, size: 1)])
+        do {
+            _ = try await client.loadSkill(badScheme)
+            Issue.record("loaded badScheme")
+        } catch let error as SkillVerificationError {
+            #expect(error.reason == .invalidEntry)
+            #expect(!error.message.contains("\n"))
+        }
+
+        // Duplicate URIs (exact, percent-encoding aliases, and canonically equivalent Unicode) are refused.
+        var exactDuplicate = skill
+        exactDuplicate.resources = .manifest(validFiles + [validFiles[1]])
+        #expect(await reason(exactDuplicate) == .invalidEntry)
+        #expect(await reason(exactDuplicate, .init(enforcesLimits: false)) == .invalidEntry)
+
+        var duplicateManifest = skill
+        duplicateManifest.resources = .manifest(validFiles + [validFiles[0]])
+        #expect(await reason(duplicateManifest) == .invalidEntry)
+
+        var encodedDuplicate = skill
+        encodedDuplicate.resources = .manifest(
+            validFiles + [SkillResource(uri: "skill://pdf/references/FORMS%2Emd", digest: validDigest, size: 1)]
+        )
+        #expect(await reason(encodedDuplicate) == .invalidEntry)
+
+        var encodedManifestDuplicate = skill
+        encodedManifestDuplicate.resources = .manifest(
+            validFiles + [SkillResource(uri: "skill://pdf/SKILL%2Emd", digest: validDigest, size: 1)]
+        )
+        #expect(await reason(encodedManifestDuplicate) == .invalidEntry)
+
+        var unicodeDuplicate = skill
+        unicodeDuplicate.resources = .manifest(
+            validFiles + [
+                SkillResource(uri: "skill://pdf/\u{00E9}.md", digest: validDigest, size: 1),
+                SkillResource(uri: "skill://pdf/e\u{0301}.md", digest: validDigest, size: 1),
+            ]
+        )
+        #expect(await reason(unicodeDuplicate) == .invalidEntry)
+
+        // A canonically equivalent but scalar-distinct SKILL.md URI (U+212A KELVIN SIGN vs ASCII 'K')
+        // does not satisfy skill.uri.
+        let kelvinManifest = replacingManifest(skill) { $0.uri = "skill://pdf/S\u{212A}ILL.md" }
+        #expect(await reason(kelvinManifest) == .invalidEntry)
+
+        // None of the invalid entries caused a resource fetch.
+        #expect(await catalog.recorder.reads.isEmpty)
+
+        // Dynamic skills also refuse control characters in read(uri:) without fetching or echoing raw controls.
+        var dynamic = skill
+        dynamic.resources = .dynamic
+        let loadedDynamic = try await client.loadSkill(dynamic, options: .init(allowsDynamic: true))
+        for badURI in ["skill://pdf/a\u{0}b.md", "skill://pdf/a\nb.md", "skill://pdf/a%00b.md", "skill://pdf/a%0Ab.md"] {
+            do {
+                _ = try await loadedDynamic.read(uri: badURI)
+                Issue.record("read \(badURI)")
+            } catch let error as SkillVerificationError {
+                #expect(error.reason == .unlistedFile, "\(badURI)")
+                #expect(!error.message.contains("\n") && !error.message.contains("\u{0}"), "\(badURI)")
+            }
+        }
+        do {
+            _ = try loadedDynamic.uri(of: "a\nb.md")
+            Issue.record("resolved control-char path")
+        } catch let error as SkillVerificationError {
+            #expect(error.reason == .unlistedFile)
+            #expect(!error.message.contains("\n"))
+        }
+        #expect(await catalog.recorder.reads == ["skill://pdf/SKILL.md"])
+    }
+
+    @Test("Path resolution agrees with root confinement when a segment starts with a combining mark")
+    func combiningMarkAfterSlashPathResolution() async throws {
+        let package = try SkillPackage(
+            path: "pdf",
+            files: [
+                "SKILL.md": pdfManifest,
+                "a/\u{0301}b.md": data("mark"),
+                "a.md": data("plain"),
+                "\u{FEFF}a.md": data("bom"),
+            ]
+        )
+        let (client, server) = try await connect(InMemorySkillCatalog([package]))
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let skill = try #require(try await client.listSkills().skills.first)
+        let loaded = try await client.loadSkill(skill)
+        let expectedURI = "skill://pdf/a/%CC%81b.md"
+        #expect(try loaded.contents(ofDirectory: "a").files.map(\.uri) == [expectedURI])
+        #expect(try loaded.uri(of: "a/\u{0301}b.md") == expectedURI)
+        #expect(try await loaded.read(path: "a/\u{0301}b.md") == data("mark"))
+
+        // Leading UTF-8 BOM (%EF%BB%BF) is preserved during percent decoding and does not collide with a.md.
+        #expect(Client.relativeComponents(of: "skill://pdf/%EF%BB%BFa.md", root: "skill://pdf") == ["\u{FEFF}a.md"])
+        #expect(try loaded.uri(of: "\u{FEFF}a.md") == "skill://pdf/%EF%BB%BFa.md")
+        #expect(try await loaded.read(path: "\u{FEFF}a.md") == data("bom"))
+        #expect(try await loaded.read(path: "a.md") == data("plain"))
+
+        do {
+            _ = try loaded.contents(ofDirectory: "a\nb")
+            Issue.record("listed control-char directory path")
+        } catch let error as SkillVerificationError {
+            #expect(error.reason == .unlistedFile)
+            #expect(!error.message.contains("\n"))
+        }
+    }
+
     @Test("contents(ofDirectory:) returns SkillDirectoryContents with files and directories")
     func directoryContentsStruct() async throws {
         let package = try SkillPackage(
