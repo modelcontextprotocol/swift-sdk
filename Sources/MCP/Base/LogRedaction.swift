@@ -75,9 +75,9 @@ enum LogRedaction {
     }
 
     /// Strips user information, query, and fragment from hierarchical network `URLComponents`
-    /// with a non-empty scheme and non-empty host; returns `"<url>"` for non-network schemes
-    /// (`file`, `data`, `javascript`, `blob`), missing scheme/host, or paths containing embedded
-    /// URLs or userinfo-like segments.
+    /// with a non-empty scheme and validated non-empty host; returns `"<url>"` for non-network
+    /// schemes (`file`, `data`, `javascript`, `blob`), missing/malformed scheme or host, or
+    /// paths containing invalid percent-encoding, embedded URLs, or userinfo-like segments.
     static func redactedURLComponents(_ components: URLComponents) -> String {
         guard let scheme = components.scheme, !scheme.isEmpty,
             let host = components.host, !host.isEmpty
@@ -90,9 +90,16 @@ enum LogRedaction {
         default:
             break
         }
-        if pathContainsEmbeddedURLOrUserInfo(components.path)
-            || pathContainsEmbeddedURLOrUserInfo(components.percentEncodedPath)
-        {
+        let encodedHost = components.percentEncodedHost ?? ""
+        guard isSafeRedactedHost(host, percentEncodedHost: encodedHost) else {
+            return "<url>"
+        }
+        let decodedPath = components.path
+        let encodedPath = components.percentEncodedPath
+        if !encodedPath.isEmpty && decodedPath.isEmpty {
+            return "<url>"
+        }
+        if pathContainsEmbeddedURLOrUserInfo(decodedPath: decodedPath, percentEncodedPath: encodedPath) {
             return "<url>"
         }
         var copy = components
@@ -127,6 +134,111 @@ enum LogRedaction {
         return peerText(redactedURLComponents(components), limit: 256)
     }
 
+    /// Whether `host` (with its raw `percentEncodedHost`) is free of percent-encoded authority/URL
+    /// delimiters (`@`, `/`, `?`, `#`, `\`, disallowed scalars, or `:` outside valid IPv6 literals).
+    private static func isSafeRedactedHost(_ host: String, percentEncodedHost: String) -> Bool {
+        if host.unicodeScalars.contains(where: isDisallowedRawURLScalar) {
+            return false
+        }
+        var hasColon = false
+        for byte in host.utf8 {
+            switch byte {
+            case 0x40,  // @
+                0x2F,  // /
+                0x3F,  // ?
+                0x23,  // #
+                0x5C:  // \
+                return false
+            case 0x3A:  // :
+                hasColon = true
+            default:
+                break
+            }
+        }
+        if hasColon {
+            if containsPercentEncodedByte(0x3A, in: percentEncodedHost.utf8) {
+                return false
+            }
+            return isIPv6HostLiteral(host)
+        }
+        // Brackets are only valid enclosing an IPv6 literal.
+        if host.utf8.contains(0x5B) || host.utf8.contains(0x5D) {
+            return false
+        }
+        return true
+    }
+
+    /// Whether `host` is a valid IPv6 literal (with or without enclosing `[` `]`, optionally with
+    /// an RFC 6874 `%<zone>` suffix).
+    private static func isIPv6HostLiteral(_ host: String) -> Bool {
+        var slice = host.utf8[...]
+        if slice.first == 0x5B || slice.last == 0x5D {
+            guard slice.first == 0x5B, slice.last == 0x5D else { return false }
+            slice = slice.dropFirst().dropLast()
+        }
+        guard !slice.isEmpty else { return false }
+        let addressPart: Substring.UTF8View
+        if let percentIndex = slice.firstIndex(of: 0x25) {
+            addressPart = slice[..<percentIndex]
+            let zonePart = slice[slice.index(after: percentIndex)...]
+            guard !zonePart.isEmpty, zonePart.allSatisfy(isRFC3986UnreservedByte) else {
+                return false
+            }
+        } else {
+            addressPart = slice
+        }
+        var colonCount = 0
+        for byte in addressPart {
+            if byte == 0x3A {
+                colonCount += 1
+            } else if byte == 0x2E || asciiHexValue(byte) != nil {
+                continue
+            } else {
+                return false
+            }
+        }
+        return colonCount >= 2
+    }
+
+    private static func isRFC3986UnreservedByte(_ byte: UInt8) -> Bool {
+        (0x30...0x39).contains(byte)
+            || (0x41...0x5A).contains(byte)
+            || (0x61...0x7A).contains(byte)
+            || byte == 0x2D  // -
+            || byte == 0x2E  // .
+            || byte == 0x5F  // _
+            || byte == 0x7E  // ~
+    }
+
+    private static func asciiHexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case 0x30...0x39: byte - 0x30
+        case 0x41...0x46: byte - 0x41 + 10
+        case 0x61...0x66: byte - 0x61 + 10
+        default: nil
+        }
+    }
+
+    private static func containsPercentEncodedByte(_ target: UInt8, in bytes: String.UTF8View) -> Bool {
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            if bytes[i] == 0x25 {
+                let hiIdx = bytes.index(after: i)
+                guard hiIdx < bytes.endIndex else { return false }
+                let loIdx = bytes.index(after: hiIdx)
+                guard loIdx < bytes.endIndex else { return false }
+                if let hi = asciiHexValue(bytes[hiIdx]),
+                    let lo = asciiHexValue(bytes[loIdx]),
+                    ((hi << 4) | lo) == target
+                {
+                    return true
+                }
+            }
+            bytes.formIndex(after: &i)
+        }
+        return false
+    }
+
     /// Whether `scalar` is a control, whitespace, or RFC 3986 invalid delimiter that
     /// `URLComponents(string:)` would silently percent-encode into the path or query.
     private static func isDisallowedRawURLScalar(_ scalar: Unicode.Scalar) -> Bool {
@@ -153,14 +265,122 @@ enum LogRedaction {
         }
     }
 
-    /// Whether `path` contains an embedded scheme separator (`://`) or a `/`-delimited segment
-    /// with `:` before `@` (userinfo-like `user:pass@host` syntax).
-    private static func pathContainsEmbeddedURLOrUserInfo(_ path: String) -> Bool {
-        if path.contains("://") {
+    /// Whether a path contains malformed percent-encoding, disallowed control scalars, an embedded
+    /// scheme separator (`://`), or a `/`-delimited segment with `:` before `@` (userinfo-like
+    /// `user:pass@host` syntax), checked at the UTF-8 byte level to prevent grapheme-cluster and
+    /// `%2F`/`%FF` bypasses.
+    static func pathContainsEmbeddedURLOrUserInfo(_ rawPath: String) -> Bool {
+        pathContainsEmbeddedURLOrUserInfo(decodedPath: nil, percentEncodedPath: rawPath)
+    }
+
+    private static func pathContainsEmbeddedURLOrUserInfo(
+        decodedPath: String?,
+        percentEncodedPath: String
+    ) -> Bool {
+        if let decodedPath {
+            if decodedPath.unicodeScalars.contains(where: isDisallowedDisplayScalar) {
+                return true
+            }
+            if containsColonSlashSlash(decodedPath.utf8) || hasSegmentWithColonBeforeAt(decodedPath.utf8) {
+                return true
+            }
+        }
+        let encodedBytes = percentEncodedPath.utf8
+        if containsColonSlashSlash(encodedBytes) {
             return true
         }
-        for segment in path.split(separator: "/") {
-            if let lastAt = segment.lastIndex(of: "@"), segment[..<lastAt].contains(":") {
+        guard let fullDecoded = percentDecodeBytes(encodedBytes),
+            let fullDecodedString = String(validating: fullDecoded, as: UTF8.self)
+        else {
+            return true
+        }
+        if fullDecodedString.unicodeScalars.contains(where: isDisallowedDisplayScalar) {
+            return true
+        }
+        if containsColonSlashSlash(fullDecoded) || hasSegmentWithColonBeforeAt(fullDecoded) {
+            return true
+        }
+        // Check each raw `/`-delimited segment before `%2F` decoding so encoded slashes cannot
+        // split `user:pass` from `@host` across decoded segments.
+        var segStart = encodedBytes.startIndex
+        while segStart <= encodedBytes.endIndex {
+            let segEnd = encodedBytes[segStart...].firstIndex(of: 0x2F) ?? encodedBytes.endIndex
+            if segStart < segEnd {
+                guard let decodedSegment = percentDecodeBytes(encodedBytes[segStart..<segEnd]) else {
+                    return true
+                }
+                if containsColonSlashSlash(decodedSegment) || hasColonBeforeAt(decodedSegment) {
+                    return true
+                }
+            }
+            if segEnd == encodedBytes.endIndex { break }
+            segStart = encodedBytes.index(after: segEnd)
+        }
+        return false
+    }
+
+    private static func percentDecodeBytes<S: Collection>(_ bytes: S) -> [UInt8]? where S.Element == UInt8 {
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            let byte = bytes[i]
+            if byte == 0x25 {  // %
+                let hiIdx = bytes.index(after: i)
+                guard hiIdx < bytes.endIndex else { return nil }
+                let loIdx = bytes.index(after: hiIdx)
+                guard loIdx < bytes.endIndex else { return nil }
+                guard let hi = asciiHexValue(bytes[hiIdx]),
+                    let lo = asciiHexValue(bytes[loIdx])
+                else {
+                    return nil
+                }
+                out.append((hi << 4) | lo)
+                i = bytes.index(after: loIdx)
+            } else {
+                out.append(byte)
+                bytes.formIndex(after: &i)
+            }
+        }
+        return out
+    }
+
+    private static func containsColonSlashSlash<S: Collection>(_ bytes: S) -> Bool where S.Element == UInt8 {
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            if bytes[i] == 0x3A {
+                let s1 = bytes.index(after: i)
+                if s1 < bytes.endIndex, bytes[s1] == 0x2F {
+                    let s2 = bytes.index(after: s1)
+                    if s2 < bytes.endIndex, bytes[s2] == 0x2F {
+                        return true
+                    }
+                }
+            }
+            bytes.formIndex(after: &i)
+        }
+        return false
+    }
+
+    private static func hasSegmentWithColonBeforeAt<S: Collection>(_ bytes: S) -> Bool where S.Element == UInt8 {
+        var segStart = bytes.startIndex
+        while segStart < bytes.endIndex {
+            let segEnd = bytes[segStart...].firstIndex(of: 0x2F) ?? bytes.endIndex
+            if segStart < segEnd, hasColonBeforeAt(bytes[segStart..<segEnd]) {
+                return true
+            }
+            if segEnd == bytes.endIndex { break }
+            segStart = bytes.index(after: segEnd)
+        }
+        return false
+    }
+
+    private static func hasColonBeforeAt<S: Collection>(_ bytes: S) -> Bool where S.Element == UInt8 {
+        var sawColon = false
+        for byte in bytes {
+            if byte == 0x3A {
+                sawColon = true
+            } else if byte == 0x40, sawColon {
                 return true
             }
         }
@@ -205,7 +425,9 @@ enum LogRedaction {
         }
         var index = bytes.startIndex
         while index < bytes.endIndex {
-            if bytes[index] == UInt8(ascii: ":"), bytes[index...].starts(with: "://".utf8) {
+            if bytes[index] == UInt8(ascii: ":"),
+                hasCaseInsensitiveASCIIPrefix(bytes[index...], "://")
+            {
                 return true
             }
             bytes.formIndex(after: &index)

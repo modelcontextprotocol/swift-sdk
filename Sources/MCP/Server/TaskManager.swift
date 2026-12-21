@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 // MARK: - Storage
 
 /// A task as the server keeps it, independent of the protocol version that
@@ -977,19 +973,8 @@ public actor TaskManager {
                 }
             } catch is CancellationError {
                 outcome = .cancelled
-            } catch let error as MCPError {
-                outcome = .error(error)
-            } catch let urlError as URLError {
-                outcome = .error(.internalError("URLError(code: \(urlError.code.rawValue))"))
             } catch {
-                if type(of: error) is NSError.Type,
-                    let nsError = (error as Any) as? NSError,
-                    nsError.domain == NSURLErrorDomain
-                {
-                    outcome = .error(.internalError("URLError(code: \(nsError.code))"))
-                } else {
-                    outcome = .error(.internalError(error.localizedDescription))
-                }
+                outcome = .error(MCPError.internalWireError(for: error))
             }
             try? await self.finish(
                 id, outcome, fromWorkToken: workToken, maxRetries: Self.maximumTerminalCASRetries)

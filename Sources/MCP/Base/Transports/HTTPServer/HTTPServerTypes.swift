@@ -333,6 +333,9 @@ extension HTTPRequest: CustomStringConvertible, CustomDebugStringConvertible {
                 let stripped =
                     scalars.firstIndex(where: { $0 == "?" || $0 == "#" })
                     .map { String(scalars[..<$0]) } ?? raw
+                if LogRedaction.pathContainsEmbeddedURLOrUserInfo(stripped) {
+                    return "<url>"
+                }
                 return LogRedaction.peerText(stripped, limit: 256)
             }
             return LogRedaction.urlString(raw)

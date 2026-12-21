@@ -216,6 +216,27 @@ public enum MCPError: Swift.Error, Sendable {
         return Self.redactedTransportErrorMessage(error)
     }
 
+    /// Converts an arbitrary thrown error to an `MCPError` for JSON-RPC wire responses and
+    /// task failure messages, redacting unwrapped SDK and network errors (`URLError`,
+    /// `NSURLErrorDomain` `NSError`, `ResultDecodingError`, `OAuthAuthorizationError`, and
+    /// `ServerCardError`) through ``wireTransportErrorMessage(_:)`` so internal upstream URLs
+    /// and raw payloads are not sent to peers.
+    static func internalWireError(for error: any Swift.Error) -> MCPError {
+        if let mcpError = error as? MCPError {
+            return mcpError
+        }
+        if error is URLError
+            || error is ResultDecodingError
+            || error is OAuthAuthorizationError
+            || error is ServerCardError
+            || (type(of: error) is NSError.Type
+                && ((error as Any) as? NSError)?.domain == NSURLErrorDomain)
+        {
+            return .internalError(Self.wireTransportErrorMessage(error))
+        }
+        return .internalError(error.localizedDescription)
+    }
+
     /// A redacted human-readable summary of an underlying transport error.
     fileprivate static func redactedTransportErrorMessage(_ error: any Swift.Error) -> String {
         switch error {
@@ -234,13 +255,90 @@ public enum MCPError: Swift.Error, Sendable {
             return LogRedaction.error(error)
         }
     }
-    /// Replaces occurrences of `uri` inside a custom `.resourceNotFound` message with its
-    /// redacted form while leaving unrelated prose intact.
-    fileprivate static func redactedResourceNotFoundMessage(uri: String, message: String) -> String {
+
+    /// Replaces literal occurrences of `uri` inside a custom `.resourceNotFound` message with its
+    /// redacted form while emitting at most `limit + 1` Unicode scalars so large messages with
+    /// short URIs (such as `"?"`) cannot expand unboundedly before truncation.
+    fileprivate static func redactedResourceNotFoundMessage(
+        uri: String,
+        message: String,
+        limit: Int = 256
+    ) -> String {
         guard !uri.isEmpty else { return message }
         let redactedURI = LogRedaction.urlIfPresent(uri)
         guard redactedURI != uri else { return message }
-        return message.replacingOccurrences(of: uri, with: redactedURI)
+        let targetScalars = max(0, limit) + 1
+        let msgScalars = message.unicodeScalars
+        let msgUTF8 = message.utf8
+        let uriUTF8 = uri.utf8
+        let uriScalarCount = uri.unicodeScalars.count
+        let redactedScalars = redactedURI.unicodeScalars
+
+        var out = String.UnicodeScalarView()
+        out.reserveCapacity(min(msgUTF8.count, targetScalars))
+        var emitted = 0
+        var cursor = msgScalars.startIndex
+
+        while cursor < msgScalars.endIndex && emitted < targetScalars {
+            let remaining = targetScalars - emitted
+            let matchStartLimit =
+                msgScalars.index(cursor, offsetBy: remaining, limitedBy: msgScalars.endIndex)
+                ?? msgScalars.endIndex
+            let searchEnd =
+                msgScalars.index(
+                    cursor, offsetBy: (remaining - 1) + uriScalarCount, limitedBy: msgScalars.endIndex)
+                ?? msgScalars.endIndex
+
+            if let match = firstLiteralUTF8Match(
+                of: uriUTF8,
+                in: msgUTF8,
+                startLimit: matchStartLimit,
+                searchEnd: searchEnd,
+                from: cursor)
+            {
+                for scalar in msgScalars[cursor..<match.lowerBound] {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                for scalar in redactedScalars {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                cursor = match.upperBound
+            } else {
+                for scalar in msgScalars[cursor..<matchStartLimit] {
+                    guard emitted < targetScalars else { break }
+                    out.append(scalar)
+                    emitted += 1
+                }
+                cursor = matchStartLimit
+            }
+        }
+        return String(out)
+    }
+
+    private static func firstLiteralUTF8Match(
+        of needle: String.UTF8View,
+        in haystack: String.UTF8View,
+        startLimit: String.Index,
+        searchEnd: String.Index,
+        from start: String.Index
+    ) -> Range<String.Index>? {
+        guard let firstByte = needle.first else { return nil }
+        let needleCount = needle.count
+        var i = start
+        while i < startLimit {
+            if haystack[i] == firstByte,
+                let candidateEnd = haystack.index(i, offsetBy: needleCount, limitedBy: searchEnd),
+                haystack[i..<candidateEnd].elementsEqual(needle)
+            {
+                return i..<candidateEnd
+            }
+            haystack.formIndex(after: &i)
+        }
+        return nil
     }
 }
 
@@ -263,7 +361,9 @@ extension MCPError: LocalizedError {
             return "Server error: \(message)"
         case .resourceNotFound(let uri, let message):
             return message.map {
-                LogRedaction.displayText(Self.redactedResourceNotFoundMessage(uri: uri, message: $0), limit: 256)
+                LogRedaction.displayText(
+                    Self.redactedResourceNotFoundMessage(uri: uri, message: $0, limit: 256),
+                    limit: 256)
             } ?? "Resource not found: \(LogRedaction.urlIfPresent(uri))"
         case .headerMismatch(let detail):
             return "Header mismatch" + (detail.map { ": \($0)" } ?? "")

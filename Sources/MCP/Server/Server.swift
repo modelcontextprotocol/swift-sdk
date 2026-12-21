@@ -3100,7 +3100,7 @@ public actor Server {
                         refusal = .internalError("Server overloaded")
                     }
                 } catch {
-                    refusal = error as? MCPError ?? .internalError(error.localizedDescription)
+                    refusal = MCPError.internalWireError(for: error)
                 }
                 refuseAdmissionWork(work, error: refusal)
                 return
@@ -3167,11 +3167,13 @@ public actor Server {
         } catch is CancellationError {
             reply = nil
         } catch {
-            let error = error as? MCPError ?? .internalError(error.localizedDescription)
-            if work.batchToken != nil { reply = .response(AnyMethod.response(id: request.id, error: error)) }
-            else if !Task.isCancelled, work.generation == connectionGeneration {
+            if work.batchToken != nil {
+                reply = .response(AnyMethod.response(id: request.id, error: MCPError.internalWireError(for: error)))
+            } else if !Task.isCancelled, work.generation == connectionGeneration {
                 logger?.error("Error processing admitted request", metadata: [
-                    "requestId": "\(request.id)", "method": "\(request.method)", "error": "\(error)",
+                    "requestId": "\(LogRedaction.peerID(request.id))",
+                    "method": "\(LogRedaction.peerText(request.method))",
+                    "error": "\(LogRedaction.error(error))",
                 ])
             }
         }
@@ -3201,7 +3203,9 @@ public actor Server {
         releaseAdmissionOwners(batch.owners)
         do { try await connection.send(encoder.encode(replies)) }
         catch {
-            if !Task.isCancelled { logger?.error("Error delivering admitted batch", metadata: ["error": "\(error)"]) }
+            if !Task.isCancelled {
+                logger?.error("Error delivering admitted batch", metadata: ["error": "\(LogRedaction.error(error))"])
+            }
         }
     }
 
@@ -4891,8 +4895,7 @@ public actor Server {
         } catch is CancellationError {
             return (index, nil)
         } catch {
-            let mcpError =
-                error as? MCPError ?? MCPError.internalError(error.localizedDescription)
+            let mcpError = MCPError.internalWireError(for: error)
             return (index, .response(AnyMethod.response(id: request.id, error: mcpError)))
         }
     }
@@ -5371,8 +5374,7 @@ public actor Server {
                 )
                 throw CancellationError()
             } catch {
-                let mcpError =
-                    error as? MCPError ?? MCPError.internalError(error.localizedDescription)
+                let mcpError = MCPError.internalWireError(for: error)
                 return .any(AnyMethod.response(id: request.id, error: mcpError))
             }
         }
@@ -5489,7 +5491,7 @@ public actor Server {
             if handlerTask.isCancelled { return nil }
             guard isListenStream ? connection != nil : activeConnection != nil else { return nil }
             // This should not happen as errors are caught in the task
-            let mcpError = error as? MCPError ?? MCPError.internalError(error.localizedDescription)
+            let mcpError = MCPError.internalWireError(for: error)
             let response = AnyMethod.response(id: request.id, error: mcpError)
 
             await drainContextSends(

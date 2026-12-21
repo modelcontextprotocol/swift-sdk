@@ -1195,7 +1195,7 @@ struct StatelessTaskServerTests {
         #expect(!statusMessage.contains("query-secret"))
     }
 
-    @Test("A task failing with an unwrapped URLError or NSURLErrorDomain NSError omits the failing URL")
+    @Test("A task failing with unwrapped URLError, ResultDecodingError, OAuthAuthorizationError, or ServerCardError omits URLs")
     func unwrappedURLErrorStatusMessageOmitsURL() async throws {
         let manager = TaskManager()
         let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
@@ -1204,39 +1204,64 @@ struct StatelessTaskServerTests {
             .init(tools: [
                 Tool(name: "urlerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
                 Tool(name: "nserr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "decodeerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "oautherr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "carderr", description: nil, inputSchema: [:], execution: .init(taskSupport: .required)),
+                Tool(name: "inlineerr", description: nil, inputSchema: [:], execution: .init(taskSupport: .optional)),
             ])
         }
         await server.setHandler(for: CallTool.self) { params, handlerContext in
             try await handlerContext.runAsTask { _ in
                 let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
-                if params.name == "urlerr" {
-                    throw URLError(
-                        .timedOut,
-                        userInfo: [
-                            NSURLErrorFailingURLErrorKey: upstreamURL,
-                            NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
-                            NSLocalizedDescriptionKey: "timed out calling \(upstreamURL.absoluteString)",
-                        ]
-                    )
-                }
-                throw NSError(
-                    domain: NSURLErrorDomain,
-                    code: URLError.cannotFindHost.rawValue,
+                let urlError = URLError(
+                    .timedOut,
                     userInfo: [
+                        NSURLErrorFailingURLErrorKey: upstreamURL,
                         NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
-                        NSLocalizedDescriptionKey: "cannot find \(upstreamURL.absoluteString)",
+                        NSLocalizedDescriptionKey: "timed out calling \(upstreamURL.absoluteString)",
                     ]
                 )
+                switch params.name {
+                case "urlerr", "inlineerr":
+                    throw urlError
+                case "nserr":
+                    throw NSError(
+                        domain: NSURLErrorDomain,
+                        code: URLError.cannotFindHost.rawValue,
+                        userInfo: [
+                            NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                            NSLocalizedDescriptionKey: "cannot find \(upstreamURL.absoluteString)",
+                        ]
+                    )
+                case "decodeerr":
+                    throw ResultDecodingError(
+                        expectedTypeName: "Demo.Result",
+                        rawResult: ["secret": "raw-body-secret"],
+                        underlyingError: urlError
+                    )
+                case "oautherr":
+                    throw OAuthAuthorizationError(
+                        code: .authorizationServerMetadataDiscoveryFailed,
+                        url: upstreamURL.absoluteString,
+                        detail: "failed"
+                    )
+                default:
+                    throw ServerCardError(.insecureURL, "Rejected http://internal.example.com/card?k=query-secret")
+                }
             }
         }
         let wire = WireExchange(server: server)
         try await wire.start()
         defer { Task { await wire.stop() } }
 
-        for (reqID, toolName, expectedCode) in [
-            (1, "urlerr", URLError.timedOut.rawValue),
-            (3, "nserr", URLError.cannotFindHost.rawValue),
-        ] {
+        let taskCases: [(Int, String, String)] = [
+            (1, "urlerr", "Internal error: URLError(code: \(URLError.timedOut.rawValue))"),
+            (3, "nserr", "Internal error: URLError(code: \(URLError.cannotFindHost.rawValue))"),
+            (5, "decodeerr", "Internal error: ResultDecodingError(Demo.Result): URLError(code: \(URLError.timedOut.rawValue))"),
+            (7, "oautherr", "Internal error: OAuthAuthorizationError(code: authorizationServerMetadataDiscoveryFailed)"),
+            (9, "carderr", "Internal error: ServerCardError(insecureURL)"),
+        ]
+        for (reqID, toolName, expectedMessage) in taskCases {
             let created = try await wire.send(
                 message(id: reqID, method: CallTool.name, params: ["name": .string(toolName)], capabilities: tasksCapabilities)
             )
@@ -1256,11 +1281,23 @@ struct StatelessTaskServerTests {
             }
             #expect(task["status"] == "failed")
             let statusMessage = try #require(task["statusMessage"]?.stringValue)
-            #expect(statusMessage == "Internal error: URLError(code: \(expectedCode))")
+            #expect(statusMessage == expectedMessage)
             #expect(!statusMessage.contains("internal.example.com"))
             #expect(!statusMessage.contains("pass-secret"))
             #expect(!statusMessage.contains("query-secret"))
+            #expect(!statusMessage.contains("raw-body-secret"))
         }
+
+        // Inline runAsTask (when client does not declare task capability) also routes through internalWireError.
+        let inlineReply = try await wire.send(
+            message(id: 20, method: CallTool.name, params: ["name": "inlineerr"], capabilities: [:])
+        )
+        let inlineErr = try #require(inlineReply.first?.objectValue?["error"]?.objectValue)
+        let inlineMessage = try #require(inlineErr["message"]?.stringValue)
+        #expect(inlineMessage == "Internal error: URLError(code: \(URLError.timedOut.rawValue))")
+        #expect(!inlineMessage.contains("internal.example.com"))
+        #expect(!inlineMessage.contains("pass-secret"))
+        #expect(!inlineMessage.contains("query-secret"))
     }
 
     @Test("Without a principal hook only the overall limit applies")

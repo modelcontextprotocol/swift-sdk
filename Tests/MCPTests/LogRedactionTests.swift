@@ -1764,6 +1764,66 @@ struct LogRedactionTests {
                     #expect(!v.contains("\u{0007}"), "metadata[\(k)]=\(v)")
                 }
             }
+
+            // Initialize responses carrying MCP-Session-Id (both success and error replies) never log raw session IDs.
+            let initKey = UUID().uuidString
+            let initConfig = URLSessionConfiguration.ephemeral
+            initConfig.protocolClasses = [IsolatedMockURLProtocol.self]
+            initConfig.httpAdditionalHeaders = [IsolatedMockURLProtocol.sessionKeyHeader: initKey]
+            let initRecorder = RedactionLogRecorder(level: .trace)
+            let initLogger = Logger(label: "mcp.test.http.init.redaction") { _ in initRecorder }
+            let initTransport = HTTPClientTransport(
+                endpoint: endpoint,
+                configuration: initConfig,
+                opensStandaloneStream: false,
+                protocolVersion: Version.latestHandshake,
+                logger: initLogger
+            )
+            let initAttempt = Mutex(0)
+            await IsolatedMockURLProtocol.setHandler(key: initKey) { _ in
+                let n = initAttempt.withLock { c -> Int in
+                    c += 1
+                    return c
+                }
+                if n == 1 {
+                    let resp = HTTPURLResponse(
+                        url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                        headerFields: [
+                            "Content-Type": "application/json",
+                            "MCP-Session-Id": "init-ignored-session-secret",
+                        ]
+                    )!
+                    return (resp, Data(#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"bad"}}"#.utf8))
+                }
+                let resp = HTTPURLResponse(
+                    url: endpoint, statusCode: 200, httpVersion: "HTTP/1.1",
+                    headerFields: [
+                        "Content-Type": "application/json",
+                        "MCP-Session-Id": "init-accepted-session-secret",
+                    ]
+                )!
+                return (
+                    resp,
+                    Data(
+                        #"{"jsonrpc":"2.0","id":2,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                            .utf8)
+                )
+            }
+            try await initTransport.connect()
+            try await initTransport.send(
+                Data(
+                    #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                        .utf8)
+            )
+            try await initTransport.send(
+                Data(
+                    #"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"c","version":"1"}}}"#
+                        .utf8)
+            )
+            #expect(await initTransport.sessionID == "init-accepted-session-secret")
+            await initTransport.disconnect()
+            #expect(!initRecorder.containsSubstring("init-ignored-session-secret"))
+            #expect(!initRecorder.containsSubstring("init-accepted-session-secret"))
         }
 
         @Test("OAuthMetadataFetch redacts failing URLError credentials and queries in metadataUnavailable")
@@ -2063,8 +2123,8 @@ struct LogRedactionTests {
     }
 
     @Test("LogRedaction rejects malformed, embedded, and unsafe-scheme URLs while preserving valid forms")
-    func urlStringAndLooksLikeRedactedURLHardening() {
-        // Malformed URLs with ASCII controls, whitespace, or RFC 3986 invalid delimiters fail closed.
+    func urlStringAndLooksLikeRedactedURLHardening() throws {
+        // Malformed URLs (both with embedded URLs and plain payloads without ://) fail closed.
         let malformedInputs = [
             "https://a.example.com/x https://u:space-pass@b.example.com/y?k=q",
             "https://a.example.com/x\nhttps://u:nl-pass@b.example.com/y",
@@ -2075,23 +2135,57 @@ struct LogRedactionTests {
             "https://a.example.com/x|https://u:pipe-pass@b.example.com/y",
             "https://a.example.com/x`https://u:tick-pass@b.example.com/y`",
             "https://a.example.com/x^https://u:caret-pass@b.example.com/y",
+            "https://a.example.com/x plain-space-secret",
+            "https://a.example.com/x\nplain-nl-secret",
+            "https://a.example.com/x{\"token\":\"plain-brace-secret\"}",
+            "https://a.example.com/x<plain-angle-secret>",
+            "https://a.example.com/x\\plain-bs-secret",
         ]
         for raw in malformedInputs {
             #expect(LogRedaction.urlString(raw) == "<url>", "Expected <url> for \(raw)")
         }
 
-        // RFC-valid paths containing embedded URLs or userinfo-like segments fail closed.
+        // Percent-encoded credentials/delimiters in components.host fail closed.
+        let encodedHostInputs = [
+            "https://user%3Apass%40example.com/path",
+            "https://user%3apass%40example.com/path",
+            "https://user%3Apass.example.com/path",
+            "https://example.com%2Fsecret/path",
+            "https://example.com%3Ftoken=1/path",
+            "https://example.com%23frag/path",
+            "https://example.com%5Csecret/path",
+            "https://example.com%0Aevil/path",
+            "https://example.com%20evil/path",
+        ]
+        for raw in encodedHostInputs {
+            #expect(LogRedaction.urlString(raw) == "<url>", "Expected <url> for \(raw)")
+            if let url = URL(string: raw) {
+                #expect(LogRedaction.url(url) == "<url>", "Expected <url> for URL \(raw)")
+                #expect(OAuthURLPolicy.redacted(url) == "<url>", "Expected <url> for OAuthURLPolicy \(raw)")
+            }
+        }
+
+        // RFC-valid paths containing embedded URLs, userinfo-like segments, %FF, %2F splits, or
+        // combining marks merging with :/@ fail closed across urlString, redactedURLComponents, and url(_:).
         let embeddedPathInputs = [
             "https://a.example.com/x,https://u:comma-pass@b.example.com/y",
             "https://a.example.com/x/u:path-pass@b.example.com/y",
             "https://a.example.com/x,https:%2F%2Fu:enc-pass@b.example.com/y",
             "https://a.example.com/x/u%3Aenc2-pass%40b.example.com/y",
+            "https://a.example.com/x/%FF/u:ff-pass@b.example.com/y",
+            "https://a.example.com/x/u:slash-pass%2Fb@c.example.com/y",
+            "https://a.example.com/x/u:mark-pass@%CC%81b.example.com/y",
+            "https://a.example.com/x/u:%CC%81mark2-pass@b.example.com/y",
+            "https://a.example.com/x,https://%CC%81u:mark3-pass@b.example.com/y",
+            "https://a.example.com/x/%0Asecret",
         ]
         for raw in embeddedPathInputs {
             #expect(LogRedaction.urlString(raw) == "<url>", "Expected <url> for \(raw)")
-            if let components = URLComponents(string: raw) {
-                #expect(LogRedaction.redactedURLComponents(components) == "<url>", "Expected <url> for \(raw)")
-            }
+            let components = try #require(URLComponents(string: raw), "Expected URLComponents for \(raw)")
+            #expect(LogRedaction.redactedURLComponents(components) == "<url>", "Expected <url> for \(raw)")
+            let url = try #require(URL(string: raw), "Expected URL for \(raw)")
+            #expect(LogRedaction.url(url) == "<url>", "Expected <url> for URL \(raw)")
+            #expect(OAuthURLPolicy.redacted(url) == "<url>", "Expected <url> for OAuthURLPolicy \(raw)")
         }
 
         // Non-network schemes fail closed even when given a host.
@@ -2105,8 +2199,11 @@ struct LogRedactionTests {
             #expect(LogRedaction.urlString(unsafe) == "<url>", "Expected <url> for \(unsafe)")
         }
 
-        // Legitimate hierarchical URLs (IPv6, @handles, email path segments, colon segments) remain intact.
+        // Legitimate hierarchical URLs (IPv6, zone ID, encoded spaces, @handles, email path segments, colon segments) remain intact.
         #expect(LogRedaction.urlString("https://[::1]:8080/mcp?token=s#f") == "https://[::1]:8080/mcp")
+        #expect(LogRedaction.urlString("https://[2001:db8::1]/mcp?token=s") == "https://[2001:db8::1]/mcp")
+        #expect(LogRedaction.urlString("https://[fe80::1%25en0]:8080/mcp?token=s") == "https://[fe80::1%25en0]:8080/mcp")
+        #expect(LogRedaction.urlString("https://api.example.com/my%20file.txt?t=1") == "https://api.example.com/my%20file.txt")
         #expect(LogRedaction.urlString("https://api.example.com/users/@alice?t=1") == "https://api.example.com/users/@alice")
         #expect(
             LogRedaction.urlString("https://api.example.com/users/alice@example.com/profile?t=1")
@@ -2115,14 +2212,32 @@ struct LogRedactionTests {
         #expect(LogRedaction.urlString("https://api.example.com/v1/items/foo:bar?t=1") == "https://api.example.com/v1/items/foo:bar")
         #expect(LogRedaction.urlString("https://api.example.com/v1/a:b/@alice") == "https://api.example.com/v1/a:b/@alice")
 
-        // looksLikeRedactedURL catches leading-@ userinfo and non-ASCII usernames without false positives.
+        // looksLikeRedactedURL catches leading-@ userinfo, non-ASCII usernames, and WHATWG tab/CR/LF in ://.
         #expect(LogRedaction.looksLikeRedactedURL("@secret@host.example.com/path"))
         #expect(LogRedaction.looksLikeRedactedURL("ü@host.example.com/path"))
         #expect(LogRedaction.looksLikeRedactedURL("üser@host.example.com:8443/path"))
+        #expect(LogRedaction.looksLikeRedactedURL("https:\t//u:p@host.example.com/path"))
+        #expect(LogRedaction.looksLikeRedactedURL("https:/\n/u:p@host.example.com/path"))
+        #expect(LogRedaction.looksLikeRedactedURL("https:\r/\t/u:p@host.example.com/path"))
         #expect(LogRedaction.urlIfPresent("@secret@host.example.com/path") == "<url>")
         #expect(LogRedaction.urlIfPresent("ü@host.example.com/path") == "<url>")
+        #expect(LogRedaction.urlIfPresent("https:\t//u:p@host.example.com/path") == "<url>")
         #expect(!LogRedaction.looksLikeRedactedURL("alice@example.com"))
         #expect(!LogRedaction.looksLikeRedactedURL("@me/profile"))
+
+        // HTTPRequest.redactedPath catches embedded URLs and userinfo in origin-form `/` paths.
+        for badOriginPath in [
+            "/x,https://u:origin-embed-pass@b.example.com/y?k=q",
+            "/x/u:origin-user-pass@b.example.com/y",
+            "/x/u:origin-split-pass%2Fb@c.example.com/y",
+            "/x/%FF/u:origin-ff-pass@b.example.com/y",
+        ] {
+            let req = HTTPRequest(method: "GET", headers: [:], path: badOriginPath)
+            for text in allRepresentationChannels(of: req) {
+                #expect(!text.contains("pass"), "\(text)")
+                #expect(text.contains("path: <url>") || text.contains("<url>"), "\(text)")
+            }
+        }
     }
 
     @Test("OAuthAuthorizationError URL-only mismatch codes strictly use urlString")
@@ -2347,5 +2462,158 @@ struct LogRedactionTests {
             #expect(text.contains("private_key_jwt"), "\(text)")
             #expect(text.contains("https://client.example.com/meta.json"), "\(text)")
         }
+    }
+
+    @Test("MCPError.resourceNotFound bounds replacement work and redacts boundary-straddling URIs")
+    func resourceNotFoundBoundedLiteralRedaction() {
+        // Large "?" message with uri == "?" must terminate quickly and truncate cleanly at 256 scalars + "...".
+        let hugeQ = String(repeating: "?", count: 100_000)
+        let qError = MCPError.resourceNotFound(uri: "?", message: hugeQ)
+        let qDesc = qError.errorDescription ?? ""
+        #expect(qDesc.hasPrefix("<url><url>"))
+        #expect(qDesc.hasSuffix("..."))
+        #expect(qDesc.unicodeScalars.count == 259)
+        #expect(!qDesc.contains("?"))
+
+        // A secret URI straddling the 256-scalar truncation boundary is still redacted before truncation.
+        let secretURI = "https://u:boundary-pass@secret.example.com/item?k=boundary-q"
+        let prefix = String(repeating: "a", count: 250)
+        let straddling = MCPError.resourceNotFound(uri: secretURI, message: prefix + secretURI + " tail")
+        for text in allRepresentationChannels(of: straddling) {
+            #expect(!text.contains("boundary-pass"), "\(text)")
+            #expect(!text.contains("boundary-q"), "\(text)")
+        }
+        let sDesc = straddling.errorDescription ?? ""
+        #expect(sDesc.hasPrefix(prefix + "https:"))
+        #expect(sDesc.hasSuffix("..."))
+        #expect(sDesc.unicodeScalars.count == 259)
+    }
+
+    @Test("Server bounded admission catch blocks and unseal rejection redact peer strings and errors")
+    func serverAdmissionAndUnsealRedaction() async throws {
+        actor FailingSendTransport: Transport {
+            nonisolated let logger: Logger
+            private let continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
+            private let stream: AsyncThrowingStream<Data, Swift.Error>
+            let sendError: any Swift.Error
+
+            init(logger: Logger, sendError: any Swift.Error) {
+                self.logger = logger
+                self.sendError = sendError
+                let (s, c) = AsyncThrowingStream.makeStream(of: Data.self)
+                self.stream = s
+                self.continuation = c
+            }
+
+            func connect() async throws {}
+            func disconnect() async { continuation.finish() }
+            func send(_ data: Data, options: TransportSendOptions) async throws { throw sendError }
+            func receive() async -> AsyncThrowingStream<Data, Swift.Error> { stream }
+            func enqueue(_ data: Data) { continuation.yield(data) }
+        }
+
+        let kmsURL = URL(string: "https://u:admit-pass@internal.example.com/send?k=admit-q")!
+        let sendURLErr = URLError(
+            .cannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: kmsURL,
+                NSURLErrorFailingURLStringErrorKey: kmsURL.absoluteString,
+                NSLocalizedDescriptionKey: "failed to send to \(kmsURL.absoluteString)",
+            ]
+        )
+        let recorder = RedactionLogRecorder(level: .warning)
+        let logger = Logger(label: "test.admission.redaction") { _ in recorder }
+        let transport = FailingSendTransport(logger: logger, sendError: sendURLErr)
+
+        let server = Server(
+            info: .init(name: "s", version: "1"),
+            capabilities: .init(tools: .init()),
+            configuration: .init(maximumConcurrentRequests: 2, maximumQueuedRequests: 4)
+        )
+        try await server.start(transport: transport)
+        defer { Task { await server.stop() } }
+
+        // 1. Single admitted request whose response send fails hits executeAdmissionWork (3164).
+        let singleReq = Data(
+            #"{"jsonrpc":"2.0","id":"req\r\nforged","method":"tools/list\r\nforged","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}"#
+                .utf8
+        )
+        await transport.enqueue(singleReq)
+
+        // 2. Admitted batch whose delivery send fails hits deliverAdmissionBatch (3199).
+        let batchReq = Data(
+            #"[{"jsonrpc":"2.0","id":"b1","method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}}]"#
+                .utf8
+        )
+        await transport.enqueue(batchReq)
+
+        let deadline = ContinuousClock.now + .seconds(30)
+        while ContinuousClock.now < deadline {
+            let hasSingle = recorder.entries.contains { $0.message == "Error processing admitted request" }
+            let hasBatch = recorder.entries.contains { $0.message == "Error delivering admitted batch" }
+            if hasSingle && hasBatch { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        let singleEntry = try #require(recorder.entries.first { $0.message == "Error processing admitted request" })
+        #expect(singleEntry.metadata["requestId"] == "req??forged")
+        #expect(singleEntry.metadata["method"] == "tools/list??forged")
+        #expect(singleEntry.metadata["error"]?.contains("https://internal.example.com/send") == true)
+
+        let batchEntry = try #require(recorder.entries.first { $0.message == "Error delivering admitted batch" })
+        #expect(batchEntry.metadata["error"]?.contains("https://internal.example.com/send") == true)
+
+        #expect(!recorder.containsSubstring("admit-pass"))
+        #expect(!recorder.containsSubstring("admit-q"))
+        #expect(!recorder.containsSubstring("\r\nforged"))
+
+        // 3. Server requestState unseal failure redacts codec URLError secrets in warning logs and client error.
+        struct UnsealFailingCodec: RequestStateCodec {
+            func seal(_ plaintext: Data) async throws -> String { "tok" }
+            func unseal(_ token: String) async throws -> Data {
+                let u = URL(string: "https://u:unseal-kms-pass@kms.internal.example/unseal?k=unseal-kms-q")!
+                throw URLError(
+                    .cannotConnectToHost,
+                    userInfo: [
+                        NSURLErrorFailingURLErrorKey: u,
+                        NSURLErrorFailingURLStringErrorKey: u.absoluteString,
+                    ]
+                )
+            }
+        }
+        let unsealRecorder = RedactionLogRecorder(level: .warning)
+        let unsealLogger = Logger(label: "test.unseal.redaction") { _ in unsealRecorder }
+        let unsealServer = Server(
+            info: .init(name: "s", version: "1"),
+            capabilities: .init(tools: .init()),
+            requestStateProtection: RequestStateProtection(codec: UnsealFailingCodec())
+        )
+        await unsealServer.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
+        let (cTransport, sTransport) = InMemoryTransport.makePair(logger: unsealLogger)
+        try await unsealServer.start(transport: sTransport)
+        defer { Task { await unsealServer.stop() } }
+
+        let client = Client(info: .init(name: "c", version: "1"))
+        try await client.connect(transport: cTransport)
+        defer { Task { await client.disconnect() } }
+
+        // Drive a stateless tools/call carrying a forged requestState directly over cTransport.
+        let unsealReq = CallTool.request(
+            .init(name: "ask", requestState: "forged-token-secret")
+        )
+        let unsealErr = await #expect(throws: MCPError.self) {
+            _ = try await client.send(unsealReq).value
+        }
+        if let unsealErr {
+            let text = "\(unsealErr)"
+            #expect(!text.contains("unseal-kms-pass"), "\(text)")
+            #expect(!text.contains("unseal-kms-q"), "\(text)")
+            #expect(!text.contains("kms.internal.example"), "\(text)")
+        }
+        let warnEntry = try #require(unsealRecorder.entries.first { $0.message == "requestState rejected" })
+        #expect(warnEntry.metadata["reason"]?.contains("https://kms.internal.example/unseal") == true)
+        #expect(!unsealRecorder.containsSubstring("unseal-kms-pass"))
+        #expect(!unsealRecorder.containsSubstring("unseal-kms-q"))
+        #expect(!unsealRecorder.containsSubstring("forged-token-secret"))
     }
 }
