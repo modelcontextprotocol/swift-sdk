@@ -662,14 +662,68 @@ import Logging
         ///   is cancelled; `CancellationError` when the task is cancelled.
         private func attempt(until deadline: ContinuousClock.Instant) async throws -> AttemptOutcome {
             let connection = self.connection
+            // Pre-check `.setup` before calling `driveConnectionAttempt` so a pre-stopped or
+            // pre-cancelled task leaves `connectionUsed == false` and never calls `start(queue:)`.
+            if case .setup = connection.state {
+                guard !isStopping else { throw MCPError.connectionClosed }
+                guard !Task.isCancelled else { throw CancellationError() }
+            }
+            connectionUsed = true
+            guard !isStopping else {
+                connection.cancel()
+                throw MCPError.connectionClosed
+            }
+
             let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
-            connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
-            let timer = Self.signal(.deadline, to: continuation, at: deadline)
             wakeOnStop = continuation
             // Runs on the actor's executor, whether the attempt returns or throws.
             defer {
-                timer.cancel()
                 wakeOnStop = nil
+                continuation.finish()
+            }
+
+            do {
+                let outcome = try await Self.driveConnectionAttempt(
+                    connection: connection,
+                    queue: queue,
+                    deadline: deadline,
+                    logger: logger,
+                    events: events,
+                    continuation: continuation,
+                    stoppedError: MCPError.connectionClosed
+                )
+                // A disconnect() can run while a terminal event is already buffered in the stream;
+                // do not mark the transport connected or report an NWError/timeout after stop.
+                guard !isStopping else {
+                    connection.cancel()
+                    throw MCPError.connectionClosed
+                }
+                return outcome
+            } catch is CancellationError where isStopping {
+                connection.cancel()
+                throw MCPError.connectionClosed
+            }
+        }
+
+        /// Shared `NWConnection` dial-attempt driver used by both initial `connect()` (via
+        /// ``attempt(until:)``, inheriting actor isolation so `wakeOnStop`, `stateUpdateHandler`,
+        /// and `start(queue:)` execute in one actor turn) and background reconnection (via
+        /// ``awaitReconnectAttempt``, running nonisolated with `isolation: nil` so `self` is
+        /// never retained).
+        private static func driveConnectionAttempt(
+            connection: any NetworkConnectionProtocol,
+            queue: DispatchQueue,
+            deadline: ContinuousClock.Instant,
+            logger: Logger,
+            events: AsyncStream<ConnectEvent>,
+            continuation: AsyncStream<ConnectEvent>.Continuation,
+            stoppedError: any Swift.Error,
+            isolation: isolated (any Actor)? = #isolation
+        ) async throws -> AttemptOutcome {
+            connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
+            let timer = Self.signal(.deadline, to: continuation, at: deadline)
+            defer {
+                timer.cancel()
                 connection.stateUpdateHandler = nil
                 continuation.finish()
             }
@@ -682,11 +736,6 @@ import Logging
             var lastError: NWError?
             switch connection.state {
             case .ready:
-                connectionUsed = true
-                guard !isStopping else {
-                    connection.cancel()
-                    throw MCPError.connectionClosed
-                }
                 guard !Task.isCancelled else {
                     connection.cancel()
                     throw CancellationError()
@@ -694,11 +743,6 @@ import Logging
                 return .ready
 
             case .failed(let error):
-                connectionUsed = true
-                guard !isStopping else {
-                    connection.cancel()
-                    throw MCPError.connectionClosed
-                }
                 guard !Task.isCancelled else {
                     connection.cancel()
                     throw CancellationError()
@@ -707,28 +751,22 @@ import Logging
                 return .failed(error)
 
             case .cancelled:
-                connectionUsed = true
                 logger.debug("Connection already cancelled")
                 throw MCPError.connectionClosed
 
             case .waiting(let error):
                 lastError = error
-                connectionUsed = true
 
             case .preparing:
-                connectionUsed = true
+                break
 
             case .setup:
-                guard !isStopping else { throw MCPError.connectionClosed }
                 guard !Task.isCancelled else { throw CancellationError() }
                 connection.start(queue: queue)
-                connectionUsed = true
 
             @unknown default:
-                guard !isStopping else { throw MCPError.connectionClosed }
                 guard !Task.isCancelled else { throw CancellationError() }
                 connection.start(queue: queue)
-                connectionUsed = true
             }
 
             for await event in events {
@@ -736,13 +774,6 @@ import Logging
                 case .state(let state):
                     switch state {
                     case .ready:
-                        // A disconnect() can run while a .ready is already buffered in the
-                        // stream, and the task can be cancelled; in either case do not mark the
-                        // transport connected.
-                        guard !isStopping else {
-                            connection.cancel()
-                            throw MCPError.connectionClosed
-                        }
                         guard !Task.isCancelled else {
                             connection.cancel()
                             throw CancellationError()
@@ -761,10 +792,6 @@ import Logging
                             ])
 
                     case .failed(let error):
-                        guard !isStopping else {
-                            connection.cancel()
-                            throw MCPError.connectionClosed
-                        }
                         guard !Task.isCancelled else {
                             connection.cancel()
                             throw CancellationError()
@@ -787,10 +814,6 @@ import Logging
                     }
 
                 case .deadline:
-                    guard !isStopping else {
-                        connection.cancel()
-                        throw MCPError.connectionClosed
-                    }
                     guard !Task.isCancelled else {
                         connection.cancel()
                         throw CancellationError()
@@ -799,7 +822,7 @@ import Logging
 
                 case .stopped:
                     connection.cancel()
-                    throw MCPError.connectionClosed
+                    throw stoppedError
                 }
             }
 
@@ -1222,107 +1245,16 @@ import Logging
         ) async throws -> AttemptOutcome {
             let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
             return try await withTaskCancellationHandler {
-                connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
-                let timer = Self.signal(.deadline, to: continuation, at: deadline)
-                defer {
-                    timer.cancel()
-                    connection.stateUpdateHandler = nil
-                    continuation.finish()
-                }
-
-                var lastError: NWError?
-                switch connection.state {
-                case .ready:
-                    guard !Task.isCancelled else {
-                        connection.cancel()
-                        throw CancellationError()
-                    }
-                    return .ready
-
-                case .failed(let error):
-                    guard !Task.isCancelled else {
-                        connection.cancel()
-                        throw CancellationError()
-                    }
-                    logger.debug("Connection already failed", metadata: ["error": "\(LogRedaction.error(error))"])
-                    return .failed(error)
-
-                case .cancelled:
-                    logger.debug("Connection already cancelled")
-                    throw MCPError.connectionClosed
-
-                case .waiting(let error):
-                    lastError = error
-
-                case .preparing:
-                    break
-
-                case .setup:
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    connection.start(queue: queue)
-
-                @unknown default:
-                    guard !Task.isCancelled else { throw CancellationError() }
-                    connection.start(queue: queue)
-                }
-
-                for await event in events {
-                    switch event {
-                    case .state(let state):
-                        switch state {
-                        case .ready:
-                            guard !Task.isCancelled else {
-                                connection.cancel()
-                                throw CancellationError()
-                            }
-                            return .ready
-
-                        case .waiting(let error):
-                            lastError = error
-                            logger.debug(
-                                "Connection waiting for a usable path",
-                                metadata: [
-                                    "error": "\(LogRedaction.error(error))",
-                                    "unsatisfiedReason": "\(Self.unsatisfiedReason(of: connection))",
-                                ])
-
-                        case .failed(let error):
-                            guard !Task.isCancelled else {
-                                connection.cancel()
-                                throw CancellationError()
-                            }
-                            logger.debug("Connection failed", metadata: ["error": "\(LogRedaction.error(error))"])
-                            return .failed(error)
-
-                        case .cancelled:
-                            logger.debug("Connection cancelled")
-                            throw MCPError.connectionClosed
-
-                        case .preparing:
-                            logger.debug("Connection preparing...")
-
-                        case .setup:
-                            logger.debug("Connection setup...")
-
-                        @unknown default:
-                            logger.warning("Unknown connection state")
-                        }
-
-                    case .deadline:
-                        guard !Task.isCancelled else {
-                            connection.cancel()
-                            throw CancellationError()
-                        }
-                        return .timedOut(lastError: lastError)
-
-                    case .stopped:
-                        connection.cancel()
-                        throw CancellationError()
-                    }
-                }
-
-                connection.cancel()
-                throw CancellationError()
+                try await driveConnectionAttempt(
+                    connection: connection,
+                    queue: queue,
+                    deadline: deadline,
+                    logger: logger,
+                    events: events,
+                    continuation: continuation,
+                    stoppedError: CancellationError(),
+                    isolation: nil
+                )
             } onCancel: {
                 connection.cancel()
                 continuation.yield(.stopped)

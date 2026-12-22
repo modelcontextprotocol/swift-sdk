@@ -33,7 +33,8 @@ public actor InMemoryTransport: Transport {
     ///
     /// Dropping both transports without calling ``disconnect()`` immediately releases both actors
     /// and this channel, whose `deinit` finishes both continuations and frees buffered messages.
-    /// Dropping only one end keeps the channel open so the surviving end can still connect and run.
+    /// Dropping only one unconnected end keeps the channel open so the surviving end can still
+    /// connect and run; dropping a connected end closes the pair for the surviving peer.
     private final class PairChannel: Sendable {
         struct Endpoint {
             var isConnected = false
@@ -127,8 +128,11 @@ public actor InMemoryTransport: Transport {
                     return .notConnected
                 }
                 let peerSide = side.peer
-                guard s[peerSide].isConnected, let peerContinuation = s[peerSide].continuation else {
+                guard s[peerSide].isConnected else {
                     return .peerNotConnected(peerLogger: s[peerSide].logger)
+                }
+                guard let peerContinuation = s[peerSide].continuation else {
+                    return .closed
                 }
                 switch peerContinuation.yield(data) {
                 case .enqueued, .dropped:
@@ -142,50 +146,47 @@ public actor InMemoryTransport: Transport {
             }
         }
 
+        private static func closeLocked(_ s: inout State, initiator: Side) -> Logger {
+            s.isClosed = true
+            s.client.isConnected = false
+            s.server.isConnected = false
+            let peerSide = initiator.peer
+            let own = s[initiator].continuation
+            let peer = s[peerSide].continuation
+            let peerLogger = s[peerSide].logger
+            s[initiator].continuation = nil
+            s[peerSide].continuation = nil
+            own?.finish()
+            peer?.finish(throwing: MCPError.connectionClosed)
+            return peerLogger
+        }
+
         /// Closes both ends under `state`'s lock so no concurrent ``disconnect()`` can return
         /// before its own `receive()` stream is finished.
         func close(initiator: Side) -> Logger? {
             state.withLock { s in
                 guard !s.isClosed else { return nil }
-                s.isClosed = true
-                s.client.isConnected = false
-                s.server.isConnected = false
-                let peerSide = initiator.peer
-                let own = s[initiator].continuation
-                let peer = s[peerSide].continuation
-                let peerLogger = s[peerSide].logger
-                s[initiator].continuation = nil
-                s[peerSide].continuation = nil
-                own?.finish()
-                peer?.finish(throwing: MCPError.connectionClosed)
-                return peerLogger
+                return Self.closeLocked(&s, initiator: initiator)
             }
         }
 
         /// Handles one transport deallocating without calling ``disconnect()``.
         ///
         /// If the dropped end was connected, closes the pair so the surviving peer's `receive()`
-        /// terminates with ``MCPError/connectionClosed`` and buffered payloads are freed. If it
-        /// was never connected (e.g., `let (_, server) = InMemoryTransport.makePair()`), finishes
-        /// only the dropped side's continuation while leaving the surviving end usable.
-        func endpointDeallocated(side: Side) {
+        /// terminates with ``MCPError/connectionClosed`` and buffered payloads are freed, returning
+        /// the peer's logger so the caller can log disconnection outside the lock. If it was never
+        /// connected (e.g., `let (_, server) = InMemoryTransport.makePair()`), finishes only the
+        /// dropped side's continuation while leaving the surviving end usable.
+        func endpointDeallocated(side: Side) -> Logger? {
             state.withLock { s in
-                guard !s.isClosed else { return }
+                guard !s.isClosed else { return nil }
                 if s[side].isConnected {
-                    s.isClosed = true
-                    s.client.isConnected = false
-                    s.server.isConnected = false
-                    let peerSide = side.peer
-                    let own = s[side].continuation
-                    let peer = s[peerSide].continuation
-                    s[side].continuation = nil
-                    s[peerSide].continuation = nil
-                    own?.finish()
-                    peer?.finish(throwing: MCPError.connectionClosed)
+                    return Self.closeLocked(&s, initiator: side)
                 } else {
                     let own = s[side].continuation
                     s[side].continuation = nil
                     own?.finish()
+                    return nil
                 }
             }
         }
@@ -235,7 +236,9 @@ public actor InMemoryTransport: Transport {
     deinit {
         switch backing {
         case .paired(let channel, let side):
-            channel.endpointDeallocated(side: side)
+            if let peerLogger = channel.endpointDeallocated(side: side) {
+                peerLogger.info("Peer transport disconnected")
+            }
         case .unpaired(let continuation, _):
             continuation.finish()
         }
