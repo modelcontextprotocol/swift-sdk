@@ -72,7 +72,7 @@ public actor InMemoryTransport: Transport {
         enum SendOutcome {
             case delivered(peerLogger: Logger)
             case peerNotConnected(peerLogger: Logger)
-            case closed
+            case closed(peerDisconnected: Bool)
             case notConnected
         }
 
@@ -122,7 +122,7 @@ public actor InMemoryTransport: Transport {
         func send(_ data: Data, from side: Side) -> SendOutcome {
             state.withLock { s in
                 if s.isClosed {
-                    return .closed
+                    return .closed(peerDisconnected: false)
                 }
                 guard s[side].isConnected else {
                     return .notConnected
@@ -132,14 +132,15 @@ public actor InMemoryTransport: Transport {
                     return .peerNotConnected(peerLogger: s[peerSide].logger)
                 }
                 guard let peerContinuation = s[peerSide].continuation else {
-                    return .closed
+                    _ = Self.closeLocked(&s, initiator: peerSide)
+                    return .closed(peerDisconnected: true)
                 }
                 switch peerContinuation.yield(data) {
                 case .enqueued, .dropped:
                     return .delivered(peerLogger: s[peerSide].logger)
                 case .terminated:
-                    s[peerSide].continuation = nil
-                    return .closed
+                    _ = Self.closeLocked(&s, initiator: peerSide)
+                    return .closed(peerDisconnected: true)
                 @unknown default:
                     return .delivered(peerLogger: s[peerSide].logger)
                 }
@@ -372,7 +373,10 @@ public actor InMemoryTransport: Transport {
         let (channel, side) = try requirePaired()
 
         switch channel.send(data, from: side) {
-        case .closed:
+        case .closed(let peerDisconnected):
+            if peerDisconnected {
+                logger.info("Peer transport disconnected")
+            }
             throw MCPError.connectionClosed
         case .notConnected:
             throw MCPError.notConnected

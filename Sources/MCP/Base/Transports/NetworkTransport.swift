@@ -334,7 +334,6 @@ import Logging
             let initialError: NWError?
             let reconnection: ReconnectionConfiguration
             let logger: Logger
-            let queue: DispatchQueue
         }
 
         /// Next step returned to the static receive loop after processing one read outcome.
@@ -343,6 +342,18 @@ import Logging
             case sleepThenContinue
             case reconnect(ReconnectPlan)
             case stop
+        }
+
+        /// Result of synchronously installing `stateUpdateHandler` and starting a connection on the actor.
+        private enum StartedAttempt: Sendable {
+            case immediate(AttemptOutcome, connection: any NetworkConnectionProtocol)
+            case alreadyCancelled
+            case pending(
+                connection: any NetworkConnectionProtocol,
+                events: AsyncStream<ConnectEvent>,
+                continuation: AsyncStream<ConnectEvent>.Continuation,
+                lastError: NWError?
+            )
         }
 
         /// What a wait for a connection, or a backoff, can wake up for.
@@ -383,6 +394,9 @@ import Logging
         /// The bytes the receive loop has searched for a newline. Tests check that a message
         /// received in many pieces is searched once, not again with each read.
         private(set) var searchedByteCount = 0
+        /// The number of reconnect backoff sleeps entered by the receive loop. Tests synchronize
+        /// on this to drop or disconnect deterministically during backoff.
+        private(set) var reconnectBackoffCount = 0
 
         /// The default limit of a received message: the limit of one SSE line in
         /// `HTTPClientTransport`.
@@ -605,31 +619,61 @@ import Logging
         /// connection, logs the path's `unsatisfiedReason` and throws the last `NWError` seen,
         /// or `ETIMEDOUT` when there was none.
         private func dial(until deadline: ContinuousClock.Instant) async throws {
+            try await Self.runDialLoop(
+                until: deadline,
+                reconnection: reconnection,
+                logger: logger,
+                attemptOnce: {
+                    // disconnect() may have run during the backoff; do not dial after it, or the
+                    // fresh connection would outlive the disconnect with nothing able to release it.
+                    guard !isStopping else { throw MCPError.connectionClosed }
+                    // A connection that was started or cancelled cannot be started again, so dial a
+                    // fresh one. cancel() repeats harmlessly if it already ran.
+                    if connectionUsed {
+                        connection.cancel()
+                        replaceConnection()
+                    }
+                    let outcome = try await attempt(until: deadline)
+                    if case .failed = outcome {
+                        // Release the failed connection, so it does not keep dialing during the
+                        // backoff, and a cancelled backoff cannot leak it.
+                        connection.cancel()
+                    }
+                    return outcome
+                },
+                sleepBackoff: { delay, deadline in
+                    try await backOff(delay, until: deadline)
+                },
+                giveUp: { lastError in
+                    throw giveUp(lastError: lastError)
+                }
+            )
+        }
+
+        /// Shared retry/backoff/deadline loop used by both initial ``dial(until:)`` (inheriting
+        /// actor isolation) and background ``runReconnect(_:on:)`` (running nonisolated with
+        /// `isolation: nil` so `self` is never retained across backoff sleeps or dial waits).
+        private static func runDialLoop(
+            until deadline: ContinuousClock.Instant,
+            reconnection: ReconnectionConfiguration,
+            logger: Logger,
+            isolation: isolated (any Actor)? = #isolation,
+            attemptOnce: () async throws -> AttemptOutcome,
+            sleepBackoff: (Duration, ContinuousClock.Instant) async throws -> Void,
+            giveUp: (NWError?) async throws -> Never
+        ) async throws {
             var failedAttempts = 0
             var lastError: NWError?
             while true {
-                // disconnect() may have run during the backoff; do not dial after it, or the
-                // fresh connection would outlive the disconnect with nothing able to release it.
-                guard !isStopping else { throw MCPError.connectionClosed }
-                // A connection that was started or cancelled cannot be started again, so dial a
-                // fresh one. cancel() repeats harmlessly if it already ran.
-                if connectionUsed {
-                    connection.cancel()
-                    replaceConnection()
-                }
-
-                switch try await attempt(until: deadline) {
+                switch try await attemptOnce() {
                 case .ready:
                     return
 
                 case .timedOut(let waitingError):
-                    throw giveUp(lastError: waitingError ?? lastError)
+                    try await giveUp(waitingError ?? lastError)
 
                 case .failed(let error):
                     lastError = error
-                    // Release the failed connection, so it does not keep dialing during the
-                    // backoff, and a cancelled backoff cannot leak it.
-                    connection.cancel()
                     failedAttempts += 1
                     guard reconnection.isEnabled, failedAttempts < reconnection.maximumAttempts else {
                         throw error
@@ -640,11 +684,12 @@ import Logging
                             "error": "\(LogRedaction.error(error))",
                             "attempt": "\(failedAttempts)/\(reconnection.maximumAttempts)",
                         ])
-                    try await backOff(
+                    try await sleepBackoff(
                         reconnection.jitteredBackoffDelay(forAttempt: failedAttempts),
-                        until: deadline)
+                        deadline
+                    )
                     guard ContinuousClock.now < deadline else {
-                        throw giveUp(lastError: lastError)
+                        try await giveUp(lastError)
                     }
                 }
             }
@@ -662,8 +707,8 @@ import Logging
         ///   is cancelled; `CancellationError` when the task is cancelled.
         private func attempt(until deadline: ContinuousClock.Instant) async throws -> AttemptOutcome {
             let connection = self.connection
-            // Pre-check `.setup` before calling `driveConnectionAttempt` so a pre-stopped or
-            // pre-cancelled task leaves `connectionUsed == false` and never calls `start(queue:)`.
+            // Pre-check `.setup` before starting so a pre-stopped or pre-cancelled task leaves
+            // `connectionUsed == false` and never calls `start(queue:)`.
             if case .setup = connection.state {
                 guard !isStopping else { throw MCPError.connectionClosed }
                 guard !Task.isCancelled else { throw CancellationError() }
@@ -674,53 +719,131 @@ import Logging
                 throw MCPError.connectionClosed
             }
 
-            let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
-            wakeOnStop = continuation
-            // Runs on the actor's executor, whether the attempt returns or throws.
-            defer {
-                wakeOnStop = nil
-                continuation.finish()
-            }
+            switch Self.startConnectionAttempt(connection: connection, queue: queue, logger: logger) {
+            case .immediate(let outcome, _):
+                guard !Task.isCancelled else {
+                    connection.cancel()
+                    throw CancellationError()
+                }
+                return outcome
 
-            do {
-                let outcome = try await Self.driveConnectionAttempt(
-                    connection: connection,
-                    queue: queue,
-                    deadline: deadline,
-                    logger: logger,
-                    events: events,
-                    continuation: continuation,
-                    stoppedError: MCPError.connectionClosed
-                )
-                // A disconnect() can run while a terminal event is already buffered in the stream;
-                // do not mark the transport connected or report an NWError/timeout after stop.
-                guard !isStopping else {
+            case .alreadyCancelled:
+                throw MCPError.connectionClosed
+
+            case .pending(let connection, let events, let continuation, let lastError):
+                wakeOnStop = continuation
+                // Runs on the actor's executor, whether the attempt returns or throws.
+                defer {
+                    wakeOnStop = nil
+                    continuation.finish()
+                }
+                do {
+                    let outcome = try await Self.awaitConnectionEvents(
+                        connection: connection,
+                        deadline: deadline,
+                        logger: logger,
+                        initialLastError: lastError,
+                        events: events,
+                        continuation: continuation,
+                        stoppedError: MCPError.connectionClosed
+                    )
+                    // A disconnect() can run while a terminal event is already buffered in the stream;
+                    // do not mark the transport connected or report an NWError/timeout after stop.
+                    guard !isStopping else {
+                        connection.cancel()
+                        throw MCPError.connectionClosed
+                    }
+                    return outcome
+                } catch is CancellationError where isStopping {
                     connection.cancel()
                     throw MCPError.connectionClosed
                 }
-                return outcome
-            } catch is CancellationError where isStopping {
-                connection.cancel()
-                throw MCPError.connectionClosed
             }
         }
 
-        /// Shared `NWConnection` dial-attempt driver used by both initial `connect()` (via
-        /// ``attempt(until:)``, inheriting actor isolation so `wakeOnStop`, `stateUpdateHandler`,
-        /// and `start(queue:)` execute in one actor turn) and background reconnection (via
-        /// ``awaitReconnectAttempt``, running nonisolated with `isolation: nil` so `self` is
-        /// never retained).
-        private static func driveConnectionAttempt(
+        /// Synchronously installs `stateUpdateHandler`, inspects the current `connection.state`,
+        /// and calls `start(queue:)` if `.setup`. Always called on the `NetworkTransport` actor
+        /// so `start(queue:)` never races with `disconnect()`, `deinit`, or cancellation handlers.
+        private static func startConnectionAttempt(
             connection: any NetworkConnectionProtocol,
             queue: DispatchQueue,
+            logger: Logger
+        ) -> StartedAttempt {
+            let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
+            connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
+
+            // Inspect the connection's current state after installing `stateUpdateHandler`
+            // so no concurrent transition is missed: an already-`.cancelled`, `.failed`,
+            // or `.ready` `NWConnection` does not re-fire `stateUpdateHandler` on `start()`.
+            // An already-`.preparing` or `.waiting` connection was already started, so wait
+            // on its state updates without calling `start(queue:)` a second time.
+            switch connection.state {
+            case .ready:
+                connection.stateUpdateHandler = nil
+                continuation.finish()
+                return .immediate(.ready, connection: connection)
+
+            case .failed(let error):
+                connection.stateUpdateHandler = nil
+                continuation.finish()
+                logger.debug("Connection already failed", metadata: ["error": "\(LogRedaction.error(error))"])
+                return .immediate(.failed(error), connection: connection)
+
+            case .cancelled:
+                connection.stateUpdateHandler = nil
+                continuation.finish()
+                logger.debug("Connection already cancelled")
+                return .alreadyCancelled
+
+            case .waiting(let error):
+                return .pending(
+                    connection: connection,
+                    events: events,
+                    continuation: continuation,
+                    lastError: error
+                )
+
+            case .preparing:
+                return .pending(
+                    connection: connection,
+                    events: events,
+                    continuation: continuation,
+                    lastError: nil
+                )
+
+            case .setup:
+                connection.start(queue: queue)
+                return .pending(
+                    connection: connection,
+                    events: events,
+                    continuation: continuation,
+                    lastError: nil
+                )
+
+            @unknown default:
+                connection.start(queue: queue)
+                return .pending(
+                    connection: connection,
+                    events: events,
+                    continuation: continuation,
+                    lastError: nil
+                )
+            }
+        }
+
+        /// Awaits state transitions on an already-started connection until `.ready`, `.failed`,
+        /// `deadline`, or cancellation. Inherits caller isolation so `attempt(until:)` stays on
+        /// the actor while `awaitReconnectAttempt` passes `isolation: nil` to avoid retaining `self`.
+        private static func awaitConnectionEvents(
+            connection: any NetworkConnectionProtocol,
             deadline: ContinuousClock.Instant,
             logger: Logger,
+            initialLastError: NWError?,
             events: AsyncStream<ConnectEvent>,
             continuation: AsyncStream<ConnectEvent>.Continuation,
             stoppedError: any Swift.Error,
             isolation: isolated (any Actor)? = #isolation
         ) async throws -> AttemptOutcome {
-            connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
             let timer = Self.signal(.deadline, to: continuation, at: deadline)
             defer {
                 timer.cancel()
@@ -728,47 +851,7 @@ import Logging
                 continuation.finish()
             }
 
-            // Inspect the connection's current state after installing `stateUpdateHandler`
-            // so no concurrent transition is missed: an already-`.cancelled`, `.failed`,
-            // or `.ready` `NWConnection` does not re-fire `stateUpdateHandler` on `start()`.
-            // An already-`.preparing` or `.waiting` connection was already started, so wait
-            // on its state updates without calling `start(queue:)` a second time.
-            var lastError: NWError?
-            switch connection.state {
-            case .ready:
-                guard !Task.isCancelled else {
-                    connection.cancel()
-                    throw CancellationError()
-                }
-                return .ready
-
-            case .failed(let error):
-                guard !Task.isCancelled else {
-                    connection.cancel()
-                    throw CancellationError()
-                }
-                logger.debug("Connection already failed", metadata: ["error": "\(LogRedaction.error(error))"])
-                return .failed(error)
-
-            case .cancelled:
-                logger.debug("Connection already cancelled")
-                throw MCPError.connectionClosed
-
-            case .waiting(let error):
-                lastError = error
-
-            case .preparing:
-                break
-
-            case .setup:
-                guard !Task.isCancelled else { throw CancellationError() }
-                connection.start(queue: queue)
-
-            @unknown default:
-                guard !Task.isCancelled else { throw CancellationError() }
-                connection.start(queue: queue)
-            }
-
+            var lastError = initialLastError
             for await event in events {
                 switch event {
                 case .state(let state):
@@ -1114,9 +1197,14 @@ import Logging
 
         private static func prepareReconnectAttempt(
             on weakSelf: WeakTransport
-        ) async -> (any NetworkConnectionProtocol)? {
+        ) async -> StartedAttempt? {
             guard let transport = weakSelf.value else { return nil }
             return await transport.prepareReconnectAttempt()
+        }
+
+        private static func noteReconnectBackoff(on weakSelf: WeakTransport) async {
+            guard let transport = weakSelf.value else { return }
+            await transport.noteReconnectBackoff()
         }
 
         private static func completeReconnect(
@@ -1124,6 +1212,14 @@ import Logging
         ) async -> (any NetworkConnectionProtocol)? {
             guard let transport = weakSelf.value else { return nil }
             return await transport.completeReconnect()
+        }
+
+        private static func giveUpReconnect(
+            lastError: NWError?,
+            on weakSelf: WeakTransport
+        ) async -> any Swift.Error {
+            guard let transport = weakSelf.value else { return CancellationError() }
+            return await transport.giveUpReconnect(lastError: lastError)
         }
 
         private static func failReconnect(
@@ -1134,14 +1230,6 @@ import Logging
             await transport.failReconnect(with: error)
         }
 
-        private static func failReconnectWithTimeout(
-            lastError: NWError?,
-            on weakSelf: WeakTransport
-        ) async {
-            guard let transport = weakSelf.value else { return }
-            await transport.failReconnectWithTimeout(lastError: lastError)
-        }
-
         /// Drives reconnection backoff and dialing without holding a strong reference to `self`,
         /// so dropping the transport while reconnecting triggers `deinit` immediately.
         private static func runReconnect(
@@ -1150,82 +1238,39 @@ import Logging
         ) async -> (any NetworkConnectionProtocol)? {
             do {
                 let firstDelay = plan.reconnection.jitteredBackoffDelay(forAttempt: 1)
+                await noteReconnectBackoff(on: weakSelf)
                 try await sleepForReconnect(firstDelay, until: plan.deadline)
-            } catch {
-                return nil
-            }
-            guard !Task.isCancelled else { return nil }
-            guard ContinuousClock.now < plan.deadline else {
-                await failReconnectWithTimeout(lastError: plan.initialError, on: weakSelf)
-                return nil
-            }
+                guard !Task.isCancelled else { return nil }
+                guard ContinuousClock.now < plan.deadline else {
+                    throw await giveUpReconnect(lastError: plan.initialError, on: weakSelf)
+                }
 
-            var failedAttempts = 0
-            var lastError: NWError?
-            while !Task.isCancelled {
-                let outcome: AttemptOutcome
-                do {
-                    guard let attemptConnection = await prepareReconnectAttempt(on: weakSelf) else {
-                        return nil
-                    }
-                    guard !Task.isCancelled else {
-                        attemptConnection.cancel()
-                        return nil
-                    }
-                    do {
-                        outcome = try await awaitReconnectAttempt(
-                            connection: attemptConnection,
-                            queue: plan.queue,
+                try await runDialLoop(
+                    until: plan.deadline,
+                    reconnection: plan.reconnection,
+                    logger: plan.logger,
+                    isolation: nil,
+                    attemptOnce: {
+                        try await awaitReconnectAttempt(
                             deadline: plan.deadline,
-                            logger: plan.logger
+                            logger: plan.logger,
+                            on: weakSelf
                         )
-                    } catch {
-                        attemptConnection.cancel()
-                        guard !Task.isCancelled else { return nil }
-                        await failReconnect(with: error, on: weakSelf)
-                        return nil
+                    },
+                    sleepBackoff: { delay, deadline in
+                        await noteReconnectBackoff(on: weakSelf)
+                        try await sleepForReconnect(delay, until: deadline)
+                    },
+                    giveUp: { lastError in
+                        throw await giveUpReconnect(lastError: lastError, on: weakSelf)
                     }
-                    if case .failed = outcome {
-                        // Release the failed connection before backing off.
-                        attemptConnection.cancel()
-                    }
-                }
-
-                switch outcome {
-                case .ready:
-                    return await completeReconnect(on: weakSelf)
-
-                case .timedOut(let waitingError):
-                    await failReconnectWithTimeout(lastError: waitingError ?? lastError, on: weakSelf)
-                    return nil
-
-                case .failed(let error):
-                    lastError = error
-                    failedAttempts += 1
-                    guard failedAttempts < plan.reconnection.maximumAttempts else {
-                        await failReconnect(with: error, on: weakSelf)
-                        return nil
-                    }
-                    plan.logger.debug(
-                        "Connection failed; retrying on a new connection",
-                        metadata: [
-                            "error": "\(LogRedaction.error(error))",
-                            "attempt": "\(failedAttempts)/\(plan.reconnection.maximumAttempts)",
-                        ])
-                    do {
-                        let delay = plan.reconnection.jitteredBackoffDelay(forAttempt: failedAttempts)
-                        try await sleepForReconnect(delay, until: plan.deadline)
-                    } catch {
-                        return nil
-                    }
-                    guard !Task.isCancelled else { return nil }
-                    guard ContinuousClock.now < plan.deadline else {
-                        await failReconnectWithTimeout(lastError: lastError, on: weakSelf)
-                        return nil
-                    }
-                }
+                )
+                return await completeReconnect(on: weakSelf)
+            } catch {
+                guard !Task.isCancelled else { return nil }
+                await failReconnect(with: error, on: weakSelf)
+                return nil
             }
-            return nil
         }
 
         private static func sleepForReconnect(
@@ -1235,30 +1280,58 @@ import Logging
             try await Task.sleep(until: min(Self.deadline(after: delay), deadline), clock: .continuous)
         }
 
-        /// Starts `connection` and waits until it is ready, fails, or `deadline` passes,
-        /// cancelling `connection` immediately if the receive loop task is cancelled.
+        /// Starts a fresh reconnect connection on the actor and awaits its state updates off-actor,
+        /// cancelling it immediately if the receive loop task is cancelled.
         private static func awaitReconnectAttempt(
-            connection: any NetworkConnectionProtocol,
-            queue: DispatchQueue,
             deadline: ContinuousClock.Instant,
-            logger: Logger
+            logger: Logger,
+            on weakSelf: WeakTransport
         ) async throws -> AttemptOutcome {
-            let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
-            return try await withTaskCancellationHandler {
-                try await driveConnectionAttempt(
-                    connection: connection,
-                    queue: queue,
-                    deadline: deadline,
-                    logger: logger,
-                    events: events,
-                    continuation: continuation,
-                    stoppedError: CancellationError(),
-                    isolation: nil
-                )
-            } onCancel: {
-                connection.cancel()
-                continuation.yield(.stopped)
-                continuation.finish()
+            guard let started = await prepareReconnectAttempt(on: weakSelf) else {
+                throw CancellationError()
+            }
+            switch started {
+            case .immediate(let outcome, let connection):
+                guard !Task.isCancelled else {
+                    connection.cancel()
+                    throw CancellationError()
+                }
+                if case .failed = outcome {
+                    connection.cancel()
+                }
+                return outcome
+
+            case .alreadyCancelled:
+                throw MCPError.connectionClosed
+
+            case .pending(let connection, let events, let continuation, let lastError):
+                let outcome: AttemptOutcome
+                do {
+                    outcome = try await withTaskCancellationHandler {
+                        try await awaitConnectionEvents(
+                            connection: connection,
+                            deadline: deadline,
+                            logger: logger,
+                            initialLastError: lastError,
+                            events: events,
+                            continuation: continuation,
+                            stoppedError: CancellationError(),
+                            isolation: nil
+                        )
+                    } onCancel: {
+                        connection.cancel()
+                        continuation.yield(.stopped)
+                        continuation.finish()
+                    }
+                } catch {
+                    connection.cancel()
+                    throw error
+                }
+                if case .failed = outcome {
+                    // Release the failed connection before backing off.
+                    connection.cancel()
+                }
+                return outcome
             }
         }
 
@@ -1268,15 +1341,21 @@ import Logging
             return connection
         }
 
-        /// Replaces the used connection with a fresh one for the next reconnect dial attempt.
-        private func prepareReconnectAttempt() -> (any NetworkConnectionProtocol)? {
+        /// Records entry into a reconnect backoff sleep for deterministic test synchronization.
+        private func noteReconnectBackoff() {
+            reconnectBackoffCount &+= 1
+        }
+
+        /// Replaces the used connection with a fresh one, installs its `stateUpdateHandler`, and
+        /// starts it synchronously on the actor so `start(queue:)` cannot race with `cancel()`.
+        private func prepareReconnectAttempt() -> StartedAttempt? {
             guard !isStopping, !Task.isCancelled else { return nil }
             if connectionUsed {
                 connection.cancel()
                 replaceConnection()
             }
             connectionUsed = true
-            return connection
+            return Self.startConnectionAttempt(connection: connection, queue: queue, logger: logger)
         }
 
         /// Marks the transport connected after a reconnect dial becomes ready.
@@ -1293,21 +1372,18 @@ import Logging
             return connection
         }
 
+        /// Cancels the connection and logs the timeout reason when reconnection exceeds `connectTimeout`.
+        private func giveUpReconnect(lastError: NWError?) -> any Swift.Error {
+            guard !isStopping else { return MCPError.connectionClosed }
+            return giveUp(lastError: lastError)
+        }
+
         /// Finishes the receive stream after reconnection fails with `error`.
         private func failReconnect(with error: any Swift.Error) {
             isReconnecting = false
             guard !isStopping else { return }
             logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
             finishReceiving(throwing: (error as? MCPError) ?? MCPError.transportError(error))
-        }
-
-        /// Finishes the receive stream after reconnection exceeds `connectTimeout`.
-        private func failReconnectWithTimeout(lastError: NWError?) {
-            isReconnecting = false
-            guard !isStopping else { return }
-            let error = giveUp(lastError: lastError)
-            logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
-            finishReceiving(throwing: MCPError.transportError(error))
         }
 
         /// Ends the connection for good: cancels it and finishes the receive stream with `error`.
@@ -1360,8 +1436,7 @@ import Logging
                         deadline: deadline,
                         initialError: error as? NWError,
                         reconnection: reconnection,
-                        logger: logger,
-                        queue: queue
+                        logger: logger
                     )
                 )
             }

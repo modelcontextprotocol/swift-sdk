@@ -362,6 +362,10 @@ struct InMemoryTransportTests {
             droppedClientStream = await client.receive()
             server = serverEnd
         }
+        let dropDeadline = ContinuousClock.now + .seconds(30)
+        while weakClient != nil && ContinuousClock.now < dropDeadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(weakClient == nil)
 
         // The dropped unconnected end's own receive() stream finishes cleanly while server stays open.
@@ -454,12 +458,23 @@ struct InMemoryTransportTests {
         }
         _ = try? await consumer.value
 
+        let clientStream = await client.receive()
         // First and all subsequent sends must throw MCPError.connectionClosed (never silently drop).
         for i in 1...3 {
             await #expect(throws: MCPError.connectionClosed) {
                 try await client.send(Data("after-terminate-\(i)".utf8))
             }
         }
+        // Terminating the peer's stream closes the whole pair: peer sends fail and sender's
+        // receive() stream terminates with MCPError.connectionClosed.
+        await #expect(throws: MCPError.connectionClosed) {
+            try await server.send(Data("peer-after-terminate".utf8))
+        }
+        let clientEnded = await outcome(within: .seconds(30)) {
+            for try await _ in clientStream {}
+        }
+        #expect(!clientEnded.didTimeOut)
+        #expect(clientEnded.mcpError == .connectionClosed)
 
         await client.disconnect()
         await server.disconnect()
@@ -492,6 +507,10 @@ struct InMemoryTransportTests {
             let unpaired = InMemoryTransport()
             weakUnpaired = unpaired
             droppedStream = await unpaired.receive()
+        }
+        let unpairedDeadline = ContinuousClock.now + .seconds(30)
+        while weakUnpaired != nil && ContinuousClock.now < unpairedDeadline {
+            try await Task.sleep(for: .milliseconds(5))
         }
         #expect(weakUnpaired == nil)
         let droppedEnded = await outcome(within: .seconds(30)) {

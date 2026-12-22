@@ -1133,11 +1133,20 @@ struct FileDescriptorLeakTests {
             let listenerPort = Int(listener.port.rawValue)
             let baselineListenerSockets = Self.openLocalSockets(onPort: listenerPort)
 
-            func oneDropCycle(verifyActiveSocket: Bool = false) async throws -> WeakBox<NetworkTransport> {
+            func oneDropCycle(
+                verifyActiveSocket: Bool = false
+            ) async throws -> (weakTransport: WeakBox<NetworkTransport>, receiveLoop: Task<Void, Never>) {
                 let conn = NWConnection(host: .ipv4(.loopback), port: listener.port, using: .tcp)
                 let transport = NetworkTransport(connection: conn)
                 let weakRef = WeakBox(transport)
                 try await transport.connect()
+                let receiveLoop = try #require(await transport.receiveLoopTask)
+                // Exchange a real JSON-RPC ping so `runReceiveLoop` processes a live TCP frame
+                // and returns to a pending `NWConnection.receive(...)` before dropping `transport`.
+                var iterator = (await transport.receive()).makeAsyncIterator()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                let reply = try await iterator.next()
+                #expect(reply != nil)
                 if verifyActiveSocket {
                     let observed = await eventually(within: .seconds(30)) {
                         Self.openClientSockets(toPort: listenerPort) >= 1
@@ -1149,11 +1158,11 @@ struct FileDescriptorLeakTests {
                         "Expected port-scoped socket counters to observe active client and server NWConnection sockets on port \(listenerPort)")
                 }
                 // Deliberately drop without calling `transport.disconnect()` or `conn.cancel()`.
-                return weakRef
+                return (weakRef, receiveLoop)
             }
 
             do {
-                var dropped: [WeakBox<NetworkTransport>] = []
+                var dropped: [(weakTransport: WeakBox<NetworkTransport>, receiveLoop: Task<Void, Never>)] = []
                 dropped.reserveCapacity(35)
                 dropped.append(try await oneDropCycle(verifyActiveSocket: true))
                 for _ in 1..<35 {
@@ -1162,12 +1171,20 @@ struct FileDescriptorLeakTests {
 
                 let droppedSnapshot = dropped
                 let allReleased = await eventually(within: .seconds(30)) {
-                    droppedSnapshot.allSatisfy { $0.object == nil }
+                    droppedSnapshot.allSatisfy { $0.weakTransport.object == nil }
                 }
-                let retained = droppedSnapshot.count { $0.object != nil }
+                let retained = droppedSnapshot.count { $0.weakTransport.object != nil }
                 #expect(
                     allReleased,
                     "Expected all 35 dropped NetworkTransport instances to deallocate without disconnect(), retained=\(retained)")
+
+                let loopsEnded = await outcome(within: .seconds(30)) {
+                    for entry in droppedSnapshot {
+                        await entry.receiveLoop.value
+                    }
+                }
+                #expect(!loopsEnded.didTimeOut, "Dropped NetworkTransport receiveLoopTasks did not exit within timeout")
+                #expect(loopsEnded.error == nil)
 
                 let drained = await listener.drainTasks(cancel: false)
                 #expect(drained, "Server connection tasks did not finish after 35 dropped NetworkTransport cycles")
