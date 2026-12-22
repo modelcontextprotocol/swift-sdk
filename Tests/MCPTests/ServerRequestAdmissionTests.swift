@@ -387,6 +387,83 @@ struct ServerRequestAdmissionTests {
         _ = try await reply("outside", from: transport)
     }
 
+    private func finishInputDuringSend(_ transport: AdmissionTransport, server: Server) async throws {
+        await transport.finishInbound()
+        // Observe EOF before releasing any writes. A premature loop exit is a failure too.
+        try #require(await eventually {
+            if await server.isEndingLoop { return true }
+            return await !server.isRunning
+        })
+        #expect(await server.isEndingLoop)
+    }
+
+    @Test("Graceful EOF drains admitted replies but discards queued requests", arguments: [false, true])
+    func eofDrainsAdmittedReplies(stateless: Bool) async throws {
+        let (server, transport, gate) = try await fixture(limit: 2, queued: 1)
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        await server.setErrorReplyDrainTimeout(.seconds(60))
+        await gate.open()
+        await transport.block(allResponses: true)
+        try await transport.feed(request("ordinary", stateless: stateless))
+        try await transport.feed(request("unknown", method: "unknown/method", stateless: stateless))
+        try await transport.feed(request("queued", stateless: stateless))
+        try #require(await eventually { await transport.blockedSendCount == 2 })
+        try #require(await eventually { await server.queuedApplicationRequestCount == 1 })
+
+        try await finishInputDuringSend(transport, server: server)
+        await transport.unblock()
+        try await server.waitUntilFinished()
+
+        #expect(await gate.names == ["ordinary"])
+        #expect(await transport.messages.count == 2)
+        expectWire(try #require(await transport.reply("ordinary")), matches: ["result": ["name": "ordinary"]])
+        expectWire(try #require(await transport.reply("unknown")), matches: ["error": ["code": -32601]])
+        #expect(await server.queuedApplicationRequestCount == 0)
+    }
+
+    @Test("Graceful EOF drains a batch and a standalone ping already being sent")
+    func eofDrainsBatchAndPing() async throws {
+        let (server, transport, gate) = try await fixture(queued: 1)
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        await server.setErrorReplyDrainTimeout(.seconds(60))
+        await gate.open()
+        await transport.block(allResponses: true)
+        try await transport.feed(.array([request("a"), request("b")]))
+        try await transport.feed(request("ping", method: Ping.name))
+        try #require(await eventually { await transport.blockedSendCount == 2 })
+
+        try await finishInputDuringSend(transport, server: server)
+        await transport.unblock()
+        try await server.waitUntilFinished()
+
+        let batch = try #require(await transport.batch())
+        #expect(batch.compactMap { $0.objectValue?["id"]?.stringValue } == ["a", "b"])
+        #expect(batch.allSatisfy { $0.objectValue?["result"] != nil })
+        #expect(await transport.reply("ping")?.objectValue?["result"] != nil)
+    }
+
+    @Test("Timeout or concurrent stop cancels a stalled admitted send on EOF", arguments: [false, true])
+    func eofCancelsStalledReply(stop: Bool) async throws {
+        let (server, transport, gate) = try await fixture()
+        await AdmissionCleanup.actions?.append { await transport.unblock(); await gate.open(); await server.stop() }
+        await server.setErrorReplyDrainTimeout(stop ? .seconds(60) : .zero)
+        await gate.open()
+        await transport.block(allResponses: true)
+        try await transport.feed(request("blocked"))
+        try #require(await eventually { await transport.blockedSendCount == 1 })
+
+        if stop {
+            try await finishInputDuringSend(transport, server: server)
+            await server.stop()
+        } else {
+            await transport.finishInbound()
+        }
+        try #require(await eventually { await !server.isRunning })
+        try await server.waitUntilFinished()
+        #expect(await eventually { await transport.blockedSendCount == 0 })
+        #expect(await transport.messages.isEmpty)
+    }
+
     @Test("EOF and stop discard queued work; old completion cannot release a restarted connection's slot",
           arguments: [false, true])
     func generationCleanup(eof: Bool) async throws {

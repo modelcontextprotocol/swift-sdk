@@ -47,6 +47,13 @@ Receiving responses and cancellation never waits for an application or ping slot
 
 `subscriptions/listen` occupies an application slot during setup, then releases it once the
 listener is registered. Its long-lived task and ID remain governed by subscription limits.
-Shutdown discards the FIFO and cancels active work while allowing existing subscription
-teardown. A new connection receives fresh accounting; old tasks cannot mutate it. This does
-not force non-cooperative application code to exit or impose a process shutdown deadline.
+
+On normal input EOF the server discards the FIFO and cancels unfinished handlers. A peer
+may still be reading output. Admitted replies already in `Transport.send`, including batch
+replies, share the error queue's bounded drain interval. The server tracks these sends by
+execution token because the peer may have reused the request ID. Expiry requests cancellation
+without waiting again. Explicit stop and fatal receive errors cancel these sends immediately.
+Open listeners retain their separate teardown path.
+
+A new connection starts with fresh accounting. A late completion cannot release a new slot.
+Cancellation remains cooperative and does not impose a process shutdown deadline.

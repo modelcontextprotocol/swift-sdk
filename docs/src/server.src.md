@@ -59,6 +59,8 @@ With admission enabled, standalone ping requests and ping-only batches use a sep
 
 Cancelling a queued request removes it before its handler starts. Cancelling running work suppresses its response but retains its execution slot until the handler actually exits. A single response blocked on output also retains its slot. Completed batch items release their execution slots so a batch larger than the concurrency limit can finish; the final delivery retains a slot until its aggregate response is sent. Ordinary request and batch IDs are released before response sending begins, so a client can reuse an ID as soon as it receives the response; execution slots remain held until sending finishes.
 
+With admission enabled, a normal end of input (for example, stdin EOF) gives replies already being sent and queued error replies one shared interval to finish. This includes batch responses. The server cancels unfinished handlers and discards queued requests. An explicit `stop()` or a fatal receive error skips this wait.
+
 An open `subscriptions/listen` stream releases its application slot after setup and continues under `maximumSubscriptionStreams` and `maximumSubscriptionStreamsPerPrincipal`. Stop, EOF, and restart discard queued work and isolate the old connection's completions from the new connection. Cancellation is cooperative: transport receive buffers, arbitrary handler allocations, batch response sizes, and host process deadlines are outside these limits. Non-cooperative handlers can outlive a stopped connection; a new connection starts fresh accounting. Batch item and response-byte budgets are deferred to a follow-up change.
 
 ### How the server tells the eras apart
