@@ -5,16 +5,23 @@ import Logging
 struct ToolRegistry: Sendable {
     struct Entry: Sendable {
         let id: UInt64
-        let tool: Tool
+        var tool: Tool
         let toolInfo: Server.ToolInfo
         let hasHeaderAnnotation: Bool
         let handler: @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     }
 
+    struct ListCacheKey: Hashable, Sendable {
+        let isStateless: Bool
+        let stripExecution: Bool
+    }
+
     private var nextID: UInt64 = 0
+    private(set) var generation: UInt64 = 0
     private var order: [ExactString] = []
     private var entries: [ExactString: Entry] = [:]
     private var toolsWithHeaderAnnotations = 0
+    private var cachedListResults: [ListCacheKey: Data] = [:]
 
     var isEmpty: Bool { entries.isEmpty }
 
@@ -25,11 +32,29 @@ struct ToolRegistry: Sendable {
         order.compactMap { entries[$0]?.tool }
     }
 
+    var orderedEntries: [Entry] {
+        order.compactMap { entries[$0] }
+    }
+
+    func cachedListResult(for key: ListCacheKey) -> Data? {
+        cachedListResults[key]
+    }
+
+    mutating func storeCachedListResult(_ data: Data, for key: ListCacheKey) {
+        cachedListResults[key] = data
+    }
+
+    mutating func clearListCache() {
+        cachedListResults.removeAll(keepingCapacity: true)
+    }
+
     mutating func register(
         _ tool: Tool,
         handler: @escaping @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     ) -> UInt64 {
         nextID &+= 1
+        generation &+= 1
+        cachedListResults.removeAll(keepingCapacity: true)
         let id = nextID
         let key = ExactString(tool.name)
         if let existing = entries[key] {
@@ -61,6 +86,8 @@ struct ToolRegistry: Sendable {
         let key = ExactString(name)
         guard let existing = entries[key] else { return false }
         if let matchingID, existing.id != matchingID { return false }
+        generation &+= 1
+        cachedListResults.removeAll(keepingCapacity: true)
         if existing.hasHeaderAnnotation {
             toolsWithHeaderAnnotations -= 1
         }

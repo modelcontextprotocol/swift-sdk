@@ -16,6 +16,9 @@ extension Value: RawJSONDecodable {
 
 /// Decodes a wire result and retains the raw value when decoding fails.
 func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self) throws -> T {
+    if T.self == ListTools.Result.self, let result = ListTools.Result(value: value) as? T {
+        return result
+    }
     do {
         return try T(decoding: value)
     } catch {
@@ -24,9 +27,13 @@ func decodeResponseResult<T: Decodable>(_ value: Value, as type: T.Type = T.self
     }
 }
 
-/// Decodes a response's `result` JSON slice directly without materializing an intermediate
-/// `Value` tree. Decoding the `result` slice directly keeps `DecodingError.codingPath`
-/// relative to `result`. Only decodes `Value` on failure to populate `ResultDecodingError`.
+/// Decodes a response's `result` JSON slice directly.
+///
+/// `RawJSONDecodable` types (`Value`, `CallTool.Result`) and `ListTools.Result` use the
+/// zero-throw `MCPJSON.parseValue(_:enclosingDepth:)` fast path (falling back to `decoder`
+/// on edge cases); all other types decode directly via `decoder` without materializing an
+/// intermediate `Value` tree unless decoding fails, keeping `DecodingError.codingPath`
+/// relative to `result` and populating `ResultDecodingError.rawResult` only on error.
 func decodeResponseResult<T: Decodable>(
     fromResultData data: Data, as type: T.Type = T.self, using decoder: JSONDecoder = MCPJSON.makeDecoder()
 ) throws -> T {
@@ -37,13 +44,26 @@ func decodeResponseResult<T: Decodable>(
     {
         return decoded
     }
+    var predecodedValue: Value?
+    var fastValueParseFailed = T.self == Value.self
+    if T.self == ListTools.Result.self {
+        if let predecoded = MCPJSON.parseValue(data, enclosingDepth: 1) {
+            if let result = ListTools.Result(value: predecoded) as? T {
+                return result
+            }
+            predecodedValue = predecoded
+        } else {
+            fastValueParseFailed = true
+        }
+    }
     do {
         return try Value.withDecodingDepthOffset(1) {
             try decoder.decode(T.self, from: data)
         }
     } catch {
         let rawResult =
-            MCPJSON.parseValue(data, enclosingDepth: 1)
+            predecodedValue
+            ?? (fastValueParseFailed ? nil : MCPJSON.parseValue(data, enclosingDepth: 1))
             ?? (try? Value.withDecodingDepthOffset(1) {
                 try decoder.decode(Value.self, from: data)
             })

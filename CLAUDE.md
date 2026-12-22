@@ -71,8 +71,13 @@ scripts/ci-linux.sh fuzz
     `PlainObjectMetaParameters` must **never** encode a `_meta` key of their own) with `mergingMeta`
     (`Messages.swift`); `RawJSONDecodable` (`PendingRequest.swift`, `Tools.swift`) and
     `RawJSONRequestDecodable` (`Messages.swift`, `Tools.swift`, `MCPJSON.swift`) with standard
-    `Codable` decoding; and `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`,
-    `Server.swift`) with `MCPRequestHeaders.parameters(in:)`.
+    `Codable` decoding; `ListTools.Result(value:)` / `Tool(value:)` / `Tool.Annotations(value:)` /
+    `Icon(value:)` (`Tools.swift`, `Icon.swift`) with their `Codable` initializers, `CodingKeys`,
+    and `Duration.decodeWireMilliseconds`/`decodeCacheScope`; `Server.handleListToolsDirectly` /
+    `ToolRegistry.ListCacheKey` (`Server.swift`, `Server+Tools.swift`) sharing
+    `Server.postProcessListedTools` with `Server.handleRequest`; and
+    `ToolRegistry.Entry.toolInfo` / `Server.ToolInfo` (`Server+Tools.swift`, `Server.swift`) with
+    `MCPRequestHeaders.parameters(in:)`.
 - `Transport.swift` defines the `Transport` protocol — implementations must be `Actor`s and
   expose `connect()`/`disconnect()`/`send(_:options:)`/`receive()` (an `AsyncThrowingStream<Data, Error>`).
 - `Transports/` holds the concrete transports: `StdioTransport`, `HTTPClientTransport`,

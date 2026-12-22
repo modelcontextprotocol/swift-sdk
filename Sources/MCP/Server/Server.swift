@@ -820,6 +820,8 @@ public actor Server {
     private var undeclaredCapabilityMethods: Set<String> = []
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
+    /// The `toolRegistry.generation` already checked for SEP-986 tool-name warnings on this connection.
+    private var warnedToolRegistryGeneration: UInt64?
 
     /// Runs and keeps tasks; set by ``serveTasks(with:)``.
     private var taskManager: TaskManager?
@@ -1637,6 +1639,8 @@ public actor Server {
         undeclaredCapabilityMethods = []
         clientLogLevel = nil
         toolNameWarnings = ToolNameWarnings()
+        warnedToolRegistryGeneration = nil
+        toolRegistry.clearListCache()
 
         // Their responses can no longer be sent. The requests of this
         // connection are not answered from here on, and those whose handler
@@ -2448,22 +2452,6 @@ public actor Server {
             advertised.tasks = nil
         }
         return advertised
-    }
-
-    /// Removes `execution` from a `tools/list` result: only 2025-11-25 has it.
-    private static func strippingExecution(_ response: Response<AnyMethod>) -> Response<AnyMethod> {
-        guard case .success(let value) = response.result,
-            var object = value.objectValue,
-            let tools = object["tools"]?.arrayValue,
-            tools.contains(where: { $0.objectValue?["execution"] != nil })
-        else { return response }
-        object["tools"] = .array(
-            tools.map { tool in
-                guard var fields = tool.objectValue else { return tool }
-                fields["execution"] = nil
-                return .object(fields)
-            })
-        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     // MARK: - Skills (SEP-2640)
@@ -5236,6 +5224,9 @@ public actor Server {
         let mayUseBuiltInResources =
             !resourceSources.isEmpty
             && (request.method == ReadResource.name || request.method == ListResources.name)
+        let typedListHandler =
+            (sendResponse && request.method == ListTools.name) ? typedListToolsHandler : nil
+        let usesRegistryList = typedListHandler != nil && usesRegistryForListTools
         let canEncodeDirectly =
             sendResponse
             && !mayUseBuiltInResources
@@ -5314,6 +5305,16 @@ public actor Server {
 
                 // Fast path: decode `Request<M>` directly from raw JSON and encode `Response<M>`
                 // directly to JSON bytes without intermediate `Value` materialization.
+                if let typedListHandler {
+                    return try await self.handleListToolsDirectly(
+                        id: request.id,
+                        rawData: rawData,
+                        request: request,
+                        typedHandler: typedListHandler,
+                        usesRegistry: usesRegistryList,
+                        context: context,
+                        statelessAnnotation: statelessAnnotation)
+                }
                 if canEncodeDirectly {
                     return try await handler.callEncoding(
                         rawData: rawData,
@@ -5354,13 +5355,8 @@ public actor Server {
                     )
                 }
                 if request.method == ListTools.name {
-                    await self.warnAboutToolNames(in: response)
-                    if handlerContext.isStateless {
-                        response = await self.droppingInvalidHeaderTools(response)
-                    }
-                    if handlerContext.profile?.taskGeneration != .v1 {
-                        response = Self.strippingExecution(response)
-                    }
+                    response = self.postProcessListToolsResponse(
+                        response, policy: ListToolsPostProcessing(context: handlerContext))
                 }
                 return .any(annotate(response))
             } catch is CancellationError {
@@ -5706,47 +5702,220 @@ public actor Server {
 
     private static let maxToolListPages = 100
 
+    private static let listResponsePrefix = Data(#"{"id":"#.utf8)
+    private static let listResponseMiddle = Data(#","jsonrpc":"2.0","result":"#.utf8)
+    private static let listResponseSuffix = Data("}".utf8)
+
+    /// Assembles a sorted-key JSON-RPC 2.0 success response around pre-encoded `resultData`.
+    private static func wrapSortedJSONRPCResult(id: ID, resultData: Data) -> Data {
+        let idBytes = MCPJSON.encodeID(id)
+        var data = Data()
+        data.reserveCapacity(
+            listResponsePrefix.count + idBytes.count + listResponseMiddle.count
+                + resultData.count + listResponseSuffix.count)
+        data.append(listResponsePrefix)
+        data.append(idBytes)
+        data.append(listResponseMiddle)
+        data.append(resultData)
+        data.append(listResponseSuffix)
+        return data
+    }
+
+    /// Handles a typed `tools/list` request directly without `Value` materialization,
+    /// using `ToolRegistry`'s pre-encoded result cache when serving registered tools without a cursor.
+    private func handleListToolsDirectly(
+        id: ID,
+        rawData: Data?,
+        request: AnyRequest,
+        typedHandler: @Sendable (ListTools.Parameters, HandlerContext) async throws -> ListTools.Result,
+        usesRegistry: Bool,
+        context: HandlerContext,
+        statelessAnnotation: StatelessResponseAnnotation?
+    ) async throws -> EncodedHandlerResponse {
+        let typedRequest = try RequestHandlerBox<HandlerContext>.decodeTypedRequest(
+            ListTools.self, rawData: rawData, request: request, using: decoder)
+
+        let policy = ListToolsPostProcessing(context: context)
+
+        if usesRegistry && typedRequest.params.cursor == nil {
+            let currentGeneration = toolRegistry.generation
+            let cacheKey = ToolRegistry.ListCacheKey(
+                isStateless: context.isStateless,
+                stripExecution: policy.stripExecution)
+            let resultData: Data
+            if let cached = toolRegistry.cachedListResult(for: cacheKey) {
+                resultData = cached
+            } else {
+                let needsNameWarning = warnedToolRegistryGeneration != currentGeneration
+                let checkRegistryHeaders = policy.dropInvalidHeaderTools && toolRegistry.hasAnyHeaderAnnotations
+                let tools = postProcessListedTools(
+                    toolRegistry.orderedEntries,
+                    policy: policy,
+                    warnNames: needsNameWarning,
+                    name: { $0.tool.name },
+                    hasInvalidHeader: { entry in
+                        guard checkRegistryHeaders, case .invalid = entry.toolInfo.headers else { return nil }
+                        return Self.invalidHeaderError(in: entry.tool.inputSchema)
+                    },
+                    hasExecution: { $0.tool.execution != nil },
+                    clearingExecution: { $0.tool.execution = nil }
+                ).items.map(\.tool)
+                if needsNameWarning {
+                    warnedToolRegistryGeneration = currentGeneration
+                }
+                let result = ListTools.Result(tools: tools)
+                // `resultData` is wrapped inside `{"id":...,"jsonrpc":"2.0","result":<resultData>}`,
+                // so count the enclosing `result` container toward `Value.maximumCodingDepth`.
+                resultData = try Value.withEncodingDepthOffset(1) {
+                    if let statelessAnnotation {
+                        try encoder.encode(
+                            StatelessAnnotatedResultBox(
+                                result: result,
+                                serverInfoValue: statelessAnnotation.serverInfoValue,
+                                serverInfoMeta: statelessAnnotation.serverInfoMeta,
+                                cacheHint: statelessAnnotation.effectiveCacheHint))
+                    } else {
+                        try encoder.encode(result)
+                    }
+                }
+                toolRegistry.storeCachedListResult(resultData, for: cacheKey)
+            }
+            return .encoded(Self.wrapSortedJSONRPCResult(id: id, resultData: resultData))
+        }
+
+        var result = try await typedHandler(typedRequest.params, context)
+        let processed = postProcessListedTools(
+            result.tools,
+            policy: policy,
+            name: \.name,
+            hasInvalidHeader: { Self.invalidHeaderError(in: $0.inputSchema) },
+            hasExecution: { $0.execution != nil },
+            clearingExecution: { $0.execution = nil })
+        if processed.modified {
+            result.tools = processed.items
+        }
+        if let statelessAnnotation {
+            let envelope = DirectAnnotatedResponse(
+                id: id,
+                result: result,
+                serverInfoValue: statelessAnnotation.serverInfoValue,
+                serverInfoMeta: statelessAnnotation.serverInfoMeta,
+                cacheHint: statelessAnnotation.effectiveCacheHint)
+            return .encoded(try encoder.encode(envelope))
+        }
+        return .encoded(try encoder.encode(Response<ListTools>(id: id, result: .success(result))))
+    }
+
+    /// Protocol-dependent post-processing policy applied to `tools/list` results.
+    private struct ListToolsPostProcessing {
+        let dropInvalidHeaderTools: Bool
+        let stripExecution: Bool
+
+        init(context: HandlerContext) {
+            self.dropInvalidHeaderTools = context.isStateless
+            self.stripExecution = context.profile?.taskGeneration != .v1
+        }
+    }
+
+    private static func invalidHeaderError(in schema: Value) -> (any Swift.Error)? {
+        do {
+            _ = try MCPRequestHeaders.parameters(in: schema)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private func logInvalidHeaderTool(named name: String, error: any Swift.Error) {
+        logger?.warning(
+            "Tool not listed: invalid x-mcp-header annotation",
+            metadata: [
+                "tool": "\(LogRedaction.peerText(name))",
+                "error": "\(LogRedaction.error(error))",
+            ])
+    }
+
+    /// Applies every `tools/list` post-processing rule (SEP-986 name warnings, SEP-2243
+    /// invalid `x-mcp-header` filtering on stateless requests, and `execution` stripping
+    /// outside 2025-11-25) through one shared helper across typed, cached-registry, and
+    /// `Value`-based paths.
+    private func postProcessListedTools<Element>(
+        _ items: [Element],
+        policy: ListToolsPostProcessing,
+        warnNames: Bool = true,
+        name: (Element) -> String?,
+        hasInvalidHeader: (Element) -> (any Swift.Error)?,
+        hasExecution: (Element) -> Bool,
+        clearingExecution: (inout Element) -> Void
+    ) -> (items: [Element], modified: Bool) {
+        if warnNames {
+            warnAboutToolNames(in: items.compactMap(name))
+        }
+        var result = items
+        var modified = false
+        if policy.dropInvalidHeaderTools {
+            var valid: [Element]?
+            for (index, item) in result.enumerated() {
+                if let error = hasInvalidHeader(item) {
+                    if valid == nil {
+                        valid = Array(result[..<index])
+                    }
+                    logInvalidHeaderTool(named: name(item) ?? "?", error: error)
+                } else {
+                    valid?.append(item)
+                }
+            }
+            if let valid {
+                result = valid
+                modified = true
+            }
+        }
+        if policy.stripExecution, result.contains(where: hasExecution) {
+            for index in result.indices {
+                clearingExecution(&result[index])
+            }
+            modified = true
+        }
+        return (result, modified)
+    }
+
+    /// Applies `postProcessListedTools` to a `Value`-backed `tools/list` response.
+    private func postProcessListToolsResponse(
+        _ response: Response<AnyMethod>,
+        policy: ListToolsPostProcessing
+    ) -> Response<AnyMethod> {
+        guard case .success(let value) = response.result,
+            var object = value.objectValue,
+            let tools = object[ListTools.Result.CodingKeys.tools.rawValue]?.arrayValue
+        else { return response }
+        let processed = postProcessListedTools(
+            tools,
+            policy: policy,
+            name: { $0.objectValue?[Tool.CodingKeys.name.rawValue]?.stringValue },
+            hasInvalidHeader: { tool in
+                Self.invalidHeaderError(
+                    in: tool.objectValue?[Tool.CodingKeys.inputSchema.rawValue] ?? .null)
+            },
+            hasExecution: { $0.objectValue?[Tool.CodingKeys.execution.rawValue] != nil },
+            clearingExecution: { tool in
+                guard var fields = tool.objectValue else { return }
+                fields[Tool.CodingKeys.execution.rawValue] = nil
+                tool = .object(fields)
+            })
+        guard processed.modified else { return response }
+        object[ListTools.Result.CodingKeys.tools.rawValue] = .array(processed.items)
+        return Response(id: response.id, result: Swift.Result.success(.object(object)))
+    }
+
     /// Logs the names in a `tools/list` result that do not have the format
     /// the specification recommends, or that appear more than once in it
     /// (SEP-986), each once. The result is sent unchanged.
-    private func warnAboutToolNames(in response: Response<AnyMethod>) async {
-        guard case .success(let value) = response.result,
-            let tools = value.objectValue?["tools"]?.arrayValue
-        else { return }
-        let names = tools.compactMap { $0.objectValue?["name"]?.stringValue }
+    private func warnAboutToolNames(in names: [String]) {
         for (name, problem) in toolNameWarnings.warnings(for: names, checkDuplicates: true) {
             logger?.warning(
                 "Tool name does not follow the specification (SEP-986): \(problem)",
                 metadata: ["tool": "\(LogRedaction.peerText(name))"])
         }
-    }
-
-    /// Removes tools with invalid `x-mcp-header` annotations from a
-    /// `tools/list` result: clients must ignore them (SEP-2243).
-    private func droppingInvalidHeaderTools(_ response: Response<AnyMethod>) async
-        -> Response<AnyMethod>
-    {
-        guard case .success(let value) = response.result,
-            var object = value.objectValue,
-            let tools = object["tools"]?.arrayValue
-        else { return response }
-        var valid: [Value] = []
-        for tool in tools {
-            do {
-                _ = try MCPRequestHeaders.parameters(in: tool.objectValue?["inputSchema"] ?? .null)
-                valid.append(tool)
-            } catch {
-                logger?.warning(
-                    "Tool not listed: invalid x-mcp-header annotation",
-                    metadata: [
-                        "tool": "\(LogRedaction.peerText(tool.objectValue?["name"]?.stringValue ?? "?"))",
-                        "error": "\(LogRedaction.error(error))",
-                    ])
-            }
-        }
-        guard valid.count != tools.count else { return response }
-        object["tools"] = .array(valid)
-        return Response(id: response.id, result: Swift.Result.success(.object(object)))
     }
 
     /// Dispatches an incoming notification from the receive loop: runs built-in

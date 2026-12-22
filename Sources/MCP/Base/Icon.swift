@@ -92,7 +92,7 @@ public struct Icon: Hashable, Codable, Sendable {
         self.theme = theme
     }
 
-    private enum CodingKeys: String, CodingKey {
+    enum CodingKeys: String, CodingKey, CaseIterable {
         case src, mimeType, sizes, theme
     }
 
@@ -102,5 +102,29 @@ public struct Icon: Hashable, Codable, Sendable {
         mimeType = try container.decodeIfPresent(String.self, forKey: .mimeType)
         sizes = try container.decodeIfPresent([String].self, forKey: .sizes)
         theme = try container.decodeIfPresent(Theme.self, forKey: .theme)
+    }
+
+    /// Fast-path construction from a `Value` tree matching `init(from:)`.
+    /// Returns `nil` when any field has an unexpected type so callers fall back to `JSONDecoder`.
+    init?(value: Value) {
+        guard case .object(let fields) = value,
+            let src = fields[CodingKeys.src.rawValue]?.stringValue,
+            let mimeType = optionalStringField(fields, CodingKeys.mimeType.rawValue),
+            let rawTheme = optionalStringField(fields, CodingKeys.theme.rawValue)
+        else { return nil }
+        let sizes: [String]?
+        if let raw = fields[CodingKeys.sizes.rawValue], raw != .null {
+            guard case .array(let items) = raw else { return nil }
+            var parsed: [String] = []
+            parsed.reserveCapacity(items.count)
+            for item in items {
+                guard let string = item.stringValue else { return nil }
+                parsed.append(string)
+            }
+            sizes = parsed
+        } else {
+            sizes = nil
+        }
+        self.init(src: src, mimeType: mimeType, sizes: sizes, theme: rawTheme.map(Theme.init(rawValue:)))
     }
 }
