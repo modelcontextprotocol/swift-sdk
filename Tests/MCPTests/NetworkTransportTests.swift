@@ -45,6 +45,11 @@ import Testing
         private var holdsSendCompletions = false
         private var heldSendCompletions: [@Sendable (NWError?) -> Void] = []
 
+        /// Receive completions held until `cancel()`, while `holdsReceiveCompletions`
+        private var holdsReceiveCompletions = false
+        private var heldReceiveCompletions:
+            [@Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void] = []
+
         /// The state update handler
         public var stateUpdateHandler: ((@Sendable (NWConnection.State) -> Void))? {
             get { lock.withLock { _stateUpdateHandler } }
@@ -131,22 +136,28 @@ import Testing
                 Data?, NWConnection.ContentContext?, Bool, NWError?
             ) -> Void
         ) {
-            let (state, error, received, closed):
-                (NWConnection.State, Swift.Error?, Received?, Bool) = lock.withLock {
+            let (state, error, received, closed, held):
+                (NWConnection.State, Swift.Error?, Received?, Bool, Bool) = lock.withLock {
                     receives += 1
-                    guard mockState != .cancelled, mockError == nil else {
-                        return (mockState, mockError, nil, false)
+                    let cancelledByHeldMode = cancelRequested && holdsReceiveCompletions
+                    guard !cancelledByHeldMode, mockState != .cancelled, mockError == nil else {
+                        return (cancelledByHeldMode ? .cancelled : mockState, mockError, nil, false, false)
                     }
                     guard !dataToReceive.isEmpty else {
-                        return (mockState, nil, nil, peerClosed)
+                        if !peerClosed && holdsReceiveCompletions {
+                            heldReceiveCompletions.append(completion)
+                            return (mockState, nil, nil, false, true)
+                        }
+                        return (mockState, nil, nil, peerClosed, false)
                     }
                     var received = dataToReceive.removeFirst()
                     if peerClosed && dataToReceive.isEmpty && received.context === Self.streamContext {
                         received.isComplete = true
                     }
-                    return (mockState, nil, received, false)
+                    return (mockState, nil, received, false, false)
                 }
 
+            if held { return }
             if state == .cancelled {
                 completion(nil, nil, true, NWError.posix(POSIXErrorCode.ECANCELED))
                 return
@@ -167,6 +178,16 @@ import Testing
             }
         }
 
+        /// Holds idle `receive` completions until `cancel()` resumes them with `ECANCELED`.
+        func holdReceivesUntilCancelled() {
+            lock.withLock { holdsReceiveCompletions = true }
+        }
+
+        /// Number of currently suspended `receive` completions waiting for `cancel()`.
+        var pendingReceiveCount: Int {
+            lock.withLock { heldReceiveCompletions.count }
+        }
+
         /// The number of times `receive` was called
         var receiveCount: Int {
             lock.withLock { receives }
@@ -174,7 +195,16 @@ import Testing
 
         /// Cancel the connection
         func cancel() {
-            lock.withLock { cancelRequested = true }
+            let heldReceives = lock.withLock {
+                () -> [@Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void] in
+                cancelRequested = true
+                let pending = heldReceiveCompletions
+                heldReceiveCompletions.removeAll()
+                return pending
+            }
+            for completion in heldReceives {
+                completion(nil, nil, true, NWError.posix(POSIXErrorCode.ECANCELED))
+            }
             guard !defersCancellation else { return }
             updateState(.cancelled)
         }
@@ -207,11 +237,20 @@ import Testing
             let newState = NWConnection.State.failed(nwError)
             // Set `mockError` and `mockState` under one lock so `readMessages()` cannot
             // observe `mockError`, call `cancel()`, and have `updateState` overwrite `.cancelled`.
-            let handler = lock.withLock { () -> (@Sendable (NWConnection.State) -> Void)? in
+            let (handler, heldReceives) = lock.withLock {
+                () -> (
+                    (@Sendable (NWConnection.State) -> Void)?,
+                    [@Sendable (Data?, NWConnection.ContentContext?, Bool, NWError?) -> Void]
+                ) in
                 mockError = error
-                guard mockState != .cancelled else { return nil }
+                let pending = heldReceiveCompletions
+                heldReceiveCompletions.removeAll()
+                guard mockState != .cancelled else { return (nil, pending) }
                 mockState = newState
-                return _stateUpdateHandler
+                return (_stateUpdateHandler, pending)
+            }
+            for completion in heldReceives {
+                completion(nil, nil, false, nwError)
             }
             handler?(newState)
         }
@@ -2405,6 +2444,472 @@ import Testing
                 try await cancelledConnect.value
             }
             #expect(mock.isCancelRequested)
+        }
+
+        @Test("Dropping a connected NetworkTransport during empty-read sleep deallocates, cancels connection, and finishes receive()", .timeLimit(.minutes(2)))
+        func testDropDuringEmptyReadSleepReleasesAndFinishesReceive() async throws {
+            let mock = MockNetworkConnection()
+            weak var weakTransport: NetworkTransport?
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            let loop: Task<Void, Never>
+            do {
+                let transport = NetworkTransport(mock)
+                weakTransport = transport
+                stream = await transport.receive()
+                try await transport.connect()
+                loop = try #require(await transport.receiveLoopTask)
+                // Wait until the receive loop has issued an empty read and entered `.sleepThenContinue`.
+                #expect(await eventually(within: .seconds(30)) { mock.receiveCount > 0 })
+            }
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            while weakTransport != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(weakTransport == nil)
+            #expect(await eventually(within: .seconds(30)) { mock.isCancelRequested })
+
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+        }
+
+        @Test("Dropping a connected NetworkTransport while suspended in receive() deallocates, cancels connection, and finishes receive()", .timeLimit(.minutes(2)))
+        func testDropDuringSuspendedReceiveReleasesAndFinishesReceive() async throws {
+            let mock = MockNetworkConnection(defersCancellation: true)
+            mock.holdReceivesUntilCancelled()
+            weak var weakTransport: NetworkTransport?
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            let loop: Task<Void, Never>
+            do {
+                let transport = NetworkTransport(mock)
+                weakTransport = transport
+                stream = await transport.receive()
+                try await transport.connect()
+                loop = try #require(await transport.receiveLoopTask)
+                // Wait until `readOutcome(from:)` is genuinely suspended in `connection.receive(...)`.
+                #expect(await eventually(within: .seconds(30)) { mock.pendingReceiveCount == 1 })
+            }
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            while weakTransport != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(weakTransport == nil, "NetworkTransport was retained across a suspended receive()")
+            #expect(await eventually(within: .seconds(30)) { mock.isCancelRequested })
+
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+        }
+
+        @Test("Dropping a never-connected NetworkTransport leaves its unstarted connection uncancelled and finishes receive()", .timeLimit(.minutes(2)))
+        func testDropUnconnectedTransportLeavesConnectionUncancelled() async throws {
+            let mock = MockNetworkConnection()
+            weak var weakTransport: NetworkTransport?
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            do {
+                let transport = NetworkTransport(mock)
+                weakTransport = transport
+                stream = await transport.receive()
+            }
+            let deadline = ContinuousClock.now + .seconds(30)
+            while weakTransport != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(weakTransport == nil)
+            #expect(!mock.isCancelRequested)
+            #expect(mock.state == .setup)
+
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+        }
+
+        @Test("Dropping a NetworkTransport during reconnect backoff deallocates promptly without waiting for connectTimeout", .timeLimit(.minutes(2)))
+        func testDropDuringReconnectBackoffReleasesPromptly() async throws {
+            weak var weakTransport: NetworkTransport?
+            let made: MadeConnections
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            let loop: Task<Void, Never>
+            do {
+                let (transport, connections) = Self.dialing(
+                    { _ in [.ready] },
+                    connectTimeout: .seconds(120),
+                    reconnection: .init(
+                        isEnabled: true,
+                        maximumAttempts: 5,
+                        initialDelay: .seconds(120),
+                        maximumDelay: .seconds(120),
+                        multiplier: 1.0))
+                weakTransport = transport
+                made = connections
+                let first = try #require(made.latest)
+                first.holdReceivesUntilCancelled()
+                stream = await transport.receive()
+                try await transport.connect()
+                loop = try #require(await transport.receiveLoopTask)
+                #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+                // Trigger failure and wait until `runReconnect` actually enters the 60–120s backoff.
+                first.simulateFailure(error: NWError.posix(.ECONNRESET))
+                #expect(await eventually(within: .seconds(30)) { await transport.reconnectBackoffCount == 1 })
+            }
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            while weakTransport != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(weakTransport == nil, "NetworkTransport was retained across reconnect backoff")
+            #expect(made.count == 1, "Dropped transport should not dial a new connection")
+
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+        }
+
+        @Test("Dropping a NetworkTransport during reconnect dial cancels the dialing connection promptly", .timeLimit(.minutes(2)))
+        func testDropDuringReconnectDialCancelsConnectionPromptly() async throws {
+            weak var weakTransport: NetworkTransport?
+            let made: MadeConnections
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            let loop: Task<Void, Never>
+            do {
+                let (transport, connections) = Self.dialing(
+                    { index in index == 0 ? [.ready] : [.waiting(.posix(.ENETDOWN))] },
+                    defersCancellation: true,
+                    connectTimeout: .seconds(120),
+                    reconnection: .init(
+                        isEnabled: true,
+                        maximumAttempts: 5,
+                        initialDelay: .milliseconds(10),
+                        maximumDelay: .milliseconds(10),
+                        multiplier: 1.0))
+                weakTransport = transport
+                made = connections
+                let first = try #require(made.latest)
+                first.holdReceivesUntilCancelled()
+                stream = await transport.receive()
+                try await transport.connect()
+                loop = try #require(await transport.receiveLoopTask)
+                #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+                first.simulateFailure(error: NWError.posix(.ECONNRESET))
+                // Wait until the second connection has actually entered `.waiting`.
+                #expect(
+                    await eventually(within: .seconds(30)) {
+                        made.count == 2 && made.latest?.state == .waiting(.posix(.ENETDOWN))
+                    })
+            }
+
+            let deadline = ContinuousClock.now + .seconds(30)
+            while weakTransport != nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(weakTransport == nil, "NetworkTransport was retained across reconnect dial")
+            let dialing = try #require(made.latest)
+            #expect(await eventually(within: .seconds(30)) { dialing.isCancelRequested })
+
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+        }
+
+        @Test("disconnect() during reconnect backoff stops reconnecting and closes cleanly", .timeLimit(.minutes(2)))
+        func testDisconnectDuringReconnectBackoffStopsCleanly() async throws {
+            let (transport, made) = Self.dialing(
+                { _ in [.ready] },
+                defersCancellation: true,
+                connectTimeout: .seconds(120),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 5,
+                    initialDelay: .seconds(120),
+                    maximumDelay: .seconds(120),
+                    multiplier: 1.0))
+            let first = try #require(made.latest)
+            first.holdReceivesUntilCancelled()
+            let stream = await transport.receive()
+            try await transport.connect()
+            let loop = try #require(await transport.receiveLoopTask)
+            #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            #expect(await eventually(within: .seconds(30)) { await transport.reconnectBackoffCount == 1 })
+
+            await transport.disconnect()
+
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+            #expect(made.count == 1)
+
+            await #expect(throws: MCPError.connectionClosed) {
+                try await transport.connect()
+            }
+            await #expect(throws: MCPError.connectionClosed) {
+                try await transport.send(Data(#"{"k":"v"}"#.utf8))
+            }
+        }
+
+        @Test("disconnect() during reconnect dial cancels the dialing connection and closes cleanly", .timeLimit(.minutes(2)))
+        func testDisconnectDuringReconnectDialStopsCleanly() async throws {
+            let (transport, made) = Self.dialing(
+                { index in index == 0 ? [.ready] : [.waiting(.posix(.ENETDOWN))] },
+                defersCancellation: true,
+                connectTimeout: .seconds(120),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 5,
+                    initialDelay: .milliseconds(10),
+                    maximumDelay: .milliseconds(10),
+                    multiplier: 1.0))
+            let first = try #require(made.latest)
+            first.holdReceivesUntilCancelled()
+            let stream = await transport.receive()
+            try await transport.connect()
+            let loop = try #require(await transport.receiveLoopTask)
+            #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            #expect(
+                await eventually(within: .seconds(30)) {
+                    made.count == 2 && made.latest?.state == .waiting(.posix(.ENETDOWN))
+                })
+            let dialing = try #require(made.latest)
+
+            await transport.disconnect()
+
+            #expect(await eventually(within: .seconds(30)) { dialing.isCancelRequested })
+            let loopEnded = await outcome(within: .seconds(30)) { await loop.value }
+            #expect(!loopEnded.didTimeOut)
+            #expect(loopEnded.error == nil)
+            let streamEnded = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!streamEnded.didTimeOut)
+            #expect(streamEnded.error == nil)
+            #expect(made.count == 2)
+
+            await #expect(throws: MCPError.connectionClosed) {
+                try await transport.connect()
+            }
+            await #expect(throws: MCPError.connectionClosed) {
+                try await transport.send(Data(#"{"k":"v"}"#.utf8))
+            }
+        }
+
+        @Test("Reconnect initial backoff exhausting connectTimeout fails stream with initial error without dialing", .timeLimit(.minutes(2)))
+        func testReconnectInitialBackoffExhaustsConnectTimeout() async throws {
+            let (transport, made) = Self.dialing(
+                { _ in [.ready] },
+                connectTimeout: .milliseconds(40),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 5,
+                    initialDelay: .seconds(10),
+                    maximumDelay: .seconds(10),
+                    multiplier: 1.0))
+            let first = try #require(made.latest)
+            first.holdReceivesUntilCancelled()
+            let stream = await transport.receive()
+            try await transport.connect()
+            #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            let ended = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!ended.didTimeOut)
+            guard case .transportError(let underlying) = ended.mcpError else {
+                Issue.record("Expected transportError wrapping ECONNRESET, got \(String(describing: ended.error))")
+                return
+            }
+            #expect((underlying as? NWError) == .posix(.ECONNRESET))
+            #expect(made.count == 1)
+            await transport.disconnect()
+        }
+
+        @Test("Multi-attempt reconnect succeeds on second attempt and retry backoff timeout surfaces last dial error", .timeLimit(.minutes(2)))
+        func testReconnectMultiAttemptSuccessAndRetryBackoffTimeout() async throws {
+            // Case 1: first reconnect attempt fails, second attempt succeeds and delivers messages.
+            do {
+                let (transport, made) = Self.dialing(
+                    { index in
+                        switch index {
+                        case 0: [.ready]
+                        case 1: [.failed(.posix(.ECONNREFUSED))]
+                        default: [.ready]
+                        }
+                    },
+                    connectTimeout: .seconds(30),
+                    reconnection: .init(
+                        isEnabled: true,
+                        maximumAttempts: 3,
+                        initialDelay: .milliseconds(10),
+                        maximumDelay: .milliseconds(20),
+                        multiplier: 1.0))
+                let first = try #require(made.latest)
+                first.holdReceivesUntilCancelled()
+                let stream = await transport.receive()
+                var iterator = stream.makeAsyncIterator()
+                try await transport.connect()
+                #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+                first.simulateFailure(error: NWError.posix(.ECONNRESET))
+                #expect(await eventually(within: .seconds(30)) { made.count == 3 })
+                let third = try #require(made.latest)
+                let expected = Data(#"{"jsonrpc":"2.0","id":2}"#.utf8)
+                third.queueDataForReceiving(expected + Data("\n".utf8))
+
+                let received = try await iterator.next()
+                #expect(received == expected)
+                await transport.disconnect()
+            }
+
+            // Case 2: reconnect dials fail and a subsequent retry backoff exhausts connectTimeout.
+            do {
+                let (transport, made) = Self.dialing(
+                    { index in index == 0 ? [.ready] : [.failed(.posix(.ECONNREFUSED))] },
+                    connectTimeout: .milliseconds(150),
+                    reconnection: .init(
+                        isEnabled: true,
+                        maximumAttempts: 5,
+                        initialDelay: .milliseconds(10),
+                        maximumDelay: .seconds(10),
+                        multiplier: 1000.0))
+                let first = try #require(made.latest)
+                first.holdReceivesUntilCancelled()
+                let stream = await transport.receive()
+                try await transport.connect()
+                #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+                first.simulateFailure(error: NWError.posix(.ECONNRESET))
+                let ended = await outcome(within: .seconds(30)) {
+                    for try await _ in stream {}
+                }
+                #expect(!ended.didTimeOut)
+                guard case .transportError(let underlying) = ended.mcpError else {
+                    Issue.record("Expected transportError wrapping ECONNREFUSED, got \(String(describing: ended.error))")
+                    return
+                }
+                #expect((underlying as? NWError) == .posix(.ECONNREFUSED))
+                #expect(made.count >= 2 && made.count < 5)
+                await transport.disconnect()
+            }
+        }
+
+        @Test("Reconnect dial cancelled externally finishes receive stream with unwrapped connectionClosed", .timeLimit(.minutes(2)))
+        func testReconnectDialCancelledPreservesConnectionClosed() async throws {
+            let (transport, made) = Self.dialing(
+                { index in index == 0 ? [.ready] : [.cancelled] },
+                connectTimeout: .seconds(30),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 3,
+                    initialDelay: .milliseconds(10),
+                    maximumDelay: .milliseconds(20),
+                    multiplier: 1.0))
+            let first = try #require(made.latest)
+            first.holdReceivesUntilCancelled()
+            let stream = await transport.receive()
+            try await transport.connect()
+            #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            let ended = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!ended.didTimeOut)
+            #expect(ended.mcpError == .connectionClosed)
+            #expect(made.count == 2)
+            await transport.disconnect()
+        }
+
+        @Test("Reconnect dial timing out without waiting error falls back to ETIMEDOUT", .timeLimit(.minutes(2)))
+        func testReconnectDialTimeoutWithoutWaitingErrorFallsBackToETIMEDOUT() async throws {
+            let (transport, made) = Self.dialing(
+                { index in index == 0 ? [.ready] : [.preparing] },
+                connectTimeout: .milliseconds(80),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 3,
+                    initialDelay: .milliseconds(10),
+                    maximumDelay: .milliseconds(10),
+                    multiplier: 1.0))
+            let first = try #require(made.latest)
+            first.holdReceivesUntilCancelled()
+            let stream = await transport.receive()
+            try await transport.connect()
+            #expect(await eventually(within: .seconds(30)) { first.pendingReceiveCount == 1 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            let ended = await outcome(within: .seconds(30)) {
+                for try await _ in stream {}
+            }
+            #expect(!ended.didTimeOut)
+            guard case .transportError(let underlying) = ended.mcpError else {
+                Issue.record("Expected transportError wrapping ETIMEDOUT, got \(String(describing: ended.error))")
+                return
+            }
+            #expect((underlying as? NWError) == .posix(.ETIMEDOUT))
+            #expect(made.count == 2)
+            await transport.disconnect()
+        }
+
+        @Test("Partial unterminated frame buffered before connection failure is discarded on reconnect", .timeLimit(.minutes(2)))
+        func testPartialFrameDiscardedAcrossReconnect() async throws {
+            let (transport, made) = Self.dialing(
+                { _ in [.ready] },
+                connectTimeout: .seconds(30),
+                reconnection: .init(
+                    isEnabled: true,
+                    maximumAttempts: 3,
+                    initialDelay: .milliseconds(10),
+                    maximumDelay: .milliseconds(50),
+                    multiplier: 1.0))
+            try await transport.connect()
+            let stream = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+
+            let first = try #require(made.latest)
+            first.queueDataForReceiving(Data("{\"stale\":".utf8))
+            #expect(await eventually(within: .seconds(30)) { await transport.receiveBufferSpan > 0 })
+
+            first.simulateFailure(error: NWError.posix(.ECONNRESET))
+            #expect(await eventually(within: .seconds(30)) { made.count == 2 })
+            let second = try #require(made.latest)
+            let freshMessage = Data(#"{"jsonrpc":"2.0","id":1}"#.utf8)
+            second.queueDataForReceiving(freshMessage + Data("\n".utf8))
+
+            let received = try await iterator.next()
+            #expect(received == freshMessage)
+            await transport.disconnect()
         }
 
         /// The sizes of the messages a test received.

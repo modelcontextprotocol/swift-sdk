@@ -1110,5 +1110,101 @@ struct FileDescriptorLeakTests {
                 unexpectedServerErrors.isEmpty,
                 "Unexpected server errors in NetworkTransport leak test: \(unexpectedServerErrors)")
         }
+
+        @Test("Dropped NetworkTransport instances deallocate and close all sockets without disconnect()")
+        func droppedNetworkTransportsReleaseAndCloseSockets() async throws {
+            let listener = try await LoopbackNWListener.start(label: "test.mcp.fd-leak.network-drop") { connection in
+                let serverTransport = NetworkTransport(connection: connection)
+                let server = Server(info: .init(name: "nw-drop-s", version: "1.0"))
+                do {
+                    try await server.start(transport: serverTransport)
+                    try await withTaskCancellationHandler {
+                        try await server.waitUntilFinished()
+                    } onCancel: {
+                        connection.cancel()
+                    }
+                } catch {
+                    // Dropping the client transport cancels its NWConnection, which closes
+                    // the peer connection cleanly or with a reset.
+                }
+                await server.stop()
+                await serverTransport.disconnect()
+            }
+            let listenerPort = Int(listener.port.rawValue)
+            let baselineListenerSockets = Self.openLocalSockets(onPort: listenerPort)
+
+            func oneDropCycle(
+                verifyActiveSocket: Bool = false
+            ) async throws -> (weakTransport: WeakBox<NetworkTransport>, receiveLoop: Task<Void, Never>) {
+                let conn = NWConnection(host: .ipv4(.loopback), port: listener.port, using: .tcp)
+                let transport = NetworkTransport(connection: conn)
+                let weakRef = WeakBox(transport)
+                try await transport.connect()
+                let receiveLoop = try #require(await transport.receiveLoopTask)
+                // Exchange a real JSON-RPC ping so `runReceiveLoop` processes a live TCP frame
+                // and returns to a pending `NWConnection.receive(...)` before dropping `transport`.
+                var iterator = (await transport.receive()).makeAsyncIterator()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8))
+                let reply = try await iterator.next()
+                #expect(reply != nil)
+                if verifyActiveSocket {
+                    let observed = await eventually(within: .seconds(30)) {
+                        Self.openClientSockets(toPort: listenerPort) >= 1
+                            && Self.openLocalSockets(onPort: listenerPort) > baselineListenerSockets
+                    }
+                    withExtendedLifetime(transport) {}
+                    #expect(
+                        observed,
+                        "Expected port-scoped socket counters to observe active client and server NWConnection sockets on port \(listenerPort)")
+                }
+                // Deliberately drop without calling `transport.disconnect()` or `conn.cancel()`.
+                return (weakRef, receiveLoop)
+            }
+
+            do {
+                var dropped: [(weakTransport: WeakBox<NetworkTransport>, receiveLoop: Task<Void, Never>)] = []
+                dropped.reserveCapacity(35)
+                dropped.append(try await oneDropCycle(verifyActiveSocket: true))
+                for _ in 1..<35 {
+                    dropped.append(try await oneDropCycle())
+                }
+
+                let droppedSnapshot = dropped
+                let allReleased = await eventually(within: .seconds(30)) {
+                    droppedSnapshot.allSatisfy { $0.weakTransport.object == nil }
+                }
+                let retained = droppedSnapshot.count { $0.weakTransport.object != nil }
+                #expect(
+                    allReleased,
+                    "Expected all 35 dropped NetworkTransport instances to deallocate without disconnect(), retained=\(retained)")
+
+                let loopsEnded = await outcome(within: .seconds(30)) {
+                    for entry in droppedSnapshot {
+                        await entry.receiveLoop.value
+                    }
+                }
+                #expect(!loopsEnded.didTimeOut, "Dropped NetworkTransport receiveLoopTasks did not exit within timeout")
+                #expect(loopsEnded.error == nil)
+
+                let drained = await listener.drainTasks(cancel: false)
+                #expect(drained, "Server connection tasks did not finish after 35 dropped NetworkTransport cycles")
+
+                let tcpSocketsClosed = await eventually(within: .seconds(30)) {
+                    Self.openClientSockets(toPort: listenerPort) == 0
+                        && Self.openLocalSockets(onPort: listenerPort) == baselineListenerSockets
+                }
+                let remainingClient = Self.openClientSockets(toPort: listenerPort)
+                let remainingServer = Self.openLocalSockets(onPort: listenerPort) - baselineListenerSockets
+                #expect(
+                    tcpSocketsClosed,
+                    "Expected 0 open TCP client/server sockets on port \(listenerPort) after 35 drop cycles, found client=\(remainingClient), server=\(remainingServer)")
+            } catch {
+                await listener.stop()
+                throw error
+            }
+
+            let listenerStopped = await listener.stop()
+            #expect(listenerStopped, "LoopbackNWListener did not stop cleanly within timeout")
+        }
     #endif
 }
