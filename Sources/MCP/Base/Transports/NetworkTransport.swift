@@ -301,6 +301,16 @@ import Logging
             public func backoffDelay(for attempt: Int) -> TimeInterval { fatalError() }
         }
 
+        /// Holds a weak reference to a ``NetworkTransport`` so the detached receive loop task
+        /// does not retain the transport when dropped without calling ``disconnect()``.
+        private struct WeakTransport: Sendable {
+            private(set) weak var value: NetworkTransport?
+
+            init(_ transport: NetworkTransport) {
+                self.value = transport
+            }
+        }
+
         /// What one read from the connection brought.
         private enum Read: Sendable {
             /// Bytes from the peer; `peerClosed` when they are the last it sends.
@@ -309,12 +319,30 @@ import Logging
             case closedByPeer
         }
 
-        /// How reading from one connection ended.
-        private enum ReadEnd {
-            /// The transport stopped, or the receive stream is finished.
-            case finished
-            /// The connection failed with `error`, and the stream is still open.
-            case failed(any Swift.Error)
+        /// Framing state for the receive loop on the current connection.
+        private struct ReadState {
+            var buffer = Data()
+            /// The bytes at the start of `buffer` already searched for a newline, so each read
+            /// searches only the bytes it added.
+            var searched = 0
+            var consecutiveEmptyReads = 0
+        }
+
+        /// Parameters for driving a reconnection loop without holding a strong reference to `self`.
+        private struct ReconnectPlan: Sendable {
+            let deadline: ContinuousClock.Instant
+            let initialError: NWError?
+            let reconnection: ReconnectionConfiguration
+            let logger: Logger
+            let queue: DispatchQueue
+        }
+
+        /// Next step returned to the static receive loop after processing one read outcome.
+        private enum ReadAction: Sendable {
+            case continueReading(any NetworkConnectionProtocol)
+            case sleepThenContinue
+            case reconnect(ReconnectPlan)
+            case stop
         }
 
         /// What a wait for a connection, or a backoff, can wake up for.
@@ -346,6 +374,7 @@ import Logging
         /// The task that reads messages, and reconnects, from ``connect()`` on. ``disconnect()``
         /// cancels it; tests wait for it to end.
         private(set) var receiveLoopTask: Task<Void, Never>?
+        private var readState = ReadState()
         private let messageStream: AsyncThrowingStream<Data, Swift.Error>
         private let messageContinuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
         /// The bytes the receive buffer's storage spans after the last read was parsed: the
@@ -361,6 +390,8 @@ import Logging
 
         /// The most bytes one read asks for. It bounds one chunk, not a message.
         static let readLength = 1 << 20
+
+        private static let maxConsecutiveEmptyReads = 5
 
         /// The error of a received message longer than `limit` bytes.
         static func messageTooLong(limit: Int) -> String {
@@ -516,6 +547,14 @@ import Logging
             (messageStream, messageContinuation) = AsyncThrowingStream.makeStream()
         }
 
+        deinit {
+            if connectionUsed {
+                connection.cancel()
+            }
+            receiveLoopTask?.cancel()
+            messageContinuation.finish()
+        }
+
         // MARK: - Connecting
 
         /// Opens the connection and starts reading messages from it.
@@ -554,8 +593,9 @@ import Logging
                 throw MCPError.transportError(error)
             }
             isConnected = true
+            readState = ReadState()
             logger.debug("Network transport connected")
-            receiveLoopTask = Task { await self.receiveLoop() }
+            receiveLoopTask = Self.makeReceiveLoopTask(WeakTransport(self))
         }
 
         /// Dials until the connection is ready.
@@ -857,6 +897,7 @@ import Logging
             isStopping = true
             isClosed = true
             isConnected = false
+            isReconnecting = false
             // NWConnection reports .cancelled later, on its queue, or not at all if it was never
             // started, so wake a dial or backoff in progress directly.
             wakeOnStop?.yield(.stopped)
@@ -867,6 +908,7 @@ import Logging
             // Stops the receive loop at its next suspension, also during a reconnection. Its
             // read in progress ends once the cancelled connection completes it.
             receiveLoopTask?.cancel()
+            readState = ReadState()
             messageContinuation.finish()
             logger.debug("Network transport disconnected")
         }
@@ -981,228 +1023,538 @@ import Logging
             return messageStream
         }
 
-        /// Reads messages until the transport stops or the stream finishes, reconnecting after a
-        /// lost connection when reconnection is on.
-        private func receiveLoop() async {
-            while true {
-                guard case .failed(let error) = await readMessages() else { return }
-                guard !isStopping, !Task.isCancelled else { return }
+        /// Starts the detached receive loop task outside actor isolation and without inheriting
+        /// caller `@TaskLocal` bindings so nothing in the task can retain `self`.
+        private static func makeReceiveLoopTask(_ weakSelf: WeakTransport) -> Task<Void, Never> {
+            Task.detached {
+                await runReceiveLoop(weakSelf)
+            }
+        }
 
-                guard reconnection.isEnabled else {
-                    finishReceiving(throwing: MCPError.transportError(error))
-                    return
-                }
+        /// Reads messages until the transport stops, deallocates, or the stream finishes,
+        /// reconnecting after a lost connection when reconnection is on.
+        ///
+        /// Runs as a `static` function so blocking socket reads, empty-read sleeps, and
+        /// reconnection backoff/dial waits never hold a strong reference to `self`.
+        private static func runReceiveLoop(_ weakSelf: WeakTransport) async {
+            var nextConnection: (any NetworkConnectionProtocol)?
+
+            while !Task.isCancelled {
+                let outcome: Result<Read, any Swift.Error>
                 do {
-                    try await reconnect(after: error)
-                } catch {
-                    // disconnect() already finished the stream.
-                    guard !isStopping else { return }
-                    logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
-                    finishReceiving(throwing: (error as? MCPError) ?? MCPError.transportError(error))
+                    let activeConnection: any NetworkConnectionProtocol
+                    if let cached = nextConnection {
+                        nextConnection = nil
+                        activeConnection = cached
+                    } else if let conn = await connectionForRead(weakSelf) {
+                        activeConnection = conn
+                    } else {
+                        return
+                    }
+                    guard !Task.isCancelled else { return }
+                    outcome = await readOutcome(from: activeConnection)
+                }
+
+                switch await handleReadOutcome(outcome, on: weakSelf) {
+                case .continueReading(let conn):
+                    nextConnection = conn
+                case .sleepThenContinue:
+                    do {
+                        try await Task.sleep(for: .milliseconds(100))
+                    } catch {
+                        return
+                    }
+                case .reconnect(let plan):
+                    guard !Task.isCancelled else { return }
+                    guard let reconnected = await runReconnect(plan, on: weakSelf) else { return }
+                    nextConnection = reconnected
+                case .stop:
                     return
                 }
             }
         }
 
-        /// Dials a new connection after the current one failed with `error`.
-        ///
-        /// It waits the first backoff, then dials as ``connect()`` does, within
-        /// `connectTimeout` in all.
-        private func reconnect(after error: any Swift.Error) async throws {
-            isConnected = false
-            isReconnecting = true
-            defer { isReconnecting = false }
-            connection.cancel()
+        private static func connectionForRead(
+            _ weakSelf: WeakTransport
+        ) async -> (any NetworkConnectionProtocol)? {
+            guard let transport = weakSelf.value else { return nil }
+            return await transport.connectionForRead()
+        }
 
-            let deadline = Self.deadline(after: connectTimeout)
-            logger.warning("Connection lost; reconnecting", metadata: ["error": "\(LogRedaction.error(error))"])
-            try await backOff(reconnection.jitteredBackoffDelay(forAttempt: 1), until: deadline)
-            guard ContinuousClock.now < deadline else {
-                throw giveUp(lastError: error as? NWError)
+        private static func handleReadOutcome(
+            _ outcome: Result<Read, any Swift.Error>,
+            on weakSelf: WeakTransport
+        ) async -> ReadAction {
+            guard let transport = weakSelf.value else { return .stop }
+            return await transport.handleReadOutcome(outcome)
+        }
+
+        private static func prepareReconnectAttempt(
+            on weakSelf: WeakTransport
+        ) async -> (any NetworkConnectionProtocol)? {
+            guard let transport = weakSelf.value else { return nil }
+            return await transport.prepareReconnectAttempt()
+        }
+
+        private static func completeReconnect(
+            on weakSelf: WeakTransport
+        ) async -> (any NetworkConnectionProtocol)? {
+            guard let transport = weakSelf.value else { return nil }
+            return await transport.completeReconnect()
+        }
+
+        private static func failReconnect(
+            with error: any Swift.Error,
+            on weakSelf: WeakTransport
+        ) async {
+            guard let transport = weakSelf.value else { return }
+            await transport.failReconnect(with: error)
+        }
+
+        private static func failReconnectWithTimeout(
+            lastError: NWError?,
+            on weakSelf: WeakTransport
+        ) async {
+            guard let transport = weakSelf.value else { return }
+            await transport.failReconnectWithTimeout(lastError: lastError)
+        }
+
+        /// Drives reconnection backoff and dialing without holding a strong reference to `self`,
+        /// so dropping the transport while reconnecting triggers `deinit` immediately.
+        private static func runReconnect(
+            _ plan: ReconnectPlan,
+            on weakSelf: WeakTransport
+        ) async -> (any NetworkConnectionProtocol)? {
+            do {
+                let firstDelay = plan.reconnection.jitteredBackoffDelay(forAttempt: 1)
+                try await sleepForReconnect(firstDelay, until: plan.deadline)
+            } catch {
+                return nil
             }
-            try await dial(until: deadline)
+            guard !Task.isCancelled else { return nil }
+            guard ContinuousClock.now < plan.deadline else {
+                await failReconnectWithTimeout(lastError: plan.initialError, on: weakSelf)
+                return nil
+            }
+
+            var failedAttempts = 0
+            var lastError: NWError?
+            while !Task.isCancelled {
+                let outcome: AttemptOutcome
+                do {
+                    guard let attemptConnection = await prepareReconnectAttempt(on: weakSelf) else {
+                        return nil
+                    }
+                    guard !Task.isCancelled else {
+                        attemptConnection.cancel()
+                        return nil
+                    }
+                    do {
+                        outcome = try await awaitReconnectAttempt(
+                            connection: attemptConnection,
+                            queue: plan.queue,
+                            deadline: plan.deadline,
+                            logger: plan.logger
+                        )
+                    } catch {
+                        attemptConnection.cancel()
+                        guard !Task.isCancelled else { return nil }
+                        await failReconnect(with: error, on: weakSelf)
+                        return nil
+                    }
+                    if case .failed = outcome {
+                        // Release the failed connection before backing off.
+                        attemptConnection.cancel()
+                    }
+                }
+
+                switch outcome {
+                case .ready:
+                    return await completeReconnect(on: weakSelf)
+
+                case .timedOut(let waitingError):
+                    await failReconnectWithTimeout(lastError: waitingError ?? lastError, on: weakSelf)
+                    return nil
+
+                case .failed(let error):
+                    lastError = error
+                    failedAttempts += 1
+                    guard failedAttempts < plan.reconnection.maximumAttempts else {
+                        await failReconnect(with: error, on: weakSelf)
+                        return nil
+                    }
+                    plan.logger.debug(
+                        "Connection failed; retrying on a new connection",
+                        metadata: [
+                            "error": "\(LogRedaction.error(error))",
+                            "attempt": "\(failedAttempts)/\(plan.reconnection.maximumAttempts)",
+                        ])
+                    do {
+                        let delay = plan.reconnection.jitteredBackoffDelay(forAttempt: failedAttempts)
+                        try await sleepForReconnect(delay, until: plan.deadline)
+                    } catch {
+                        return nil
+                    }
+                    guard !Task.isCancelled else { return nil }
+                    guard ContinuousClock.now < plan.deadline else {
+                        await failReconnectWithTimeout(lastError: lastError, on: weakSelf)
+                        return nil
+                    }
+                }
+            }
+            return nil
+        }
+
+        private static func sleepForReconnect(
+            _ delay: Duration,
+            until deadline: ContinuousClock.Instant
+        ) async throws {
+            try await Task.sleep(until: min(Self.deadline(after: delay), deadline), clock: .continuous)
+        }
+
+        /// Starts `connection` and waits until it is ready, fails, or `deadline` passes,
+        /// cancelling `connection` immediately if the receive loop task is cancelled.
+        private static func awaitReconnectAttempt(
+            connection: any NetworkConnectionProtocol,
+            queue: DispatchQueue,
+            deadline: ContinuousClock.Instant,
+            logger: Logger
+        ) async throws -> AttemptOutcome {
+            let (events, continuation) = AsyncStream<ConnectEvent>.makeStream()
+            return try await withTaskCancellationHandler {
+                connection.stateUpdateHandler = { state in continuation.yield(.state(state)) }
+                let timer = Self.signal(.deadline, to: continuation, at: deadline)
+                defer {
+                    timer.cancel()
+                    connection.stateUpdateHandler = nil
+                    continuation.finish()
+                }
+
+                var lastError: NWError?
+                switch connection.state {
+                case .ready:
+                    guard !Task.isCancelled else {
+                        connection.cancel()
+                        throw CancellationError()
+                    }
+                    return .ready
+
+                case .failed(let error):
+                    guard !Task.isCancelled else {
+                        connection.cancel()
+                        throw CancellationError()
+                    }
+                    logger.debug("Connection already failed", metadata: ["error": "\(LogRedaction.error(error))"])
+                    return .failed(error)
+
+                case .cancelled:
+                    logger.debug("Connection already cancelled")
+                    throw MCPError.connectionClosed
+
+                case .waiting(let error):
+                    lastError = error
+
+                case .preparing:
+                    break
+
+                case .setup:
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    connection.start(queue: queue)
+
+                @unknown default:
+                    guard !Task.isCancelled else { throw CancellationError() }
+                    connection.start(queue: queue)
+                }
+
+                for await event in events {
+                    switch event {
+                    case .state(let state):
+                        switch state {
+                        case .ready:
+                            guard !Task.isCancelled else {
+                                connection.cancel()
+                                throw CancellationError()
+                            }
+                            return .ready
+
+                        case .waiting(let error):
+                            lastError = error
+                            logger.debug(
+                                "Connection waiting for a usable path",
+                                metadata: [
+                                    "error": "\(LogRedaction.error(error))",
+                                    "unsatisfiedReason": "\(Self.unsatisfiedReason(of: connection))",
+                                ])
+
+                        case .failed(let error):
+                            guard !Task.isCancelled else {
+                                connection.cancel()
+                                throw CancellationError()
+                            }
+                            logger.debug("Connection failed", metadata: ["error": "\(LogRedaction.error(error))"])
+                            return .failed(error)
+
+                        case .cancelled:
+                            logger.debug("Connection cancelled")
+                            throw MCPError.connectionClosed
+
+                        case .preparing:
+                            logger.debug("Connection preparing...")
+
+                        case .setup:
+                            logger.debug("Connection setup...")
+
+                        @unknown default:
+                            logger.warning("Unknown connection state")
+                        }
+
+                    case .deadline:
+                        guard !Task.isCancelled else {
+                            connection.cancel()
+                            throw CancellationError()
+                        }
+                        return .timedOut(lastError: lastError)
+
+                    case .stopped:
+                        connection.cancel()
+                        throw CancellationError()
+                    }
+                }
+
+                connection.cancel()
+                throw CancellationError()
+            } onCancel: {
+                connection.cancel()
+                continuation.yield(.stopped)
+                continuation.finish()
+            }
+        }
+
+        /// Returns the active connection if the receive loop should issue another read.
+        private func connectionForRead() -> (any NetworkConnectionProtocol)? {
+            guard isConnected, !isStopping, !Task.isCancelled else { return nil }
+            return connection
+        }
+
+        /// Replaces the used connection with a fresh one for the next reconnect dial attempt.
+        private func prepareReconnectAttempt() -> (any NetworkConnectionProtocol)? {
+            guard !isStopping, !Task.isCancelled else { return nil }
+            if connectionUsed {
+                connection.cancel()
+                replaceConnection()
+            }
+            connectionUsed = true
+            return connection
+        }
+
+        /// Marks the transport connected after a reconnect dial becomes ready.
+        private func completeReconnect() -> (any NetworkConnectionProtocol)? {
+            guard !isStopping, !Task.isCancelled else {
+                isReconnecting = false
+                connection.cancel()
+                return nil
+            }
+            isReconnecting = false
             isConnected = true
+            readState = ReadState()
             logger.debug("Network transport reconnected")
+            return connection
+        }
+
+        /// Finishes the receive stream after reconnection fails with `error`.
+        private func failReconnect(with error: any Swift.Error) {
+            isReconnecting = false
+            guard !isStopping else { return }
+            logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
+            finishReceiving(throwing: (error as? MCPError) ?? MCPError.transportError(error))
+        }
+
+        /// Finishes the receive stream after reconnection exceeds `connectTimeout`.
+        private func failReconnectWithTimeout(lastError: NWError?) {
+            isReconnecting = false
+            guard !isStopping else { return }
+            let error = giveUp(lastError: lastError)
+            logger.error("Reconnection failed", metadata: ["error": "\(LogRedaction.error(error))"])
+            finishReceiving(throwing: MCPError.transportError(error))
         }
 
         /// Ends the connection for good: cancels it and finishes the receive stream with `error`.
         private func finishReceiving(throwing error: any Swift.Error) {
             isConnected = false
+            isReconnecting = false
             isClosed = true
             connection.cancel()
+            readState = ReadState()
             messageContinuation.finish(throwing: error)
         }
 
-        /// Reads from the current connection and yields each message, until the transport stops,
-        /// the stream finishes, or the connection fails.
+        /// Processes one completed read chunk, yielding complete messages and returning the next
+        /// step for the static receive loop.
         ///
         /// Messages are delimited by newline characters. A heartbeat from a 0.12 peer is
         /// 12 bytes with no newline after it, and its timestamp can contain a newline
         /// byte, so it is consumed by length where a message would start. A message longer
         /// than `maximumMessageLength` ends the stream.
-        private func readMessages() async -> ReadEnd {
-            var buffer = Data()
-            // The bytes at the start of `buffer` already searched for a newline, so each read
-            // searches only the bytes it added.
-            var searched = 0
-            var consecutiveEmptyReads = 0
-            let maxConsecutiveEmptyReads = 5
+        private func handleReadOutcome(_ outcome: Result<Read, any Swift.Error>) -> ReadAction {
+            let newData: Data
+            let peerClosed: Bool
+            switch outcome {
+            case .success(.data(let data, let closed)):
+                guard isConnected, !isStopping, !Task.isCancelled else { return .stop }
+                newData = data
+                peerClosed = closed
+            case .success(.closedByPeer):
+                guard !isStopping else { return .stop }
+                logger.debug("Connection closed by peer")
+                finishReceiving(throwing: MCPError.connectionClosed)
+                return .stop
+            case .failure(let error):
+                guard !isStopping, !Task.isCancelled else { return .stop }
+                let lost = (error as? NWError)?.isConnectionLost ?? false
+                logger.error(
+                    lost ? "Connection lost" : "Receive failed", metadata: ["error": "\(LogRedaction.error(error))"])
+                readState = ReadState()
+                guard reconnection.isEnabled else {
+                    finishReceiving(throwing: MCPError.transportError(error))
+                    return .stop
+                }
+                isConnected = false
+                isReconnecting = true
+                connection.cancel()
+                let deadline = Self.deadline(after: connectTimeout)
+                logger.warning("Connection lost; reconnecting", metadata: ["error": "\(LogRedaction.error(error))"])
+                return .reconnect(
+                    ReconnectPlan(
+                        deadline: deadline,
+                        initialError: error as? NWError,
+                        reconnection: reconnection,
+                        logger: logger,
+                        queue: queue
+                    )
+                )
+            }
 
-            while isConnected && !Task.isCancelled && !isStopping {
-                let newData: Data
-                let peerClosed: Bool
-                do {
-                    switch try await read() {
-                    case .data(let data, let closed):
-                        newData = data
-                        peerClosed = closed
-                    case .closedByPeer:
-                        guard !isStopping else { return .finished }
-                        logger.debug("Connection closed by peer")
+            // An empty read without an error or a close. The real NWConnection delivers one,
+            // with minimumIncompleteLength: 1, only for an empty message on a message
+            // protocol; the mock does while idle.
+            if newData.isEmpty && !peerClosed {
+                readState.consecutiveEmptyReads += 1
+                if readState.consecutiveEmptyReads >= Self.maxConsecutiveEmptyReads {
+                    logger.warning(
+                        "Multiple consecutive empty reads (\(readState.consecutiveEmptyReads)), possible connection issue"
+                    )
+                    if connection.state != .ready {
+                        logger.warning("Connection no longer ready, exiting receive loop")
                         finishReceiving(throwing: MCPError.connectionClosed)
-                        return .finished
+                        return .stop
                     }
-                } catch {
-                    guard !isStopping, !Task.isCancelled else { return .finished }
-                    let lost = (error as? NWError)?.isConnectionLost ?? false
-                    logger.error(
-                        lost ? "Connection lost" : "Receive failed", metadata: ["error": "\(LogRedaction.error(error))"])
-                    return .failed(error)
+                }
+                return .sleepThenContinue
+            }
+
+            readState.consecutiveEmptyReads = 0
+            readState.buffer.append(newData)
+
+            // Process complete messages and heartbeats. A read can start or end anywhere
+            // in the byte stream, so a heartbeat is recognized only where a message would
+            // start: at the start of the stream, after a message, or after a heartbeat.
+            // A message never starts with the magic bytes: JSON text starts with `{`, `[`
+            // or whitespace. A line that does is framed by its newline like a message,
+            // unless it passes for a heartbeat (see `Heartbeat.isAtStart(of:)`).
+            var tooLong = false
+            while !readState.buffer.isEmpty {
+                if Heartbeat.mayStart(readState.buffer) {
+                    // Wait for the rest of the heartbeat.
+                    guard readState.buffer.count >= Heartbeat.encodedLength else { break }
+                    if Heartbeat.isAtStart(of: readState.buffer) {
+                        readState.buffer = readState.buffer.dropFirst(Heartbeat.encodedLength)
+                        readState.searched = 0
+                        // The skip keeps 0.12 peers, which send heartbeats by default,
+                        // working. Remove it in 2.0.
+                        logger.debug("Skipped a heartbeat frame from a 0.12 peer")
+                        continue
+                    }
                 }
 
-                // An empty read without an error or a close. The real NWConnection delivers one,
-                // with minimumIncompleteLength: 1, only for an empty message on a message
-                // protocol; the mock does while idle.
-                if newData.isEmpty && !peerClosed {
-                    consecutiveEmptyReads += 1
-                    if consecutiveEmptyReads >= maxConsecutiveEmptyReads {
-                        logger.warning(
-                            "Multiple consecutive empty reads (\(consecutiveEmptyReads)), possible connection issue"
-                        )
-                        if connection.state != .ready {
-                            logger.warning("Connection no longer ready, exiting receive loop")
-                            if !isStopping {
-                                finishReceiving(throwing: MCPError.connectionClosed)
-                            }
-                            return .finished
-                        }
-                    }
-                    do {
-                        try await Task.sleep(for: .milliseconds(100))
-                    } catch {
-                        return .finished
-                    }
-                    continue
+                let unsearched = readState.buffer[(readState.buffer.startIndex + readState.searched)...]
+                guard let newlineIndex = unsearched.firstByteIndex(of: UInt8(ascii: "\n")) else {
+                    searchedByteCount &+= unsearched.count
+                    readState.searched = readState.buffer.count
+                    break
+                }
+                searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
+                let messageLength = newlineIndex - readState.buffer.startIndex
+
+                guard messageLength <= maximumMessageLength else {
+                    tooLong = true
+                    break
                 }
 
-                consecutiveEmptyReads = 0
-                buffer.append(newData)
-
-                // Process complete messages and heartbeats. A read can start or end anywhere
-                // in the byte stream, so a heartbeat is recognized only where a message would
-                // start: at the start of the stream, after a message, or after a heartbeat.
-                // A message never starts with the magic bytes: JSON text starts with `{`, `[`
-                // or whitespace. A line that does is framed by its newline like a message,
-                // unless it passes for a heartbeat (see `Heartbeat.isAtStart(of:)`).
-                var tooLong = false
-                while !buffer.isEmpty {
-                    if Heartbeat.mayStart(buffer) {
-                        // Wait for the rest of the heartbeat.
-                        guard buffer.count >= Heartbeat.encodedLength else { break }
-                        if Heartbeat.isAtStart(of: buffer) {
-                            buffer = buffer.dropFirst(Heartbeat.encodedLength)
-                            searched = 0
-                            // The skip keeps 0.12 peers, which send heartbeats by default,
-                            // working. Remove it in 2.0.
-                            logger.debug("Skipped a heartbeat frame from a 0.12 peer")
-                            continue
-                        }
-                    }
-
-                    let unsearched = buffer[(buffer.startIndex + searched)...]
-                    guard let newlineIndex = unsearched.firstByteIndex(of: UInt8(ascii: "\n")) else {
-                        searchedByteCount &+= unsearched.count
-                        searched = buffer.count
-                        break
-                    }
-                    searchedByteCount &+= newlineIndex + 1 - unsearched.startIndex
-                    let messageLength = newlineIndex - buffer.startIndex
-
-                    guard messageLength <= maximumMessageLength else {
-                        buffer = buffer[(newlineIndex + 1)...]
-                        searched = 0
-                        tooLong = true
-                        break
-                    }
-
-                    let message: Data
-                    if newlineIndex + 1 == buffer.endIndex {
-                        if buffer.startIndex == 0 {
-                            // Common case: trim trailing '\n' in place and hand off without copying.
-                            buffer.removeLast()
-                            message = buffer
-                        } else {
-                            message = Data(buffer[..<newlineIndex])
-                        }
-                        // Reset to a fresh empty `Data` so `startIndex` returns to 0 and releases
-                        // any backing storage retained by a trailing slice.
-                        buffer = Data()
+                let message: Data
+                if newlineIndex + 1 == readState.buffer.endIndex {
+                    if readState.buffer.startIndex == 0 {
+                        // Common case: trim trailing '\n' in place and hand off without copying.
+                        readState.buffer.removeLast()
+                        message = readState.buffer
                     } else {
-                        message = Data(buffer[..<newlineIndex])
-                        buffer = buffer[(newlineIndex + 1)...]
+                        message = Data(readState.buffer[..<newlineIndex])
                     }
-                    searched = 0
+                    // Reset to a fresh empty `Data` so `startIndex` returns to 0 and releases
+                    // any backing storage retained by a trailing slice.
+                    readState.buffer = Data()
+                } else {
+                    message = Data(readState.buffer[..<newlineIndex])
+                    readState.buffer = readState.buffer[(newlineIndex + 1)...]
+                }
+                readState.searched = 0
 
-                    if !message.isEmpty {
-                        logger.debug(
-                            "Message received", metadata: ["size": "\(message.count)"])
-                        messageContinuation.yield(message)
-                    }
-                }
-                // A message over the limit, or the unterminated start of one, ends the stream
-                // and releases the connection instead of growing the buffer without bound or
-                // skipping to the next line. It never reconnects.
-                if tooLong || buffer.count > maximumMessageLength {
-                    if !isStopping {
-                        logger.error(
-                            "Received a message longer than the limit",
-                            metadata: ["limit": "\(maximumMessageLength)"])
-                        finishReceiving(
-                            throwing: MCPError.internalError(
-                                Self.messageTooLong(limit: maximumMessageLength)))
-                    }
-                    return .finished
-                }
-                // Slicing only moves startIndex, and the next append grows the same
-                // storage, so drop the consumed prefix.
-                if buffer.startIndex != 0 {
-                    buffer = buffer.isEmpty ? Data() : Data(buffer)
-                }
-                receiveBufferSpan = buffer.endIndex
-
-                // A graceful close after the peer's last bytes: deliver them, then finish.
-                if peerClosed {
-                    guard !isStopping else { return .finished }
-                    logger.debug("Connection closed by peer")
-                    finishReceiving(throwing: MCPError.connectionClosed)
-                    return .finished
+                if !message.isEmpty {
+                    logger.debug(
+                        "Message received", metadata: ["size": "\(message.count)"])
+                    messageContinuation.yield(message)
                 }
             }
-            return .finished
+            // A message over the limit, or the unterminated start of one, ends the stream
+            // and releases the connection instead of growing the buffer without bound or
+            // skipping to the next line. It never reconnects.
+            if tooLong || readState.buffer.count > maximumMessageLength {
+                logger.error(
+                    "Received a message longer than the limit",
+                    metadata: ["limit": "\(maximumMessageLength)"])
+                finishReceiving(
+                    throwing: MCPError.internalError(
+                        Self.messageTooLong(limit: maximumMessageLength)))
+                return .stop
+            }
+            // Slicing only moves startIndex, and the next append grows the same
+            // storage, so drop the consumed prefix.
+            if readState.buffer.startIndex != 0 {
+                readState.buffer = readState.buffer.isEmpty ? Data() : Data(readState.buffer)
+            }
+            receiveBufferSpan = readState.buffer.endIndex
+
+            // A graceful close after the peer's last bytes: deliver them, then finish.
+            if peerClosed {
+                logger.debug("Connection closed by peer")
+                finishReceiving(throwing: MCPError.connectionClosed)
+                return .stop
+            }
+
+            return .continueReading(connection)
         }
 
-        /// Reads the next chunk from the connection.
+        /// Reads the next chunk from `connection`.
         ///
         /// The peer has closed the connection when the chunk completes a final context: on TCP,
         /// the one context of the stream completes at the peer's FIN. On a protocol with a
         /// context per message, such as UDP or WebSocket, `isComplete` ends each message and
         /// the context isn't final, so reading goes on.
-        ///
-        /// - Throws: The connection's `NWError`.
-        private func read() async throws -> Read {
-            let connection = self.connection
+        private static func readOutcome(
+            from connection: any NetworkConnectionProtocol
+        ) async -> Result<Read, any Swift.Error> {
             let resumed = ResumeOnce()
-            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Read, Swift.Error>) in
+            return await withCheckedContinuation {
+                (continuation: CheckedContinuation<Result<Read, any Swift.Error>, Never>) in
                 connection.receive(minimumIncompleteLength: 1, maximumLength: Self.readLength) {
                     content, context, isComplete, error in
                     guard resumed.claim() else { return }
@@ -1210,13 +1562,13 @@ import Logging
                     // `isComplete` there can only be the end of the connection.
                     let peerClosed = isComplete && (context?.isFinal ?? true)
                     if let error {
-                        continuation.resume(throwing: error)
+                        continuation.resume(returning: .failure(error))
                     } else if let content, !content.isEmpty {
-                        continuation.resume(returning: .data(content, peerClosed: peerClosed))
+                        continuation.resume(returning: .success(.data(content, peerClosed: peerClosed)))
                     } else if peerClosed {
-                        continuation.resume(returning: .closedByPeer)
+                        continuation.resume(returning: .success(.closedByPeer))
                     } else {
-                        continuation.resume(returning: .data(Data(), peerClosed: false))
+                        continuation.resume(returning: .success(.data(Data(), peerClosed: false)))
                     }
                 }
             }
