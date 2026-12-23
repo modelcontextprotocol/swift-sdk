@@ -146,41 +146,44 @@ struct SkillPackageTests {
         #expect(package.files.keys.sorted() == ["SKILL.md", "forms.md", "references/FORMS.md"])
     }
 
-    @Test("A directory skips files and directories whose names contain ASCII control characters")
-    func directorySkipsControlCharacterNames() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-ctrl-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let skillDir = root.appendingPathComponent("pdf")
-        try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(
-            at: skillDir.appendingPathComponent("bad\ndir"), withIntermediateDirectories: true)
-        try manifest("pdf").write(to: skillDir.appendingPathComponent("SKILL.md"))
-        try data("ok").write(to: skillDir.appendingPathComponent("guide.md"))
-        try data("icon").write(to: skillDir.appendingPathComponent("Icon\r"))
-        try data("skip").write(to: skillDir.appendingPathComponent("bad\ndir/inside.md"))
-        try data("dot").write(to: skillDir.appendingPathComponent(".\u{0301}env"))
-        try FileManager.default.createSymbolicLink(
-            atPath: skillDir.appendingPathComponent("icon-link.md").path,
-            withDestinationPath: "Icon\r")
-        try FileManager.default.createSymbolicLink(
-            atPath: skillDir.appendingPathComponent("dot-link.md").path,
-            withDestinationPath: ".\u{0301}env")
+    // NTFS refuses control characters in file names, so the test cannot make its files.
+    #if !os(Windows)
+        @Test("A directory skips files and directories whose names contain ASCII control characters")
+        func directorySkipsControlCharacterNames() async throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("skill-ctrl-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let skillDir = root.appendingPathComponent("pdf")
+            try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(
+                at: skillDir.appendingPathComponent("bad\ndir"), withIntermediateDirectories: true)
+            try manifest("pdf").write(to: skillDir.appendingPathComponent("SKILL.md"))
+            try data("ok").write(to: skillDir.appendingPathComponent("guide.md"))
+            try data("icon").write(to: skillDir.appendingPathComponent("Icon\r"))
+            try data("skip").write(to: skillDir.appendingPathComponent("bad\ndir/inside.md"))
+            try data("dot").write(to: skillDir.appendingPathComponent(".\u{0301}env"))
+            try FileManager.default.createSymbolicLink(
+                atPath: skillDir.appendingPathComponent("icon-link.md").path,
+                withDestinationPath: "Icon\r")
+            try FileManager.default.createSymbolicLink(
+                atPath: skillDir.appendingPathComponent("dot-link.md").path,
+                withDestinationPath: ".\u{0301}env")
 
-        let built = try SkillPackage(path: "pdf", directory: skillDir)
-        #expect(built.files.keys.sorted() == ["SKILL.md", "guide.md"])
+            let built = try SkillPackage(path: "pdf", directory: skillDir)
+            #expect(built.files.keys.sorted() == ["SKILL.md", "guide.md"])
 
-        // Confirm the built package loads cleanly through the SDK client.
-        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
-        await server.serveSkills([built])
-        let (clientTransport, serverTransport) = InMemoryTransport.makePair()
-        try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
-        try await client.connect(transport: clientTransport)
-        defer { Task { await client.disconnect(); await server.stop() } }
+            // Confirm the built package loads cleanly through the SDK client.
+            let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(resources: .init()))
+            await server.serveSkills([built])
+            let (clientTransport, serverTransport) = InMemoryTransport.makePair()
+            try await server.start(transport: serverTransport)
+            let client = Client(info: .init(name: "c", version: "1"))
+            try await client.connect(transport: clientTransport)
+            defer { Task { await client.disconnect(); await server.stop() } }
 
-        let loaded = try await client.loadSkill(uri: "skill://pdf/SKILL.md")
-        #expect(try await loaded.read(path: "guide.md") == data("ok"))
-    }
+            let loaded = try await client.loadSkill(uri: "skill://pdf/SKILL.md")
+            #expect(try await loaded.read(path: "guide.md") == data("ok"))
+        }
+    #endif
 
     @Test("A directory uses UTF-8 byte root confinement for combining-mark root files and non-ASCII roots")
     func directoryUTF8RootConfinement() throws {

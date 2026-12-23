@@ -41,54 +41,64 @@ struct StdioTransportTests {
         case blocking
         case nonBlocking
 
+        #if os(Windows)
+            /// A Windows pipe is always blocking.
+            static var allCases: [DescriptorMode] { [.blocking] }
+        #endif
+
         var testDescription: String { self == .blocking ? "blocking" : "non-blocking" }
 
         func apply(to descriptors: FileDescriptor...) {
-            for descriptor in descriptors {
-                let flags = fcntl(descriptor.rawValue, F_GETFL)
-                let mode = self == .blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK
-                #expect(fcntl(descriptor.rawValue, F_SETFL, mode) == 0)
+            #if !os(Windows)
+                for descriptor in descriptors {
+                    let flags = fcntl(descriptor.rawValue, F_GETFL)
+                    let mode = self == .blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK
+                    #expect(fcntl(descriptor.rawValue, F_SETFL, mode) == 0)
+                }
+            #endif
+        }
+    }
+
+    // Descriptor status flags are POSIX.
+    #if !os(Windows)
+        /// The status flags of `descriptor` that `F_SETFL` changes. Darwin also reports a flag of
+        /// its own once a descriptor was written to (`FWASWRITTEN`), which no program sets.
+        private static func statusFlags(_ descriptor: Int32) -> CInt {
+            fcntl(descriptor, F_GETFL) & (O_NONBLOCK | O_APPEND)
+        }
+
+        @Test(
+            "connect() and disconnect() leave the descriptors' flags unchanged",
+            arguments: DescriptorMode.allCases)
+        func testFlagsUnchanged(mode: DescriptorMode) async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
             }
+            mode.apply(to: input, output)
+            let inputFlags = Self.statusFlags(input.rawValue)
+            let outputFlags = Self.statusFlags(output.rawValue)
+
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            try await transport.send(Data("{}".utf8))
+            #expect(Self.statusFlags(input.rawValue) == inputFlags)
+            #expect(Self.statusFlags(output.rawValue) == outputFlags)
+
+            await transport.disconnect()
+            #expect(Self.statusFlags(input.rawValue) == inputFlags)
+            #expect(Self.statusFlags(output.rawValue) == outputFlags)
+
+            // A connect() that fails on its output leaves the input as it was too.
+            let failing = StdioTransport(input: input, output: FileDescriptor(rawValue: -1), logger: nil)
+            await #expect(throws: MCPError.self) { try await failing.connect() }
+            #expect(Self.statusFlags(input.rawValue) == inputFlags)
         }
-    }
-
-    /// The status flags of `descriptor` that `F_SETFL` changes. Darwin also reports a flag of
-    /// its own once a descriptor was written to (`FWASWRITTEN`), which no program sets.
-    private static func statusFlags(_ descriptor: Int32) -> CInt {
-        fcntl(descriptor, F_GETFL) & (O_NONBLOCK | O_APPEND)
-    }
-
-    @Test(
-        "connect() and disconnect() leave the descriptors' flags unchanged",
-        arguments: DescriptorMode.allCases)
-    func testFlagsUnchanged(mode: DescriptorMode) async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        mode.apply(to: input, output)
-        let inputFlags = Self.statusFlags(input.rawValue)
-        let outputFlags = Self.statusFlags(output.rawValue)
-
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        try await transport.send(Data("{}".utf8))
-        #expect(Self.statusFlags(input.rawValue) == inputFlags)
-        #expect(Self.statusFlags(output.rawValue) == outputFlags)
-
-        await transport.disconnect()
-        #expect(Self.statusFlags(input.rawValue) == inputFlags)
-        #expect(Self.statusFlags(output.rawValue) == outputFlags)
-
-        // A connect() that fails on its output leaves the input as it was too.
-        let failing = StdioTransport(input: input, output: FileDescriptor(rawValue: -1), logger: nil)
-        await #expect(throws: MCPError.self) { try await failing.connect() }
-        #expect(Self.statusFlags(input.rawValue) == inputFlags)
-    }
+    #endif
 
     @Test("Disconnect releases a send waiting for room in the output", arguments: DescriptorMode.allCases)
     func testDisconnectDuringBackpressuredSend(mode: DescriptorMode) async throws {
@@ -140,7 +150,12 @@ struct StdioTransportTests {
         let received = await receiving.value
         #expect(!received.didTimeOut)
         #expect(received.error == nil)
-        #expect(await transport.readCount == 0)
+        #if os(Windows)
+            // The read loop waits in a ReadFile call, which disconnect() cancels.
+            #expect(await transport.receivedByteCount == 0)
+        #else
+            #expect(await transport.readCount == 0)
+        #endif
     }
 
     /// A frame larger than a pipe's buffer (64 KiB on Linux and macOS), padded with the
@@ -301,59 +316,62 @@ struct StdioTransportTests {
         return Data((prefix + padding + suffix).utf8)
     }
 
-    @Test(
-        "A send cancelled before it writes anything leaves the output to the next send",
-        arguments: DescriptorMode.allCases)
-    func testSendCancelledBeforeWriting(mode: DescriptorMode) async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-
-        // Fill the pipe with lines of the size the cancelled send writes, so that send finds
-        // no room before its first byte. Writing until `EAGAIN` needs a non-blocking output.
-        DescriptorMode.nonBlocking.apply(to: output)
-        let filler = Self.atomicLine("filler")
-        var filled = Data()
-        while true {
-            do {
-                let written = try filler.withUnsafeBytes { try output.write($0) }
-                #expect(written == filler.count)
-                filled += filler
-            } catch let error as Errno where error == .resourceTemporarilyUnavailable {
-                break
+    // It fills the output until a non-blocking write fails, and Windows pipes have no non-blocking mode.
+    #if !os(Windows)
+        @Test(
+            "A send cancelled before it writes anything leaves the output to the next send",
+            arguments: DescriptorMode.allCases)
+        func testSendCancelledBeforeWriting(mode: DescriptorMode) async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
             }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+
+            // Fill the pipe with lines of the size the cancelled send writes, so that send finds
+            // no room before its first byte. Writing until `EAGAIN` needs a non-blocking output.
+            DescriptorMode.nonBlocking.apply(to: output)
+            let filler = Self.atomicLine("filler")
+            var filled = Data()
+            while true {
+                do {
+                    let written = try filler.withUnsafeBytes { try output.write($0) }
+                    #expect(written == filler.count)
+                    filled += filler
+                } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                    break
+                }
+            }
+            mode.apply(to: output)
+
+            let cancelled = Task { try await transport.send(Self.atomicLine("cancelled").dropLast()) }
+            #expect(await eventually { await transport.activeSends == 1 })
+            cancelled.cancel()
+            let result = await outcome(within: .seconds(30)) { try await cancelled.value }
+            #expect(result.error is CancellationError)
+
+            let last = Data(#"{"index":2}"#.utf8)
+            let next = Task { try await transport.send(last) }
+            let received = Task { try await Self.read(reader) }
+            let sent = await outcome(within: .seconds(30)) { try await next.value }
+            #expect(!sent.didTimeOut)
+            #expect(sent.error == nil)
+            await transport.disconnect()
+            // The reader returns at end of file.
+            try output.close()
+
+            let read = await outcome(within: .seconds(30)) { try await received.value }
+            guard case .returned(let data) = read else {
+                Issue.record("Expected the reader to reach end of file, got \(read)")
+                return
+            }
+            #expect(data == filled + last + Data("\n".utf8))
         }
-        mode.apply(to: output)
-
-        let cancelled = Task { try await transport.send(Self.atomicLine("cancelled").dropLast()) }
-        #expect(await eventually { await transport.activeSends == 1 })
-        cancelled.cancel()
-        let result = await outcome(within: .seconds(30)) { try await cancelled.value }
-        #expect(result.error is CancellationError)
-
-        let last = Data(#"{"index":2}"#.utf8)
-        let next = Task { try await transport.send(last) }
-        let received = Task { try await Self.read(reader) }
-        let sent = await outcome(within: .seconds(30)) { try await next.value }
-        #expect(!sent.didTimeOut)
-        #expect(sent.error == nil)
-        await transport.disconnect()
-        // The reader returns at end of file.
-        try output.close()
-
-        let read = await outcome(within: .seconds(30)) { try await received.value }
-        guard case .returned(let data) = read else {
-            Issue.record("Expected the reader to reach end of file, got \(read)")
-            return
-        }
-        #expect(data == filled + last + Data("\n".utf8))
-    }
+    #endif
 
     @Test("Disconnect ends a cancelled send that is finishing its message")
     func testDisconnectEndsCancelledSendMidFrame() async throws {
@@ -417,30 +435,33 @@ struct StdioTransportTests {
         #expect(await transport.activeSends == 0)
     }
 
-    @Test("Connect and disconnect over a socket pair")
-    func testSocketPair() async throws {
-        // Node.js gives a child process socket pairs, not pipes, as stdin and stdout;
-        // on Darwin their st_dev is negative.
-        let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
-        let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
-        defer { for fd in [input0, input1, output0, output1] { _ = close(fd) } }
-        let inputFlags = Self.statusFlags(input0)
-        let outputFlags = Self.statusFlags(output0)
+    // Unix domain sockets are POSIX.
+    #if !os(Windows)
+        @Test("Connect and disconnect over a socket pair")
+        func testSocketPair() async throws {
+            // Node.js gives a child process socket pairs, not pipes, as stdin and stdout;
+            // on Darwin their st_dev is negative.
+            let (input0, input1) = try CloseOnExec.makeUnixSocketPair()
+            let (output0, output1) = try CloseOnExec.makeUnixSocketPair()
+            defer { for fd in [input0, input1, output0, output1] { _ = close(fd) } }
+            let inputFlags = Self.statusFlags(input0)
+            let outputFlags = Self.statusFlags(output0)
 
-        let transport = StdioTransport(
-            input: FileDescriptor(rawValue: input0), output: FileDescriptor(rawValue: output0),
-            logger: nil)
-        try await transport.connect()
-        let received: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var messages = received.makeAsyncIterator()
-        try FileDescriptor(rawValue: input1).writeAll(Data("{\"a\":1}\n".utf8))
-        #expect(try await messages.next() == Data("{\"a\":1}".utf8))
-        try await transport.send(Data("{}".utf8))
-        #expect(try await Self.read(FileDescriptor(rawValue: output1), upTo: 3) == Data("{}\n".utf8))
-        await transport.disconnect()
-        #expect(Self.statusFlags(input0) == inputFlags)
-        #expect(Self.statusFlags(output0) == outputFlags)
-    }
+            let transport = StdioTransport(
+                input: FileDescriptor(rawValue: input0), output: FileDescriptor(rawValue: output0),
+                logger: nil)
+            try await transport.connect()
+            let received: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = received.makeAsyncIterator()
+            try FileDescriptor(rawValue: input1).writeAll(Data("{\"a\":1}\n".utf8))
+            #expect(try await messages.next() == Data("{\"a\":1}".utf8))
+            try await transport.send(Data("{}".utf8))
+            #expect(try await Self.read(FileDescriptor(rawValue: output1), upTo: 3) == Data("{}\n".utf8))
+            await transport.disconnect()
+            #expect(Self.statusFlags(input0) == inputFlags)
+            #expect(Self.statusFlags(output0) == outputFlags)
+        }
+    #endif
 
     @Test("Send Message")
     func testStdioTransportSendMessage() async throws {
@@ -513,47 +534,50 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
-    @Test("Read buffer releases parsed messages")
-    func testReadBufferStaysBounded() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var iterator = stream.makeAsyncIterator()
-
-        // Chunks end mid-message, so some reads leave a partial message buffered.
-        let messageCount = 2000
-        let bytes = Data(
-            (0..<messageCount).map { #"{"jsonrpc":"2.0","id":\#($0),"method":"ping"}"# + "\n" }
-                .joined().utf8)
-        var written = 0
-        var complete = 0
-        var received = 0
-        var largestSpan = 0
-        while written < bytes.count {
-            let chunk = bytes[written..<min(written + 3000, bytes.count)]
-            try writer.writeAll(chunk)
-            written += chunk.count
-            complete += chunk.count(where: { $0 == UInt8(ascii: "\n") })
-            while received < complete {
-                _ = try await iterator.next()
-                received += 1
+    // It checks the POSIX read buffer's compaction.
+    #if !os(Windows)
+        @Test("Read buffer releases parsed messages")
+        func testReadBufferStaysBounded() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
             }
-            largestSpan = max(largestSpan, await transport.receiveBufferSpan)
-        }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
 
-        #expect(received == messageCount)
-        // At most one read's remainder; before the fix this was every byte received.
-        #expect(largestSpan <= 4096)
-        await transport.disconnect()
-    }
+            // Chunks end mid-message, so some reads leave a partial message buffered.
+            let messageCount = 2000
+            let bytes = Data(
+                (0..<messageCount).map { #"{"jsonrpc":"2.0","id":\#($0),"method":"ping"}"# + "\n" }
+                    .joined().utf8)
+            var written = 0
+            var complete = 0
+            var received = 0
+            var largestSpan = 0
+            while written < bytes.count {
+                let chunk = bytes[written..<min(written + 3000, bytes.count)]
+                try writer.writeAll(chunk)
+                written += chunk.count
+                complete += chunk.count(where: { $0 == UInt8(ascii: "\n") })
+                while received < complete {
+                    _ = try await iterator.next()
+                    received += 1
+                }
+                largestSpan = max(largestSpan, await transport.receiveBufferSpan)
+            }
+
+            #expect(received == messageCount)
+            // At most one read's remainder; before the fix this was every byte received.
+            #expect(largestSpan <= 4096)
+            await transport.disconnect()
+        }
+    #endif
 
     /// Writes `bytes` to `writer` off the cooperative pool. The write end is made non-blocking, so
     /// a reader that stops early makes this throw after `idleLimit` without progress (or `totalLimit`
@@ -563,61 +587,71 @@ struct StdioTransportTests {
         idleLimit: Duration = .seconds(30), totalLimit: Duration = .seconds(120)
     ) async throws {
         try await offThreadPool {
-            let flags = fcntl(writer.rawValue, F_GETFL)
-            guard flags >= 0, fcntl(writer.rawValue, F_SETFL, flags | O_NONBLOCK) >= 0 else {
-                throw Errno(rawValue: errno)
-            }
-            let hardDeadline = ContinuousClock.now + totalLimit
-            var idleDeadline = ContinuousClock.now + idleLimit
-            var remaining = bytes[...]
-            while !remaining.isEmpty {
-                do {
-                    let written = try remaining.withUnsafeBytes { try writer.write($0) }
-                    remaining = remaining.dropFirst(written)
-                    if written > 0 {
-                        idleDeadline = ContinuousClock.now + idleLimit
-                    }
-                } catch let error as Errno where error == .resourceTemporarilyUnavailable {
-                    let now = ContinuousClock.now
-                    guard now < idleDeadline, now < hardDeadline else { throw Errno.timedOut }
-                    // Wait until the pipe has room, for at most 100 ms between deadline checks.
-                    var descriptor = pollfd(fd: writer.rawValue, events: Int16(POLLOUT), revents: 0)
-                    _ = poll(&descriptor, 1, 100)
+            #if os(Windows)
+                // Windows has no non-blocking pipes: the write blocks until the reader has
+                // taken every byte, and a reader that stops early leaves it to the test's
+                // time limit.
+                _ = try writer.writeAll(bytes)
+            #else
+                let flags = fcntl(writer.rawValue, F_GETFL)
+                guard flags >= 0, fcntl(writer.rawValue, F_SETFL, flags | O_NONBLOCK) >= 0 else {
+                    throw Errno(rawValue: errno)
                 }
+                let hardDeadline = ContinuousClock.now + totalLimit
+                var idleDeadline = ContinuousClock.now + idleLimit
+                var remaining = bytes[...]
+                while !remaining.isEmpty {
+                    do {
+                        let written = try remaining.withUnsafeBytes { try writer.write($0) }
+                        remaining = remaining.dropFirst(written)
+                        if written > 0 {
+                            idleDeadline = ContinuousClock.now + idleLimit
+                        }
+                    } catch let error as Errno where error == .resourceTemporarilyUnavailable {
+                        let now = ContinuousClock.now
+                        guard now < idleDeadline, now < hardDeadline else { throw Errno.timedOut }
+                        // Wait until the pipe has room, for at most 100 ms between deadline checks.
+                        var descriptor = pollfd(fd: writer.rawValue, events: Int16(POLLOUT), revents: 0)
+                        _ = poll(&descriptor, 1, 100)
+                    }
+                }
+            #endif
+        }
+    }
+
+    // It checks the POSIX read loop's newline search.
+    #if !os(Windows)
+        @Test("A message read in many pieces is searched for its newline once")
+        func testLongMessageIsSearchedOnce() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
             }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var iterator = stream.makeAsyncIterator()
+
+            // 1 MiB of text takes at least 256 reads of 4096 bytes.
+            let message = Data(
+                (#"{"jsonrpc":"2.0","method":"note","params":{"text":""#
+                    + String(repeating: "a", count: 1 << 20) + #""}}"#).utf8)
+            let writing = Task { try await Self.write(message + Data("\n".utf8), to: writer) }
+
+            let received = try await iterator.next()
+            try await writing.value
+            let searched = await transport.searchedByteCount
+            #expect(received == message)
+            // Each byte once, the newline included. Before the fix each read searched the whole
+            // buffer again, more than 100 MiB in all.
+            #expect(searched == message.count + 1)
+            await transport.disconnect()
         }
-    }
-
-    @Test("A message read in many pieces is searched for its newline once")
-    func testLongMessageIsSearchedOnce() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var iterator = stream.makeAsyncIterator()
-
-        // 1 MiB of text takes at least 256 reads of 4096 bytes.
-        let message = Data(
-            (#"{"jsonrpc":"2.0","method":"note","params":{"text":""#
-                + String(repeating: "a", count: 1 << 20) + #""}}"#).utf8)
-        let writing = Task { try await Self.write(message + Data("\n".utf8), to: writer) }
-
-        let received = try await iterator.next()
-        try await writing.value
-        let searched = await transport.searchedByteCount
-        #expect(received == message)
-        // Each byte once, the newline included. Before the fix each read searched the whole
-        // buffer again, more than 100 MiB in all.
-        #expect(searched == message.count + 1)
-        await transport.disconnect()
-    }
+    #endif
 
     @Test("A message longer than 16 MiB ends the receive stream")
     func testMessageOverLimitEndsStream() async throws {
@@ -646,75 +680,81 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
-    @Test("A custom limit bounds an unterminated message across reads")
-    func customMessageOverLimit() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let limit = 1024
-        let transport = StdioTransport(input: input, output: output, maximumMessageLength: limit, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-
-        // One byte over the limit and no newline: the limit holds before a message ends.
-        let bytes = Data(repeating: UInt8(ascii: "a"), count: limit + 1)
-        let writing = Task {
-            for offset in stride(from: 0, to: bytes.count, by: 256) {
-                let end = min(offset + 256, bytes.count)
-                try await Self.write(Data(bytes[offset..<end]), to: writer)
-                #expect(await eventually { await transport.receivedByteCount >= end })
+    // It checks the POSIX read buffer's span.
+    #if !os(Windows)
+        @Test("A custom limit bounds an unterminated message across reads")
+        func customMessageOverLimit() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
             }
-        }
+            let limit = 1024
+            let transport = StdioTransport(input: input, output: output, maximumMessageLength: limit, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
 
-        // Before the fix the transport kept reading into its buffer and the stream stayed open.
-        let result = await outcome(within: .seconds(120)) {
-            for try await _ in stream {}
-        }
-        #expect(result.mcpError == .internalError(StdioTransport.messageTooLong(limit: limit)))
-        try await writing.value
-        #expect(await transport.receiveBufferSpan <= limit + 65536)
-        await transport.disconnect()
-    }
-
-    @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
-    func testCompletedMessageOverLimitEndsStream() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        let delivered = Counter()
-        let receiving = Task {
-            await outcome(within: .seconds(120)) {
-                for try await _ in stream { await delivered.increment() }
+            // One byte over the limit and no newline: the limit holds before a message ends.
+            let bytes = Data(repeating: UInt8(ascii: "a"), count: limit + 1)
+            let writing = Task {
+                for offset in stride(from: 0, to: bytes.count, by: 256) {
+                    let end = min(offset + 256, bytes.count)
+                    try await Self.write(Data(bytes[offset..<end]), to: writer)
+                    #expect(await eventually { await transport.receivedByteCount >= end })
+                }
             }
+
+            // Before the fix the transport kept reading into its buffer and the stream stayed open.
+            let result = await outcome(within: .seconds(120)) {
+                for try await _ in stream {}
+            }
+            #expect(result.mcpError == .internalError(StdioTransport.messageTooLong(limit: limit)))
+            try await writing.value
+            #expect(await transport.receiveBufferSpan <= limit + 65536)
+            await transport.disconnect()
         }
+    #endif
 
-        // The transport has read one byte less than the limit; the next read ends the message
-        // one byte past it and carries the next message, which must not be delivered.
-        let limit = StdioTransport.maxMessageLength
-        try await Self.write(Data(repeating: UInt8(ascii: "a"), count: limit - 1), to: writer)
-        #expect(await eventually(within: .seconds(120)) { await transport.receiveBufferSpan == limit - 1 })
-        try await Self.write(
-            Data(("aa\n" + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8), to: writer)
+    // It checks the POSIX read buffer's span.
+    #if !os(Windows)
+        @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
+        func testCompletedMessageOverLimitEndsStream() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            let delivered = Counter()
+            let receiving = Task {
+                await outcome(within: .seconds(120)) {
+                    for try await _ in stream { await delivered.increment() }
+                }
+            }
 
-        let result = await receiving.value
-        let deliveredCount = await delivered.value
-        #expect(result.mcpError == .internalError(StdioTransport.messageTooLong))
-        #expect(deliveredCount == 0)
-        await transport.disconnect()
-    }
+            // The transport has read one byte less than the limit; the next read ends the message
+            // one byte past it and carries the next message, which must not be delivered.
+            let limit = StdioTransport.maxMessageLength
+            try await Self.write(Data(repeating: UInt8(ascii: "a"), count: limit - 1), to: writer)
+            #expect(await eventually(within: .seconds(120)) { await transport.receiveBufferSpan == limit - 1 })
+            try await Self.write(
+                Data(("aa\n" + #"{"jsonrpc":"2.0","method":"ping","id":1}"# + "\n").utf8), to: writer)
+
+            let result = await receiving.value
+            let deliveredCount = await delivered.value
+            #expect(result.mcpError == .internalError(StdioTransport.messageTooLong))
+            #expect(deliveredCount == 0)
+            await transport.disconnect()
+        }
+    #endif
 
     @Test("A terminated custom oversize frame discards following messages")
     func terminatedCustomOversizeDiscardsFollowing() async throws {
@@ -869,36 +909,39 @@ struct StdioTransportTests {
 
     // MARK: - Readiness
 
-    @Test("A read waits without polling")
-    func testIdleReadDoesNotPoll() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
-        var messages = stream.makeAsyncIterator()
+    // It checks the POSIX readiness wait.
+    #if !os(Windows)
+        @Test("A read waits without polling")
+        func testIdleReadDoesNotPoll() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = stream.makeAsyncIterator()
 
-        try writer.writeAll(Data("{\"a\":1}\n".utf8))
-        #expect(try await messages.next() == Data("{\"a\":1}".utf8))
-        // One read for one message: nothing reads again until the input is readable.
-        #expect(await transport.readCount == 1)
-        let searched = await transport.searchedByteCount
+            try writer.writeAll(Data("{\"a\":1}\n".utf8))
+            #expect(try await messages.next() == Data("{\"a\":1}".utf8))
+            // One read for one message: nothing reads again until the input is readable.
+            #expect(await transport.readCount == 1)
+            let searched = await transport.searchedByteCount
 
-        // A loop that retried every 10 ms, as before, reads dozens of times in this window.
-        let woke = await eventually(within: .milliseconds(500)) {
-            let reads = await transport.readCount
-            let searchedNow = await transport.searchedByteCount
-            return reads != 1 || searchedNow != searched
+            // A loop that retried every 10 ms, as before, reads dozens of times in this window.
+            let woke = await eventually(within: .milliseconds(500)) {
+                let reads = await transport.readCount
+                let searchedNow = await transport.searchedByteCount
+                return reads != 1 || searchedNow != searched
+            }
+            #expect(!woke, "An idle transport read again")
+            await transport.disconnect()
         }
-        #expect(!woke, "An idle transport read again")
-        await transport.disconnect()
-    }
+    #endif
 
     @Test("A cancelled send still writes when the output has room", arguments: DescriptorMode.allCases)
     func testCancelledSendWithRoomWrites(mode: DescriptorMode) async throws {
@@ -952,28 +995,31 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
-    @Test("A send to a blocking output with room writes every chunk without waiting")
-    func testSendWithRoomDoesNotWait() async throws {
-        let (input, writer) = try CloseOnExec.makePipe()
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? writer.close()
-            try? reader.close()
-            try? output.close()
-        }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
+    // It checks the POSIX writes of at most PIPE_BUF bytes.
+    #if !os(Windows)
+        @Test("A send to a blocking output with room writes every chunk without waiting")
+        func testSendWithRoomDoesNotWait() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
 
-        // 8 KiB fits an empty pipe on Darwin and Linux, in 16 chunks of `PIPE_BUF` on Darwin.
-        let message = Data(repeating: UInt8(ascii: "a"), count: 8 * 1024 - 1)
-        try #require(message.count > StdioTransport.blockingWriteLength)
-        try await transport.send(message)
-        // Each wait hops off the actor; a `poll` that finds room needs none.
-        #expect(await transport.sendWaitCount == 0)
-        #expect(try await Self.read(reader, upTo: message.count + 1) == message + Data("\n".utf8))
-        await transport.disconnect()
-    }
+            // 8 KiB fits an empty pipe on Darwin and Linux, in 16 chunks of `PIPE_BUF` on Darwin.
+            let message = Data(repeating: UInt8(ascii: "a"), count: 8 * 1024 - 1)
+            try #require(message.count > StdioTransport.blockingWriteLength)
+            try await transport.send(message)
+            // Each wait hops off the actor; a `poll` that finds room needs none.
+            #expect(await transport.sendWaitCount == 0)
+            #expect(try await Self.read(reader, upTo: message.count + 1) == message + Data("\n".utf8))
+            await transport.disconnect()
+        }
+    #endif
 
     @Test("A regular file is read to its end as input, and written as output")
     func testRegularFiles() async throws {
@@ -985,9 +1031,9 @@ struct StdioTransportTests {
             try? FileManager.default.removeItem(at: outputURL)
         }
         try Self.framed(Self.framingMessages).write(to: inputURL)
-        let input = try FileDescriptor.open(inputURL.path, .readOnly, options: .closeOnExec)
+        let input = try FileDescriptor.open(FilePath(inputURL.path), .readOnly, options: .closeOnExec)
         let output = try FileDescriptor.open(
-            outputURL.path, .writeOnly, options: [.create, .truncate, .closeOnExec],
+            FilePath(outputURL.path), .writeOnly, options: [.create, .truncate, .closeOnExec],
             permissions: .ownerReadWrite)
         defer {
             try? input.close()
@@ -1019,8 +1065,13 @@ struct StdioTransportTests {
 
     @Test("/dev/null as input ends the stream, and as output takes every send")
     func testDevNull() async throws {
-        let input = try FileDescriptor.open("/dev/null", .readOnly, options: .closeOnExec)
-        let output = try FileDescriptor.open("/dev/null", .writeOnly, options: .closeOnExec)
+        #if os(Windows)
+            let null: FilePath = "NUL"
+        #else
+            let null: FilePath = "/dev/null"
+        #endif
+        let input = try FileDescriptor.open(null, .readOnly, options: .closeOnExec)
+        let output = try FileDescriptor.open(null, .writeOnly, options: .closeOnExec)
         defer {
             try? input.close()
             try? output.close()
@@ -1088,132 +1139,144 @@ struct StdioTransportTests {
         await transport.disconnect()
     }
 
-    @Test("A failed read finishes the stream with transportError and its errno; sends still work")
-    func testFailedReadFinishesWithError() async throws {
-        // A read from a directory fails with EISDIR on Darwin and Linux.
-        let input = try FileDescriptor.open(
-            FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? input.close()
-            try? reader.close()
-            try? output.close()
+    // Windows can't open a directory as a file to read from.
+    #if !os(Windows)
+        @Test("A failed read finishes the stream with transportError and its errno; sends still work")
+        func testFailedReadFinishesWithError() async throws {
+            // A read from a directory fails with EISDIR on Darwin and Linux.
+            let input = try FileDescriptor.open(
+                FileManager.default.temporaryDirectory.path, .readOnly, options: .closeOnExec)
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+
+            let (messages, outcome) = await Self.collect(stream)
+            #expect(!outcome.didTimeOut)
+            // Before the fix the stream finished as if the input had ended.
+            #expect(Self.transportErrno(outcome) == .isDirectory, "Got \(outcome)")
+            #expect(messages.isEmpty)
+
+            // The output is a descriptor of its own: sends go on until disconnect().
+            try await transport.send(Data("{}".utf8))
+            #expect(try await Self.read(reader, upTo: 3) == Data("{}\n".utf8))
+            await transport.disconnect()
+            await transport.disconnect()
+            await #expect(throws: MCPError.connectionClosed) { try await transport.send(Data("{}".utf8)) }
         }
-        let transport = StdioTransport(input: input, output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+    #endif
 
-        let (messages, outcome) = await Self.collect(stream)
-        #expect(!outcome.didTimeOut)
-        // Before the fix the stream finished as if the input had ended.
-        #expect(Self.transportErrno(outcome) == .isDirectory, "Got \(outcome)")
-        #expect(messages.isEmpty)
+    // LoopbackTCP uses POSIX sockets.
+    #if !os(Windows)
+        @Test("A reset socket finishes the stream with ECONNRESET after the messages before it")
+        func testResetSocketFinishesWithError() async throws {
+            let (input, peer) = try LoopbackTCP.connectedPair()
+            var peerClosed = false
+            defer {
+                _ = close(input)
+                if !peerClosed { _ = close(peer) }
+            }
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: FileDescriptor(rawValue: input), output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
 
-        // The output is a descriptor of its own: sends go on until disconnect().
-        try await transport.send(Data("{}".utf8))
-        #expect(try await Self.read(reader, upTo: 3) == Data("{}\n".utf8))
-        await transport.disconnect()
-        await transport.disconnect()
-        await #expect(throws: MCPError.connectionClosed) { try await transport.send(Data("{}".utf8)) }
-    }
+            try FileDescriptor(rawValue: peer).writeAll(Data("{\"a\":1}\n".utf8))
+            // Reset only once the message is read: a reset drops what the socket still holds.
+            #expect(await eventually { await transport.receivedByteCount == 8 })
+            peerClosed = true
+            LoopbackTCP.reset(peer)
 
-    @Test("A reset socket finishes the stream with ECONNRESET after the messages before it")
-    func testResetSocketFinishesWithError() async throws {
-        let (input, peer) = try LoopbackTCP.connectedPair()
-        var peerClosed = false
-        defer {
-            _ = close(input)
-            if !peerClosed { _ = close(peer) }
+            let (messages, outcome) = await Self.collect(stream)
+            #expect(!outcome.didTimeOut)
+            #expect(Self.transportErrno(outcome) == .connectionReset, "Got \(outcome)")
+            #expect(messages == [Data("{\"a\":1}".utf8)])
+            await transport.disconnect()
         }
-        let (reader, output) = try CloseOnExec.makePipe()
-        defer {
-            try? reader.close()
-            try? output.close()
+    #endif
+
+    // DescriptorReadiness is POSIX.
+    #if !os(Windows)
+        @Test("DescriptorReadiness.wait(afterWouldBlock: true) observes cancellation even when poll reports ready")
+        func testDescriptorReadinessAfterWouldBlockChecksCancellation() async throws {
+            let (reader, writer) = try CloseOnExec.makePipe()
+            defer {
+                try? reader.close()
+                try? writer.close()
+            }
+            let queue = DispatchQueue(label: "mcp.test.readiness")
+            let writable = try DescriptorReadiness(writer, for: .write, queue: queue)
+            #expect(writable.isReadyNow())
+
+            // Without afterWouldBlock, a ready descriptor returns even if the task is cancelled.
+            let readyTask = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await writable.wait(cancellable: true)
+            }
+            try await readyTask.value
+
+            // After EAGAIN (afterWouldBlock: true), cancellation is checked instead of returning
+            // immediately on poll readiness.
+            let afterWouldBlockTask = Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                try await writable.wait(cancellable: true, afterWouldBlock: true)
+            }
+            await #expect(throws: CancellationError.self) {
+                try await afterWouldBlockTask.value
+            }
+
+            await writable.close()
         }
-        let transport = StdioTransport(input: FileDescriptor(rawValue: input), output: output, logger: nil)
-        try await transport.connect()
-        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+    #endif
 
-        try FileDescriptor(rawValue: peer).writeAll(Data("{\"a\":1}\n".utf8))
-        // Reset only once the message is read: a reset drops what the socket still holds.
-        #expect(await eventually { await transport.receivedByteCount == 8 })
-        peerClosed = true
-        LoopbackTCP.reset(peer)
+    // DescriptorReadiness is POSIX.
+    #if !os(Windows)
+        @Test("DescriptorReadiness treats a closed descriptor (POLLNVAL) as ready instead of hanging")
+        func testDescriptorReadinessClosedDescriptorDoesNotHang() async throws {
+            let (reader, writer) = try CloseOnExec.makePipe()
+            defer {
+                try? reader.close()
+                try? writer.close()
+            }
+            // Duplicate onto a high descriptor number (well above what parallel tests open)
+            // so closing it cannot collide with a low descriptor allocated by another test.
+            let highFD = try #require(
+                [Int32(4096), 512, 128].lazy
+                    .map { fcntl(reader.rawValue, F_DUPFD_CLOEXEC, $0) }
+                    .first(where: { $0 >= 0 })
+            )
+            var highClosed = false
+            defer {
+                if !highClosed { _ = close(highFD) }
+            }
+            let queue = DispatchQueue(label: "mcp.test.readiness.pollnval")
+            let readable = try DescriptorReadiness(FileDescriptor(rawValue: highFD), for: .read, queue: queue)
+            #expect(!readable.isReadyNow())
 
-        let (messages, outcome) = await Self.collect(stream)
-        #expect(!outcome.didTimeOut)
-        #expect(Self.transportErrno(outcome) == .connectionReset, "Got \(outcome)")
-        #expect(messages == [Data("{\"a\":1}".utf8)])
-        await transport.disconnect()
-    }
+            highClosed = true
+            _ = close(highFD)
 
-    @Test("DescriptorReadiness.wait(afterWouldBlock: true) observes cancellation even when poll reports ready")
-    func testDescriptorReadinessAfterWouldBlockChecksCancellation() async throws {
-        let (reader, writer) = try CloseOnExec.makePipe()
-        defer {
-            try? reader.close()
-            try? writer.close()
+            // Before the fix, POLLNVAL caused readinessNow() to return nil, so isReadyNow()
+            // returned false and wait(cancellable: false) hung forever waiting for the source.
+            #expect(readable.isReadyNow())
+            let waited = await outcome(within: .seconds(5)) {
+                try await readable.wait(cancellable: false)
+            }
+            #expect(!waited.didTimeOut)
+            #expect(waited.error == nil)
+
+            await readable.close()
         }
-        let queue = DispatchQueue(label: "mcp.test.readiness")
-        let writable = try DescriptorReadiness(writer, for: .write, queue: queue)
-        #expect(writable.isReadyNow())
-
-        // Without afterWouldBlock, a ready descriptor returns even if the task is cancelled.
-        let readyTask = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            try await writable.wait(cancellable: true)
-        }
-        try await readyTask.value
-
-        // After EAGAIN (afterWouldBlock: true), cancellation is checked instead of returning
-        // immediately on poll readiness.
-        let afterWouldBlockTask = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            try await writable.wait(cancellable: true, afterWouldBlock: true)
-        }
-        await #expect(throws: CancellationError.self) {
-            try await afterWouldBlockTask.value
-        }
-
-        await writable.close()
-    }
-
-    @Test("DescriptorReadiness treats a closed descriptor (POLLNVAL) as ready instead of hanging")
-    func testDescriptorReadinessClosedDescriptorDoesNotHang() async throws {
-        let (reader, writer) = try CloseOnExec.makePipe()
-        defer {
-            try? reader.close()
-            try? writer.close()
-        }
-        // Duplicate onto a high descriptor number (well above what parallel tests open)
-        // so closing it cannot collide with a low descriptor allocated by another test.
-        let highFD = try #require(
-            [Int32(4096), 512, 128].lazy
-                .map { fcntl(reader.rawValue, F_DUPFD_CLOEXEC, $0) }
-                .first(where: { $0 >= 0 })
-        )
-        var highClosed = false
-        defer {
-            if !highClosed { _ = close(highFD) }
-        }
-        let queue = DispatchQueue(label: "mcp.test.readiness.pollnval")
-        let readable = try DescriptorReadiness(FileDescriptor(rawValue: highFD), for: .read, queue: queue)
-        #expect(!readable.isReadyNow())
-
-        highClosed = true
-        _ = close(highFD)
-
-        // Before the fix, POLLNVAL caused readinessNow() to return nil, so isReadyNow()
-        // returned false and wait(cancellable: false) hung forever waiting for the source.
-        #expect(readable.isReadyNow())
-        let waited = await outcome(within: .seconds(5)) {
-            try await readable.wait(cancellable: false)
-        }
-        #expect(!waited.didTimeOut)
-        #expect(waited.error == nil)
-
-        await readable.close()
-    }
+    #endif
 
     // Glibc's module doesn't export `posix_openpt`, `grantpt`, `unlockpt` and `ptsname`
     // (they need `_XOPEN_SOURCE`), and the watchOS and tvOS simulators may refuse /dev/ptmx,
@@ -1361,9 +1424,14 @@ struct StdioTransportTests {
         var messages = stream.makeAsyncIterator()
 
         // A pipe write of at most `PIPE_BUF` bytes (512 on Darwin) arrives whole, so one read
-        // gets every message.
+        // gets every message. On Windows, a write that fits the pipe's buffer (64 KiB in
+        // CloseOnExec.makePipe()) does.
         let bytes = Self.framed(Self.framingMessages)
-        try #require(bytes.count <= Int(PIPE_BUF))
+        #if os(Windows)
+            try #require(bytes.count <= 65536)
+        #else
+            try #require(bytes.count <= Int(PIPE_BUF))
+        #endif
         try writer.writeAll(bytes)
         for expected in Self.framingMessages {
             #expect(try await messages.next() == expected)
@@ -2318,6 +2386,294 @@ struct StdioTransportTests {
                 let flags = fcntl(fd, F_GETFD)
                 #expect(flags >= 0 && (flags & FD_CLOEXEC) != 0)
             }
+        }
+    #endif
+
+    // MARK: - Windows
+
+    // They check CR LF framing and the I/O threads, which only the Windows transport has.
+    #if os(Windows)
+        @Test("CR LF ends a message as LF does, when a read ends at any byte")
+        func testCRLFFraming() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = stream.makeAsyncIterator()
+
+            // The empty lines are skipped, and the last message ends with LF only.
+            let expected = [Data(#"{"id":1}"#.utf8), Data(#"{"id":2}"#.utf8), Data(#"{"id":3}"#.utf8)]
+            let bytes = Data("{\"id\":1}\r\n\r\n{\"id\":2}\r\n\n{\"id\":3}\n".utf8)
+            for split in 1..<bytes.count {
+                // The transport reads the first part before the rest is written.
+                let before = await transport.receivedByteCount
+                try writer.writeAll(bytes[..<split])
+                #expect(await eventually { await transport.receivedByteCount == before + split })
+                try writer.writeAll(bytes[split...])
+                for message in expected {
+                    #expect(try await messages.next() == message, "Split at byte \(split)")
+                }
+            }
+            await transport.disconnect()
+        }
+
+        @Test("The CR of a CR LF doesn't count toward the message limit", arguments: [false, true])
+        func testCRLFAtLimit(splitsCRLF: Bool) async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let limit = 1024
+            let transport = StdioTransport(
+                input: input, output: output, maximumMessageLength: limit, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = stream.makeAsyncIterator()
+
+            let atLimit = Data(repeating: UInt8(ascii: "a"), count: limit)
+            if splitsCRLF {
+                try writer.writeAll(atLimit + Data("\r".utf8))
+                #expect(await eventually { await transport.receivedByteCount == limit + 1 })
+                try writer.writeAll(Data("\n".utf8))
+            } else {
+                try writer.writeAll(atLimit + Data("\r\n".utf8))
+            }
+            #expect(try await messages.next() == atLimit)
+
+            // One byte more is too long.
+            try writer.writeAll(atLimit + Data("a\r\n".utf8))
+            await #expect(throws: MCPError.internalError(StdioTransport.messageTooLong(limit: limit))) {
+                _ = try await messages.next()
+            }
+            await transport.disconnect()
+        }
+
+        @Test("Sending after the peer closes the pipe throws transportError")
+        func testSendAfterPeerClosesThrows() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            try reader.close()
+
+            let payloads = [
+                Data(#"{"jsonrpc":"2.0","method":"ping"}"#.utf8),
+                Data(),
+                // Larger than the pipe's buffer.
+                Data(repeating: UInt8(ascii: "x"), count: 128 * 1024),
+            ]
+            for payload in payloads {
+                let result = await outcome(within: .seconds(30)) { try await transport.send(payload) }
+                guard case .transportError(let error) = result.mcpError, let error = error as? Win32Error
+                else {
+                    Issue.record("Expected transportError with a Win32 error, got \(result)")
+                    continue
+                }
+                // ERROR_BROKEN_PIPE or ERROR_NO_DATA ("The pipe is being closed").
+                #expect([109, 232].contains(error.code), "Got \(error)")
+            }
+            #expect(await transport.activeSends == 0)
+            await transport.disconnect()
+        }
+
+        @Test("Every concurrent disconnect() returns only once the threads have stopped reading and writing")
+        func testConcurrentDisconnects() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            // Nothing reads or writes the other ends, so both threads block.
+            let send = Task { try await transport.send(Data(repeating: 65, count: 512 * 1024)) }
+            #expect(await eventually { await transport.activeSends == 1 })
+
+            let disconnects = (0..<8).map { _ in
+                Task {
+                    await transport.disconnect()
+                    let stoppedReading = await transport.reader == nil
+                    let stoppedWriting = await transport.writer == nil
+                    let sends = await transport.activeSends
+                    return stoppedReading && stoppedWriting && sends == 0
+                }
+            }
+            for disconnect in disconnects {
+                let result = await outcome(within: .seconds(30)) { await disconnect.value }
+                guard case .returned(let hadStopped) = result else {
+                    Issue.record("disconnect() did not return")
+                    continue
+                }
+                #expect(hadStopped)
+            }
+            await #expect(throws: MCPError.connectionClosed) { try await send.value }
+        }
+
+        @Test("disconnect() in a cancelled task still ends a waiting read")
+        func testDisconnectInCancelledTask() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? writer.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let disconnected = await outcome(within: .seconds(30)) {
+                withUnsafeCurrentTask { $0?.cancel() }
+                await transport.disconnect()
+            }
+            #expect(!disconnected.didTimeOut)
+            #expect(await transport.reader == nil)
+        }
+
+        /// `CancelSynchronousIo` does nothing when the thread isn't in a call, so a transport
+        /// that cancelled only once would leave this read, and its thread, waiting forever.
+        @Test(
+            "A read that starts after the transport began to cancel still ends",
+            arguments: [false, true])
+        func testReadStartingAfterCancellation(disconnects: Bool) async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                // The writer first: it ends a read that a failure left waiting, and closing
+                // the input would wait for that read.
+                try? writer.close()
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            weak var readerThread: IOThread?
+            // Hold the reader thread between its check of `closing` and its `ReadFile` call.
+            let isBeforeRead = Closing()
+            let startRead = DispatchSemaphore(value: 0)
+            var disconnecting: Task<Void, Never>?
+            do {
+                let transport = StdioTransport(input: input, output: output, logger: nil)
+                await transport.setBeforeRead {
+                    isBeforeRead.set()
+                    startRead.wait()
+                }
+                try await transport.connect()
+                readerThread = await transport.reader
+                #expect(await eventually { isBeforeRead.isSet })
+                if disconnects {
+                    disconnecting = Task { await transport.disconnect() }
+                }
+            }
+            // The transport cancels now, while there is no call to end.
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(readerThread != nil)
+            startRead.signal()
+
+            // The writer stays open and silent, so only a cancellation ends the read. The
+            // thread retains its object until it exits.
+            let deadline = ContinuousClock.now + .seconds(30)
+            while readerThread != nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            try #require(readerThread == nil, "The reader thread still waits in its read")
+            await disconnecting?.value
+        }
+
+        /// When a test releases a transport.
+        private enum ReleasePoint {
+            /// Right after `connect()`, usually before the reader thread runs.
+            case connected
+            /// After a message, when the reader thread waits in its next read or is about to.
+            case received(writer: FileDescriptor)
+            /// After the end of the input, when the reader thread has nothing left to do.
+            case endOfInput
+        }
+
+        /// Whether the threads of a transport end after it is released without `disconnect()`.
+        private static func threadsEndAfterRelease(
+            input: FileDescriptor, output: FileDescriptor, at point: ReleasePoint
+        ) async throws -> Bool {
+            weak var readerThread: IOThread?
+            weak var writerThread: IOThread?
+            let stream: AsyncThrowingStream<Data, Swift.Error>
+            do {
+                let transport = StdioTransport(input: input, output: output, logger: nil)
+                try await transport.connect()
+                readerThread = await transport.reader
+                writerThread = await transport.writer
+                stream = await transport.receive()
+                switch point {
+                case .connected:
+                    break
+                case .received(let writer):
+                    try writer.writeAll(Data("{}\n".utf8))
+                    for try await _ in stream { break }
+                case .endOfInput:
+                    for try await _ in stream {}
+                }
+            }
+            // Each thread retains its object until it exits.
+            let deadline = ContinuousClock.now + .seconds(30)
+            while readerThread != nil || writerThread != nil {
+                guard ContinuousClock.now < deadline else { return false }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            // The stream has finished, so this returns.
+            for try await _ in stream {}
+            return true
+        }
+
+        @Test("Releasing a connected transport without disconnect() ends its threads and its stream")
+        func testReleaseWithoutDisconnect() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                // The writer first, as in testReadStartingAfterCancellation(disconnects:).
+                try? writer.close()
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            // Where the reader thread is at the release varies, so one try would cover little.
+            for _ in 0..<25 {
+                // Stops at the first failure, as each one takes the whole deadline.
+                try #require(
+                    try await Self.threadsEndAfterRelease(input: input, output: output, at: .connected))
+                try #require(
+                    try await Self.threadsEndAfterRelease(
+                        input: input, output: output, at: .received(writer: writer)))
+            }
+        }
+
+        @Test("Releasing a transport without disconnect() after the end of the input ends its threads")
+        func testReleaseAfterEndOfInput() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            try writer.close()
+            #expect(try await Self.threadsEndAfterRelease(input: input, output: output, at: .endOfInput))
         }
     #endif
 }

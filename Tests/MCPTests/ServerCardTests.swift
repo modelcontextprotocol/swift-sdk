@@ -479,24 +479,27 @@ struct ServerCardResponderTests {
                 }
             }
         #else
-            @Test("Redirects of a real session are checked before they are followed", .timeLimit(.minutes(1)))
-            func loopbackRedirects() async throws {
-                let card = try JSONEncoder().encode(validCard)
-                let server = try LoopbackHTTPServer()
-                defer { server.stop() }
-                let base = "http://127.0.0.1:\(server.port)"
-                server.routes = [
-                    "/private": (302, ["Location": "http://0.0.0.0:\(server.port)/card"], Data()),
-                    "/loopback": (302, ["Location": "\(base)/card"], Data()),
-                    "/card": (200, [:], card),
-                ]
-                await #expect { _ = try await ServerCard.fetch(from: URL(string: "\(base)/private")!) } throws: {
-                    ($0 as? ServerCardError)?.reason == .insecureURL
+            // LoopbackHTTPServer uses POSIX sockets.
+            #if !os(Windows)
+                @Test("Redirects of a real session are checked before they are followed", .timeLimit(.minutes(1)))
+                func loopbackRedirects() async throws {
+                    let card = try JSONEncoder().encode(validCard)
+                    let server = try LoopbackHTTPServer()
+                    defer { server.stop() }
+                    let base = "http://127.0.0.1:\(server.port)"
+                    server.routes = [
+                        "/private": (302, ["Location": "http://0.0.0.0:\(server.port)/card"], Data()),
+                        "/loopback": (302, ["Location": "\(base)/card"], Data()),
+                        "/card": (200, [:], card),
+                    ]
+                    await #expect { _ = try await ServerCard.fetch(from: URL(string: "\(base)/private")!) } throws: {
+                        ($0 as? ServerCardError)?.reason == .insecureURL
+                    }
+                    #expect(server.requested == ["/private"])
+                    #expect(try await ServerCard.fetch(from: URL(string: "\(base)/loopback")!) == validCard)
+                    #expect(server.requested == ["/private", "/loopback", "/card"])
                 }
-                #expect(server.requested == ["/private"])
-                #expect(try await ServerCard.fetch(from: URL(string: "\(base)/loopback")!) == validCard)
-                #expect(server.requested == ["/private", "/loopback", "/card"])
-            }
+            #endif
         #endif
 
         #if !canImport(FoundationNetworking)
@@ -549,37 +552,40 @@ struct ServerCardResponderTests {
             }
         #endif
 
-        @Test(
-            "Credentials of the session's configuration follow a card redirect to the same origin only",
-            .timeLimit(.minutes(1)), arguments: [false, true])
-        func configurationCredentials(crossOrigin: Bool) async throws {
-            let card = try JSONEncoder().encode(validCard)
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let landing = crossOrigin ? other : server
-            server.routes = ["/card": (302, ["Location": "\(landing.baseURL)/landed"], Data())]
-            landing.routes["/landed"] = (200, [:], card)
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpAdditionalHeaders = [
-                "Authorization": "Bearer card-token", "cookie": "sid=card", "X-Config": "kept",
-            ]
-            let session = URLSession(configuration: configuration)
-            defer { session.finishTasksAndInvalidate() }
+        // LoopbackHTTPServer uses POSIX sockets.
+        #if !os(Windows)
+            @Test(
+                "Credentials of the session's configuration follow a card redirect to the same origin only",
+                .timeLimit(.minutes(1)), arguments: [false, true])
+            func configurationCredentials(crossOrigin: Bool) async throws {
+                let card = try JSONEncoder().encode(validCard)
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let landing = crossOrigin ? other : server
+                server.routes = ["/card": (302, ["Location": "\(landing.baseURL)/landed"], Data())]
+                landing.routes["/landed"] = (200, [:], card)
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpAdditionalHeaders = [
+                    "Authorization": "Bearer card-token", "cookie": "sid=card", "X-Config": "kept",
+                ]
+                let session = URLSession(configuration: configuration)
+                defer { session.finishTasksAndInvalidate() }
 
-            #expect(try await ServerCard.fetch(from: URL(string: "\(server.baseURL)/card")!, session: session) == validCard)
+                #expect(try await ServerCard.fetch(from: URL(string: "\(server.baseURL)/card")!, session: session) == validCard)
 
-            let first = try #require(server.requests.first)
-            #expect(first.headers["authorization"] == "Bearer card-token")
-            #expect(first.headers["cookie"] == "sid=card")
-            let landed = try #require(landing.requests.first { $0.path == "/landed" })
-            #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer card-token"))
-            #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=card"))
-            #expect(landed.headers["x-config"] == "kept")
-            // The caller's configuration is not changed.
-            #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer card-token")
-        }
+                let first = try #require(server.requests.first)
+                #expect(first.headers["authorization"] == "Bearer card-token")
+                #expect(first.headers["cookie"] == "sid=card")
+                let landed = try #require(landing.requests.first { $0.path == "/landed" })
+                #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer card-token"))
+                #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=card"))
+                #expect(landed.headers["x-config"] == "kept")
+                // The caller's configuration is not changed.
+                #expect(session.configuration.httpAdditionalHeaders?["Authorization"] as? String == "Bearer card-token")
+            }
+        #endif
 
         @Test("http is allowed on a loopback host")
         func loopback() async throws {

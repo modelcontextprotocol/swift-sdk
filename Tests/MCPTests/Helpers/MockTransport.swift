@@ -7,6 +7,12 @@ import struct Foundation.POSIXError
 
 @testable import MCP
 
+#if canImport(System)
+    import System
+#else
+    @preconcurrency import SystemPackage
+#endif
+
 /// Mock transport for testing
 actor MockTransport: Transport {
     nonisolated let logger: Logger
@@ -47,7 +53,8 @@ actor MockTransport: Transport {
 
     public func connect() async throws {
         if shouldFailConnect {
-            throw MCPError.transportError(POSIXError(.ECONNREFUSED))
+            // Errno, as Windows' POSIXErrorCode has no socket errors.
+            throw MCPError.transportError(Errno.connectionRefused)
         }
         isConnected = true
     }
