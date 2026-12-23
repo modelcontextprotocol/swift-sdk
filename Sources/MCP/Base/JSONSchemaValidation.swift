@@ -26,14 +26,15 @@ import Foundation
 ///   know, such as `x-mcp-header`, as 2020-12 requires;
 /// - compares numbers by value (`1` and `1.0` are equal, and `1.0` is an
 ///   integer); integers beyond `Int` reach it as `Double`;
-/// - never fetches a `$ref` on its own, and throws
-///   ``JSONSchemaValidationError/Reason/unresolvedReference`` for one it
+/// - never fetches anything on its own, neither a `$ref` nor the meta-schema
+///   that `$schema` names, and throws
+///   ``JSONSchemaValidationError/Reason/unresolvedReference`` for a reference it
 ///   cannot resolve offline, instead of treating it as permissive (SEP-2106);
 /// - bounds its work, compiling and validating, and throws
 ///   ``JSONSchemaValidationError/Reason/limitExceeded`` past its bounds.
 ///
 /// Before calling ``compile(_:)``, the SDK itself refuses schemas nested
-/// deeper than ``JSONSchemaValidationError/maximumSchemaDepth`` and schemas
+/// deeper than 64 levels and schemas
 /// with a `$ref` that resolves to a network or file URI not declared in the
 /// document. Resolving every other reference is the engine's job.
 ///
@@ -42,6 +43,9 @@ import Foundation
 /// above still apply.
 public protocol JSONSchemaEngine: Sendable {
     /// Prepares a schema once, so that each later check reuses it.
+    ///
+    /// The server calls this when a tool is added, on its own actor, so compiling
+    /// should be fast; validation runs off the actor.
     func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema
 }
 
@@ -91,8 +95,11 @@ public struct JSONSchemaValidationError: Error, Hashable, Sendable, CustomString
     ///
     /// Open to new values in minor releases; a `switch` needs a `default`.
     public struct Reason: RawRepresentable, Hashable, Sendable, CustomStringConvertible {
+        /// The reason's name, such as `"invalidSchema"`.
         public let rawValue: String
+        /// Creates a reason; engines may define their own.
         public init(rawValue: String) { self.rawValue = rawValue }
+        /// The reason's name.
         public var description: String { rawValue }
         /// `$schema` names a dialect the engine does not support.
         public static let unsupportedDialect = Reason(rawValue: "unsupportedDialect")
@@ -103,9 +110,6 @@ public struct JSONSchemaValidationError: Error, Hashable, Sendable, CustomString
         /// A bound on the work was reached.
         public static let limitExceeded = Reason(rawValue: "limitExceeded")
     }
-
-    /// How deeply the SDK lets subschemas nest before it refuses a schema.
-    public static let maximumSchemaDepth = 64
 
     /// What went wrong.
     public var reason: Reason
@@ -118,6 +122,7 @@ public struct JSONSchemaValidationError: Error, Hashable, Sendable, CustomString
         self.message = message
     }
 
+    /// The reason and the details.
     public var description: String { "\(reason): \(message)" }
 }
 
@@ -125,6 +130,8 @@ public struct JSONSchemaValidationError: Error, Hashable, Sendable, CustomString
 
 enum SchemaPrecheck {
     private static let maximumNodes = 100_000
+    /// How deeply subschemas may nest before the SDK refuses a schema.
+    static let maximumDepth = 64
     /// Keywords whose value is one subschema.
     /// Older dialects' keywords are included for engines that support them; a 2020-12
     /// engine ignores them, so checking them costs nothing.
@@ -172,9 +179,9 @@ enum SchemaPrecheck {
                 guard nodes <= maximumNodes else {
                     throw JSONSchemaValidationError(.limitExceeded, "the schema has more than \(maximumNodes) nodes")
                 }
-                guard pending.depth <= JSONSchemaValidationError.maximumSchemaDepth else {
+                guard pending.depth <= maximumDepth else {
                     throw JSONSchemaValidationError(
-                        .limitExceeded, "the schema nests deeper than \(JSONSchemaValidationError.maximumSchemaDepth)")
+                        .limitExceeded, "the schema nests deeper than \(maximumDepth)")
                 }
                 guard case .object(let object) = pending.schema else { continue }
                 var base = pending.base

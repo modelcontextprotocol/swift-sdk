@@ -369,8 +369,10 @@ extension Server {
         var callContext = context
         let toolName = params.name
         // An unusable schema is the server's fault and a retry cannot fix it: -32603.
+        // The reason was logged at registration; per call it is debug detail only,
+        // so that a client calling in a loop cannot flood the log.
         if let (kind, error) = checks.unusable {
-            logger?.error(
+            logger?.debug(
                 "A tool schema cannot be used",
                 metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "schema": "\(kind)", "error": "\(error)"])
             throw MCPError.internalError("Tool schema cannot be used")

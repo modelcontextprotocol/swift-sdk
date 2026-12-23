@@ -53,6 +53,26 @@ private struct TinyEngine: JSONSchemaEngine {
     }
 }
 
+/// An engine whose checks cannot finish, or that reports many issues with hostile text.
+private struct ScriptedEngine: JSONSchemaEngine {
+    enum Mode: Sendable { case throwing, manyIssues }
+    let mode: Mode
+    struct Prepared: PreparedJSONSchema {
+        let mode: Mode
+        func validate(_ instance: Value) throws(JSONSchemaValidationError) -> JSONSchemaValidationResult {
+            switch mode {
+            case .throwing:
+                throw JSONSchemaValidationError(.limitExceeded, "budget spent on \(instance)")
+            case .manyIssues:
+                return .init(issues: (1...7).map {
+                    .init(instanceLocation: "/\($0)", keywordLocation: "/k", message: "bad\u{0}\u{1B}[31m \(String(repeating: "x", count: 300))")
+                })
+            }
+        }
+    }
+    func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema { Prepared(mode: mode) }
+}
+
 private let addTool = Tool(
     name: "add",
     inputSchema: ["type": "object", "properties": ["a": ["type": "integer"], "b": ["type": "integer"]], "required": ["a", "b"]],
@@ -194,8 +214,9 @@ struct ToolSchemaValidationTests {
         await server.serveTasks()
         var tool = addTool
         tool.execution = .taskRequired
-        await server.addTool(tool) { _, context in
-            try await context.runAsTask { _ in .structured(["sum": "three"]) }
+        await server.addTool(tool) { args, context in
+            let a = args["a"]?.intValue ?? 0
+            return try await context.runAsTask { _ in a == 0 ? .structured(["sum": "three"]) : .structured(["sum": 3]) }
         }
         let (ct, st) = InMemoryTransport.makePair()
         try await server.start(transport: st)
@@ -206,12 +227,72 @@ struct ToolSchemaValidationTests {
                 tasks: .init(minimumPollInterval: .milliseconds(5))))
         try await client.connect(transport: ct)
         defer { Task { await client.disconnect(); await server.stop() } }
-        let submission = try await client.submitToolCall(name: "add", arguments: ["a": 1, "b": 2])
-        guard case .task(let handle) = submission else {
-            Issue.record("expected a task, got \(submission)")
+        // A conforming result passes, so the failure below comes from the check.
+        guard case .task(let good) = try await client.submitToolCall(name: "add", arguments: ["a": 1, "b": 2]) else {
+            Issue.record("expected a task")
             return
         }
-        await #expect(throws: (any Error).self) { try await handle.result() }
+        #expect(try await good.result().structuredContent == ["sum": 3])
+        guard case .task(let bad) = try await client.submitToolCall(name: "add", arguments: ["a": 0, "b": 2]) else {
+            Issue.record("expected a task")
+            return
+        }
+        do {
+            _ = try await bad.result()
+            Issue.record("expected the task to fail")
+        } catch let error as MCPError {
+            #expect(error.code == -32603)
+        }
+    }
+
+    @Test func engineFailureFailsClosed() async throws {
+        let server = Server(name: "s", version: "1", schemaValidator: ScriptedEngine(mode: .throwing))
+        let ran = Locked(false)
+        await server.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 3]) }
+        // Arguments: a tool error naming only the reason, never the engine's message.
+        let result = try await call(server, "add", ["a": 1, "b": 2])
+        #expect(result.isError)
+        #expect(result.content == [.text("The arguments of tool 'add' could not be validated (limitExceeded).")])
+        #expect(ran.withLock { $0 } == false)
+    }
+
+    @Test func modelSeesAtMostFiveSanitizedIssues() async throws {
+        let server = Server(name: "s", version: "1", schemaValidator: ScriptedEngine(mode: .manyIssues))
+        await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
+        let result = try await call(server, "add", ["a": 1, "b": 2])
+        guard case .text(let message, _, _)? = result.content.first else {
+            Issue.record("expected text, got \(result.content)")
+            return
+        }
+        #expect(message.hasPrefix("Invalid arguments for tool 'add': /1: bad[31m x"))
+        #expect(message.hasSuffix(" (2 more)"))
+        #expect(message.components(separatedBy: "; ").count == 5)
+        #expect(!message.unicodeScalars.contains { $0.value < 0x20 })
+        #expect(message.count < 5 * 220 + 80)
+    }
+
+    @Test(arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    func clientSeesAToolErrorOrAGenericInternalError(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "s", version: "1", schemaValidator: TinyEngine())
+        await server.addTool(addTool) { args, _ in
+            // Answers with the wrong type whenever a is 0, to break the output schema.
+            args["a"]?.intValue == 0 ? .structured(["sum": "secret-user-data"]) : .structured(["sum": 3])
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: mode))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        #expect(try await client.callTool(name: "add", arguments: ["a": 1, "b": 2]).structuredContent == ["sum": 3])
+        #expect(try await client.callTool(name: "add", arguments: ["a": "x"]).isError)
+        do {
+            _ = try await client.callTool(name: "add", arguments: ["a": 0, "b": 2])
+            Issue.record("expected -32603")
+        } catch let error as MCPError {
+            #expect(error.code == -32603)
+            #expect(!"\(error)".contains("secret-user-data"))
+            #expect(!"\(error)".contains("sum"))
+        }
     }
 
     @Test func releasedInitializersKeepTheirSignatures() {

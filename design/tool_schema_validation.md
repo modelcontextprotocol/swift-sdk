@@ -56,7 +56,7 @@ dialects' `dependencies` and `additionalItems` are walked for engines that suppo
 
 An engine treats a schema without `$schema` as 2020-12 and throws `.unsupportedDialect` for a
 dialect it does not support; accepts boolean schemas and ignores unknown keywords; compares
-numbers by value; never fetches a `$ref`; bounds its work; and should use ECMA-262 semantics for
+numbers by value; never fetches a `$ref` or the meta-schema a `$schema` names; bounds its work; and should use ECMA-262 semantics for
 `pattern`. The SDK cannot check bounded work or regex semantics; a non-conforming engine voids
 them, while the SDK's own checks above still apply.
 

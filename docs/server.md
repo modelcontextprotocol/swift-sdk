@@ -232,13 +232,46 @@ let orderTool = Tool(
 
 ### Schema validation
 
-The SDK ships no JSON Schema engine. To check tools registered with `addTool` against their schemas, pass an engine as `schemaValidator` to `Server.init`. An engine is any type that conforms to `JSONSchemaEngine`: an adapter of a few dozen lines around a JSON Schema 2020-12 library. The SDK compiles each tool's schemas once, when the tool is registered, and checks every call off the server's actor:
+The SDK ships no JSON Schema engine. To check tools registered with `addTool` against their schemas, pass an engine as `schemaValidator` to `Server.init`. An engine is any type that conforms to `JSONSchemaEngine`: an adapter of a few dozen lines around a JSON Schema 2020-12 library.
+
+```swift
+/// Adapts a JSON Schema 2020-12 library to the SDK. `SchemaLibrary` stands in
+/// for the library you choose; map its errors to the SDK's reasons.
+struct LibrarySchemaEngine: JSONSchemaEngine {
+    struct Prepared: PreparedJSONSchema {
+        let schema: SchemaLibrary.CompiledSchema
+
+        func validate(_ instance: Value) throws(JSONSchemaValidationError) -> JSONSchemaValidationResult {
+            JSONSchemaValidationResult(
+                issues: schema.failures(for: instance).map {
+                    .init(instanceLocation: $0.instancePath, keywordLocation: $0.schemaPath, message: $0.text)
+                })
+        }
+    }
+
+    func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema {
+        do {
+            return Prepared(schema: try SchemaLibrary.compile(schema))
+        } catch {
+            throw JSONSchemaValidationError(.invalidSchema, "\(error)")
+        }
+    }
+}
+
+func makeValidatingServer() async -> Server {
+    let server = Server(name: "orders", version: "1.0.0", schemaValidator: LibrarySchemaEngine())
+    await server.addTool(orderTool) { _, _ in .text("Order created") }
+    return server
+}
+```
+
+The SDK compiles each tool's schemas once, when the tool is registered, and checks every call off the server's actor:
 
 - Arguments that do not match `inputSchema` become a tool result with `isError: true` that lists up to five issues (SEP-1303), and the handler does not run, so the model can correct the call.
 - A result whose `structuredContent` does not match `outputSchema` is a server fault: the client gets a -32603 internal error with a generic message, and the log gets the issue locations only, because an engine's messages can quote the result. A tool error is passed through unchecked. For a task-backed call, the task fails with the same error.
 - A schema that cannot be used (an unsupported dialect, an invalid schema, a `$ref` that cannot be resolved offline, a schema too deep or too large) fails every call to its tool with -32603, and the handler does not run. The reason is logged when the tool is registered, or when the server starts if it has no logger yet.
 - Before the engine sees a schema, the SDK refuses one nested deeper than 64 levels or with a `$ref` or `$dynamicRef` that resolves to an `http`, `https`, `ftp`, `ws`, `wss` or `file` URI the schema does not declare with `$id` (the 2020-12 meta-schemas excepted). It follows JSON Pointer references into data keywords such as `const`, because an engine treats their targets as schemas.
-- An engine must not fetch a `$ref`, must bound its work, and should use ECMA-262 semantics for `pattern`; the SDK cannot check that for it.
+- An engine must not fetch anything (a `$ref`, or the meta-schema a `$schema` names), must bound its work, and should use ECMA-262 semantics for `pattern`; the SDK cannot check that for it.
 - Handlers installed with `setHandler(for: CallTool.self)` bypass the tool registry and are not checked.
 - A typed tool (`addTool(_:arguments:output:)`) whose output schema does not describe an object returns no `structuredContent`, so at 2026-07-28 it fails output validation; give such tools an object output schema.
 

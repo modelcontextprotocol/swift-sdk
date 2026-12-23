@@ -165,3 +165,62 @@ func registerHighLevelTools(on server: Server) async -> Server.ToolRegistration 
     }
 }
 // endsnippet
+
+// snippet: tools-schema-validation
+/// Adapts a JSON Schema 2020-12 library to the SDK. `SchemaLibrary` stands in
+/// for the library you choose; map its errors to the SDK's reasons.
+struct LibrarySchemaEngine: JSONSchemaEngine {
+    struct Prepared: PreparedJSONSchema {
+        let schema: SchemaLibrary.CompiledSchema
+
+        func validate(_ instance: Value) throws(JSONSchemaValidationError) -> JSONSchemaValidationResult {
+            JSONSchemaValidationResult(
+                issues: schema.failures(for: instance).map {
+                    .init(instanceLocation: $0.instancePath, keywordLocation: $0.schemaPath, message: $0.text)
+                })
+        }
+    }
+
+    func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema {
+        do {
+            return Prepared(schema: try SchemaLibrary.compile(schema))
+        } catch {
+            throw JSONSchemaValidationError(.invalidSchema, "\(error)")
+        }
+    }
+}
+
+func makeValidatingServer() async -> Server {
+    let server = Server(name: "orders", version: "1.0.0", schemaValidator: LibrarySchemaEngine())
+    await server.addTool(orderTool) { _, _ in .text("Order created") }
+    return server
+}
+// endsnippet
+
+/// A stand-in for a JSON Schema library in the snippet above: it checks only
+/// the top-level `required` keyword, enough for the snippet tests.
+enum SchemaLibrary {
+    struct Failure {
+        let instancePath: String
+        let schemaPath: String
+        let text: String
+    }
+
+    struct CompiledSchema: Sendable {
+        let required: [String]
+
+        func failures(for instance: Value) -> [Failure] {
+            let object = instance.objectValue ?? [:]
+            return required.filter { object[$0] == nil }.map {
+                Failure(instancePath: "", schemaPath: "/required", text: "missing \($0)")
+            }
+        }
+    }
+
+    struct InvalidSchema: Error {}
+
+    static func compile(_ schema: Value) throws -> CompiledSchema {
+        guard let object = schema.objectValue else { throw InvalidSchema() }
+        return CompiledSchema(required: object["required"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+}
