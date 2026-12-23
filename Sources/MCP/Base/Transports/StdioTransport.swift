@@ -71,7 +71,8 @@ import Synchronization
     /// ``MCPError/connectionClosed``, and ``Server/waitUntilFinished()`` throws it.
     ///
     /// - Important: This transport is available on Apple platforms, Linux distributions with
-    ///   glibc (Ubuntu, Debian, Fedora, CentOS, RHEL), and the static Linux SDK (musl).
+    ///   glibc (Ubuntu, Debian, Fedora, CentOS, RHEL), the static Linux SDK (musl), and
+    ///   Windows.
     ///
     /// ## Example Usage
     ///
@@ -1534,8 +1535,11 @@ import Synchronization
         private var isConnected = false
         /// Whether ``disconnect()`` ran: the transport cannot connect again.
         private var isClosed = false
-        private var reader: IOThread?
-        private var writer: IOThread?
+        /// The teardown ``disconnect()`` started, while it runs. Concurrent calls wait for it.
+        private var disconnectTask: Task<Void, Never>?
+        /// The threads, from ``connect()`` until ``disconnect()`` has stopped them.
+        private(set) var reader: IOThread?
+        private(set) var writer: IOThread?
         /// Set by ``disconnect()`` before it cancels the threads' I/O, so a read or write
         /// that the cancellation ended, or that hasn't started yet, stops.
         private let closing = Closing()
@@ -1544,6 +1548,8 @@ import Synchronization
         var readCount: Int { readCounts.reads }
         /// The bytes the read loop has read. Tests use it to end a write where a read ends.
         var receivedByteCount: Int { readCounts.bytes }
+        /// Optional hook run on the reader thread before each `ReadFile` call (for tests).
+        private var beforeRead: (@Sendable () -> Void)?
         /// The sends in progress, including those waiting for their turn.
         private(set) var activeSends = 0
         private var sendsDrained: CheckedContinuation<Void, Never>?
@@ -1560,6 +1566,12 @@ import Synchronization
 
         static func messageTooLong(limit: Int) -> String {
             limit == maxMessageLength ? messageTooLong : "Message longer than \(limit) bytes"
+        }
+
+        /// Installs a test hook that runs between the read loop's check of `closing` and its
+        /// `ReadFile` call. Call it before ``connect()``.
+        func setBeforeRead(_ hook: @escaping @Sendable () -> Void) {
+            beforeRead = hook
         }
 
         /// Creates a new stdio transport with the specified file descriptors.
@@ -1592,6 +1604,19 @@ import Synchronization
             self.messageContinuation = continuation
         }
 
+        /// Stops the threads of a transport that is released without ``disconnect()``. It
+        /// cannot wait for them, so a read may still be ending when this returns.
+        deinit {
+            closing.set()
+            messageContinuation.finish()
+            // A send in progress retains the transport, so the writer has nothing to end.
+            writer?.stop()
+            if let reader {
+                reader.stop()
+                Task.detached { await reader.cancelUntilIdle() }
+            }
+        }
+
         /// Establishes connection with the transport and starts reading.
         ///
         /// - Throws: ``MCPError/transportError(_:)`` when a descriptor is not open or a
@@ -1621,10 +1646,12 @@ import Synchronization
             isConnected = true
             logger.debug("Transport connected successfully")
 
-            reader.submit { [closing, readCounts, logger, maximumMessageLength, messageContinuation] in
+            reader.submit {
+                [closing, readCounts, beforeRead, logger, maximumMessageLength, messageContinuation] in
                 Self.readLoop(
-                    from: inputHandle, closing: closing, counts: readCounts, logger: logger,
-                    maximumMessageLength: maximumMessageLength, continuation: messageContinuation)
+                    from: inputHandle, closing: closing, counts: readCounts, beforeRead: beforeRead,
+                    logger: logger, maximumMessageLength: maximumMessageLength,
+                    continuation: messageContinuation)
             }
         }
 
@@ -1648,6 +1675,7 @@ import Synchronization
             from handle: Win32Handle,
             closing: Closing,
             counts: ReadCounts,
+            beforeRead: (@Sendable () -> Void)?,
             logger: Logger,
             maximumMessageLength: Int,
             continuation: AsyncThrowingStream<Data, Swift.Error>.Continuation
@@ -1659,6 +1687,7 @@ import Synchronization
             var failure: MCPError?
 
             while !closing.isSet {
+                beforeRead?()
                 var bytesRead: DWORD = 0
                 let succeeded = buffer.withUnsafeMutableBytes { pointer in
                     ReadFile(handle.value, pointer.baseAddress, DWORD(bufferSize), &bytesRead, nil)
@@ -1693,24 +1722,25 @@ import Synchronization
                         searched = pendingData.count
                         break
                     }
-                    let messageLength = newlineIndex - pendingData.startIndex
-                    guard messageLength <= maximumMessageLength else {
+                    // A client that writes Windows line endings ends each message with CR LF.
+                    // The CR is not part of the message, so it doesn't count toward the limit.
+                    let line = pendingData[..<newlineIndex]
+                    let message = line.last == UInt8(ascii: "\r") ? Data(line.dropLast()) : Data(line)
+                    guard message.count <= maximumMessageLength else {
                         tooLong = true
                         break
                     }
-                    var message = Data(pendingData[..<newlineIndex])
                     pendingData = pendingData[(newlineIndex + 1)...]
                     searched = 0
-                    // A client that writes Windows line endings ends each message with CR LF.
-                    if message.last == UInt8(ascii: "\r") {
-                        message.removeLast()
-                    }
                     if !message.isEmpty {
                         logger.trace("Message received", metadata: ["size": "\(message.count)"])
                         continuation.yield(message)
                     }
                 }
-                if tooLong || pendingData.count > maximumMessageLength {
+                // The LF of a CR LF may still be to come.
+                let endsWithCR = pendingData.last == UInt8(ascii: "\r")
+                let pendingLength = endsWithCR ? pendingData.count - 1 : pendingData.count
+                if tooLong || pendingLength > maximumMessageLength {
                     logger.error(
                         "Received a message longer than the limit",
                         metadata: ["limit": "\(maximumMessageLength)"])
@@ -1732,8 +1762,13 @@ import Synchronization
         /// Disconnects from the transport.
         ///
         /// This ends a read or a send that is waiting, stops the transport's threads and
-        /// finishes the stream ``receive()`` returns. It leaves the descriptors open.
+        /// finishes the stream ``receive()`` returns. It leaves the descriptors open. Every
+        /// call returns once no thread uses the descriptors, so the caller may close them.
         public func disconnect() async {
+            if let disconnectTask {
+                await disconnectTask.value
+                return
+            }
             guard !isClosed else { return }
             isClosed = true
             guard isConnected else {
@@ -1745,23 +1780,24 @@ import Synchronization
 
             let reader = reader
             let writer = writer
-            // `CancelSynchronousIo` only ends a call that has started, and a thread checks
-            // `closing` before each call, so cancel until both threads are idle.
-            while !(reader?.isIdle ?? true) || !(writer?.isIdle ?? true) {
-                reader?.cancelIO()
-                writer?.cancelIO()
-                try? await Task.sleep(for: .milliseconds(1))
-            }
-            if activeSends > 0 {
-                await withCheckedContinuation { continuation in
-                    sendsDrained = continuation
+            // A task of its own, so that a cancelled caller doesn't cancel the teardown.
+            let cleanup = Task {
+                await reader?.cancelUntilIdle()
+                await writer?.cancelUntilIdle()
+                if activeSends > 0 {
+                    await withCheckedContinuation { continuation in
+                        sendsDrained = continuation
+                    }
                 }
+                reader?.stop()
+                writer?.stop()
+                self.reader = nil
+                self.writer = nil
+                messageContinuation.finish()
             }
-            reader?.stop()
-            writer?.stop()
-            self.reader = nil
-            self.writer = nil
-            messageContinuation.finish()
+            disconnectTask = cleanup
+            await cleanup.value
+            disconnectTask = nil
             logger.debug("Transport disconnected")
         }
 
@@ -1890,6 +1926,9 @@ import Synchronization
 
     /// A Win32 handle the transport passes to its threads. The transport doesn't own it:
     /// the handles belong to the descriptors, which stay open until after ``disconnect()``.
+    ///
+    /// `@unchecked Sendable` because `HANDLE` is a pointer. It is safe: the value is
+    /// immutable and never dereferenced, only passed to Win32 calls, which any thread may make.
     struct Win32Handle: @unchecked Sendable {
         let value: HANDLE
     }
@@ -1918,8 +1957,13 @@ import Synchronization
     }
 
     /// A thread of its own that runs jobs one after another, so their blocking calls
-    /// never hold a Swift concurrency thread. ``cancelIO()`` ends a blocking `ReadFile`
+    /// never hold a Swift concurrency thread. ``cancelUntilIdle()`` ends a blocking `ReadFile`
     /// or `WriteFile` a job is in.
+    ///
+    /// `@unchecked Sendable` because of its two handles. It is safe: `state` is guarded by
+    /// its `Mutex`, `semaphore` is immutable, and `thread` is set once, before `init` returns.
+    /// The new thread doesn't use `thread`, and `deinit` closes both handles once nothing
+    /// else references the object.
     final class IOThread: @unchecked Sendable {
         private struct State {
             var jobs: [@Sendable () -> Void] = []
@@ -1935,7 +1979,8 @@ import Synchronization
         private let state = Mutex(State())
         /// Counts the jobs to run, and wakes the thread on ``stop()``.
         private let semaphore: HANDLE
-        /// The thread, set once in `init` and closed by the thread when it exits.
+        /// The thread, set once in `init` and closed in `deinit`. The running thread retains
+        /// this object, so the handle stays valid until the thread has left ``run()``.
         private var thread: HANDLE?
 
         init() throws {
@@ -1954,9 +1999,10 @@ import Synchronization
                     },
                     box.toOpaque(), 0, nil)
             else {
+                // Read first, as a later call may change it. `deinit` closes the semaphore.
+                let error = GetLastError()
                 box.release()
-                CloseHandle(semaphore)
-                throw MCPError.transportError(Win32Error(code: GetLastError()))
+                throw MCPError.transportError(Win32Error(code: error))
             }
             self.thread = thread
         }
@@ -1979,9 +2025,20 @@ import Synchronization
         }
 
         /// Ends a blocking call the thread is in. Does nothing when it isn't in one.
-        func cancelIO() {
+        private func cancelIO() {
             if let thread {
                 CancelSynchronousIo(thread)
+            }
+        }
+
+        /// Ends the thread's blocking calls until it is idle. `CancelSynchronousIo` only ends
+        /// a call that has started, so one cancellation could come too early. The jobs must
+        /// stop on their own after it, and the calling task must not be cancelled, or this
+        /// doesn't pause between attempts.
+        func cancelUntilIdle() async {
+            while !isIdle {
+                cancelIO()
+                try? await Task.sleep(for: .milliseconds(1))
             }
         }
 
