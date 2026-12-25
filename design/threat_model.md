@@ -116,7 +116,9 @@ GETs, resumption GETs, and `subscriptions/listen` POSTs use an idle timeout of a
 (preserving larger finite `timeoutIntervalForRequest` values). A non-2xx
 reply is delivered as a JSON-RPC error only when its id matches the request; a
 `result` in a non-2xx reply is never delivered. `discoveryTimeout` (10 s) bounds `server/discover`.
-Other requests have no default timeout; cancel the awaiting task.
+`HTTPClientTransport.defaultConfiguration` gives every other request the same idle timeout, so a
+connection that dies silently holds its request for up to an hour. `Client` adds no timeout of its
+own by default: set `connectTimeout` and `requestTimeout`, or cancel the awaiting task.
 
 ## OAuth client
 

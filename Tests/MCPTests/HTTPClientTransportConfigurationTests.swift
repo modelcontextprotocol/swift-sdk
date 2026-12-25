@@ -18,6 +18,14 @@ struct HTTPClientTransportConfigurationTests {
         #expect(HTTPClientTransport.defaultMaximumConnectionsPerHost >= 32)
     }
 
+    // A server may send nothing until a tool finishes. The system's 60 seconds
+    // would end the call, whatever timeout the client allows.
+    @Test("The default configuration has a long idle timeout")
+    func idleTimeout() {
+        let configuration = HTTPClientTransport.defaultConfiguration
+        #expect(configuration.timeoutIntervalForRequest == HTTPClientTransport.listenIdleTimeout)
+    }
+
     // JSON-RPC responses are never cacheable; the default session would
     // otherwise read and write the shared on-disk cache for every request.
     @Test("The default configuration turns off the URL cache")

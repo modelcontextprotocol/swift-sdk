@@ -35,6 +35,11 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 - `StatelessHTTPServerTransport.send(_:options:)` now throws `MCPError.internalError(_:)` when
   sending a server-to-client request to a client that did not accept `text/event-stream`, or when
   pending server-to-client requests fill the exchange's SSE output buffer (1,024 messages or 16 MiB).
+- Tool calls over HTTP no longer fail with `NSURLErrorTimedOut` when the server is silent for 60
+  seconds: `HTTPClientTransport.defaultConfiguration` sets `timeoutIntervalForRequest` to 3,600
+  seconds. A custom `URLSessionConfiguration` keeps its own value. A request on a connection that
+  dies silently, `connect(transport:)` included, now waits up to an hour unless
+  `Client.Configuration.connectTimeout` or `requestTimeout` is set.
 - Batched `subscriptions/listen` requests on `Server` are now rejected with `-32600`
   (`invalidRequest`) instead of opening a streaming subscription inside a JSON-RPC batch and
   hanging sibling items in the batch.
