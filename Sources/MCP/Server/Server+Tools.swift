@@ -8,7 +8,7 @@ struct ToolRegistry: Sendable {
         var tool: Tool
         let toolInfo: Server.ToolInfo
         let hasHeaderAnnotation: Bool
-        /// The tool's compiled schemas; `nil` when the server has no validator.
+        /// The tool's compiled schemas; `nil` when the server has no schema engine.
         let schemaChecks: ToolSchemaChecks?
         let handler: @Sendable (CallTool.Parameters, Server.HandlerContext, Logger?) async throws -> CallTool.Result
     }
@@ -331,13 +331,16 @@ extension Server {
     ///
     /// Use this method inside a custom ``CallTool`` handler installed with
     /// ``setHandler(for:_:)`` to delegate calls to high-level registered tools.
+    /// On a server with a schema engine, the call is checked against the tool's
+    /// schemas as if it came through the registry (see ``JSONSchemaEngine``).
     ///
     /// - Parameters:
     ///   - params: The incoming `tools/call` request parameters.
     ///   - context: The ``HandlerContext`` for the call.
     /// - Returns: The ``CallTool/Result`` produced by the registered tool.
     /// - Throws: ``MCPError/invalidParams(_:)`` when no tool with `params.name`
-    ///   is registered, or any error thrown by the tool's handler.
+    ///   is registered, ``MCPError/internalError(_:)`` when a schema check finds a
+    ///   server fault, or any error thrown by the tool's handler.
     public func callRegisteredTool(
         _ params: CallTool.Parameters,
         context: HandlerContext
@@ -359,6 +362,7 @@ extension Server {
     }
 
     /// Runs a registered tool between its schema checks, off the server's actor.
+    @concurrent
     private static func callValidated(
         _ entry: ToolRegistry.Entry,
         checks: ToolSchemaChecks,
@@ -377,10 +381,19 @@ extension Server {
                 metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "schema": "\(kind)", "error": "\(error)"])
             throw MCPError.internalError("Tool schema cannot be used")
         }
-        if let message = checks.checkArguments(params.arguments, tool: toolName) {
+        switch checks.checkArguments(params.arguments, tool: toolName) {
+        case .valid:
+            break
+        case .invalid(let message):
             return try await deliverToolErrorResult(.error(message), context: callContext)
+        case .schemaFault(let error):
+            // Not the arguments' fault, so not a tool error the model would retry.
+            logger?.error(
+                "Tool arguments could not be validated",
+                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "reason": "\(error.reason)"])
+            throw MCPError.internalError("Tool schema cannot be used")
         }
-        let objectOnly = !(context.profile?.usesResultType ?? false)
+        let objectOnly = !(context.profile?.allowsNonObjectStructuredContent ?? false)
         // A task-backed call is checked in runAsTask, when its work finishes.
         // A result that breaks the tool's own output schema is a server fault, not a tool
         // error the model could retry: -32603 with a generic message, the issues in the log.
@@ -408,7 +421,7 @@ extension Server {
             )
         }
 
-        let checks = schemaValidator.map { ToolSchemaChecks(tool: tool, validator: $0) }
+        let checks = schemaEngine.map { ToolSchemaChecks(tool: tool, engine: $0) }
         if let (kind, error) = checks?.unusable {
             // Tools are usually added before start(), when there is no logger yet;
             // logRegistryWarning keeps the message until there is one.

@@ -945,7 +945,7 @@ public actor Server {
     private let admissionCheck: AdmissionCheck?
 
     /// Checks tool arguments and results against their schemas; `nil` when off.
-    nonisolated let schemaValidator: (any JSONSchemaEngine)?
+    nonisolated let schemaEngine: (any JSONSchemaEngine)?
 
     /// A check that runs before requests not covered by an initialized session, with the
     /// request's context. Throwing refuses the request: an ``MCPError`` is sent as is, any other
@@ -1025,14 +1025,14 @@ public actor Server {
             configuration: configuration,
             requestStateProtection: requestStateProtection,
             admissionCheck: admissionCheck,
-            schemaValidator: nil
+            schemaEngine: nil
         )
     }
 
     /// Creates a server that checks tool arguments and results against their schemas.
     ///
     /// The same as ``init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
-    /// plus `schemaValidator`.
+    /// plus `schemaEngine`.
     ///
     /// - Parameters:
     ///   - name: The server's implementation name.
@@ -1045,7 +1045,7 @@ public actor Server {
     ///     results is protected at 2026-07-28 (SEP-2322).
     ///   - admissionCheck: An optional check that runs before requests not
     ///     covered by an initialized session. See ``AdmissionCheck``.
-    ///   - schemaValidator: The JSON Schema engine that registered tools use to check
+    ///   - schemaEngine: The JSON Schema engine that registered tools use to check
     ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
     public init(
         name: String,
@@ -1055,7 +1055,7 @@ public actor Server {
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil,
-        schemaValidator: (any JSONSchemaEngine)?
+        schemaEngine: (any JSONSchemaEngine)?
     ) {
         self.init(
             info: Implementation(name: name, version: version),
@@ -1064,7 +1064,7 @@ public actor Server {
             configuration: configuration,
             requestStateProtection: requestStateProtection,
             admissionCheck: admissionCheck,
-            schemaValidator: schemaValidator
+            schemaEngine: schemaEngine
         )
     }
 
@@ -1114,14 +1114,14 @@ public actor Server {
             configuration: configuration,
             requestStateProtection: requestStateProtection,
             admissionCheck: admissionCheck,
-            schemaValidator: nil
+            schemaEngine: nil
         )
     }
 
     /// Creates a server that checks tool arguments and results against their schemas.
     ///
     /// The same as ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
-    /// plus `schemaValidator`.
+    /// plus `schemaEngine`.
     ///
     /// - Parameters:
     ///   - info: The server's name, version, and display details.
@@ -1133,7 +1133,7 @@ public actor Server {
     ///     results is protected at 2026-07-28 (SEP-2322).
     ///   - admissionCheck: An optional check that runs before requests not
     ///     covered by an initialized session. See ``AdmissionCheck``.
-    ///   - schemaValidator: The JSON Schema engine that registered tools use to check
+    ///   - schemaEngine: The JSON Schema engine that registered tools use to check
     ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
     public init(
         info: Implementation,
@@ -1142,9 +1142,9 @@ public actor Server {
         configuration: Configuration = .default,
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil,
-        schemaValidator: (any JSONSchemaEngine)?
+        schemaEngine: (any JSONSchemaEngine)?
     ) {
-        self.schemaValidator = schemaValidator
+        self.schemaEngine = schemaEngine
         self.info = info
         let serverInfoValue = try? Value(encoding: info)
         self.encodedServerInfoValue = serverInfoValue
@@ -1867,6 +1867,10 @@ public actor Server {
     /// client, which retries with the responses. For earlier clients the
     /// server sends the input requests itself and calls the handler again
     /// with the responses, calling it at most 10 times, so one handler serves both.
+    ///
+    /// A handler for `tools/call` replaces the registry of tools added with `addTool`.
+    /// On a server with a ``JSONSchemaEngine``, its calls are checked against the tools'
+    /// schemas only when it delegates to ``callRegisteredTool(_:context:)``.
     ///
     /// A handler for a method the SDK answers itself (`initialize`, `ping`,
     /// `logging/setLevel`, `subscriptions/listen`, `server/discover`)

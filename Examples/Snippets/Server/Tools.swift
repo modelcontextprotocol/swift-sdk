@@ -191,7 +191,7 @@ struct LibrarySchemaEngine: JSONSchemaEngine {
 }
 
 func makeValidatingServer() async -> Server {
-    let server = Server(name: "orders", version: "1.0.0", schemaValidator: LibrarySchemaEngine())
+    let server = Server(name: "orders", version: "1.0.0", schemaEngine: LibrarySchemaEngine())
     await server.addTool(orderTool) { _, _ in .text("Order created") }
     return server
 }

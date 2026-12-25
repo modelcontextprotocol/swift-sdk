@@ -3,9 +3,9 @@ import Foundation
 /// A JSON Schema engine the SDK can use to check tool arguments and results.
 ///
 /// The SDK carries schemas as ``Value`` and ships no engine. Pass a conforming
-/// type as `schemaValidator` to
-/// ``Server/init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:schemaValidator:)``
-/// or ``Server/init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:schemaValidator:)``
+/// type as `schemaEngine` to
+/// ``Server/init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:schemaEngine:)``
+/// or ``Server/init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:schemaEngine:)``
 /// to check the arguments and results of tools registered with `addTool`:
 ///
 /// - Arguments that do not match `inputSchema` become a tool error (`isError: true`,
@@ -14,9 +14,13 @@ import Foundation
 ///   -32603 internal error with a generic message; the issue locations go to the log.
 /// - A schema that cannot be used fails every call to its tool with -32603, without
 ///   running the handler (SEP-2106: rejected rather than treated as permissive).
+/// - A check the engine cannot finish fails closed: on the arguments, a tool error when
+///   its budget ran out (``JSONSchemaValidationError/Reason/limitExceeded``, which
+///   smaller arguments can avoid) and -32603 for any other reason; on a result, -32603.
 ///
-/// Handlers installed with ``Server/setHandler(for:_:)`` for ``CallTool`` bypass the
-/// registry and are not checked.
+/// A handler installed with ``Server/setHandler(for:_:)`` for ``CallTool`` bypasses
+/// the registry and is not checked, unless it delegates to
+/// ``Server/callRegisteredTool(_:context:)``, which checks.
 ///
 /// A conforming engine:
 /// - treats a schema without `$schema` as JSON Schema 2020-12, and throws
@@ -33,10 +37,9 @@ import Foundation
 /// - bounds its work, compiling and validating, and throws
 ///   ``JSONSchemaValidationError/Reason/limitExceeded`` past its bounds.
 ///
-/// Before calling ``compile(_:)``, the SDK itself refuses schemas nested
-/// deeper than 64 levels and schemas
-/// with a `$ref` that resolves to a network or file URI not declared in the
-/// document. Resolving every other reference is the engine's job.
+/// Before calling ``compile(_:)``, the SDK itself refuses schemas nested deeper
+/// than 64 levels and schemas with a `$ref` that resolves to a network or file URI
+/// not declared in the document. Resolving every other reference is the engine's job.
 ///
 /// Bounded work and ECMA-262 `pattern` semantics are part of this contract:
 /// an engine that does not meet them voids them, while the SDK's own checks
@@ -64,7 +67,9 @@ public struct JSONSchemaValidationResult: Hashable, Sendable {
         public var instanceLocation: String
         /// JSON Pointer to the failing keyword in the schema.
         public var keywordLocation: String
-        /// A short description, for people.
+        /// A short description, for people. For the arguments of a call it reaches the
+        /// client's model, without control characters and capped in length; for a
+        /// result it is never sent or logged, because it may quote the result.
         public var message: String
 
         /// Creates an issue.
@@ -151,11 +156,17 @@ enum SchemaPrecheck {
     /// The 2020-12 meta-schemas; engines bundle them, so a reference to one is not a fetch.
     private static let metaSchemaPrefix = "https://json-schema.org/draft/2020-12/"
 
+    /// Keywords that are subschema positions only in older dialects. A 2020-12 engine
+    /// treats them as unknown, so an `$id` below them declares no resource it can use.
+    private static let legacyKeywords: Set<String> = ["definitions", "dependencies", "additionalItems"]
+
     private struct Pending {
         var schema: Value
         /// The base URI in effect, `""` for a document without an absolute `$id`.
         var base: String
         var depth: Int
+        /// Reached through a keyword of an older dialect.
+        var legacy = false
     }
 
     /// Refuses, before any engine sees it, a schema that nests too deeply or whose
@@ -187,7 +198,9 @@ enum SchemaPrecheck {
                 var base = pending.base
                 if case .string(let id)? = object["$id"] {
                     base = documentPart(resolve(id, against: base))
-                    if resources[base] == nil { resources[base] = pending.schema }
+                    // Under an older dialect's keyword, the $id still sets the base for the
+                    // references below it, but it cannot vouch for a network URI.
+                    if !pending.legacy, resources[base] == nil { resources[base] = pending.schema }
                 }
                 for keyword in ["$ref", "$dynamicRef"] {
                     if case .string(let reference)? = object[keyword] {
@@ -196,16 +209,17 @@ enum SchemaPrecheck {
                 }
                 let depth = pending.depth + 1
                 for (key, child) in object {
+                    let legacy = pending.legacy || legacyKeywords.contains(key)
                     if schemaKeywords.contains(key) {
                         if case .array(let items) = child, key == "items" {
-                            for item in items { stack.append(.init(schema: item, base: base, depth: depth)) }
+                            for item in items { stack.append(.init(schema: item, base: base, depth: depth, legacy: true)) }
                         } else {
-                            stack.append(.init(schema: child, base: base, depth: depth))
+                            stack.append(.init(schema: child, base: base, depth: depth, legacy: legacy))
                         }
                     } else if schemaMapKeywords.contains(key), case .object(let members) = child {
-                        for member in members.values { stack.append(.init(schema: member, base: base, depth: depth)) }
+                        for member in members.values { stack.append(.init(schema: member, base: base, depth: depth, legacy: legacy)) }
                     } else if schemaArrayKeywords.contains(key), case .array(let items) = child {
-                        for item in items { stack.append(.init(schema: item, base: base, depth: depth)) }
+                        for item in items { stack.append(.init(schema: item, base: base, depth: depth, legacy: legacy)) }
                     }
                 }
             }
@@ -221,7 +235,9 @@ enum SchemaPrecheck {
                     visited.insert(target).inserted,
                     let (found, base) = pointee(String(parts[1]), in: resource, base: String(parts[0]))
                 else { continue }
-                stack.append(.init(schema: found, base: base, depth: 0))
+                // A pointer target may sit under data or an unknown keyword, where a 2020-12
+                // engine sees no resource: its $id does not vouch for a network URI.
+                stack.append(.init(schema: found, base: base, depth: 0, legacy: true))
             }
         }
         for (target, _) in references {
@@ -250,7 +266,12 @@ enum SchemaPrecheck {
     /// cannot parse the text, so that no spelling slips past the check above.
     private static func resolve(_ text: String, against base: String) -> String {
         if scheme(of: text) != nil { return normalized(text) }
-        if base.isEmpty { return text.hasPrefix("#") ? text : "relative:" + text }
+        if base.isEmpty {
+            // A network-path reference ("//host/...") names a host without a base: treat
+            // it as a network URI so that it is refused unless the document declares it.
+            if text.hasPrefix("//") { return normalized("https:" + text) }
+            return text.hasPrefix("#") ? text : "relative:" + text
+        }
         if text.hasPrefix("#") { return base + text }
         if let url = URL(string: text, relativeTo: URL(string: base))?.absoluteURL, url.scheme != nil {
             return normalized(url.absoluteString)
@@ -308,19 +329,19 @@ struct ToolSchemaChecks: Sendable {
     /// Whether the output schema can only be met by an object (`"type": "object"`).
     let outputIsObject: Bool
 
-    init(tool: Tool, validator: any JSONSchemaEngine) {
-        input = Self.compile(tool.inputSchema, validator)
-        output = tool.outputSchema.map { Self.compile($0, validator) }
+    init(tool: Tool, engine: any JSONSchemaEngine) {
+        input = Self.compile(tool.inputSchema, engine)
+        output = tool.outputSchema.map { Self.compile($0, engine) }
         let type = tool.outputSchema?.objectValue?["type"]
         outputIsObject = type == "object" || type == ["object"]
     }
 
     private static func compile(
-        _ schema: Value, _ validator: any JSONSchemaEngine
+        _ schema: Value, _ engine: any JSONSchemaEngine
     ) -> Swift.Result<any PreparedJSONSchema, JSONSchemaValidationError> {
         Swift.Result { () throws(JSONSchemaValidationError) in
             try SchemaPrecheck.check(schema)
-            return try validator.compile(schema)
+            return try engine.compile(schema)
         }
     }
 
@@ -331,25 +352,50 @@ struct ToolSchemaChecks: Sendable {
         return nil
     }
 
-    /// Text shown to the model: control characters dropped, length capped.
+    /// Text shown to the model: C0 and C1 controls, bidirectional controls and
+    /// noncharacters dropped, length capped.
     static func modelText(_ text: String, limit: Int = 200) -> String {
-        let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter { !$0.properties.isNoncharacterCodePoint && !(0...0x1F).contains($0.value) && $0.value != 0x7F }))
+        let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHidden($0) }))
         return kept.count > limit ? String(kept.prefix(limit)) + "..." : kept
     }
 
-    /// `nil` when the call may run, else the message of the tool error.
-    func checkArguments(_ arguments: [String: Value]?, tool: String) -> String? {
+    /// Characters that change how text reads without being visible.
+    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0...0x1F, 0x7F...0x9F: return true  // C0, DEL, C1
+        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return true  // bidi controls
+        default: return scalar.properties.isNoncharacterCodePoint
+        }
+    }
+
+    /// The outcome of checking a call's arguments.
+    enum ArgumentVerdict {
+        /// The call may run.
+        case valid
+        /// The arguments do not conform: a tool error with this message.
+        case invalid(String)
+        /// The check could not finish for a reason that is the schema's or the engine's
+        /// fault, not the arguments'.
+        case schemaFault(JSONSchemaValidationError)
+    }
+
+    /// Checks a call's arguments against the input schema.
+    func checkArguments(_ arguments: [String: Value]?, tool: String) -> ArgumentVerdict {
         let name = Self.modelText(tool, limit: 128)
         do throws(JSONSchemaValidationError) {
             let verdict = try input.get().validate(.object(arguments ?? [:]))
-            guard !verdict.isValid else { return nil }
+            guard !verdict.isValid else { return .valid }
             let shown = verdict.issues.prefix(5).map {
                 "\(Self.modelText($0.instanceLocation.isEmpty ? "/" : $0.instanceLocation, limit: 120)): \(Self.modelText($0.message))"
             }
             let more = verdict.issues.count > shown.count ? " (\(verdict.issues.count - shown.count) more)" : ""
-            return "Invalid arguments for tool '\(name)': " + shown.joined(separator: "; ") + more
+            return .invalid("Invalid arguments for tool '\(name)': " + shown.joined(separator: "; ") + more)
+        } catch where error.reason == .limitExceeded {
+            // Large or deeply nested arguments can exhaust the engine's budget: the
+            // client can send smaller ones.
+            return .invalid("The arguments of tool '\(name)' could not be validated (\(error.reason)).")
         } catch {
-            return "The arguments of tool '\(name)' could not be validated (\(error.reason))."
+            return .schemaFault(error)
         }
     }
 
@@ -368,7 +414,8 @@ struct ToolSchemaChecks: Sendable {
             // Locations only: engine messages may quote the result, which can hold user data.
             return verdict.isValid ? nil : verdict.issues.map { "\($0.instanceLocation.isEmpty ? "/" : $0.instanceLocation) at \($0.keywordLocation)" }
         } catch {
-            return ["could not be validated (\(error))"]
+            // The reason only: the engine's message may quote the result.
+            return ["could not be validated (\(error.reason))"]
         }
     }
 }

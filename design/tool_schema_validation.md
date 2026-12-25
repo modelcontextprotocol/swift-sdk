@@ -9,7 +9,7 @@ the decisions; the guide is [Schema validation](../docs/server.md#schema-validat
 `MCP` has no dependencies, and a JSON Schema 2020-12 engine with ECMA-262 regular expressions is
 thousands of lines. The SDK therefore defines two protocols, `JSONSchemaEngine` (compile once)
 and `PreparedJSONSchema` (validate many times), and ships no engine. An application passes an
-adapter as `schemaValidator` to `Server.init`. A first-party engine product, and validation by
+adapter as `schemaEngine` to `Server.init`. A first-party engine product, and validation by
 default in 2.0, are follow-ups ([#525](https://github.com/modelcontextprotocol/swift-sdk/issues/525)). Until then SEP-1613 and SEP-2106 stay Partial in the ROADMAP.
 
 `Server.Configuration` is `Codable`, so the engine is an initializer parameter like
@@ -19,10 +19,11 @@ the released signatures stay (`api-breakage`).
 ## Where the checks run
 
 Schemas are compiled when the tool is registered. Each call is checked off the server's actor
-(`callValidated` is static), before the handler for arguments and after it for results. A
-task-backed call checks its result when the task's work finishes (`HandlerContext.toolResultCheck`
-wraps the work in `runAsTask`). Raw `setHandler(for: CallTool.self)` handlers bypass the
-registry and are not checked.
+(`callValidated` is a `@concurrent` static function), before the handler for arguments and after
+it for results. A task-backed call checks its result when the task's work finishes
+(`HandlerContext.toolResultCheck` wraps the work in `runAsTask`). Raw
+`setHandler(for: CallTool.self)` handlers bypass the registry and are not checked, unless they
+delegate to `callRegisteredTool(_:context:)`, which checks.
 
 ## Failures
 
@@ -31,7 +32,8 @@ registry and are not checked.
 | Arguments do not match `inputSchema` | Tool result, `isError: true`, up to five issues | SEP-1303: the model can correct the call |
 | `structuredContent` does not match `outputSchema` | -32603, generic message; issue locations in the log | A server fault (tools: servers MUST provide conforming results); a tool error invites retries, which is worst for non-idempotent tools |
 | Input or output schema cannot be used | -32603 on every call, handler never runs; logged at registration | SEP-2106: rejected rather than treated as permissive; no retry can fix it |
-| Engine error while validating arguments | Tool error naming the reason | The arguments are the client's |
+| Engine's budget exceeded while validating arguments | Tool error naming the reason | Large arguments can cause it; smaller ones can pass |
+| Any other engine error while validating arguments or results | -32603, the reason in the log | A schema or engine fault; a retry cannot fix it |
 
 Engine messages can quote the instance, so the log gets locations only for output failures.
 
@@ -50,7 +52,10 @@ from the engine and reject valid schemas. The walk visits only schema positions,
 inside `const`, `enum`, `default`, `examples` or an unknown keyword is data. A JSON Pointer
 reference makes its target a schema wherever it points, so the walk follows those too, and an
 `http` reference hidden under `const` and reached by `"#/const"` is still refused. Older
-dialects' `dependencies` and `additionalItems` are walked for engines that support them.
+dialects' `definitions`, `dependencies`, `additionalItems` and array-form `items` are walked for
+engines that support them, but an `$id` below them, or below a pointer target, does not count as
+declaring a URI: a 2020-12 engine sees no resource there and would fetch it. A network-path
+reference (`//host/...`) without a base counts as a network URI.
 
 ## Engine contract
 
@@ -65,5 +70,5 @@ them, while the SDK's own checks above still apply.
 - Client-side validation of `structuredContent` against cached `tools/list` schemas (a
   cursorless `tools/list` replaces the cache, later pages merge, `list_changed` drops it).
 - Typed tools whose output is not an object: they return text only today. Emitting any JSON
-  value as `structuredContent` at 2026-07-28 changes wire output without a validator, so it is
+  value as `structuredContent` at 2026-07-28 changes wire output without an engine, so it is
   a separate change.
