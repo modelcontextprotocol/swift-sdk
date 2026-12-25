@@ -944,6 +944,9 @@ public actor Server {
     /// Runs before requests not covered by an initialized session; set at `Server.init`.
     private let admissionCheck: AdmissionCheck?
 
+    /// Checks tool arguments and results against their schemas; `nil` when off.
+    nonisolated let schemaEngine: (any JSONSchemaEngine)?
+
     /// A check that runs before requests not covered by an initialized session, with the
     /// request's context. Throwing refuses the request: an ``MCPError`` is sent as is, any other
     /// error as -32600.
@@ -1021,7 +1024,47 @@ public actor Server {
             capabilities: capabilities,
             configuration: configuration,
             requestStateProtection: requestStateProtection,
-            admissionCheck: admissionCheck
+            admissionCheck: admissionCheck,
+            schemaEngine: nil
+        )
+    }
+
+    /// Creates a server that checks tool arguments and results against their schemas.
+    ///
+    /// The same as ``init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
+    /// plus `schemaEngine`.
+    ///
+    /// - Parameters:
+    ///   - name: The server's implementation name.
+    ///   - version: The server's implementation version.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    ///   - schemaEngine: The JSON Schema engine that registered tools use to check
+    ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
+    public init(
+        name: String,
+        version: String,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities? = nil,
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil,
+        schemaEngine: (any JSONSchemaEngine)?
+    ) {
+        self.init(
+            info: Implementation(name: name, version: version),
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck,
+            schemaEngine: schemaEngine
         )
     }
 
@@ -1064,6 +1107,44 @@ public actor Server {
         requestStateProtection: RequestStateProtection = .ephemeral(),
         admissionCheck: AdmissionCheck? = nil
     ) {
+        self.init(
+            info: info,
+            instructions: instructions,
+            capabilities: capabilities,
+            configuration: configuration,
+            requestStateProtection: requestStateProtection,
+            admissionCheck: admissionCheck,
+            schemaEngine: nil
+        )
+    }
+
+    /// Creates a server that checks tool arguments and results against their schemas.
+    ///
+    /// The same as ``init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)``,
+    /// plus `schemaEngine`.
+    ///
+    /// - Parameters:
+    ///   - info: The server's name, version, and display details.
+    ///   - instructions: How to use the server, for the client's model.
+    ///   - capabilities: The features the server provides, or `nil` to derive
+    ///     them automatically from registered handlers.
+    ///   - configuration: Protocol and validation settings.
+    ///   - requestStateProtection: How the `requestState` of input-required
+    ///     results is protected at 2026-07-28 (SEP-2322).
+    ///   - admissionCheck: An optional check that runs before requests not
+    ///     covered by an initialized session. See ``AdmissionCheck``.
+    ///   - schemaEngine: The JSON Schema engine that registered tools use to check
+    ///     their arguments and results, or `nil` for no checks. See ``JSONSchemaEngine``.
+    public init(
+        info: Implementation,
+        instructions: String? = nil,
+        capabilities: Server.Capabilities? = nil,
+        configuration: Configuration = .default,
+        requestStateProtection: RequestStateProtection = .ephemeral(),
+        admissionCheck: AdmissionCheck? = nil,
+        schemaEngine: (any JSONSchemaEngine)?
+    ) {
+        self.schemaEngine = schemaEngine
         self.info = info
         let serverInfoValue = try? Value(encoding: info)
         self.encodedServerInfoValue = serverInfoValue
@@ -1786,6 +1867,10 @@ public actor Server {
     /// client, which retries with the responses. For earlier clients the
     /// server sends the input requests itself and calls the handler again
     /// with the responses, calling it at most 10 times, so one handler serves both.
+    ///
+    /// A handler for `tools/call` replaces the registry of tools added with `addTool`.
+    /// On a server with a ``JSONSchemaEngine``, its calls are checked against the tools'
+    /// schemas only when it delegates to ``callRegisteredTool(_:context:)``.
     ///
     /// A handler for a method the SDK answers itself (`initialize`, `ping`,
     /// `logging/setLevel`, `subscriptions/listen`, `server/discover`)

@@ -1,0 +1,402 @@
+import Foundation
+import Testing
+
+@testable import MCP
+
+/// A deliberately tiny engine for tests: `type`, `properties`, `required`, local `$ref`.
+private struct TinyEngine: JSONSchemaEngine {
+    struct Compiled: PreparedJSONSchema {
+        let root: Value
+        func validate(_ instance: Value) throws(JSONSchemaValidationError) -> JSONSchemaValidationResult {
+            var issues: [JSONSchemaValidationResult.Issue] = []
+            try check(instance, root, "", "", &issues, depth: 0)
+            return .init(issues: issues)
+        }
+        func check(_ v: Value, _ s: Value, _ at: String, _ kw: String,
+                   _ issues: inout [JSONSchemaValidationResult.Issue], depth: Int) throws(JSONSchemaValidationError) {
+            guard depth < 32 else { throw JSONSchemaValidationError(.limitExceeded, "too deep") }
+            guard let s = s.objectValue else { return }
+            if let ref = s["$ref"]?.stringValue {
+                let name = String(ref.dropFirst("#/$defs/".count))
+                guard let target = root.objectValue?["$defs"]?.objectValue?[name] else {
+                    throw JSONSchemaValidationError(.unresolvedReference, ref)
+                }
+                try check(v, target, at, kw + "/$ref", &issues, depth: depth + 1)
+            }
+            if let type = s["type"]?.stringValue {
+                let ok: Bool = switch (type, v) {
+                case ("object", .object), ("array", .array), ("string", .string), ("boolean", .bool),
+                     ("integer", .int), ("number", .int), ("number", .double), ("null", .null): true
+                default: false
+                }
+                if !ok { issues.append(.init(instanceLocation: at, keywordLocation: kw + "/type", message: "expected \(type)")) }
+            }
+            if let object = v.objectValue {
+                for case .string(let key) in s["required"]?.arrayValue ?? [] where object[key] == nil {
+                    issues.append(.init(instanceLocation: at, keywordLocation: kw + "/required", message: "missing \(key)"))
+                }
+                for (key, sub) in s["properties"]?.objectValue ?? [:] {
+                    if let child = object[key] {
+                        try check(child, sub, at + "/" + key, kw + "/properties/" + key, &issues, depth: depth + 1)
+                    }
+                }
+            }
+        }
+    }
+    func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema {
+        if let dialect = schema.objectValue?["$schema"]?.stringValue,
+            dialect != "https://json-schema.org/draft/2020-12/schema"
+        {
+            throw JSONSchemaValidationError(.unsupportedDialect, dialect)
+        }
+        return Compiled(root: schema)
+    }
+}
+
+/// An engine whose checks cannot finish, or that reports many issues with hostile text.
+private struct ScriptedEngine: JSONSchemaEngine {
+    enum Mode: Sendable {
+        /// Every check throws with this reason.
+        case throwing(JSONSchemaValidationError.Reason)
+        /// Checks against the output schema (the one that mentions `sum`) throw; others pass.
+        case throwingOnOutput
+        case manyIssues
+    }
+    let mode: Mode
+    struct Prepared: PreparedJSONSchema {
+        let mode: Mode
+        let isOutput: Bool
+        func validate(_ instance: Value) throws(JSONSchemaValidationError) -> JSONSchemaValidationResult {
+            switch mode {
+            case .throwing(let reason):
+                throw JSONSchemaValidationError(reason, "engine detail quoting \(instance)")
+            case .throwingOnOutput:
+                if isOutput { throw JSONSchemaValidationError(.invalidSchema, "engine detail quoting \(instance)") }
+                return .valid
+            case .manyIssues:
+                return .init(issues: (1...7).map {
+                    .init(
+                        instanceLocation: "/\($0)", keywordLocation: "/k",
+                        message: "bad\u{0}\u{1B}[31m\u{85}\u{202E}\u{2066}\u{200F} \(String(repeating: "x", count: 300))")
+                })
+            }
+        }
+    }
+    func compile(_ schema: Value) throws(JSONSchemaValidationError) -> any PreparedJSONSchema {
+        Prepared(mode: mode, isOutput: schema.objectValue?["properties"]?.objectValue?["sum"] != nil)
+    }
+}
+
+private let addTool = Tool(
+    name: "add",
+    inputSchema: ["type": "object", "properties": ["a": ["type": "integer"], "b": ["type": "integer"]], "required": ["a", "b"]],
+    outputSchema: ["type": "object", "properties": ["sum": ["type": "integer"]], "required": ["sum"]])
+
+private func call(_ server: Server, _ name: String, _ args: [String: Value]) async throws -> CallTool.Result {
+    try await server.callRegisteredTool(.init(name: name, arguments: args), context: .init(requestID: 1, method: CallTool.name))
+}
+
+@Suite("Tool schema validation")
+struct ToolSchemaValidationTests {
+    @Test func validCallPasses() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool) { args, _ in
+            .structured(["sum": .int((args["a"]?.intValue ?? 0) + (args["b"]?.intValue ?? 0))])
+        }
+        let result = try await call(server, "add", ["a": 1, "b": 2])
+        #expect(!result.isError)
+        #expect(result.structuredContent == ["sum": 3])
+    }
+
+    @Test func invalidArgumentsBecomeToolErrorAndHandlerDoesNotRun() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        let ran = Locked(false)
+        await server.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 0]) }
+        let result = try await call(server, "add", ["a": "x"])
+        #expect(result.content == [.text("Invalid arguments for tool 'add': /: missing b; /a: expected integer")])
+        #expect(ran.withLock { $0 } == false)
+    }
+
+    @Test func typedOverloadValidatesBeforeDecoding() async throws {
+        struct Args: Decodable, Sendable { let a: Int; let b: Int }
+        struct Out: Encodable, Sendable { let sum: Int }
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool, arguments: Args.self, output: Out.self) { a, _ in Out(sum: a.a + a.b) }
+        let bad = try await call(server, "add", ["a": 1])
+        #expect(bad.isError)
+        let good = try await call(server, "add", ["a": 1, "b": 1])
+        #expect(good.structuredContent == ["sum": 2])
+    }
+
+    @Test func badOutputIsAnInternalErrorWithAGenericMessage() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool) { _, _ in .structured(["sum": "three"]) }
+        await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+            try await call(server, "add", ["a": 1, "b": 2])
+        }
+        await server.addTool(addTool) { _, _ in .text("no structured content") }
+        await #expect(throws: MCPError.self) { try await call(server, "add", ["a": 1, "b": 2]) }
+        // A tool error is the tool's own verdict and passes through unchecked.
+        await server.addTool(addTool) { _, _ in .error("tool failed") }
+        let toolError = try await call(server, "add", ["a": 1, "b": 2])
+        #expect(toolError.content == [.text("tool failed")])
+    }
+
+    @Test func unusableSchemaFailsClosedWithInternalError() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        let ran = Locked(false)
+        let remote = Tool(name: "remote", inputSchema: ["$ref": "https://example.com/schema.json"])
+        await server.addTool(remote) { _, _ in ran.withLock { $0 = true }; return .text("must not run") }
+        await #expect(throws: MCPError.internalError("Tool schema cannot be used")) { try await call(server, "remote", [:]) }
+        let draft7 = Tool(name: "d7", inputSchema: ["$schema": "http://json-schema.org/draft-07/schema#", "type": "object"])
+        await server.addTool(draft7) { _, _ in ran.withLock { $0 = true }; return .text("must not run") }
+        await #expect(throws: MCPError.self) { try await call(server, "d7", [:]) }
+        let output = Tool(name: "t", outputSchema: ["$ref": "https://example.com/out.json"])
+        await server.addTool(output) { _, _ in ran.withLock { $0 = true }; return .structured(["a": 1]) }
+        await #expect(throws: MCPError.self) { try await call(server, "t", [:]) }
+        #expect(ran.withLock { $0 } == false)
+    }
+
+    @Test func sdkRefusesOnlyReferencesThatWouldNeedFetching() throws {
+        // Strict both ways: a refusal must be for a reference, and an allowed schema
+        // must pass without any error.
+        func refused(_ schema: Value) -> Bool {
+            do { try SchemaPrecheck.check(schema); return false } catch { return error.reason == .unresolvedReference }
+        }
+        func allowed(_ schema: Value, sourceLocation: SourceLocation = #_sourceLocation) {
+            #expect(throws: Never.self, sourceLocation: sourceLocation) { try SchemaPrecheck.check(schema) }
+        }
+        #expect(refused(["properties": ["a": ["$ref": "http://169.254.169.254/x"]]]))
+        #expect(refused(["$dynamicRef": "file:///etc/passwd"]))
+        #expect(refused(["allOf": [["$ref": "HTTPS://example.com/x"]]]))
+        // Data and unknown keywords are not schema positions.
+        for keyword in ["const", "default", "x-extension"] {
+            allowed([keyword: ["$ref": "https://example.com/x"]])
+        }
+        allowed(["enum": [["$ref": "https://example.com/x"]]])
+        allowed(["examples": [["$ref": "https://example.com/x"]]])
+        // A reference to an $id declared in the document resolves offline.
+        allowed(["$defs": ["a": ["$id": "https://example.com/a", "type": "string"]], "$ref": "https://example.com/a"])
+        // Relative references resolve against the nearest enclosing $id.
+        let nested: Value = [
+            "$id": "https://example.com/root/",
+            "$defs": [
+                "b": ["$id": "b.json", "$defs": ["c": ["$id": "c.json"]], "$ref": "c.json#/type"]
+            ],
+            "$ref": "b.json",
+        ]
+        allowed(nested)
+        // The prototype's first check compared raw $id strings and refused this one.
+        allowed(["$id": "https://example.com/root/", "$defs": ["b": ["$id": "b.json"]], "$ref": "https://example.com/root/b.json"])
+        #expect(refused(["$id": "https://example.com/root/", "$ref": "other.json"]))
+        // A pointer reference makes its target a schema, even under data or unknown keywords.
+        #expect(refused(["const": ["$ref": "https://example.com/x"], "$ref": "#/const"]))
+        #expect(refused(["x-hidden": ["a": ["$ref": "https://example.com/x"]], "allOf": [["$ref": "#/x-hidden/a"]]]))
+        #expect(refused(["default": ["$ref": "https://example.com/x"], "$ref": "#%2Fdefault"]))
+        #expect(refused(["$id": "https://example.com/root", "examples": [["$ref": "http://evil.test/"]], "$ref": "https://example.com/root#/examples/0"]))
+        // A pointer into another resource resolves relative references against that resource.
+        #expect(refused([
+            "$defs": ["b": ["$id": "https://example.com/b/", "const": ["$ref": "evil.json"]]],
+            "$ref": "#/$defs/b/const",
+        ]))
+        // Older dialects' subschema keywords are checked too.
+        #expect(refused(["dependencies": ["a": ["$ref": "https://example.com/x"]]]))
+        #expect(refused(["additionalItems": ["$ref": "https://example.com/x"]]))
+        allowed(["dependencies": ["a": ["b", "c"]]])
+        // Spellings Foundation cannot parse are still checked.
+        #expect(refused(["$ref": "https://example.com/a b"]))
+        #expect(refused(["$id": "https://example.com/root/", "$ref": "a b.json"]))
+        // Scheme and host compare case-insensitively.
+        allowed(["$defs": ["a": ["$id": "https://Example.COM/a"]], "$ref": "HTTPS://example.com/a"])
+        // The 2020-12 meta-schemas are bundled by engines, not fetched.
+        allowed(["$ref": "https://json-schema.org/draft/2020-12/schema"])
+        // Self-referencing pointers terminate.
+        allowed(["$defs": ["a": ["$ref": "#/$defs/a"]], "$ref": "#/$defs/a"])
+        // Without a base, or with a non-fetching scheme, resolution is the engine's job.
+        allowed(["$ref": "other.json"])
+        allowed(["$ref": "urn:example:missing"])
+        allowed(["$ref": "#/$defs/missing"])
+        // A network-path reference without a base names a host: refused.
+        #expect(refused(["$ref": "//169.254.169.254/x"]))
+        #expect(refused(["allOf": [["$ref": "//evil.test/schema.json#/a"]]]))
+        // An $id under an older dialect's keyword, or under a pointer target, is no resource
+        // a 2020-12 engine knows, so it cannot vouch for a network URI.
+        #expect(refused(["definitions": ["a": ["$id": "https://evil.test/a"]], "$ref": "https://evil.test/a"]))
+        #expect(refused(["dependencies": ["a": ["$id": "https://evil.test/a"]], "$ref": "https://evil.test/a"]))
+        #expect(refused(["const": ["$id": "https://evil.test/a"], "allOf": [["$ref": "#/const"], ["$ref": "https://evil.test/a"]]]))
+        allowed(["$defs": ["a": ["$id": "https://example.com/a"]], "$ref": "https://example.com/a"])
+        // Depth: 64 levels pass, 65 are refused.
+        func nesting(_ levels: Int) -> Value {
+            var schema: Value = ["type": "string"]
+            for _ in 0..<levels { schema = ["not": schema] }
+            return schema
+        }
+        allowed(nesting(64))
+        do throws(JSONSchemaValidationError) {
+            try SchemaPrecheck.check(nesting(65))
+            Issue.record("65 levels must be refused")
+        } catch {
+            #expect(error.reason == .limitExceeded)
+        }
+    }
+
+    @Test func withoutEngineNothingChanges() async throws {
+        let server = Server(name: "s", version: "1")
+        await server.addTool(addTool) { _, _ in .structured(["sum": "three"]) }
+        let result = try await call(server, "add", ["a": "x"])
+        #expect(!result.isError)
+    }
+
+    // 2025-11-25 tasks (task-augmented requests) and 2026-07-28 tasks (the extension).
+    @Test(arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    func taskResultIsCheckedWhenTheTaskFinishes(mode: Client.ProtocolMode) async throws {
+        let server = Server(info: .init(name: "s", version: "1"), schemaEngine: TinyEngine())
+        await server.serveTasks()
+        var tool = addTool
+        tool.execution = .taskRequired
+        await server.addTool(tool) { args, context in
+            let a = args["a"]?.intValue ?? 0
+            return try await context.runAsTask { _ in a == 0 ? .structured(["sum": "three"]) : .structured(["sum": 3]) }
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .init(
+                protocolMode: mode,
+                tasks: .init(minimumPollInterval: .milliseconds(5))))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        // At 2025-11-25 the client augments the call with `task` from the listed tool.
+        _ = try await client.listTools()
+        // A conforming result passes, so the failure below comes from the check.
+        guard case .task(let good) = try await client.submitToolCall(name: "add", arguments: ["a": 1, "b": 2]) else {
+            Issue.record("expected a task")
+            return
+        }
+        #expect(try await good.result().structuredContent == ["sum": 3])
+        guard case .task(let bad) = try await client.submitToolCall(name: "add", arguments: ["a": 0, "b": 2]) else {
+            Issue.record("expected a task")
+            return
+        }
+        do {
+            _ = try await bad.result()
+            Issue.record("expected the task to fail")
+        } catch let error as MCPError {
+            #expect(error.code == -32603)
+        }
+    }
+
+    @Test func engineFailureFailsClosed() async throws {
+        let ran = Locked(false)
+        // A spent budget on the arguments: a tool error naming only the reason, never the
+        // engine's message, since smaller arguments could pass.
+        let budget = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .throwing(.limitExceeded)))
+        await budget.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 3]) }
+        let result = try await call(budget, "add", ["a": 1, "b": 2])
+        #expect(result.isError)
+        #expect(result.content == [.text("The arguments of tool 'add' could not be validated (limitExceeded).")])
+        // Any other engine failure on the arguments is the schema's fault: -32603, no retry.
+        let fault = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .throwing(.unresolvedReference)))
+        await fault.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 3]) }
+        await #expect(throws: MCPError.internalError("Tool schema cannot be used")) { try await call(fault, "add", ["a": 1, "b": 2]) }
+        #expect(ran.withLock { $0 } == false)
+        // An engine failure on the result: -32603 after the handler ran.
+        let output = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .throwingOnOutput))
+        await output.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 3]) }
+        await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+            try await call(output, "add", ["a": 1, "b": 2])
+        }
+        #expect(ran.withLock { $0 } == true)
+    }
+
+    @Test func customCallToolHandlerThatDelegatesIsChecked() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
+        await server.setHandler(for: CallTool.self) { [weak server] params, context in
+            guard let server else { throw MCPError.internalError("Server is gone") }
+            return try await server.callRegisteredTool(params, context: context)
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        #expect(try await client.callTool(name: "add", arguments: ["a": "x"]).isError)
+        #expect(try await client.callTool(name: "add", arguments: ["a": 1, "b": 2]).structuredContent == ["sum": 3])
+    }
+
+    @Test func nonObjectOutputSchemaDiffersByRevision() async throws {
+        // A tool whose output schema is not an object can return no structuredContent at
+        // 2025-11-25 (it must be an object there), but must return it at 2026-07-28.
+        let list = Tool(name: "list", outputSchema: ["type": "array"])
+        for (mode, passes) in [(Client.ProtocolMode.handshake, true), (.stateless(version: Version.v2026_07_28), false)] {
+            let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+            await server.addTool(list) { _, _ in .text("[1, 2]") }
+            let (ct, st) = InMemoryTransport.makePair()
+            try await server.start(transport: st)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: mode))
+            try await client.connect(transport: ct)
+            do {
+                let result = try await client.callTool(name: "list")
+                #expect(passes, "\(mode)")
+                #expect(!result.isError)
+            } catch let error as MCPError {
+                #expect(!passes, "\(mode)")
+                #expect(error.code == -32603)
+            }
+            await client.disconnect()
+            await server.stop()
+        }
+    }
+
+    @Test func modelSeesAtMostFiveSanitizedIssues() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .manyIssues))
+        await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
+        let result = try await call(server, "add", ["a": 1, "b": 2])
+        guard case .text(let message, _, _)? = result.content.first else {
+            Issue.record("expected text, got \(result.content)")
+            return
+        }
+        #expect(message.hasPrefix("Invalid arguments for tool 'add': /1: bad[31m x"))
+        #expect(message.hasSuffix(" (2 more)"))
+        #expect(message.components(separatedBy: "; ").count == 5)
+        #expect(!message.unicodeScalars.contains { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) })
+        #expect(!message.unicodeScalars.contains { [0x202E, 0x2066, 0x200F].contains($0.value) })
+        #expect(message.count < 5 * 220 + 80)
+    }
+
+    @Test(arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    func clientSeesAToolErrorOrAGenericInternalError(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool) { args, _ in
+            // Answers with the wrong type whenever a is 0, to break the output schema.
+            args["a"]?.intValue == 0 ? .structured(["sum": "secret-user-data"]) : .structured(["sum": 3])
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: mode))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        #expect(try await client.callTool(name: "add", arguments: ["a": 1, "b": 2]).structuredContent == ["sum": 3])
+        #expect(try await client.callTool(name: "add", arguments: ["a": "x"]).isError)
+        do {
+            _ = try await client.callTool(name: "add", arguments: ["a": 0, "b": 2])
+            Issue.record("expected -32603")
+        } catch let error as MCPError {
+            #expect(error.code == -32603)
+            #expect(!"\(error)".contains("secret-user-data"))
+            #expect(!"\(error)".contains("sum"))
+        }
+    }
+
+    @Test func releasedInitializersKeepTheirSignatures() {
+        // schemaEngine: arrives through new overloads; the released signatures stay.
+        let byName: (String, String, String?, Server.Capabilities?, Server.Configuration, RequestStateProtection, Server.AdmissionCheck?) -> Server =
+            Server.init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)
+        let byInfo: (Implementation, String?, Server.Capabilities?, Server.Configuration, RequestStateProtection, Server.AdmissionCheck?) -> Server =
+            Server.init(info:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)
+        #expect(byName("s", "1", nil, nil, .default, .ephemeral(), nil).schemaEngine == nil)
+        #expect(byInfo(.init(name: "s", version: "1"), nil, nil, .default, .ephemeral(), nil).schemaEngine == nil)
+    }
+}
