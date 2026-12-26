@@ -362,7 +362,8 @@ Other causes of requests that do not complete:
   `warning`.
 - `URLSessionConfiguration.timeoutIntervalForRequest` bounds how long the
   server of an HTTP request may stay silent. It is 3,600 seconds in
-  `HTTPClientTransport.defaultConfiguration` and 60 seconds in a configuration
+  `HTTPClientTransport.defaultConfiguration` (notifications and responses
+  still get 60 seconds there) and 60 seconds in a configuration
   you create, unless you raise it: a slower tool call then fails with
   `URLError.timedOut`, whatever `requestTimeout` allows
   (`subscriptions/listen` POSTs and SSE GET streams have a 3,600-second

@@ -23,7 +23,7 @@ struct HTTPClientTransportConfigurationTests {
     @Test("The default configuration has a long idle timeout")
     func idleTimeout() {
         let configuration = HTTPClientTransport.defaultConfiguration
-        #expect(configuration.timeoutIntervalForRequest == HTTPClientTransport.listenIdleTimeout)
+        #expect(configuration.timeoutIntervalForRequest == 3600)
     }
 
     // JSON-RPC responses are never cacheable; the default session would

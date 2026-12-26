@@ -41,6 +41,11 @@ import Synchronization
 /// is not passed to ``handleChallenge(_:session:)``: the request fails with
 /// ``OAuthAuthorizationError/protectedResourceMismatch``.
 ///
+/// The ``Client`` timeouts of a request do not count these calls, except during a
+/// redirect. A request sent on the `session` they get has the idle timeout of the
+/// transport's configuration, 3600 seconds by default: set its `timeoutInterval` to
+/// end it sooner.
+///
 /// Requests of one transport run concurrently, so these methods are called from
 /// several tasks at once. An error thrown by any of them fails the request with
 /// ``MCPError/transportError(_:)``; a `CancellationError` is thrown as is.

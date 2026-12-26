@@ -36,10 +36,14 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
   sending a server-to-client request to a client that did not accept `text/event-stream`, or when
   pending server-to-client requests fill the exchange's SSE output buffer (1,024 messages or 16 MiB).
 - Tool calls over HTTP no longer fail with `NSURLErrorTimedOut` when the server is silent for 60
-  seconds: `HTTPClientTransport.defaultConfiguration` sets `timeoutIntervalForRequest` to 3,600
-  seconds. A custom `URLSessionConfiguration` keeps its own value. A request on a connection that
-  dies silently, `connect(transport:)` included, now waits up to an hour unless
-  `Client.Configuration.connectTimeout` or `requestTimeout` is set.
+  seconds. `HTTPClientTransport.defaultConfiguration.timeoutIntervalForRequest` is now 3,600 seconds
+  (was 60), so a request on a connection that dies silently can wait up to an hour. To end it
+  sooner, set `connectTimeout` and `requestTimeout`. As before, `requestTimeout` does not cover
+  `send(_:)`, `withBatch(isolation:body:)` or `waitForTaskResult(id:)`: use `value(timeout:)` on a
+  request handle, or cancel the awaiting task. Requests that a custom `HTTPClientAuthorizer` sends
+  on the session it gets can wait that long too, and `requestTimeout` does not count that time.
+  Notifications and responses still time out after 60 seconds. A `URLSessionConfiguration` with
+  any other value works as before.
 - Batched `subscriptions/listen` requests on `Server` are now rejected with `-32600`
   (`invalidRequest`) instead of opening a streaming subscription inside a JSON-RPC batch and
   hanging sibling items in the batch.
