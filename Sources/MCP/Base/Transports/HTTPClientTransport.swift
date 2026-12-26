@@ -372,9 +372,15 @@ public actor HTTPClientTransport: Transport {
 
     /// The default URLSession configuration: `URLSessionConfiguration.default`
     /// with `httpMaximumConnectionsPerHost` raised to
-    /// ``defaultMaximumConnectionsPerHost``, and with the URL cache turned off
-    /// (`urlCache` is `nil` and `requestCachePolicy` is
-    /// `reloadIgnoringLocalCacheData`).
+    /// ``defaultMaximumConnectionsPerHost``, `timeoutIntervalForRequest` raised
+    /// to 3600 seconds, and with the URL cache turned off (`urlCache` is `nil`
+    /// and `requestCachePolicy` is `reloadIgnoringLocalCacheData`).
+    ///
+    /// A server may send nothing until a tool finishes. With the system's
+    /// 60-second idle timeout, a slower call fails whatever
+    /// ``Client/Configuration/requestTimeout`` allows. Notifications and
+    /// responses still time out after 60 seconds while the value is 3600; any
+    /// other value you set applies to them too.
     ///
     /// JSON-RPC responses are never cacheable, so the cache only costs the
     /// host app disk reads and writes in the shared on-disk cache. Cookies
@@ -389,6 +395,7 @@ public actor HTTPClientTransport: Transport {
     public static var defaultConfiguration: URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         configuration.httpMaximumConnectionsPerHost = defaultMaximumConnectionsPerHost
+        configuration.timeoutIntervalForRequest = defaultRequestIdleTimeout
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return configuration
@@ -407,6 +414,9 @@ public actor HTTPClientTransport: Transport {
     ///     ``defaultConfiguration``. A custom configuration needs an
     ///     `httpMaximumConnectionsPerHost` above the number of concurrent requests plus one;
     ///     the transport logs a warning when it is at the platform default of 6 or lower.
+    ///     Its `timeoutIntervalForRequest` (60 seconds unless set) is kept: a request
+    ///     whose server is silent for longer fails, whatever
+    ///     ``Client/Configuration/requestTimeout`` allows.
     ///     The transport sets an `Authorization`, `Proxy-Authorization`, `Cookie`,
     ///     `Mcp-Session-Id` or `DPoP` of its `httpAdditionalHeaders` on each of its
     ///     requests that doesn't set that header itself, so a redirect treats them
@@ -1051,6 +1061,15 @@ public actor HTTPClientTransport: Transport {
     /// on such a stream.
     static let listenIdleTimeout: TimeInterval = 3600
 
+    /// The `timeoutIntervalForRequest` of ``defaultConfiguration``. A server
+    /// may send nothing until a tool finishes.
+    static let defaultRequestIdleTimeout: TimeInterval = 3600
+
+    /// The idle timeout of a notification or response POST when the session has
+    /// ``defaultRequestIdleTimeout``. A server accepts these at once, and once
+    /// connected no ``Client`` timeout covers them. `@TaskLocal` for tests.
+    @TaskLocal static var notificationIdleTimeout: TimeInterval = 60
+
     /// Aborts the POST that carries request `id`, closing its response stream.
     ///
     /// When the request's POST has not started yet, the next
@@ -1399,7 +1418,13 @@ public actor HTTPClientTransport: Transport {
             request.httpBody = message.data
             if message.method == OpenSubscriptionStream.name {
                 request.timeoutInterval = effectiveListenIdleTimeout
+            } else if message.isNotificationOrResponse,
+                session.configuration.timeoutIntervalForRequest == Self.defaultRequestIdleTimeout
+            {
+                request.timeoutInterval = Self.notificationIdleTimeout
             }
+            // Other POSTs leave it unset, because a value set on the request
+            // overrides the session's.
 
             if let version {
                 request.addValue(version, forHTTPHeaderField: HTTPHeaderName.protocolVersion)
@@ -3661,6 +3686,12 @@ struct OutgoingMessage: Sendable {
     let protocolVersion: String?
     /// The `requestId` of a `notifications/cancelled` message.
     let cancelledRequestID: ID?
+
+    /// Whether the message is a single notification or response; `false` for
+    /// requests and batches.
+    var isNotificationOrResponse: Bool {
+        responseID != nil || (method != nil && requestID == nil)
+    }
 
     /// The operation key for authorization step-up tracking: the trimmed method name,
     /// followed for `tools/call` by a space and the tool name.
