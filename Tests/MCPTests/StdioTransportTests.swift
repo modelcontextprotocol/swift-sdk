@@ -8,6 +8,8 @@ import Testing
     import Glibc
 #elseif canImport(Musl)
     import Musl
+#elseif canImport(WinSDK)
+    import WinSDK
 #endif
 
 @testable import MCP
@@ -2459,7 +2461,104 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
-        @Test("Sending after the peer closes the pipe throws transportError")
+        /// The kinds of pipe a parent process may pass as standard input.
+        enum PipeMode: CaseIterable, Sendable {
+            case byte
+            /// Each write is a message, and a read returns at most one.
+            case message
+        }
+
+        /// A pipe with a read end for the transport, and a write end for `WriteFile`: the C
+        /// runtime skips a write of zero bytes.
+        private static func makePipe(_ mode: PipeMode) throws -> (input: FileDescriptor, writer: Win32Handle) {
+            let name = Array("\\\\.\\pipe\\mcp-test-\(UUID().uuidString)".utf16) + [0]
+            let pipeMode = mode == .byte ? PIPE_TYPE_BYTE : PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE
+            let reader = try #require(
+                CreateNamedPipeW(
+                    name, DWORD(PIPE_ACCESS_INBOUND), DWORD(pipeMode | PIPE_WAIT), 1, 0, 1 << 20, 0, nil))
+            try #require(reader != INVALID_HANDLE_VALUE, "Win32 error \(GetLastError())")
+            let writer = CreateFileW(
+                name, DWORD(GENERIC_WRITE), 0, nil, DWORD(OPEN_EXISTING), 0, nil)
+            guard let writer, writer != INVALID_HANDLE_VALUE else {
+                let error = Win32Error(code: GetLastError())
+                CloseHandle(reader)
+                throw error
+            }
+            // The descriptor owns the handle from here on.
+            let input = FileDescriptor(rawValue: _open_osfhandle(Int(bitPattern: reader), _O_RDONLY))
+            return (input, Win32Handle(value: writer))
+        }
+
+        /// Writes `data` with one `WriteFile` call, also when it is empty.
+        private static func write(_ data: Data, to writer: Win32Handle) throws {
+            var written: DWORD = 0
+            let succeeded = Array(data).withUnsafeBytes {
+                WriteFile(writer.value, $0.baseAddress, DWORD($0.count), &written, nil)
+            }
+            try #require(succeeded, "Win32 error \(GetLastError())")
+            #expect(Int(written) == data.count)
+        }
+
+        @Test("A write of zero bytes to the input pipe doesn't end the stream", arguments: PipeMode.allCases)
+        func testEmptyWriteToInput(mode: PipeMode) async throws {
+            let (input, writer) = try Self.makePipe(mode)
+            let (reader, output) = try CloseOnExec.makePipe()
+            var writerIsOpen = true
+            defer {
+                if writerIsOpen { CloseHandle(writer.value) }
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = stream.makeAsyncIterator()
+
+            // Only a message-mode pipe ends a waiting read for an empty write.
+            let emptyReads = mode == .message ? 1 : 0
+            try Self.write(Data(), to: writer)
+            #expect(await eventually { await transport.readCount >= emptyReads })
+            // Between two parts of a message too.
+            try Self.write(Data("{".utf8), to: writer)
+            #expect(await eventually { await transport.receivedByteCount == 1 })
+            try Self.write(Data(), to: writer)
+            #expect(await eventually { await transport.readCount >= 2 * emptyReads + 1 })
+            try Self.write(Data("}\n".utf8), to: writer)
+            #expect(try await messages.next() == Data("{}".utf8))
+
+            // Closing the pipe still ends it.
+            writerIsOpen = false
+            CloseHandle(writer.value)
+            #expect(try await messages.next() == nil)
+            await transport.disconnect()
+        }
+
+        @Test("A message-mode pipe's message that is larger than the read buffer arrives whole")
+        func testLargeMessageOnMessageModePipe() async throws {
+            let (input, writer) = try Self.makePipe(.message)
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                CloseHandle(writer.value)
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+            var messages = stream.makeAsyncIterator()
+
+            // The read buffer is 64 KiB, so the first reads end with ERROR_MORE_DATA. The
+            // pipe's buffer is larger, so the write doesn't wait for them.
+            let message = Data(repeating: UInt8(ascii: "a"), count: 200_000)
+            try Self.write(message + Data("\n".utf8), to: writer)
+            #expect(try await messages.next() == message)
+            #expect(await transport.readCount >= 4)
+            await transport.disconnect()
+        }
+
+        @Test("Sending after the peer closes the pipe throws EPIPE")
         func testSendAfterPeerClosesThrows() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2480,13 +2579,7 @@ struct StdioTransportTests {
             ]
             for payload in payloads {
                 let result = await outcome(within: .seconds(30)) { try await transport.send(payload) }
-                guard case .transportError(let error) = result.mcpError, let error = error as? Win32Error
-                else {
-                    Issue.record("Expected transportError with a Win32 error, got \(result)")
-                    continue
-                }
-                // ERROR_BROKEN_PIPE or ERROR_NO_DATA ("The pipe is being closed").
-                #expect([109, 232].contains(error.code), "Got \(error)")
+                #expect(Self.transportErrno(result) == .brokenPipe, "Got \(result)")
             }
             #expect(await transport.activeSends == 0)
             await transport.disconnect()
@@ -2528,22 +2621,43 @@ struct StdioTransportTests {
             await #expect(throws: MCPError.connectionClosed) { try await send.value }
         }
 
-        @Test("disconnect() in a cancelled task still ends a waiting read")
+        @Test("disconnect() in a cancelled task pauses between its attempts to end a read")
         func testDisconnectInCancelledTask() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                try? input.close()
+                // The writer first, as in testReadStartingAfterCancellation(disconnects:).
                 try? writer.close()
+                try? input.close()
                 try? reader.close()
                 try? output.close()
             }
             let transport = StdioTransport(input: input, output: output, logger: nil)
+            // Hold the reader thread before its read, so that no attempt can end it yet.
+            let isBeforeRead = Closing()
+            let startRead = DispatchSemaphore(value: 0)
+            await transport.setBeforeRead {
+                isBeforeRead.set()
+                startRead.wait()
+            }
             try await transport.connect()
-            let disconnected = await outcome(within: .seconds(30)) {
+            let readerThread = try #require(await transport.reader)
+            #expect(await eventually { isBeforeRead.isSet })
+
+            let start = ContinuousClock.now
+            let disconnecting = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
                 await transport.disconnect()
             }
+            #expect(await eventually { readerThread.cancelAttempts >= 2 })
+            try await Task.sleep(for: .milliseconds(100))
+            let attempts = readerThread.cancelAttempts
+            // It sleeps 1 ms between attempts. Without a pause there are many per millisecond.
+            let limit = 2 * ((ContinuousClock.now - start) / .milliseconds(1)) + 10
+            #expect(Double(attempts) <= limit)
+
+            startRead.signal()
+            let disconnected = await outcome(within: .seconds(30)) { await disconnecting.value }
             #expect(!disconnected.didTimeOut)
             #expect(await transport.reader == nil)
         }
@@ -2582,9 +2696,12 @@ struct StdioTransportTests {
                     disconnecting = Task { await transport.disconnect() }
                 }
             }
-            // The transport cancels now, while there is no call to end.
-            try await Task.sleep(for: .milliseconds(100))
-            #expect(readerThread != nil)
+            // The transport cancels now, while there is no call to end. A second attempt shows
+            // that it doesn't stop after the first.
+            let retried = await eventually { [weak readerThread] in
+                (readerThread?.cancelAttempts ?? 0) >= 2
+            }
+            #expect(retried)
             startRead.signal()
 
             // The writer stays open and silent, so only a cancellation ends the read. The
