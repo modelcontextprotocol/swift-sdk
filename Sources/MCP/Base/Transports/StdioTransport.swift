@@ -1524,7 +1524,11 @@ import Synchronization
     /// A received message longer than `maximumMessageLength` (16 MiB by default) ends
     /// the receive stream with `internalError`. The end of the input finishes the receive
     /// stream normally; a read that fails finishes it with ``MCPError/transportError(_:)``.
-    /// A send to a pipe whose reader has closed throws ``MCPError/transportError(_:)``.
+    /// A send to a pipe whose reader has closed throws ``MCPError/transportError(_:)`` with
+    /// `EPIPE`, as on the other platforms.
+    ///
+    /// `input` and `output` must not share one handle, such as a duplex pipe's: Windows runs
+    /// the synchronous calls on it one at a time, so a send would wait for the pending read.
     public actor StdioTransport: Transport {
         let maximumMessageLength: Int
         private let input: FileDescriptor
@@ -1669,6 +1673,12 @@ import Synchronization
             return Win32Handle(value: handle)
         }
 
+        /// Whether `handle` is an anonymous or a named pipe. `GetFileType` doesn't tell, as it
+        /// reports a socket as a pipe too, and there a read of zero bytes is the end.
+        private static func isPipe(_ handle: Win32Handle) -> Bool {
+            GetNamedPipeInfo(handle.value, nil, nil, nil, nil)
+        }
+
         /// Reads `handle` until its end, an error or ``disconnect()``, and yields each
         /// newline-delimited message. Runs on the reader thread.
         private static func readLoop(
@@ -1692,9 +1702,11 @@ import Synchronization
                 let succeeded = buffer.withUnsafeMutableBytes { pointer in
                     ReadFile(handle.value, pointer.baseAddress, DWORD(bufferSize), &bytesRead, nil)
                 }
-                counts.record(bytes: succeeded ? Int(bytesRead) : 0)
-                if !succeeded {
-                    let error = GetLastError()
+                let error = succeeded ? DWORD(ERROR_SUCCESS) : GetLastError()
+                counts.record(bytes: Int(bytesRead))
+                // ERROR_MORE_DATA: the buffer holds the first part of a message of a
+                // message-mode pipe, and the next read returns more of it.
+                if !succeeded, error != DWORD(ERROR_MORE_DATA) {
                     if closing.isSet {
                         break
                     }
@@ -1708,7 +1720,11 @@ import Synchronization
                     break
                 }
                 if bytesRead == 0 {
-                    // A file at its end.
+                    // On a pipe, the peer wrote zero bytes: more may follow.
+                    if isPipe(handle) {
+                        continue
+                    }
+                    // A file at its end, or a socket whose peer has finished sending.
                     logger.notice("EOF received")
                     break
                 }
@@ -1864,7 +1880,11 @@ import Synchronization
                         if closing.isSet {
                             return .failure(MCPError.connectionClosed)
                         }
-                        // ERROR_NO_DATA or ERROR_BROKEN_PIPE: the reader closed the pipe.
+                        // The reader closed the pipe. Callers can match this error on every
+                        // platform, unlike a Win32 code.
+                        if error == DWORD(ERROR_BROKEN_PIPE) || error == DWORD(ERROR_NO_DATA) {
+                            return .failure(MCPError.transportError(Errno.brokenPipe))
+                        }
                         return .failure(MCPError.transportError(Win32Error(code: error)))
                     }
                     offset += Int(written)
@@ -1977,6 +1997,9 @@ import Synchronization
         }
 
         private let state = Mutex(State())
+        private let cancelCount = Atomic(0)
+        /// The calls to `CancelSynchronousIo` made so far, for tests.
+        var cancelAttempts: Int { cancelCount.load(ordering: .acquiring) }
         /// Counts the jobs to run, and wakes the thread on ``stop()``.
         private let semaphore: HANDLE
         /// The thread, set once in `init` and closed in `deinit`. The running thread retains
@@ -2028,6 +2051,7 @@ import Synchronization
         private func cancelIO() {
             if let thread {
                 CancelSynchronousIo(thread)
+                cancelCount.add(1, ordering: .releasing)
             }
         }
 
