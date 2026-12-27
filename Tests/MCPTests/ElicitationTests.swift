@@ -1094,3 +1094,65 @@ struct ElicitationIntegrationTests {
         }
     }
 }
+
+@Suite("Elicitation 2026-07-28 Spec Tests")
+struct Elicitation2026_07_28Tests {
+    /// `schema/2026-07-28/examples/ElicitRequestURLParams/elicit-sensitive-data.json`:
+    /// 2026-07-28 dropped `elicitationId` from URL-mode requests.
+    let specExample = """
+        {
+          "mode": "url",
+          "url": "https://mcp.example.com/ui/set_api_key",
+          "message": "Please provide your API key to continue."
+        }
+        """
+
+    @Test("URL mode parameters without elicitationId decode")
+    func testURLModeWithoutElicitationIDDecodes() throws {
+        let decoded = try JSONDecoder().decode(
+            CreateElicitation.Parameters.self, from: Data(specExample.utf8))
+
+        guard case .url(let params) = decoded else {
+            Issue.record("Expected URL mode, got \(decoded)")
+            return
+        }
+        #expect(params.message == "Please provide your API key to continue.")
+        #expect(params.url == "https://mcp.example.com/ui/set_api_key")
+        #expect(params.elicitationID == "")
+
+        let direct = try JSONDecoder().decode(
+            CreateElicitation.Parameters.URLMode.self, from: Data(specExample.utf8))
+        #expect(direct == params)
+    }
+
+    @Test("URL mode parameters without elicitationId re-encode without it")
+    func testURLModeWithoutElicitationIDRoundTrips() throws {
+        let decoded = try JSONDecoder().decode(
+            CreateElicitation.Parameters.self, from: Data(specExample.utf8))
+        let expected: Value = [
+            "mode": "url",
+            "url": "https://mcp.example.com/ui/set_api_key",
+            "message": "Please provide your API key to continue.",
+        ]
+
+        #expect(try Value(encoding: decoded) == expected)
+        guard case .url(let params) = decoded else {
+            Issue.record("Expected URL mode, got \(decoded)")
+            return
+        }
+        #expect(try Value(encoding: params) == expected)
+    }
+
+    @Test("URL mode parameters with an elicitationId still encode it")
+    func testURLModeWithElicitationIDEncodesIt() throws {
+        let params = CreateElicitation.Parameters.URLMode(
+            message: "Please authenticate",
+            url: "https://example.com/auth",
+            elicitationID: "elicit-123"
+        )
+
+        let viaEnum = try Value(encoding: CreateElicitation.Parameters.url(params))
+        #expect(viaEnum.objectValue?["elicitationId"] == "elicit-123")
+        #expect(try Value(encoding: params).objectValue?["elicitationId"] == "elicit-123")
+    }
+}

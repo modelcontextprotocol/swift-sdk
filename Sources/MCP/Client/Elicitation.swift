@@ -345,7 +345,11 @@ public enum CreateElicitation: Method {
             public let mode: Elicitation.Mode
             /// URL for the user to visit
             public var url: String
-            /// Unique identifier for this elicitation
+            /// Unique identifier for this elicitation.
+            ///
+            /// Required by 2025-11-25. 2026-07-28 removed it from URL-mode
+            /// requests, so a request without one decodes with an empty string,
+            /// and an empty string is left out when encoding.
             public var elicitationID: String
 
             /// Renamed to ``elicitationID``.
@@ -415,8 +419,20 @@ public enum CreateElicitation: Method {
                 self.mode = .url
                 self.message = try container.decode(String.self, forKey: .message)
                 self.url = try container.decode(String.self, forKey: .url)
-                self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+                self.elicitationID =
+                    try container.decodeIfPresent(String.self, forKey: .elicitationID) ?? ""
                 self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(message, forKey: .message)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(url, forKey: .url)
+                if !elicitationID.isEmpty {
+                    try container.encode(elicitationID, forKey: .elicitationID)
+                }
+                try container.encodeIfPresent(meta, forKey: .meta)
             }
         }
 
@@ -590,7 +606,9 @@ extension CreateElicitation.Parameters: Codable {
             try container.encode(params.message, forKey: .message)
             try container.encode(params.mode, forKey: .mode)
             try container.encode(params.url, forKey: .url)
-            try container.encode(params.elicitationID, forKey: .elicitationID)
+            if !params.elicitationID.isEmpty {
+                try container.encode(params.elicitationID, forKey: .elicitationID)
+            }
             try container.encodeIfPresent(params.meta, forKey: .meta)
         case .unknown:
             return
