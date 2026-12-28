@@ -5753,6 +5753,7 @@ public actor Server {
                     policy: policy,
                     warnNames: needsNameWarning,
                     name: { $0.tool.name },
+                    inputSchema: { $0.tool.inputSchema },
                     hasInvalidHeader: { entry in
                         guard checkRegistryHeaders, case .invalid = entry.toolInfo.headers else { return nil }
                         return Self.invalidHeaderError(in: entry.tool.inputSchema)
@@ -5788,6 +5789,7 @@ public actor Server {
             result.tools,
             policy: policy,
             name: \.name,
+            inputSchema: \.inputSchema,
             hasInvalidHeader: { Self.invalidHeaderError(in: $0.inputSchema) },
             hasExecution: { $0.execution != nil },
             clearingExecution: { $0.execution = nil })
@@ -5844,12 +5846,14 @@ public actor Server {
         policy: ListToolsPostProcessing,
         warnNames: Bool = true,
         name: (Element) -> String?,
+        inputSchema: (Element) -> Value?,
         hasInvalidHeader: (Element) -> (any Swift.Error)?,
         hasExecution: (Element) -> Bool,
         clearingExecution: (inout Element) -> Void
     ) -> (items: [Element], modified: Bool) {
         if warnNames {
             warnAboutToolNames(in: items.compactMap(name))
+            warnAboutInputSchemas(in: items.compactMap { item in name(item).map { ($0, inputSchema(item)) } })
         }
         var result = items
         var modified = false
@@ -5892,6 +5896,7 @@ public actor Server {
             tools,
             policy: policy,
             name: { $0.objectValue?[Tool.CodingKeys.name.rawValue]?.stringValue },
+            inputSchema: { $0.objectValue?[Tool.CodingKeys.inputSchema.rawValue] },
             hasInvalidHeader: { tool in
                 Self.invalidHeaderError(
                     in: tool.objectValue?[Tool.CodingKeys.inputSchema.rawValue] ?? .null)
@@ -5914,6 +5919,16 @@ public actor Server {
         for (name, problem) in toolNameWarnings.warnings(for: names, checkDuplicates: true) {
             logger?.warning(
                 "Tool name does not follow the specification (SEP-986): \(problem)",
+                metadata: ["tool": "\(LogRedaction.peerText(name))"])
+        }
+    }
+
+    /// Logs the tools in a `tools/list` result whose `inputSchema` is not a
+    /// JSON object, each once. The result is sent unchanged.
+    private func warnAboutInputSchemas(in tools: [(name: String, schema: Value?)]) {
+        for (name, problem) in toolNameWarnings.inputSchemaWarnings(for: tools) {
+            logger?.warning(
+                "Tool inputSchema does not follow the specification: \(problem)",
                 metadata: ["tool": "\(LogRedaction.peerText(name))"])
         }
     }

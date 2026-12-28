@@ -415,6 +415,24 @@ extension Tool {
     }
 }
 
+// MARK: - Tool input schemas
+
+extension Tool {
+    /// Why `schema` is not an input schema the specification allows, or `nil`.
+    ///
+    /// The specification requires `inputSchema` to be a JSON Schema object.
+    /// A `Value` that compiles, such as `nil` (`Value.null`) or a string,
+    /// lists a tool that strict clients reject, so the server logs a warning.
+    /// It still lists the tool.
+    static func inputSchemaProblem(_ schema: Value?) -> String? {
+        guard let schema else { return "the tool has no inputSchema" }
+        guard schema.objectValue != nil else {
+            return "inputSchema is not a JSON object"
+        }
+        return nil
+    }
+}
+
 /// Tool names that were logged as invalid or duplicate, so that each is
 /// logged once. Kept to `limit` names: a server that makes up names cannot
 /// make the set grow without bound.
@@ -441,6 +459,20 @@ struct ToolNameWarnings: Sendable {
                     logged.insert(duplicate)
                     result.append((name, "the name is listed more than once; tool names should be unique within a server"))
                 }
+            }
+        }
+        return result
+    }
+
+    /// The warnings for tools whose input schema the specification does not
+    /// allow, each tool name logged once.
+    mutating func inputSchemaWarnings(for tools: [(name: String, schema: Value?)]) -> [(name: String, problem: String)] {
+        var result: [(name: String, problem: String)] = []
+        for (name, schema) in tools {
+            let key = Self.key("inputSchema", name)
+            if canRecord(key), let problem = Tool.inputSchemaProblem(schema) {
+                logged.insert(key)
+                result.append((name, problem))
             }
         }
         return result

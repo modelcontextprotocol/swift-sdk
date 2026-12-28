@@ -156,3 +156,50 @@ struct ToolNameWarningTests {
         }
     }
 }
+
+// #109: `inputSchema` is a `Value`, so `nil` (`Value.null`) or a non-object
+// schema compiles. The server lists the tool and logs a warning once for it.
+@Suite("Tool input schemas")
+struct ToolInputSchemaTests {
+    @Test("Schemas the specification allows", arguments: [
+        ["type": "object"] as Value,
+        ["type": "object", "properties": ["a": ["type": "string"]], "required": ["a"]],
+        [:],
+    ])
+    func valid(schema: Value) {
+        #expect(Tool.inputSchemaProblem(schema) == nil)
+    }
+
+    @Test("Schemas the specification does not allow", arguments: [
+        nil, Value.null, "object", 1, [["type": "object"]],
+    ] as [Value?])
+    func invalid(schema: Value?) {
+        #expect(Tool.inputSchemaProblem(schema) != nil)
+    }
+
+    @Test("The server lists every tool and warns once for each invalid inputSchema", .timeLimit(.minutes(2)))
+    func listed() async throws {
+        let log = CapturingLogHandler()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(
+            logger: Logger(label: "test") { _ in log })
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        let tools = [
+            Tool(name: "ok", description: nil),
+            Tool(name: "nullSchema", description: nil, inputSchema: nil),
+            Tool(name: "stringSchema", description: nil, inputSchema: "object"),
+            Tool(name: "emptySchema", description: nil, inputSchema: [:]),
+        ]
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
+        try await server.start(transport: serverEnd)
+        let client = Client(info: .init(name: "c", version: "1"))
+        try await client.connect(transport: clientEnd)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        for _ in 0..<2 {
+            #expect(try await client.listTools().tools.map(\.name) == tools.map(\.name))
+        }
+        let warnings = log.messages.filter { $0.hasPrefix("Tool inputSchema does not follow the specification") }
+        // "nullSchema" and "stringSchema"; an empty object is a valid schema.
+        #expect(warnings.count == 2)
+    }
+}
