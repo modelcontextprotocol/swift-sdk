@@ -127,6 +127,29 @@ struct URITemplateTests {
         #expect(empty.match("nonempty") == nil)
     }
 
+    @Test("Literals outside the URI character set match their RFC 6570 percent-encoded expansion")
+    func percentEncodedLiterals() {
+        let guide = URITemplate("docs://ガイド/{page}")
+        #expect(guide.isValid)
+        #expect(guide.match("docs://%E3%82%AC%E3%82%A4%E3%83%89/intro") == ["page": "intro"])
+        #expect(guide.match("docs://ガイド/intro") == ["page": "intro"])
+        #expect(guide.match("docs://%E3%82%AC/intro") == nil)
+
+        // A literal after the variable, and an encoded value next to it
+        let suffix = URITemplate("docs://{page}/概要")
+        #expect(suffix.match("docs://a%20b/%E6%A6%82%E8%A6%81") == ["page": "a b"])
+
+        // Characters that are ASCII but not allowed in a URI
+        let spaced = URITemplate("file:///user guide/{+path}")
+        #expect(spaced.match("file:///user%20guide/a/b.md") == ["path": "a/b.md"])
+
+        // Reserved characters and existing triplets are copied unchanged
+        let kept = URITemplate("docs://a%20b/(1)/{id}")
+        #expect(kept.match("docs://a%20b/(1)/7") == ["id": "7"])
+        #expect(kept.match("docs://a%2520b/(1)/7") == nil)
+        #expect(kept.match("docs://a%20b/%281%29/7") == nil)
+    }
+
     @Test("Dotted and percent-encoded RFC 6570 variable names compile and extract values")
     func dottedAndPercentEncodedVariableNames() {
         let template = URITemplate("item://{user.id}/{a%20b}")
