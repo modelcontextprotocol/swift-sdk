@@ -2066,7 +2066,8 @@ struct HTTPClientConnectionLimitTests {
             case response = #"{"jsonrpc":"2.0","id":7,"result":{}}"#
         }
 
-        // The server answers after 5 seconds. `notificationIdleTimeout` is 1 second.
+        // `notificationIdleTimeout` is 1 second. The server never answers a message that should
+        // time out, and answers the others after 2 seconds.
         @Test(
             "Only notifications and responses on the default timeout get the short one",
             .timeLimit(.minutes(2)), arguments: Setup.allCases, Message.allCases)
@@ -2088,25 +2089,28 @@ struct HTTPClientConnectionLimitTests {
             }
 
             let (listener, port) = try LoopbackTCP.bindListener()
-            Thread {
+            let (serverEnd, serverEndContinuation) = AsyncStream<Void>.makeStream()
+            Thread { [timesOut] in
                 let connection = LoopbackTCP.acceptConnection(on: listener)
                 var buffer = [UInt8](repeating: 0, count: 4096)
-                _ = LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count)
-                Thread.sleep(forTimeInterval: 5)
-                LoopbackTCP.writeAll(
-                    Data("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), to: connection)
+                if !timesOut, LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {
+                    Thread.sleep(forTimeInterval: 2)
+                    LoopbackTCP.writeAll(
+                        Data("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                        to: connection)
+                }
                 while LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {}
                 _ = close(connection)
-                _ = close(listener)
+                serverEndContinuation.finish()
             }.start()
 
             let transport = HTTPClientTransport(
                 endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!, configuration: configuration,
                 opensStandaloneStream: false,
                 requestModifier: { [modified] in if let modified { $0.timeoutInterval = modified } })
-            try await transport.connect()
             var error: (any Swift.Error)?
             do {
+                try await transport.connect()
                 try await HTTPClientTransport.$notificationIdleTimeout.withValue(1) {
                     try await transport.send(Data(message.rawValue.utf8))
                 }
@@ -2116,7 +2120,11 @@ struct HTTPClientConnectionLimitTests {
             } else {
                 #expect(error == nil)
             }
+
             await transport.disconnect()
+            LoopbackTCP.wakeListener(onPort: port)  // if the client never connected
+            for await _ in serverEnd {}
+            _ = close(listener)
         }
     }
 

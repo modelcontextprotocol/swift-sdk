@@ -104,6 +104,9 @@ public actor HTTPClientTransport: Transport {
     /// and SSE GETs): at least ``listenIdleTimeout``, while preserving any
     /// larger finite `timeoutIntervalForRequest` from the session configuration.
     private let effectiveListenIdleTimeout: TimeInterval
+    /// Whether the session has ``defaultRequestIdleTimeout``, so that notification
+    /// and response POSTs get ``notificationIdleTimeout``.
+    private let limitsNotificationIdleTime: Bool
     /// The `Authorization`, `Proxy-Authorization`, `Cookie`, `Mcp-Session-Id`
     /// and `DPoP` headers of the configuration's `httpAdditionalHeaders`, which
     /// the transport sets on each request instead of the session, so that a
@@ -550,6 +553,7 @@ public actor HTTPClientTransport: Transport {
             configuredRequestTimeout.isFinite
             ? max(Self.listenIdleTimeout, configuredRequestTimeout)
             : Self.listenIdleTimeout
+        self.limitsNotificationIdleTime = configuredRequestTimeout == Self.defaultRequestIdleTimeout
         self.configurationCredentials = configurationCredentials
         self.streamingSession = StreamingSession(
             configuration: session.configuration,
@@ -1418,9 +1422,7 @@ public actor HTTPClientTransport: Transport {
             request.httpBody = message.data
             if message.method == OpenSubscriptionStream.name {
                 request.timeoutInterval = effectiveListenIdleTimeout
-            } else if message.isNotificationOrResponse,
-                session.configuration.timeoutIntervalForRequest == Self.defaultRequestIdleTimeout
-            {
+            } else if limitsNotificationIdleTime, message.isNotificationOrResponse {
                 request.timeoutInterval = Self.notificationIdleTimeout
             }
             // Other POSTs leave it unset, because a value set on the request
