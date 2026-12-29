@@ -67,9 +67,12 @@ public enum InputRequest: Hashable, Sendable {
     /// - Parameters:
     ///   - message: The prompt explaining why the user should visit `url`.
     ///   - url: The external URL for the user to visit.
-    ///   - elicitationID: The unique identifier for this elicitation.
+    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). Pass
+    ///     `""` to leave `elicitationId` out of the request, as 2026-07-28 requires; an
+    ///     empty ID is left out at every protocol version.
     ///   - meta: Optional request metadata.
     /// - Returns: An ``elicitation(_:)`` input request configured for URL mode.
+    /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
     public static func elicitation(
         message: String,
         url: String,

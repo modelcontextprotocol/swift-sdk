@@ -200,9 +200,14 @@ public enum CreateElicitation: Method {
         /// - Parameters:
         ///   - message: The message displayed to the user describing the request.
         ///   - url: The URL for the user to visit.
-        ///   - elicitationID: The unique identifier for this elicitation.
+        ///   - elicitationID: The unique identifier for this elicitation (2025-11-25).
+        ///     `""` leaves `elicitationId` out of the
+        ///     request, as 2026-07-28 requires; an empty ID is left out at every
+        ///     protocol version.
         ///   - meta: Optional request metadata.
         /// - Returns: URL-mode ``CreateElicitation/Parameters``.
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
         public static func url(
             message: String,
             url: String,
@@ -338,6 +343,9 @@ public enum CreateElicitation: Method {
         public typealias FormParameters = Form
 
         /// Parameters for URL-based elicitation
+        ///
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
         public struct URLMode: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
@@ -374,7 +382,9 @@ public enum CreateElicitation: Method {
             /// - Parameters:
             ///   - message: The message displayed to the user describing the request.
             ///   - url: The URL for the user to visit.
-            ///   - elicitationID: The unique identifier for this elicitation.
+            ///   - elicitationID: The unique identifier for this elicitation (2025-11-25).
+            ///     `""` leaves `elicitationId` out of the request, as 2026-07-28
+            ///     requires; an empty ID is left out at every protocol version.
             ///   - meta: Optional request metadata.
             public init(
                 message: String,
@@ -590,28 +600,17 @@ extension CreateElicitation.Parameters: Codable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        if case .unknown(let mode, let params) = self {
-            try UnknownBlock.encode(params, kind: mode.rawValue, key: "mode", to: encoder)
-            return
-        }
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
         switch self {
+        case .unknown(let mode, let params):
+            try UnknownBlock.encode(params, kind: mode.rawValue, key: "mode", to: encoder)
+        case .url(let params):
+            try params.encode(to: encoder)
         case .form(let params):
+            var container = encoder.container(keyedBy: CodingKeys.self)
             try container.encode(params.message, forKey: .message)
             try container.encodeIfPresent(params.mode, forKey: .mode)
             try container.encodeIfPresent(params.requestedSchema, forKey: .requestedSchema)
             try container.encodeIfPresent(params.meta, forKey: .meta)
-        case .url(let params):
-            try container.encode(params.message, forKey: .message)
-            try container.encode(params.mode, forKey: .mode)
-            try container.encode(params.url, forKey: .url)
-            if !params.elicitationID.isEmpty {
-                try container.encode(params.elicitationID, forKey: .elicitationID)
-            }
-            try container.encodeIfPresent(params.meta, forKey: .meta)
-        case .unknown:
-            return
         }
     }
 }

@@ -19,6 +19,10 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Fixes
 
+- URL-mode elicitation requests without `elicitationId`, which 2026-07-28 removed, now decode, with
+  `elicitationID` set to `""`. An empty `elicitationID` is left out when encoding, so such a request
+  round-trips unchanged; this applies at every protocol version, including 2025-11-25, where the
+  field is required, so pass a non-empty ID there (#539).
 - `StdioTransport` logs the count of bytes discarded after the last newline at EOF, without
   logging their content or changing the normal stream completion behavior.
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
