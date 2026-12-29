@@ -1523,7 +1523,8 @@ import Synchronization
     ///
     /// A received message longer than `maximumMessageLength` (16 MiB by default) ends
     /// the receive stream with `internalError`. The end of the input finishes the receive
-    /// stream normally; a read that fails finishes it with ``MCPError/transportError(_:)``.
+    /// stream normally; bytes after the last newline are discarded, and their count is logged
+    /// as a warning. A read that fails finishes the stream with ``MCPError/transportError(_:)``.
     /// A send to a pipe whose reader has closed throws ``MCPError/transportError(_:)`` with
     /// `EPIPE`, as on the other platforms.
     ///
@@ -1680,6 +1681,17 @@ import Synchronization
             GetNamedPipeInfo(handle.value, nil, nil, nil, nil)
         }
 
+        /// Logs the end of the input, and the size of an unterminated message before it.
+        private static func logEndOfInput(discarding count: Int, logger: Logger) {
+            if count == 0 {
+                logger.notice("EOF received")
+            } else {
+                logger.warning(
+                    "EOF received with unterminated bytes",
+                    metadata: ["discardedBytes": "\(count)"])
+            }
+        }
+
         /// Reads `handle` until its end, an error or ``disconnect()``, and yields each
         /// newline-delimited message. Runs on the reader thread.
         private static func readLoop(
@@ -1713,7 +1725,7 @@ import Synchronization
                     }
                     // The writer closed its end of the pipe: the end of the input.
                     if error == DWORD(ERROR_BROKEN_PIPE) || error == DWORD(ERROR_HANDLE_EOF) {
-                        logger.notice("EOF received")
+                        logEndOfInput(discarding: pendingData.count, logger: logger)
                         break
                     }
                     logger.error("Read error occurred", metadata: ["error": "\(error)"])
@@ -1726,7 +1738,7 @@ import Synchronization
                         continue
                     }
                     // A file at its end.
-                    logger.notice("EOF received")
+                    logEndOfInput(discarding: pendingData.count, logger: logger)
                     break
                 }
 
@@ -1741,13 +1753,22 @@ import Synchronization
                     }
                     // A client that writes Windows line endings ends each message with CR LF.
                     // The CR is not part of the message, so it doesn't count toward the limit.
-                    let line = pendingData[..<newlineIndex]
-                    let message = line.last == UInt8(ascii: "\r") ? Data(line.dropLast()) : Data(line)
-                    guard message.count <= maximumMessageLength else {
+                    let endsWithCRLF = pendingData[..<newlineIndex].last == UInt8(ascii: "\r")
+                    let messageEnd = endsWithCRLF ? newlineIndex - 1 : newlineIndex
+                    guard messageEnd - pendingData.startIndex <= maximumMessageLength else {
                         tooLong = true
                         break
                     }
-                    pendingData = pendingData[(newlineIndex + 1)...]
+                    let message: Data
+                    if newlineIndex + 1 == pendingData.endIndex, pendingData.startIndex == 0 {
+                        // The common case, a single message: hand it off without copying.
+                        pendingData.removeLast(pendingData.endIndex - messageEnd)
+                        message = pendingData
+                        pendingData = Data()
+                    } else {
+                        message = Data(pendingData[..<messageEnd])
+                        pendingData = pendingData[(newlineIndex + 1)...]
+                    }
                     searched = 0
                     if !message.isEmpty {
                         logger.trace("Message received", metadata: ["size": "\(message.count)"])

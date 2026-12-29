@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Logging
 import Testing
 
 #if canImport(Darwin)
@@ -2461,6 +2462,50 @@ struct StdioTransportTests {
             try writer.writeAll(atLimit + Data("a\r\n".utf8))
             await #expect(throws: MCPError.internalError(StdioTransport.messageTooLong(limit: limit))) {
                 _ = try await messages.next()
+            }
+            await transport.disconnect()
+        }
+
+        @Test(
+            "The end of the input logs how many bytes of an unterminated message it discards",
+            .timeLimit(.minutes(2)), arguments: ["", "{\"secret\": \"é", "\r"], [false, true])
+        func testUnterminatedMessageAtEndOfInput(tail: String, isFile: Bool) async throws {
+            // A pipe ends with ERROR_BROKEN_PIPE, a file with a read of zero bytes.
+            let bytes = Data("{}\r\n\(tail)".utf8)
+            let fileURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("mcp-stdio-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: fileURL) }
+            let input: FileDescriptor
+            if isFile {
+                try bytes.write(to: fileURL)
+                input = try FileDescriptor.open(FilePath(fileURL.path), .readOnly, options: .closeOnExec)
+            } else {
+                let writer: FileDescriptor
+                (input, writer) = try CloseOnExec.makePipe()
+                try writer.writeAll(bytes)
+                try writer.close()
+            }
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let log = CapturingLogHandler(minimumLevel: .notice)
+            let logger = Logger(label: "mcp.test.stdio-eof", factory: { _ in log })
+            let transport = StdioTransport(input: input, output: output, logger: logger)
+            try await transport.connect()
+            let (messages, outcome) = await Self.collect(await transport.receive())
+            #expect(outcome.error == nil && !outcome.didTimeOut)
+            #expect(messages == [Data("{}".utf8)])
+
+            let entry = try #require(log.entries.first)
+            #expect(log.entries.count == 1)
+            if tail.isEmpty {
+                #expect(entry.message == "EOF received")
+            } else {
+                #expect(entry.message == "EOF received with unterminated bytes")
+                #expect(entry.metadata == ["discardedBytes": "\(tail.utf8.count)"])
             }
             await transport.disconnect()
         }
