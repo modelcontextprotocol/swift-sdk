@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import Testing
 
 @testable import MCP
@@ -61,6 +62,9 @@ private struct ScriptedEngine: JSONSchemaEngine {
         /// Checks against the output schema (the one that mentions `sum`) throw; others pass.
         case throwingOnOutput
         case manyIssues
+        /// Checks against the output schema report twelve issues whose instance locations
+        /// and messages carry the result's data; others pass.
+        case leakyOutputIssues
     }
     let mode: Mode
     struct Prepared: PreparedJSONSchema {
@@ -73,6 +77,13 @@ private struct ScriptedEngine: JSONSchemaEngine {
             case .throwingOnOutput:
                 if isOutput { throw JSONSchemaValidationError(.invalidSchema, "engine detail quoting \(instance)") }
                 return .valid
+            case .leakyOutputIssues:
+                guard isOutput else { return .valid }
+                // Eleven distinct keyword locations, one repeated, one with an escape sequence.
+                let keywords = ["/properties/sum/type", "/properties/sum/type", "/k\u{1B}[31m"] + (1...9).map { "/allOf/\($0)" }
+                return .init(issues: keywords.map {
+                    .init(instanceLocation: "/secret-user-key", keywordLocation: $0, message: "quotes secret-user-value")
+                })
             case .manyIssues:
                 return .init(issues: (1...7).map {
                     .init(
@@ -96,9 +107,10 @@ private func call(_ server: Server, _ name: String, _ args: [String: Value]) asy
     try await server.callRegisteredTool(.init(name: name, arguments: args), context: .init(requestID: 1, method: CallTool.name))
 }
 
-@Suite("Tool schema validation")
+@Suite("Tool schema validation", .timeLimit(.minutes(2)))
 struct ToolSchemaValidationTests {
-    @Test func validCallPasses() async throws {
+    @Test("Valid arguments and a conforming result pass")
+    func validCallPasses() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         await server.addTool(addTool) { args, _ in
             .structured(["sum": .int((args["a"]?.intValue ?? 0) + (args["b"]?.intValue ?? 0))])
@@ -108,7 +120,8 @@ struct ToolSchemaValidationTests {
         #expect(result.structuredContent == ["sum": 3])
     }
 
-    @Test func invalidArgumentsBecomeToolErrorAndHandlerDoesNotRun() async throws {
+    @Test("Invalid arguments become a tool error, and the handler does not run")
+    func invalidArgumentsBecomeToolErrorAndHandlerDoesNotRun() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         let ran = Locked(false)
         await server.addTool(addTool) { _, _ in ran.withLock { $0 = true }; return .structured(["sum": 0]) }
@@ -117,7 +130,8 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == false)
     }
 
-    @Test func typedOverloadValidatesBeforeDecoding() async throws {
+    @Test("The typed overload validates before decoding")
+    func typedOverloadValidatesBeforeDecoding() async throws {
         struct Args: Decodable, Sendable { let a: Int; let b: Int }
         struct Out: Encodable, Sendable { let sum: Int }
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
@@ -128,7 +142,8 @@ struct ToolSchemaValidationTests {
         #expect(good.structuredContent == ["sum": 2])
     }
 
-    @Test func badOutputIsAnInternalErrorWithAGenericMessage() async throws {
+    @Test("A nonconforming result is a -32603 with a generic message")
+    func badOutputIsAnInternalErrorWithAGenericMessage() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         await server.addTool(addTool) { _, _ in .structured(["sum": "three"]) }
         await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
@@ -142,7 +157,8 @@ struct ToolSchemaValidationTests {
         #expect(toolError.content == [.text("tool failed")])
     }
 
-    @Test func unusableSchemaFailsClosedWithInternalError() async throws {
+    @Test("An unusable schema fails closed with -32603")
+    func unusableSchemaFailsClosedWithInternalError() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         let ran = Locked(false)
         let remote = Tool(name: "remote", inputSchema: ["$ref": "https://example.com/schema.json"])
@@ -157,7 +173,8 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == false)
     }
 
-    @Test func sdkRefusesOnlyReferencesThatWouldNeedFetching() throws {
+    @Test("The pre-check refuses only references that would need fetching")
+    func sdkRefusesOnlyReferencesThatWouldNeedFetching() throws {
         // Strict both ways: a refusal must be for a reference, and an allowed schema
         // must pass without any error.
         func refused(_ schema: Value) -> Bool {
@@ -240,7 +257,8 @@ struct ToolSchemaValidationTests {
         }
     }
 
-    @Test func withoutEngineNothingChanges() async throws {
+    @Test("Without an engine nothing is checked")
+    func withoutEngineNothingChanges() async throws {
         let server = Server(name: "s", version: "1")
         await server.addTool(addTool) { _, _ in .structured(["sum": "three"]) }
         let result = try await call(server, "add", ["a": "x"])
@@ -248,7 +266,9 @@ struct ToolSchemaValidationTests {
     }
 
     // 2025-11-25 tasks (task-augmented requests) and 2026-07-28 tasks (the extension).
-    @Test(arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    @Test(
+        "A task's result is checked when the task finishes",
+        arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
     func taskResultIsCheckedWhenTheTaskFinishes(mode: Client.ProtocolMode) async throws {
         let server = Server(info: .init(name: "s", version: "1"), schemaEngine: TinyEngine())
         await server.serveTasks()
@@ -287,7 +307,8 @@ struct ToolSchemaValidationTests {
         }
     }
 
-    @Test func engineFailureFailsClosed() async throws {
+    @Test("A check the engine cannot finish fails closed")
+    func engineFailureFailsClosed() async throws {
         let ran = Locked(false)
         // A spent budget on the arguments: a tool error naming only the reason, never the
         // engine's message, since smaller arguments could pass.
@@ -310,7 +331,8 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == true)
     }
 
-    @Test func customCallToolHandlerThatDelegatesIsChecked() async throws {
+    @Test("A custom tools/call handler that delegates is checked")
+    func customCallToolHandlerThatDelegatesIsChecked() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
         await server.setHandler(for: CallTool.self) { [weak server] params, context in
@@ -326,7 +348,8 @@ struct ToolSchemaValidationTests {
         #expect(try await client.callTool(name: "add", arguments: ["a": 1, "b": 2]).structuredContent == ["sum": 3])
     }
 
-    @Test func nonObjectOutputSchemaDiffersByRevision() async throws {
+    @Test("A non-object output schema is checked by revision")
+    func nonObjectOutputSchemaDiffersByRevision() async throws {
         // A tool whose output schema is not an object can return no structuredContent at
         // 2025-11-25 (it must be an object there), but must return it at 2026-07-28.
         let list = Tool(name: "list", outputSchema: ["type": "array"])
@@ -350,7 +373,8 @@ struct ToolSchemaValidationTests {
         }
     }
 
-    @Test func modelSeesAtMostFiveSanitizedIssues() async throws {
+    @Test("The model sees at most five sanitized issues")
+    func modelSeesAtMostFiveSanitizedIssues() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .manyIssues))
         await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
         let result = try await call(server, "add", ["a": 1, "b": 2])
@@ -366,7 +390,9 @@ struct ToolSchemaValidationTests {
         #expect(message.count < 5 * 220 + 80)
     }
 
-    @Test(arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    @Test(
+        "The client sees a tool error or a generic internal error",
+        arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
     func clientSeesAToolErrorOrAGenericInternalError(mode: Client.ProtocolMode) async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
         await server.addTool(addTool) { args, _ in
@@ -390,7 +416,115 @@ struct ToolSchemaValidationTests {
         }
     }
 
-    @Test func releasedInitializersKeepTheirSignatures() {
+    @Test("An output failure logs schema positions, never result data")
+    func outputFailureLogNamesSchemaPositionsOnly() async throws {
+        func failureLog(engine: some JSONSchemaEngine, result: CallTool.Result) async throws -> CapturingLogHandler.Entry? {
+            let log = CapturingLogHandler(minimumLevel: .error)
+            let server = Server(name: "s", version: "1", schemaEngine: engine)
+            await server.addTool(addTool) { _, _ in result }
+            let (ct, st) = InMemoryTransport.makePair(logger: Logger(label: "test", factory: { _ in log }))
+            try await server.start(transport: st)
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+            try await client.connect(transport: ct)
+            await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+                try await client.callTool(name: "add", arguments: ["a": 1, "b": 2])
+            }
+            await client.disconnect()
+            await server.stop()
+            let failures = log.entries.filter { $0.message == "Tool result does not match its output schema" }
+            #expect(failures.count == 1)
+            return failures.first
+        }
+
+        // The result's keys and values never reach the log.
+        let leaky = try #require(
+            try await failureLog(
+                engine: ScriptedEngine(mode: .leakyOutputIssues),
+                result: .structured(["secret-user-key": "secret-user-value"])))
+        #expect(leaky.metadata["tool"] == "add")
+        #expect(leaky.metadata["issueCount"] == "12")
+        #expect(leaky.metadata["reason"] == nil)
+        // Distinct, in the engine's order, without hidden characters, at most ten.
+        let expected = ["/properties/sum/type", "/k[31m"] + (1...8).map { "/allOf/\($0)" }
+        #expect(leaky.metadata["keywordLocations"] == .array(expected.map { .string($0) }))
+        #expect(!"\(leaky.metadata)".contains("secret"))
+
+        // A real check: the location of the failing keyword in the output schema.
+        let typed = try #require(try await failureLog(engine: TinyEngine(), result: .structured(["sum": "secret-user-value"])))
+        #expect(typed.metadata["keywordLocations"] == .array([.string("/properties/sum/type")]))
+        #expect(typed.metadata["issueCount"] == "1")
+        #expect(!"\(typed.metadata)".contains("secret"))
+
+        // No issue applies: the reason only.
+        let missing = try #require(try await failureLog(engine: TinyEngine(), result: .text("secret-user-value")))
+        #expect(missing.metadata["reason"] == "no structured content")
+        #expect(missing.metadata["keywordLocations"] == nil)
+        #expect(missing.metadata["issueCount"] == nil)
+        #expect(!"\(missing.metadata)".contains("secret"))
+    }
+
+    @Test(
+        "Invalid arguments on a task call are a tool error, and the handler does not run",
+        arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    func taskCallWithInvalidArgumentsIsAToolError(mode: Client.ProtocolMode) async throws {
+        let server = Server(info: .init(name: "s", version: "1"), schemaEngine: TinyEngine())
+        await server.serveTasks()
+        let ran = Locked(false)
+        var tool = addTool
+        tool.execution = .taskRequired
+        await server.addTool(tool) { _, context in
+            ran.withLock { $0 = true }
+            return try await context.runAsTask { _ in .structured(["sum": 3]) }
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .init(protocolMode: mode, tasks: .init(minimumPollInterval: .milliseconds(5))))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        // At 2025-11-25 the client augments the call with `task` from the listed tool.
+        _ = try await client.listTools()
+        let result: CallTool.Result
+        switch try await client.submitToolCall(name: "add", arguments: ["a": "x"]) {
+        case .task(let handle):
+            // A task-augmented request (2025-11-25) must be answered with a task: the
+            // tool error is its result.
+            #expect(mode == .handshake)
+            result = try await handle.result()
+        case .completed(let completed):
+            // The tasks extension (2026-07-28) lets the server answer directly.
+            #expect(mode != .handshake)
+            result = completed
+        }
+        #expect(result.isError)
+        #expect(result.content == [.text("Invalid arguments for tool 'add': /: missing b; /a: expected integer")])
+        #expect(ran.withLock { $0 } == false)
+    }
+
+    @Test("A tool with an unusable schema stays listed")
+    func unusableSchemaToolStaysListed() async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
+        await server.addTool(Tool(name: "remote", inputSchema: ["$ref": "https://example.com/schema.json"])) { _, _ in
+            .text("must not run")
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: ct)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        #expect(try await client.listTools().tools.map(\.name).sorted() == ["add", "remote"])
+        do {
+            _ = try await client.callTool(name: "remote")
+            Issue.record("expected -32603")
+        } catch let error as MCPError {
+            #expect(error.code == -32603)
+        }
+    }
+
+    @Test("The released initializers keep their signatures")
+    func releasedInitializersKeepTheirSignatures() {
         // schemaEngine: arrives through new overloads; the released signatures stay.
         let byName: (String, String, String?, Server.Capabilities?, Server.Configuration, RequestStateProtection, Server.AdmissionCheck?) -> Server =
             Server.init(name:version:instructions:capabilities:configuration:requestStateProtection:admissionCheck:)

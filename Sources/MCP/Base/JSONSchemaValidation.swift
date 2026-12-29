@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 
 /// A JSON Schema engine the SDK can use to check tool arguments and results.
 ///
@@ -11,9 +12,14 @@ import Foundation
 /// - Arguments that do not match `inputSchema` become a tool error (`isError: true`,
 ///   SEP-1303), and the handler does not run.
 /// - A result whose `structuredContent` does not match `outputSchema` becomes a
-///   -32603 internal error with a generic message; the issue locations go to the log.
+///   -32603 internal error with a generic message. The error log names the tool, the
+///   number of issues and up to ten distinct keyword locations, which are positions in
+///   the tool's own output schema; it never names instance locations or messages,
+///   which are built from the result and can hold user data.
 /// - A schema that cannot be used fails every call to its tool with -32603, without
-///   running the handler (SEP-2106: rejected rather than treated as permissive).
+///   running the handler (SEP-2106: rejected rather than treated as permissive). The
+///   tool stays in `tools/list`, so the failure is visible to the client as well as
+///   in the log.
 /// - A check the engine cannot finish fails closed: on the arguments, a tool error when
 ///   its budget ran out (``JSONSchemaValidationError/Reason/limitExceeded``, which
 ///   smaller arguments can avoid) and -32603 for any other reason; on a result, -32603.
@@ -64,8 +70,15 @@ public struct JSONSchemaValidationResult: Hashable, Sendable {
     /// One reason an instance does not conform.
     public struct Issue: Hashable, Sendable {
         /// JSON Pointer to the failing part of the instance (`""` for the whole instance).
+        ///
+        /// Its tokens are the instance's own keys, so for a result it is never sent or
+        /// logged.
         public var instanceLocation: String
         /// JSON Pointer to the failing keyword in the schema.
+        ///
+        /// It names a position in the schema, not in the instance, so the SDK logs it
+        /// when a result does not conform. An engine must build it from the schema
+        /// alone.
         public var keywordLocation: String
         /// A short description, for people. For the arguments of a call it reaches the
         /// client's model, without control characters and capped in length; for a
@@ -399,23 +412,64 @@ struct ToolSchemaChecks: Sendable {
         }
     }
 
-    /// The issues of a result that must not be returned, else `nil`.
+    /// Why a result must not be returned, in terms that are safe to log.
+    ///
+    /// It names positions in the tool's own output schema, never in the result: an
+    /// instance location is built from the result's keys, which can be user data, and an
+    /// engine's messages can quote the result.
+    struct ResultFault: Sendable {
+        /// The most keyword locations a fault keeps.
+        static let maximumKeywordLocations = 10
+
+        /// Distinct keyword locations of the failed assertions, in the engine's order:
+        /// at most ``maximumKeywordLocations``, each without hidden characters and cut
+        /// to 120 characters.
+        var keywordLocations: [String] = []
+        /// How many issues the engine reported, including those beyond the kept locations.
+        var issueCount = 0
+        /// Set when no issue applies: the result has no structured content, or the
+        /// engine could not finish (its ``JSONSchemaValidationError/Reason`` only).
+        var reason: String?
+
+        /// Logger metadata for the fault: the reason, or the issue count and the
+        /// keyword locations.
+        var metadata: Logger.Metadata {
+            if let reason { return ["reason": "\(reason)"] }
+            return [
+                "issueCount": "\(issueCount)",
+                "keywordLocations": .array(keywordLocations.map { .string($0) }),
+            ]
+        }
+
+        init(reason: String) {
+            self.reason = reason
+        }
+
+        init(issues: [JSONSchemaValidationResult.Issue]) {
+            issueCount = issues.count
+            var seen = Set<String>()
+            for issue in issues where keywordLocations.count < Self.maximumKeywordLocations {
+                let location = ToolSchemaChecks.modelText(issue.keywordLocation.isEmpty ? "/" : issue.keywordLocation, limit: 120)
+                if seen.insert(location).inserted { keywordLocations.append(location) }
+            }
+        }
+    }
+
+    /// The fault of a result that must not be returned, else `nil`.
     ///
     /// At revisions where `structuredContent` must be an object, a result without it
     /// passes unless the output schema requires an object.
-    func checkResult(_ result: CallTool.Result, objectOnly: Bool) -> [String]? {
+    func checkResult(_ result: CallTool.Result, objectOnly: Bool) -> ResultFault? {
         guard let output, result.resultType == .complete, !result.isError else { return nil }
         guard let structured = result.structuredContent else {
             if objectOnly && !outputIsObject { return nil }
-            return ["no structured content"]
+            return ResultFault(reason: "no structured content")
         }
         do throws(JSONSchemaValidationError) {
             let verdict = try output.get().validate(structured)
-            // Locations only: engine messages may quote the result, which can hold user data.
-            return verdict.isValid ? nil : verdict.issues.map { "\($0.instanceLocation.isEmpty ? "/" : $0.instanceLocation) at \($0.keywordLocation)" }
+            return verdict.isValid ? nil : ResultFault(issues: verdict.issues)
         } catch {
-            // The reason only: the engine's message may quote the result.
-            return ["could not be validated (\(error.reason))"]
+            return ResultFault(reason: "could not be validated (\(error.reason))")
         }
     }
 }

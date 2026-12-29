@@ -396,12 +396,13 @@ extension Server {
         let objectOnly = !(context.profile?.allowsNonObjectStructuredContent ?? false)
         // A task-backed call is checked in runAsTask, when its work finishes.
         // A result that breaks the tool's own output schema is a server fault, not a tool
-        // error the model could retry: -32603 with a generic message, the issues in the log.
+        // error the model could retry: -32603 with a generic message. The log names where
+        // in the output schema it failed, never what the result holds.
         callContext.toolResultCheck = { result throws(MCPError) in
-            guard let issues = checks.checkResult(result, objectOnly: objectOnly) else { return result }
-            logger?.error(
-                "Tool result does not match its output schema",
-                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "issues": "\(issues.prefix(20))"])
+            guard let fault = checks.checkResult(result, objectOnly: objectOnly) else { return result }
+            var metadata = fault.metadata
+            metadata["tool"] = "\(MCPRequestHeaders.sanitized(toolName))"
+            logger?.error("Tool result does not match its output schema", metadata: metadata)
             throw MCPError.internalError("Tool result does not match its output schema")
         }
         let result = try await entry.handler(params, callContext, logger)

@@ -30,12 +30,14 @@ delegate to `callRegisteredTool(_:context:)`, which checks.
 | Case | Result | Why |
 |---|---|---|
 | Arguments do not match `inputSchema` | Tool result, `isError: true`, up to five issues | SEP-1303: the model can correct the call |
-| `structuredContent` does not match `outputSchema` | -32603, generic message; issue locations in the log | A server fault (tools: servers MUST provide conforming results); a tool error invites retries, which is worst for non-idempotent tools |
-| Input or output schema cannot be used | -32603 on every call, handler never runs; logged at registration | SEP-2106: rejected rather than treated as permissive; no retry can fix it |
+| `structuredContent` does not match `outputSchema` | -32603, generic message; issue count and up to ten keyword locations in the log | A server fault (tools: servers MUST provide conforming results); a tool error invites retries, which is worst for non-idempotent tools |
+| Input or output schema cannot be used | -32603 on every call, handler never runs; logged at registration; the tool stays in `tools/list` | SEP-2106: rejected rather than treated as permissive; no retry can fix it. Dropping the tool from the list would hide the fault and make the list depend on the engine |
 | Engine's budget exceeded while validating arguments | Tool error naming the reason | Large arguments can cause it; smaller ones can pass |
 | Any other engine error while validating arguments or results | -32603, the reason in the log | A schema or engine fault; a retry cannot fix it |
 
-Engine messages can quote the instance, so the log gets locations only for output failures.
+For output failures the log gets keyword locations only. They are positions in the tool's own
+output schema. Instance locations are built from the result's keys and engine messages can
+quote the result; either can hold user data, so neither is logged.
 
 ## The SDK's own check
 
