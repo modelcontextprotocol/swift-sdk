@@ -654,7 +654,7 @@ func registerResources(on server: Server) async {
 
 ### Resource templates
 
-A `Resource.Template` describes a family of URIs with an RFC 6570 `uriTemplate`, such as `file:///project/{path}`. High-level `addResourceTemplate(_:handler:)` validates the template (supporting `{var}`, `{+var}`, and `{/var}`), matches incoming `resources/read` URIs by longest literal prefix, and passes the concrete URI and percent-decoded `variables` to your handler. With a low-level `setHandler(for: ReadResource.self)` handler, the SDK does not match URIs against templates: the handler receives the concrete URI and decides what it refers to. Offer completions for template variables with a [completion](#completion) handler.
+A `Resource.Template` describes a family of URIs with an RFC 6570 `uriTemplate`, such as `file:///project/{path}`. High-level `addResourceTemplate(_:handler:)` validates the template (supporting `{var}`, `{+var}`, and `{/var}`), matches incoming `resources/read` URIs by longest literal prefix, and passes the concrete URI and percent-decoded `variables` to your handler. Literal text that a URI cannot hold, such as non-ASCII characters or spaces, matches both as written and percent-encoded (`docs://ガイド/{page}` matches `docs://%E3%82%AC%E3%82%A4%E3%83%89/intro`); static resources match the same way, and your handler receives the URI as the client sent it. With a low-level `setHandler(for: ReadResource.self)` handler, the SDK does not match URIs against templates: the handler receives the concrete URI and decides what it refers to. Offer completions for template variables with a [completion](#completion) handler.
 
 ### Resource subscriptions
 

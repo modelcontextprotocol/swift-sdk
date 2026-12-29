@@ -12,7 +12,10 @@ import Foundation
 ///
 /// Literal characters that a URI cannot hold, such as non-ASCII text or spaces,
 /// match both verbatim and percent-encoded, the form RFC 6570 §3.1 expansion
-/// gives them.
+/// gives them. Only that form matches: lowercase hex digits (`%e3`) and
+/// literals that are encoded only in part do not. A URI that fails the verbatim
+/// pass is matched a second time against the expanded literals, which at most
+/// doubles the matching time.
 ///
 /// Repeated variable names (such as `mirror://{id}/copy/{id}`) require equal
 /// decoded values under the deterministic leftmost non-backtracking match
@@ -211,20 +214,20 @@ struct URITemplate: Sendable, Equatable {
         return (expanded.variables, verbatim.steps + expanded.steps)
     }
 
-    /// Matches `uri` against `tokens`, which is either ``tokens`` or
+    /// Matches `uri` against `candidateTokens`, which is either ``tokens`` or
     /// `expandedTokens`.
-    private func match(_ uri: String, against tokens: [Token]) -> (variables: [String: String]?, steps: Int) {
+    private func match(_ uri: String, against candidateTokens: [Token]) -> (variables: [String: String]?, steps: Int) {
         let n = uri.utf8.count
         guard n <= Self.maxURILength, n >= minimumLength else { return (nil, 0) }
 
-        if tokens.isEmpty {
+        if candidateTokens.isEmpty {
             return (n == 0 ? [:] : nil, 0)
         }
 
         // Fast literal prefix check before copying URI bytes or allocating DP tables.
-        if case .literal(let prefix) = tokens[0] {
+        if case .literal(let prefix) = candidateTokens[0] {
             guard uri.utf8.starts(with: prefix) else { return (nil, 0) }
-            if tokens.count == 1 {
+            if candidateTokens.count == 1 {
                 return (n == prefix.count ? [:] : nil, 0)
             }
         }
@@ -232,7 +235,7 @@ struct URITemplate: Sendable, Equatable {
         let bytes = Array(uri.utf8)
 
         // Fast literal suffix check before allocating DP tables.
-        if case .literal(let suffix) = tokens[tokens.count - 1] {
+        if case .literal(let suffix) = candidateTokens[candidateTokens.count - 1] {
             guard n >= suffix.count, bytes[(n - suffix.count)..<n].elementsEqual(suffix) else {
                 return (nil, 0)
             }
@@ -246,7 +249,7 @@ struct URITemplate: Sendable, Equatable {
         var nextVariableIndex = 0
         var steps = 0
 
-        for token in tokens {
+        for token in candidateTokens {
             var nextReachable = [Bool](repeating: false, count: n + 1)
             var anyReachable = false
 
@@ -298,8 +301,8 @@ struct URITemplate: Sendable, Equatable {
         var variables: [String: String] = [:]
         var pos = n
         var varIndex = variableCount - 1
-        for tokenIndex in stride(from: tokens.count - 1, through: 0, by: -1) {
-            switch tokens[tokenIndex] {
+        for tokenIndex in stride(from: candidateTokens.count - 1, through: 0, by: -1) {
+            switch candidateTokens[tokenIndex] {
             case .literal(let literal):
                 guard pos >= literal.count else { return (nil, steps) }
                 pos -= literal.count
@@ -323,7 +326,7 @@ struct URITemplate: Sendable, Equatable {
     /// Percent-encodes the bytes of a literal that are not allowed in a URI, as
     /// RFC 6570 §3.1 literal expansion does. Reserved and unreserved characters
     /// and existing percent-encoded triplets are kept.
-    private static func expandLiteral(_ literal: [UInt8]) -> [UInt8] {
+    static func expandLiteral(_ literal: [UInt8]) -> [UInt8] {
         let hexDigits = Array("0123456789ABCDEF".utf8)
         var expanded: [UInt8] = []
         expanded.reserveCapacity(literal.count)
