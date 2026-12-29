@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import Logging
 import Testing
 
 #if canImport(Darwin)
@@ -1085,6 +1086,44 @@ struct StdioTransportTests {
         #expect(!outcome.didTimeOut)
         #expect(outcome.error == nil)
         #expect(messages == [Data("{\"a\":1}".utf8)])
+        await transport.disconnect()
+    }
+
+    @Test(
+        "EOF warns about only the discarded unterminated bytes",
+        arguments: ["", "{\"secret\": \"not logged", "{\"a\":2}", "{\"text\": \"é漢"], [false, true])
+    func testEndOfInputReportsUnterminatedMessage(tail: String, hasCompleteMessage: Bool) async throws {
+        let (input, writer) = try CloseOnExec.makePipe()
+        let (reader, output) = try CloseOnExec.makePipe()
+        defer {
+            try? input.close()
+            try? reader.close()
+            try? output.close()
+        }
+        let log = CapturingLogHandler()
+        let logger = Logger(label: "mcp.test.stdio-eof", factory: { _ in log })
+        let transport = StdioTransport(input: input, output: output, logger: logger)
+        try await transport.connect()
+        let stream: AsyncThrowingStream<Data, Swift.Error> = await transport.receive()
+
+        let complete = Data("{\"a\":1}".utf8)
+        if hasCompleteMessage {
+            try writer.writeAll(complete + Data("\n".utf8))
+        }
+        try writer.writeAll(Data(tail.utf8))
+        try writer.close()
+        let (messages, outcome) = await Self.collect(stream)
+        #expect(!outcome.didTimeOut)
+        #expect(outcome.error == nil)
+        #expect(messages == (hasCompleteMessage ? [complete] : []))
+        if tail.isEmpty {
+            #expect(log.entries.isEmpty)
+        } else {
+            #expect(log.entries.count == 1)
+            let warning = try #require(log.entries.first)
+            #expect(warning.message == "EOF received with an unterminated message")
+            #expect(warning.metadata == ["discardedBytes": "\(tail.utf8.count)"])
+        }
         await transport.disconnect()
     }
 
