@@ -2395,7 +2395,9 @@ struct StdioTransportTests {
 
     // They check CR LF framing and the I/O threads, which only the Windows transport has.
     #if os(Windows)
-        @Test("CR LF ends a message as LF does, when a read ends at any byte")
+        @Test(
+            "CR LF ends a message as LF does, when a read ends at any byte",
+            .timeLimit(.minutes(2)))
         func testCRLFFraming() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2426,7 +2428,9 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
-        @Test("The CR of a CR LF doesn't count toward the message limit", arguments: [false, true])
+        @Test(
+            "The CR of a CR LF doesn't count toward the message limit",
+            .timeLimit(.minutes(2)), arguments: [false, true])
         func testCRLFAtLimit(splitsCRLF: Bool) async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2484,9 +2488,14 @@ struct StdioTransportTests {
                 CloseHandle(reader)
                 throw error
             }
-            // The descriptor owns the handle from here on.
-            let input = FileDescriptor(rawValue: _open_osfhandle(Int(bitPattern: reader), _O_RDONLY))
-            return (input, Win32Handle(value: writer))
+            // The descriptor owns the handle once this succeeds.
+            let descriptor = _open_osfhandle(Int(bitPattern: reader), _O_RDONLY)
+            guard descriptor != -1 else {
+                CloseHandle(writer)
+                CloseHandle(reader)
+                throw Errno.badFileDescriptor
+            }
+            return (FileDescriptor(rawValue: descriptor), Win32Handle(value: writer))
         }
 
         /// Writes `data` with one `WriteFile` call, also when it is empty.
@@ -2499,7 +2508,9 @@ struct StdioTransportTests {
             #expect(Int(written) == data.count)
         }
 
-        @Test("A write of zero bytes to the input pipe doesn't end the stream", arguments: PipeMode.allCases)
+        @Test(
+            "A write of zero bytes to the input pipe doesn't end the stream",
+            .timeLimit(.minutes(2)), arguments: PipeMode.allCases)
         func testEmptyWriteToInput(mode: PipeMode) async throws {
             let (input, writer) = try Self.makePipe(mode)
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2534,7 +2545,9 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
-        @Test("A message-mode pipe's message that is larger than the read buffer arrives whole")
+        @Test(
+            "A message-mode pipe's message that is larger than the read buffer arrives whole",
+            .timeLimit(.minutes(2)))
         func testLargeMessageOnMessageModePipe() async throws {
             let (input, writer) = try Self.makePipe(.message)
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2558,7 +2571,7 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
-        @Test("Sending after the peer closes the pipe throws EPIPE")
+        @Test("Sending after the peer closes the pipe throws EPIPE", .timeLimit(.minutes(2)))
         func testSendAfterPeerClosesThrows() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2585,7 +2598,9 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
-        @Test("Every concurrent disconnect() returns only once the threads have stopped reading and writing")
+        @Test(
+            "Every concurrent disconnect() returns only once the threads have stopped reading and writing",
+            .timeLimit(.minutes(2)))
         func testConcurrentDisconnects() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2621,7 +2636,9 @@ struct StdioTransportTests {
             await #expect(throws: MCPError.connectionClosed) { try await send.value }
         }
 
-        @Test("disconnect() in a cancelled task pauses between its attempts to end a read")
+        @Test(
+            "disconnect() in a cancelled task pauses between its attempts to end a read",
+            .timeLimit(.minutes(2)))
         func testDisconnectInCancelledTask() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2636,6 +2653,8 @@ struct StdioTransportTests {
             // Hold the reader thread before its read, so that no attempt can end it yet.
             let isBeforeRead = Closing()
             let startRead = DispatchSemaphore(value: 0)
+            // Also after a failure, or the reader thread would stay parked in the hook.
+            defer { startRead.signal() }
             await transport.setBeforeRead {
                 isBeforeRead.set()
                 startRead.wait()
@@ -2644,17 +2663,13 @@ struct StdioTransportTests {
             let readerThread = try #require(await transport.reader)
             #expect(await eventually { isBeforeRead.isSet })
 
-            let start = ContinuousClock.now
             let disconnecting = Task {
                 withUnsafeCurrentTask { $0?.cancel() }
                 await transport.disconnect()
             }
-            #expect(await eventually { readerThread.cancelAttempts >= 2 })
-            try await Task.sleep(for: .milliseconds(100))
-            let attempts = readerThread.cancelAttempts
-            // It sleeps 1 ms between attempts. Without a pause there are many per millisecond.
-            let limit = 2 * ((ContinuousClock.now - start) / .milliseconds(1)) + 10
-            #expect(Double(attempts) <= limit)
+            // There is a pause between two attempts, and it must not end early.
+            #expect(await eventually { readerThread.cancelAttempts >= 3 })
+            #expect(readerThread.skippedPauses == 0)
 
             startRead.signal()
             let disconnected = await outcome(within: .seconds(30)) { await disconnecting.value }
@@ -2666,7 +2681,7 @@ struct StdioTransportTests {
         /// that cancelled only once would leave this read, and its thread, waiting forever.
         @Test(
             "A read that starts after the transport began to cancel still ends",
-            arguments: [false, true])
+            .timeLimit(.minutes(2)), arguments: [false, true])
         func testReadStartingAfterCancellation(disconnects: Bool) async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2758,7 +2773,9 @@ struct StdioTransportTests {
             return true
         }
 
-        @Test("Releasing a connected transport without disconnect() ends its threads and its stream")
+        @Test(
+            "Releasing a connected transport without disconnect() ends its threads and its stream",
+            .timeLimit(.minutes(2)))
         func testReleaseWithoutDisconnect() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
@@ -2780,7 +2797,9 @@ struct StdioTransportTests {
             }
         }
 
-        @Test("Releasing a transport without disconnect() after the end of the input ends its threads")
+        @Test(
+            "Releasing a transport without disconnect() after the end of the input ends its threads",
+            .timeLimit(.minutes(2)))
         func testReleaseAfterEndOfInput() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
