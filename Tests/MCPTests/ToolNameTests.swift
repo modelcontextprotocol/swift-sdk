@@ -157,27 +157,33 @@ struct ToolNameWarningTests {
     }
 }
 
-// #109: `inputSchema` is a `Value`, so `nil` (`Value.null`) or a non-object
-// schema compiles. The server lists the tool and logs a warning once for it.
-@Suite("Tool input schemas")
+// #109: `inputSchema` is a `Value`, so `nil` (`Value.null`) or a schema
+// without `"type": "object"` compiles. The server lists the tool and logs a
+// warning once for it.
+@Suite("Tool input schemas", .timeLimit(.minutes(2)))
 struct ToolInputSchemaTests {
+    private static let warningPrefix = "Tool inputSchema does not follow the specification"
+
+    private func warnedTools(_ log: CapturingLogHandler) -> [String] {
+        log.entries.filter { $0.message.hasPrefix(Self.warningPrefix) }.compactMap { $0.metadata["tool"]?.description }
+    }
+
     @Test("Schemas the specification allows", arguments: [
         ["type": "object"] as Value,
         ["type": "object", "properties": ["a": ["type": "string"]], "required": ["a"]],
-        [:],
     ])
     func valid(schema: Value) {
         #expect(Tool.inputSchemaProblem(schema) == nil)
     }
 
     @Test("Schemas the specification does not allow", arguments: [
-        nil, Value.null, "object", 1, [["type": "object"]],
+        nil, Value.null, "object", 1, [["type": "object"]], [:], ["type": "string"], ["properties": [:]],
     ] as [Value?])
     func invalid(schema: Value?) {
         #expect(Tool.inputSchemaProblem(schema) != nil)
     }
 
-    @Test("The server lists every tool and warns once for each invalid inputSchema", .timeLimit(.minutes(2)))
+    @Test("The server lists every tool and warns once for each invalid inputSchema")
     func listed() async throws {
         let log = CapturingLogHandler()
         let (clientEnd, serverEnd) = InMemoryTransport.makePair(
@@ -188,6 +194,8 @@ struct ToolInputSchemaTests {
             Tool(name: "nullSchema", description: nil, inputSchema: nil),
             Tool(name: "stringSchema", description: nil, inputSchema: "object"),
             Tool(name: "emptySchema", description: nil, inputSchema: [:]),
+            Tool(name: "stringType", description: nil, inputSchema: ["type": "string"]),
+            Tool(name: "untyped", description: nil, inputSchema: ["properties": [:]]),
         ]
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools) }
         try await server.start(transport: serverEnd)
@@ -198,8 +206,65 @@ struct ToolInputSchemaTests {
         for _ in 0..<2 {
             #expect(try await client.listTools().tools.map(\.name) == tools.map(\.name))
         }
-        let warnings = log.messages.filter { $0.hasPrefix("Tool inputSchema does not follow the specification") }
-        // "nullSchema" and "stringSchema"; an empty object is a valid schema.
-        #expect(warnings.count == 2)
+        #expect(warnedTools(log) == ["nullSchema", "stringSchema", "emptySchema", "stringType", "untyped"])
+    }
+
+    @Test("A registered tool with an invalid inputSchema is warned about once")
+    func registry() async throws {
+        let log = CapturingLogHandler()
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair(
+            logger: Logger(label: "test") { _ in log })
+        let server = Server(info: .init(name: "s", version: "1"))
+        await server.addTool(Tool(name: "ok")) { _, _ in .text("ok") }
+        await server.addTool(Tool(name: "emptySchema", inputSchema: [:])) { _, _ in .text("empty") }
+        try await server.start(transport: serverEnd)
+        let client = Client(info: .init(name: "c", version: "1"))
+        try await client.connect(transport: clientEnd)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        for _ in 0..<2 {
+            #expect(try await client.listTools().tools.map(\.name) == ["ok", "emptySchema"])
+        }
+        #expect(warnedTools(log) == ["emptySchema"])
+    }
+
+    /// A `tools/list` handler that is not typed as ``ListTools``, so the
+    /// server post-processes its result as a `Value`.
+    private enum ValueListTools: MCP.Method {
+        static let name = ListTools.name
+        typealias Parameters = Value
+        typealias Result = Value
+    }
+
+    @Test("A Value-based tools/list result with a missing or null inputSchema is warned about")
+    func valueResult() async throws {
+        let log = CapturingLogHandler()
+        let mock = MockTransport(logger: Logger(label: "test") { _ in log })
+        let server = Server(info: .init(name: "s", version: "1"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: ValueListTools.self) { _, _ in
+            [
+                "tools": [
+                    ["name": "ok", "inputSchema": ["type": "object"]],
+                    ["name": "missingSchema"],
+                    ["name": "nullSchema", "inputSchema": .null],
+                ]
+            ]
+        }
+        try await server.start(transport: mock)
+        defer { Task { await server.stop() } }
+
+        let meta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        await mock.queue(data: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":\#(meta)}}"#.utf8))
+        let deadline = ContinuousClock.now + .seconds(30)
+        while await mock.sentData.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let reply = try JSONDecoder().decode(Response<AnyMethod>.self, from: try #require(await mock.sentData.first))
+        #expect(try reply.result.get().objectValue?["tools"]?.arrayValue?.count == 3)
+        #expect(Set(warnedTools(log)) == ["missingSchema", "nullSchema"])
+        let problems = log.entries.filter { $0.message.hasPrefix(Self.warningPrefix) }.map(\.message)
+        #expect(problems.contains { $0.hasSuffix("the tool has no inputSchema") })
+        #expect(problems.contains { $0.hasSuffix("inputSchema is not a JSON object") })
     }
 }

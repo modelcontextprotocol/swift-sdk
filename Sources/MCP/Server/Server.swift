@@ -820,7 +820,7 @@ public actor Server {
     private var undeclaredCapabilityMethods: Set<String> = []
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
-    /// The `toolRegistry.generation` already checked for SEP-986 tool-name warnings on this connection.
+    /// The `toolRegistry.generation` already checked for SEP-986 tool-name and `inputSchema` warnings on this connection.
     private var warnedToolRegistryGeneration: UInt64?
 
     /// Runs and keeps tasks; set by ``serveTasks(with:)``.
@@ -5746,12 +5746,12 @@ public actor Server {
             if let cached = toolRegistry.cachedListResult(for: cacheKey) {
                 resultData = cached
             } else {
-                let needsNameWarning = warnedToolRegistryGeneration != currentGeneration
+                let needsListWarning = warnedToolRegistryGeneration != currentGeneration
                 let checkRegistryHeaders = policy.dropInvalidHeaderTools && toolRegistry.hasAnyHeaderAnnotations
                 let tools = postProcessListedTools(
                     toolRegistry.orderedEntries,
                     policy: policy,
-                    warnNames: needsNameWarning,
+                    warnTools: needsListWarning,
                     name: { $0.tool.name },
                     inputSchema: { $0.tool.inputSchema },
                     hasInvalidHeader: { entry in
@@ -5761,7 +5761,7 @@ public actor Server {
                     hasExecution: { $0.tool.execution != nil },
                     clearingExecution: { $0.tool.execution = nil }
                 ).items.map(\.tool)
-                if needsNameWarning {
+                if needsListWarning {
                     warnedToolRegistryGeneration = currentGeneration
                 }
                 let result = ListTools.Result(tools: tools)
@@ -5837,21 +5837,21 @@ public actor Server {
             ])
     }
 
-    /// Applies every `tools/list` post-processing rule (SEP-986 name warnings, SEP-2243
-    /// invalid `x-mcp-header` filtering on stateless requests, and `execution` stripping
-    /// outside 2025-11-25) through one shared helper across typed, cached-registry, and
-    /// `Value`-based paths.
+    /// Applies every `tools/list` post-processing rule (SEP-986 name warnings, `inputSchema`
+    /// warnings, SEP-2243 invalid `x-mcp-header` filtering on stateless requests, and
+    /// `execution` stripping outside 2025-11-25) through one shared helper across typed,
+    /// cached-registry, and `Value`-based paths. `warnTools` gates both kinds of warning.
     private func postProcessListedTools<Element>(
         _ items: [Element],
         policy: ListToolsPostProcessing,
-        warnNames: Bool = true,
+        warnTools: Bool = true,
         name: (Element) -> String?,
         inputSchema: (Element) -> Value?,
         hasInvalidHeader: (Element) -> (any Swift.Error)?,
         hasExecution: (Element) -> Bool,
         clearingExecution: (inout Element) -> Void
     ) -> (items: [Element], modified: Bool) {
-        if warnNames {
+        if warnTools {
             warnAboutToolNames(in: items.compactMap(name))
             warnAboutInputSchemas(in: items.compactMap { item in name(item).map { ($0, inputSchema(item)) } })
         }

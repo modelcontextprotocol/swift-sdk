@@ -420,22 +420,25 @@ extension Tool {
 extension Tool {
     /// Why `schema` is not an input schema the specification allows, or `nil`.
     ///
-    /// The specification requires `inputSchema` to be a JSON Schema object.
-    /// A `Value` that compiles, such as `nil` (`Value.null`) or a string,
+    /// The specification (2025-11-25 and 2026-07-28) requires `inputSchema`
+    /// to be a JSON Schema object with `"type": "object"`. A `Value` that
+    /// compiles, such as `nil` (`Value.null`), `[:]` or `["type": "string"]`,
     /// lists a tool that strict clients reject, so the server logs a warning.
     /// It still lists the tool.
     static func inputSchemaProblem(_ schema: Value?) -> String? {
         guard let schema else { return "the tool has no inputSchema" }
-        guard schema.objectValue != nil else {
-            return "inputSchema is not a JSON object"
+        guard let object = schema.objectValue else { return "inputSchema is not a JSON object" }
+        guard object["type"] == .string("object") else {
+            return #"inputSchema does not have "type": "object""#
         }
         return nil
     }
 }
 
-/// Tool names that were logged as invalid or duplicate, so that each is
-/// logged once. Kept to `limit` names: a server that makes up names cannot
-/// make the set grow without bound.
+/// Tool names that were logged as invalid or duplicate (SEP-986), and tools
+/// whose `inputSchema` was logged as invalid, so that each is logged once.
+/// Kept to `limit` entries: a server that makes up names cannot make the set
+/// grow without bound.
 struct ToolNameWarnings: Sendable {
     /// Bounded keys of the logged names (see `key(_:_:)`).
     private(set) var logged: Set<String> = []
