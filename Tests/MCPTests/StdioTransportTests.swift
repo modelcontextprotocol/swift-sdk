@@ -1101,7 +1101,7 @@ struct StdioTransportTests {
             try? reader.close()
             try? output.close()
         }
-        let log = CapturingLogHandler()
+        let log = CapturingLogHandler(minimumLevel: .notice)
         let logger = Logger(label: "mcp.test.stdio-eof", factory: { _ in log })
         let transport = StdioTransport(input: input, output: output, logger: logger)
         try await transport.connect()
@@ -1118,11 +1118,12 @@ struct StdioTransportTests {
         #expect(outcome.error == nil)
         #expect(messages == (hasCompleteMessage ? [complete] : []))
         if tail.isEmpty {
-            #expect(log.entries.isEmpty)
+            #expect(log.messages == ["EOF received"])
+            let notice = try #require(log.entries.first)
+            #expect(notice.metadata.isEmpty)
         } else {
-            #expect(log.entries.count == 1)
+            #expect(log.messages == ["EOF received with unterminated bytes"])
             let warning = try #require(log.entries.first)
-            #expect(warning.message == "EOF received with unterminated bytes")
             #expect(warning.metadata == ["discardedBytes": "\(tail.utf8.count)"])
         }
         await transport.disconnect()
