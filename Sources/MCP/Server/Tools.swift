@@ -19,7 +19,12 @@ public struct Tool: Hashable, Codable, Sendable {
     public var title: String?
     /// The tool description
     public var description: String?
-    /// The tool input schema
+    /// The tool input schema.
+    ///
+    /// It must be a JSON Schema object with `"type": "object"`, as the
+    /// specification requires. A server that lists a tool with any other
+    /// value, such as `nil` or `[:]`, logs a warning once for the tool and
+    /// still lists it.
     public var inputSchema: Value
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?

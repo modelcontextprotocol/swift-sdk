@@ -7,6 +7,9 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Features
 
+- Tool input schemas: the server logs a warning once for each listed tool whose `inputSchema` is
+  not a JSON Schema object with `"type": "object"`, such as `nil` or `[:]`
+  ([#109](https://github.com/modelcontextprotocol/swift-sdk/issues/109)). The tool is still listed.
 - Added redacted `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
   `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
   `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,

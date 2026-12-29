@@ -256,10 +256,7 @@ struct ToolInputSchemaTests {
         let meta =
             #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
         await mock.queue(data: Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":\#(meta)}}"#.utf8))
-        let deadline = ContinuousClock.now + .seconds(30)
-        while await mock.sentData.isEmpty && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
-        }
+        try await mock.waitForSentMessages()
         let reply = try JSONDecoder().decode(Response<AnyMethod>.self, from: try #require(await mock.sentData.first))
         #expect(try reply.result.get().objectValue?["tools"]?.arrayValue?.count == 3)
         #expect(Set(warnedTools(log)) == ["missingSchema", "nullSchema"])
