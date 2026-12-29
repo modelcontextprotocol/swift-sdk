@@ -2063,7 +2063,10 @@ struct HTTPClientConnectionLimitTests {
         enum Message: String, CaseIterable {
             case request = #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow"}}"#
             case notification = #"{"jsonrpc":"2.0","method":"notifications/roots/list_changed"}"#
+            // Decoded by `OutgoingMessage.decodeFallback`, not the scanner.
+            case cancelled = #"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#
             case response = #"{"jsonrpc":"2.0","id":7,"result":{}}"#
+            case errorResponse = #"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found"}}"#
         }
 
         // `notificationIdleTimeout` is 1 second. The server never answers a message that should

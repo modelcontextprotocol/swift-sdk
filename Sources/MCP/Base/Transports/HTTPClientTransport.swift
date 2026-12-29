@@ -419,7 +419,8 @@ public actor HTTPClientTransport: Transport {
     ///     the transport logs a warning when it is at the platform default of 6 or lower.
     ///     Its `timeoutIntervalForRequest` (60 seconds unless set) is kept: a request
     ///     whose server is silent for longer fails, whatever
-    ///     ``Client/Configuration/requestTimeout`` allows.
+    ///     ``Client/Configuration/requestTimeout`` allows. Whenever the value is 3600,
+    ///     notifications and responses time out after 60 seconds.
     ///     The transport sets an `Authorization`, `Proxy-Authorization`, `Cookie`,
     ///     `Mcp-Session-Id` or `DPoP` of its `httpAdditionalHeaders` on each of its
     ///     requests that doesn't set that header itself, so a redirect treats them
