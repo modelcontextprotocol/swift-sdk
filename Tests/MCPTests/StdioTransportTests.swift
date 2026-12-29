@@ -1090,8 +1090,9 @@ struct StdioTransportTests {
     }
 
     @Test(
-        "EOF warns about only the discarded unterminated bytes",
-        arguments: ["", "{\"secret\": \"not logged", "{\"a\":2}", "{\"text\": \"é漢"], [false, true])
+        "EOF logs the discarded byte count, never the unterminated content",
+        arguments: ["", "{\"secret\": \"not logged", "{\"a\":2}", "{\"text\": \"é漢", " ", "\r", "\t", " \r\t"],
+        [false, true])
     func testEndOfInputReportsUnterminatedMessage(tail: String, hasCompleteMessage: Bool) async throws {
         let (input, writer) = try CloseOnExec.makePipe()
         let (reader, output) = try CloseOnExec.makePipe()
@@ -1121,7 +1122,7 @@ struct StdioTransportTests {
         } else {
             #expect(log.entries.count == 1)
             let warning = try #require(log.entries.first)
-            #expect(warning.message == "EOF received with an unterminated message")
+            #expect(warning.message == "EOF received with unterminated bytes")
             #expect(warning.metadata == ["discardedBytes": "\(tail.utf8.count)"])
         }
         await transport.disconnect()

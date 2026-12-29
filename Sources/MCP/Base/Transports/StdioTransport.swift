@@ -63,9 +63,10 @@ import Synchronization
     /// Pass `maximumMessageLength` to raise the limit, or `Int.max` for no limit.
     ///
     /// The end of the input finishes the receive stream normally. Bytes remaining after the
-    /// last newline are discarded and their count is logged as a warning. A read that fails, for
-    /// example with `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the
-    /// error, so a ``Client`` fails its pending requests with that error instead of
+    /// last newline are discarded and their count is logged as a warning when a logger is
+    /// configured, including whitespace-only tails. A read that fails, for example with
+    /// `EIO`, finishes it by throwing ``MCPError/transportError(_:)`` with the error, so a
+    /// ``Client`` fails its pending requests with that error instead of
     /// ``MCPError/connectionClosed``, and ``Server/waitUntilFinished()`` throws it.
     ///
     /// - Important: This transport is available on Apple platforms, Linux distributions with
@@ -305,7 +306,7 @@ import Synchronization
                             logger.notice("EOF received")
                         } else {
                             logger.warning(
-                                "EOF received with an unterminated message",
+                                "EOF received with unterminated bytes",
                                 metadata: ["discardedBytes": "\(pendingData.count)"])
                         }
                         break

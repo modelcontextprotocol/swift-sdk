@@ -19,6 +19,8 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Fixes
 
+- `StdioTransport` logs the count of bytes discarded after the last newline at EOF, without
+  logging their content or changing the normal stream completion behavior.
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
   of queued wire bytes each (retaining raw wire bytes while backed up, allowing a single oversized
   notification on an empty queue, dropping newest notifications on overflow with one initial
