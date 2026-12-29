@@ -325,8 +325,9 @@ extension Server.HandlerContext {
     /// - Parameters:
     ///   - message: The message to display to the user.
     ///   - url: The URL to direct the user to.
-    ///   - elicitationID: Unique identifier for this elicitation. An empty string is left
-    ///     out of the request.
+    ///   - elicitationID: Unique identifier for this elicitation. Required by 2025-11-25, the
+    ///     only version this method sends at, so pass a non-empty ID: an empty string is
+    ///     left out of the request.
     ///   - meta: Optional request metadata.
     /// - Returns: The elicitation result containing the user's action.
     /// - Throws: ``MCPError/requestFinished`` after the handler returned; `CancellationError`
