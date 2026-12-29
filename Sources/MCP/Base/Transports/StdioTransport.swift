@@ -1527,6 +1527,7 @@ import Synchronization
     /// A send to a pipe whose reader has closed throws ``MCPError/transportError(_:)`` with
     /// `EPIPE`, as on the other platforms.
     ///
+    /// The handles must be opened for synchronous I/O, that is without `FILE_FLAG_OVERLAPPED`.
     /// `input` and `output` must not share one handle, such as a duplex pipe's: Windows runs
     /// the synchronous calls on it one at a time, so a send would wait for the pending read.
     public actor StdioTransport: Transport {
@@ -1673,8 +1674,8 @@ import Synchronization
             return Win32Handle(value: handle)
         }
 
-        /// Whether `handle` is an anonymous or a named pipe. `GetFileType` doesn't tell, as it
-        /// reports a socket as a pipe too, and there a read of zero bytes is the end.
+        /// Whether `handle` is an anonymous or a named pipe. `GetFileType` is less exact: it
+        /// reports other kinds of handle as a pipe too.
         private static func isPipe(_ handle: Win32Handle) -> Bool {
             GetNamedPipeInfo(handle.value, nil, nil, nil, nil)
         }
@@ -1724,7 +1725,7 @@ import Synchronization
                     if isPipe(handle) {
                         continue
                     }
-                    // A file at its end, or a socket whose peer has finished sending.
+                    // A file at its end.
                     logger.notice("EOF received")
                     break
                 }
@@ -2000,6 +2001,10 @@ import Synchronization
         private let cancelCount = Atomic(0)
         /// The calls to `CancelSynchronousIo` made so far, for tests.
         var cancelAttempts: Int { cancelCount.load(ordering: .acquiring) }
+        private let skippedPauseCount = Atomic(0)
+        /// The pauses of ``cancelUntilIdle()`` that ended at once because its task was
+        /// cancelled, for tests.
+        var skippedPauses: Int { skippedPauseCount.load(ordering: .acquiring) }
         /// Counts the jobs to run, and wakes the thread on ``stop()``.
         private let semaphore: HANDLE
         /// The thread, set once in `init` and closed in `deinit`. The running thread retains
@@ -2062,7 +2067,11 @@ import Synchronization
         func cancelUntilIdle() async {
             while !isIdle {
                 cancelIO()
-                try? await Task.sleep(for: .milliseconds(1))
+                do {
+                    try await Task.sleep(for: .milliseconds(1))
+                } catch {
+                    skippedPauseCount.add(1, ordering: .releasing)
+                }
             }
         }
 

@@ -997,6 +997,12 @@ struct LogRedactionTests {
         let formattedErrno = LogRedaction.error(Errno.connectionReset)
         #expect(formattedErrno == "Errno(\(Errno.connectionReset.rawValue))")
 
+        #if os(Windows)
+            let win32Error = Win32Error(code: 5)
+            #expect(LogRedaction.error(win32Error) == "Win32Error(5)")
+            #expect(MCPError.transportError(win32Error).description.contains("Win32Error(5)"))
+        #endif
+
         let timeoutErr = RequestTimeoutError(
             method: "tools/call\r\nFAKE",
             requestID: .string("req\r\nFAKE"),

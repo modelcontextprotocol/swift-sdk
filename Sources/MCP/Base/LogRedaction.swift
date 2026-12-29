@@ -561,6 +561,11 @@ enum LogRedaction {
                     return peerText(storageError.description, limit: 512)
                 }
             #endif
+            #if canImport(WinSDK)
+                if let win32Error = error as? Win32Error {
+                    return "Win32Error(\(win32Error.code))"
+                }
+            #endif
             #if canImport(FoundationModels) && !os(tvOS)
                 if #available(macOS 26.0, iOS 26.0, visionOS 26.0, watchOS 27.0, *),
                     let schemaError = error as? GenerationSchema.JSONSchemaError
