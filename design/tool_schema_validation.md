@@ -57,7 +57,9 @@ reference makes its target a schema wherever it points, so the walk follows thos
 dialects' `definitions`, `dependencies`, `additionalItems` and array-form `items` are walked for
 engines that support them, but an `$id` below them, or below a pointer target, does not count as
 declaring a URI: a 2020-12 engine sees no resource there and would fetch it. A network-path
-reference (`//host/...`) without a base counts as a network URI.
+reference (`//host/...`) without an absolute base (none, or only a relative `$id`) counts as a
+network URI. Engine-defined reasons and messages are cut and stripped of hidden characters
+before they reach a log or a tool error.
 
 ## Engine contract
 

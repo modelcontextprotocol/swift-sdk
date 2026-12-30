@@ -378,7 +378,7 @@ extension Server {
         if let (kind, error) = checks.unusable {
             logger?.debug(
                 "A tool schema cannot be used",
-                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "schema": "\(kind)", "error": "\(error)"])
+                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "schema": "\(kind)", "error": "\(error.logText)"])
             throw MCPError.internalError("Tool schema cannot be used")
         }
         switch checks.checkArguments(params.arguments, tool: toolName) {
@@ -390,7 +390,7 @@ extension Server {
             // Not the arguments' fault, so not a tool error the model would retry.
             logger?.error(
                 "Tool arguments could not be validated",
-                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "reason": "\(error.reason)"])
+                metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "reason": "\(error.reason.logText)"])
             throw MCPError.internalError("Tool schema cannot be used")
         }
         let objectOnly = !(context.profile?.allowsNonObjectStructuredContent ?? false)
@@ -427,7 +427,7 @@ extension Server {
             // Tools are usually added before start(), when there is no logger yet;
             // logRegistryWarning keeps the message until there is one.
             logRegistryWarning(
-                "The \(kind) schema of tool \"\(MCPRequestHeaders.sanitized(tool.name))\" cannot be used (\(error)); calls to the tool will fail with -32603."
+                "The \(kind) schema of tool \"\(MCPRequestHeaders.sanitized(tool.name))\" cannot be used (\(error.logText)); calls to the tool will fail with -32603."
             )
         }
         let id = toolRegistry.register(tool, schemaChecks: checks, handler: handler)

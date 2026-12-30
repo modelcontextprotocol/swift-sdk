@@ -88,7 +88,7 @@ private struct ScriptedEngine: JSONSchemaEngine {
                 return .init(issues: (1...7).map {
                     .init(
                         instanceLocation: "/\($0)", keywordLocation: "/k",
-                        message: "bad\u{0}\u{1B}[31m\u{85}\u{202E}\u{2066}\u{200F} \(String(repeating: "x", count: 300))")
+                        message: "bad\u{0}\u{1B}[31m\u{85}\u{202E}\u{2066}\u{200F}\u{2028}\u{2029} \(String(repeating: "x", count: 300))")
                 })
             }
         }
@@ -236,6 +236,13 @@ struct ToolSchemaValidationTests {
         // A network-path reference without a base names a host: refused.
         #expect(refused(["$ref": "//169.254.169.254/x"]))
         #expect(refused(["allOf": [["$ref": "//evil.test/schema.json#/a"]]]))
+        // A relative $id gives no absolute base, so a network-path reference still names a host.
+        #expect(refused(["$id": "tool", "properties": ["a": ["$ref": "//evil.test/s"]]]))
+        #expect(refused(["$defs": ["b": ["$id": "b.json", "$ref": "//evil.test/s"]]]))
+        allowed(["$id": "tool", "$defs": ["a": ["type": "string"]], "properties": ["a": ["$ref": "#/$defs/a"]]])
+        // Under an absolute base it resolves to that scheme and is checked as such.
+        #expect(refused(["$id": "https://example.com/root", "$ref": "//evil.test/s"]))
+        allowed(["$id": "urn:example:root", "$ref": "//evil.test/s"])
         // An $id under an older dialect's keyword, or under a pointer target, is no resource
         // a 2020-12 engine knows, so it cannot vouch for a network URI.
         #expect(refused(["definitions": ["a": ["$id": "https://evil.test/a"]], "$ref": "https://evil.test/a"]))
@@ -331,6 +338,30 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == true)
     }
 
+    @Test("An engine's own reason is cut and stripped before it is logged or shown")
+    func engineDefinedReasonIsSanitized() async throws {
+        let forged = JSONSchemaValidationError.Reason(rawValue: "spent\u{1B}[2J\n\u{2028}forged entry" + String(repeating: "x", count: 100))
+        let expected = "spent[2Jforged entry" + String(repeating: "x", count: 44) + "..."
+        // On the arguments, a reason other than limitExceeded is a schema fault: logged.
+        let log = CapturingLogHandler(minimumLevel: .error)
+        let server = Server(name: "s", version: "1", schemaEngine: ScriptedEngine(mode: .throwing(forged)))
+        await server.addTool(addTool) { _, _ in .structured(["sum": 3]) }
+        let (ct, st) = InMemoryTransport.makePair(logger: Logger(label: "test", factory: { _ in log }))
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: ct)
+        await #expect(throws: MCPError.internalError("Tool schema cannot be used")) {
+            try await client.callTool(name: "add", arguments: ["a": 1, "b": 2])
+        }
+        await client.disconnect()
+        await server.stop()
+        let entry = try #require(log.entries.first { $0.message == "Tool arguments could not be validated" })
+        #expect(entry.metadata["reason"] == .string(expected))
+        #expect(entry.metadata["tool"] == "add")
+        // The engine's message, which may quote the arguments, is not logged.
+        #expect(!"\(entry.metadata)".contains("engine detail"))
+    }
+
     @Test("A custom tools/call handler that delegates is checked")
     func customCallToolHandlerThatDelegatesIsChecked() async throws {
         let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
@@ -386,7 +417,7 @@ struct ToolSchemaValidationTests {
         #expect(message.hasSuffix(" (2 more)"))
         #expect(message.components(separatedBy: "; ").count == 5)
         #expect(!message.unicodeScalars.contains { $0.value < 0x20 || (0x7F...0x9F).contains($0.value) })
-        #expect(!message.unicodeScalars.contains { [0x202E, 0x2066, 0x200F].contains($0.value) })
+        #expect(!message.unicodeScalars.contains { [0x202E, 0x2066, 0x200F, 0x2028, 0x2029].contains($0.value) })
         #expect(message.count < 5 * 220 + 80)
     }
 

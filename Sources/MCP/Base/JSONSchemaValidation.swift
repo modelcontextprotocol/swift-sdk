@@ -44,8 +44,8 @@ import Logging
 ///   ``JSONSchemaValidationError/Reason/limitExceeded`` past its bounds.
 ///
 /// Before calling ``compile(_:)``, the SDK itself refuses schemas nested deeper
-/// than 64 levels and schemas with a `$ref` that resolves to a network or file URI
-/// not declared in the document. Resolving every other reference is the engine's job.
+/// than 64 levels or with more than 100,000 nodes, and schemas with a `$ref` that
+/// resolves to a network or file URI not declared in the document. Resolving every other reference is the engine's job.
 ///
 /// Bounded work and ECMA-262 `pattern` semantics are part of this contract:
 /// an engine that does not meet them voids them, while the SDK's own checks
@@ -105,6 +105,17 @@ public struct JSONSchemaValidationResult: Hashable, Sendable {
 
     /// A conforming instance.
     public static let valid = JSONSchemaValidationResult()
+}
+
+extension JSONSchemaValidationError.Reason {
+    /// The name for logs and tool errors: an engine defines its own reasons, so its
+    /// name is cut and stripped of hidden characters.
+    var logText: String { ToolSchemaChecks.modelText(rawValue, limit: 64) }
+}
+
+extension JSONSchemaValidationError {
+    /// The reason and the details for logs, stripped of hidden characters and cut.
+    var logText: String { ToolSchemaChecks.modelText(description, limit: 512) }
 }
 
 /// A schema that cannot be used, or a check that cannot finish.
@@ -279,19 +290,24 @@ enum SchemaPrecheck {
     /// cannot parse the text, so that no spelling slips past the check above.
     private static func resolve(_ text: String, against base: String) -> String {
         if scheme(of: text) != nil { return normalized(text) }
-        if base.isEmpty {
-            // A network-path reference ("//host/...") names a host without a base: treat
-            // it as a network URI so that it is refused unless the document declares it.
-            if text.hasPrefix("//") { return normalized("https:" + text) }
-            return text.hasPrefix("#") ? text : "relative:" + text
-        }
         if text.hasPrefix("#") { return base + text }
+        // A network-path reference ("//host/...") names a host. Without an absolute base
+        // (none, or only a relative `$id`), treat it as a network URI, so that it is
+        // refused unless the document declares it.
+        if text.hasPrefix("//"), base.isEmpty || base.hasPrefix(relativeBase) {
+            return normalized("https:" + text)
+        }
+        if base.isEmpty { return relativeBase + text }
         if let url = URL(string: text, relativeTo: URL(string: base))?.absoluteURL, url.scheme != nil {
             return normalized(url.absoluteString)
         }
         // Unparseable, but relative to a known base: keep the base's scheme so it is checked.
         return base + "/unresolvable:" + text
     }
+
+    /// Marks a base built from a relative `$id` in a document without an absolute one.
+    /// Not a fetching scheme, so references under it go to the engine.
+    private static let relativeBase = "relative:"
 
     /// Lowercases scheme and host, as RFC 3986 section 6.2.2.1 allows.
     private static func normalized(_ text: String) -> String {
@@ -365,8 +381,8 @@ struct ToolSchemaChecks: Sendable {
         return nil
     }
 
-    /// Text shown to the model: C0 and C1 controls, bidirectional controls and
-    /// noncharacters dropped, length capped.
+    /// Text shown to the model or logged: C0 and C1 controls, bidirectional controls,
+    /// line and paragraph separators and noncharacters dropped, length capped.
     static func modelText(_ text: String, limit: Int = 200) -> String {
         let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHidden($0) }))
         return kept.count > limit ? String(kept.prefix(limit)) + "..." : kept
@@ -377,6 +393,7 @@ struct ToolSchemaChecks: Sendable {
         switch scalar.value {
         case 0...0x1F, 0x7F...0x9F: return true  // C0, DEL, C1
         case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return true  // bidi controls
+        case 0x2028, 0x2029: return true  // line and paragraph separators
         default: return scalar.properties.isNoncharacterCodePoint
         }
     }
@@ -406,7 +423,7 @@ struct ToolSchemaChecks: Sendable {
         } catch where error.reason == .limitExceeded {
             // Large or deeply nested arguments can exhaust the engine's budget: the
             // client can send smaller ones.
-            return .invalid("The arguments of tool '\(name)' could not be validated (\(error.reason)).")
+            return .invalid("The arguments of tool '\(name)' could not be validated (\(error.reason.logText)).")
         } catch {
             return .schemaFault(error)
         }
@@ -469,7 +486,7 @@ struct ToolSchemaChecks: Sendable {
             let verdict = try output.get().validate(structured)
             return verdict.isValid ? nil : ResultFault(issues: verdict.issues)
         } catch {
-            return ResultFault(reason: "could not be validated (\(error.reason))")
+            return ResultFault(reason: "could not be validated (\(error.reason.logText))")
         }
     }
 }
