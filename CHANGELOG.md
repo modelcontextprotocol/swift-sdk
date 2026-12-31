@@ -21,6 +21,8 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 - `StdioTransport` logs the count of bytes discarded after the last newline at EOF, without
   logging their content or changing the normal stream completion behavior.
+- Validate unencoded `Mcp-Name` and recognized `Mcp-Param-*` values as printable ASCII,
+  preserving HTTP optional whitespace and correctly Base64-encoded values.
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
   of queued wire bytes each (retaining raw wire bytes while backed up, allowing a single oversized
   notification on an empty queue, dropping newest notifications on overflow with one initial

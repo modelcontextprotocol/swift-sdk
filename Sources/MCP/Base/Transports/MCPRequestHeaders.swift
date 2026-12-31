@@ -26,6 +26,7 @@ enum MCPRequestHeaders {
 
     private static let base64Prefix = "=?base64?"
     private static let base64Suffix = "?="
+    private static let optionalWhitespace = CharacterSet(charactersIn: " \t")
 
     // MARK: - Value encoding
 
@@ -44,10 +45,12 @@ enum MCPRequestHeaders {
         return value
     }
 
-    /// Decodes a header value: unwraps `=?base64?...?=` and trims surrounding
-    /// whitespace. Returns `nil` for malformed Base64 or invalid UTF-8.
+    /// Removes HTTP optional whitespace and unwraps `=?base64?...?=`.
+    /// Returns `nil` for invalid literal characters, malformed Base64, or invalid UTF-8.
     static func decode(_ header: String) -> String? {
-        let value = header.trimmingCharacters(in: .whitespaces)
+        let value = header.trimmingCharacters(in: optionalWhitespace)
+        // MCP 2026-07-28 Value Encoding: non-printable values must be wrapped.
+        guard value.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else { return nil }
         guard value.hasPrefix(base64Prefix), value.hasSuffix(base64Suffix),
             value.count >= base64Prefix.count + base64Suffix.count
         else { return value }
@@ -356,7 +359,7 @@ enum MCPRequestHeaders {
                     return "Missing \(parameter.headerName) header"
                 }
                 guard let decoded = decode(raw) else {
-                    return "\(parameter.headerName) header has invalid Base64"
+                    return "\(parameter.headerName) header has invalid characters or Base64"
                 }
                 guard let expected = render(value) else {
                     return "\(parameter.headerName) argument is not a primitive value"

@@ -824,3 +824,106 @@ struct HeaderFieldLineTests {
                 nestedParameters, arguments: ["\u{212A}ey": ["leaf": "v"]], header: { _ in nil }) != nil)
     }
 }
+
+@Suite("Request header value validation", .timeLimit(.minutes(2)))
+struct RequestHeaderValueValidationTests {
+    private static let encodedValues = [
+        "café", "東京", "a\tb", "a\nb", "a\rb", "a\u{0}b", "a\u{7f}b", " padded ",
+    ]
+
+    @Test("Unencoded non-ASCII and control characters do not decode")
+    func invalidLiteralValues() {
+        let controls = (0..<32).map { "a" + String(Unicode.Scalar($0)!) + "b" }
+        for value in controls + ["café", "東京", "a\u{7f}b", "\u{a0}route", "route\u{2003}"] {
+            #expect(MCPRequestHeaders.decode(value) == nil)
+            #expect(MCPRequestHeaders.decode(MCPRequestHeaders.encode(value)) == value)
+        }
+    }
+
+    @Test("Only HTTP spaces and tabs are ignored around header field values")
+    func optionalWhitespace() {
+        #expect(MCPRequestHeaders.decode(" \techo\t ") == "echo")
+        #expect(MCPRequestHeaders.decode("\t =?base64?SGVsbG8=?= \t") == "Hello")
+        #expect(MCPRequestHeaders.decode("\rroute") == nil)
+        #expect(MCPRequestHeaders.decode("route\n") == nil)
+        #expect(MCPRequestHeaders.decode("\u{a0}route") == nil)
+        #expect(MCPRequestHeaders.decode("route\u{2003}") == nil)
+    }
+
+    private func call(
+        value: String, nameHeader: Bool, encoded: Bool, surroundingWhitespace: String = ""
+    ) async throws -> (HTTPResponse, Int) {
+        let name = nameHeader ? value : "route"
+        let region = nameHeader ? "us" : value
+        let calls = Counter()
+        let server = Server(info: .init(name: "header-values", version: "1"), capabilities: .init(tools: .init()))
+        let tool = Tool(name: name, description: nil, inputSchema: [
+            "type": "object", "properties": ["region": ["type": "string", "x-mcp-header": "Region"]],
+        ])
+        await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [tool]) }
+        await server.setHandler(for: CallTool.self) { _, _ in
+            await calls.increment()
+            return .init(content: [.text("ok")])
+        }
+        let body: Value = ["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [
+            "name": .string(name), "arguments": ["region": .string(region)], "_meta": [
+                MetaKey.protocolVersion: "2026-07-28", MetaKey.clientCapabilities: [:],
+            ],
+        ]]
+        let data = try JSONEncoder().encode(body)
+        let raw = surroundingWhitespace + (encoded ? MCPRequestHeaders.encode(value) : value) + surroundingWhitespace
+        let transport = StatelessHTTPServerTransport()
+        try await server.start(transport: transport)
+        let response = await transport.handleRequest(HTTPRequest(method: "POST", headers: [
+            "Content-Type": "application/json", "Accept": "application/json",
+            HTTPHeaderName.protocolVersion: "2026-07-28", MCPRequestHeaders.method: "tools/call",
+            MCPRequestHeaders.name: nameHeader ? raw : "route",
+            "Mcp-Param-Region": nameHeader ? "us" : raw,
+        ], body: data))
+        await server.stop()
+        return (response, await calls.value)
+    }
+
+    @Test("Both server header paths reject unencoded invalid values before calling the tool handler", arguments: [false, true])
+    func rejectedValues(nameHeader: Bool) async throws {
+        for value in Self.encodedValues {
+            let (response, calls) = try await call(value: value, nameHeader: nameHeader, encoded: false)
+            #expect(response.statusCode == 400)
+            let body = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
+            #expect(body.objectValue?["error"]?.objectValue?["code"] == -32020)
+            #expect(body.objectValue?["id"] == 1)
+            #expect(calls == 0)
+        }
+    }
+
+    @Test("Both server header paths accept correctly encoded values", arguments: [false, true])
+    func encodedValues(nameHeader: Bool) async throws {
+        for value in Self.encodedValues {
+            let (response, calls) = try await call(value: value, nameHeader: nameHeader, encoded: true)
+            #expect(response.statusCode == 200)
+            #expect(calls == 1)
+        }
+    }
+
+    @Test("HTTP optional whitespace does not change valid literal or encoded values", arguments: [false, true])
+    func paddedHeaders(nameHeader: Bool) async throws {
+        for (value, encoded) in [("route", false), ("café", true)] {
+            let (response, calls) = try await call(
+                value: value, nameHeader: nameHeader, encoded: encoded, surroundingWhitespace: " \t")
+            #expect(response.statusCode == 200)
+            #expect(calls == 1)
+        }
+    }
+    @Test("Non-ASCII padding is not HTTP optional whitespace", arguments: [false, true])
+    func nonASCIIWhitespace(nameHeader: Bool) async throws {
+        for whitespace in ["\u{a0}", "\u{2003}"] {
+            let (response, calls) = try await call(
+                value: "route", nameHeader: nameHeader, encoded: false, surroundingWhitespace: whitespace)
+            #expect(response.statusCode == 400)
+            let body = try JSONDecoder().decode(Value.self, from: #require(response.bodyData))
+            #expect(body.objectValue?["error"]?.objectValue?["code"] == -32020)
+            #expect(calls == 0)
+        }
+    }
+
+}
