@@ -45,12 +45,18 @@ enum MCPRequestHeaders {
         return value
     }
 
+    /// Removes HTTP optional whitespace and rejects characters outside printable ASCII.
+    /// Does not decode Base64: only `Mcp-Name` and `Mcp-Param-*` permit that encoding.
+    static func literalValue(_ header: String) -> String? {
+        let value = header.trimmingCharacters(in: optionalWhitespace)
+        guard value.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else { return nil }
+        return value
+    }
+
     /// Removes HTTP optional whitespace and unwraps `=?base64?...?=`.
     /// Returns `nil` for invalid literal characters, malformed Base64, or invalid UTF-8.
     static func decode(_ header: String) -> String? {
-        let value = header.trimmingCharacters(in: optionalWhitespace)
-        // MCP 2026-07-28 Value Encoding: non-printable values must be wrapped.
-        guard value.utf8.allSatisfy({ $0 >= 0x20 && $0 <= 0x7E }) else { return nil }
+        guard let value = literalValue(header) else { return nil }
         guard value.hasPrefix(base64Prefix), value.hasSuffix(base64Suffix),
             value.count >= base64Prefix.count + base64Suffix.count
         else { return value }
