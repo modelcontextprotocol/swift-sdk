@@ -52,7 +52,7 @@ struct StdioTransportTests {
         var testDescription: String { self == .blocking ? "blocking" : "non-blocking" }
 
         func apply(to descriptors: FileDescriptor...) {
-            #if !os(Windows)
+            #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
                 for descriptor in descriptors {
                     let flags = fcntl(descriptor.rawValue, F_GETFL)
                     let mode = self == .blocking ? flags & ~O_NONBLOCK : flags | O_NONBLOCK
@@ -63,7 +63,7 @@ struct StdioTransportTests {
     }
 
     // Descriptor status flags are POSIX.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         /// The status flags of `descriptor` that `F_SETFL` changes. Darwin also reports a flag of
         /// its own once a descriptor was written to (`FWASWRITTEN`), which no program sets.
         private static func statusFlags(_ descriptor: Int32) -> CInt {
@@ -320,7 +320,7 @@ struct StdioTransportTests {
     }
 
     // It fills the output until a non-blocking write fails, and Windows pipes have no non-blocking mode.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test(
             "A send cancelled before it writes anything leaves the output to the next send",
             arguments: DescriptorMode.allCases)
@@ -439,7 +439,7 @@ struct StdioTransportTests {
     }
 
     // Unix domain sockets are POSIX.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("Connect and disconnect over a socket pair")
         func testSocketPair() async throws {
             // Node.js gives a child process socket pairs, not pipes, as stdin and stdout;
@@ -538,7 +538,7 @@ struct StdioTransportTests {
     }
 
     // It checks the POSIX read buffer's compaction.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("Read buffer releases parsed messages")
         func testReadBufferStaysBounded() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -623,7 +623,7 @@ struct StdioTransportTests {
     }
 
     // It checks the POSIX read loop's newline search.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A message read in many pieces is searched for its newline once")
         func testLongMessageIsSearchedOnce() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -684,7 +684,7 @@ struct StdioTransportTests {
     }
 
     // It checks the POSIX read buffer's span.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A custom limit bounds an unterminated message across reads")
         func customMessageOverLimit() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -722,7 +722,7 @@ struct StdioTransportTests {
     #endif
 
     // It checks the POSIX read buffer's span.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A message that ends past 16 MiB in the read that completes it ends the receive stream")
         func testCompletedMessageOverLimitEndsStream() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -913,7 +913,7 @@ struct StdioTransportTests {
     // MARK: - Readiness
 
     // It checks the POSIX readiness wait.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A read waits without polling")
         func testIdleReadDoesNotPoll() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -999,7 +999,7 @@ struct StdioTransportTests {
     }
 
     // It checks the POSIX writes of at most PIPE_BUF bytes.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A send to a blocking output with room writes every chunk without waiting")
         func testSendWithRoomDoesNotWait() async throws {
             let (input, writer) = try CloseOnExec.makePipe()
@@ -1175,7 +1175,7 @@ struct StdioTransportTests {
     #endif
 
     // LoopbackTCP uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A reset socket finishes the stream with ECONNRESET after the messages before it")
         func testResetSocketFinishesWithError() async throws {
             let (input, peer) = try LoopbackTCP.connectedPair()
@@ -1208,7 +1208,7 @@ struct StdioTransportTests {
     #endif
 
     // DescriptorReadiness is POSIX.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("DescriptorReadiness.wait(afterWouldBlock: true) observes cancellation even when poll reports ready")
         func testDescriptorReadinessAfterWouldBlockChecksCancellation() async throws {
             let (reader, writer) = try CloseOnExec.makePipe()
@@ -1242,7 +1242,7 @@ struct StdioTransportTests {
     #endif
 
     // DescriptorReadiness is POSIX.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("DescriptorReadiness treats a closed descriptor (POLLNVAL) as ready instead of hanging")
         func testDescriptorReadinessClosedDescriptorDoesNotHang() async throws {
             let (reader, writer) = try CloseOnExec.makePipe()
@@ -2395,7 +2395,7 @@ struct StdioTransportTests {
     // MARK: - Windows
 
     // They check CR LF framing and the I/O threads, which only the Windows transport has.
-    #if os(Windows)
+    #if canImport(WinSDK)
         @Test(
             "CR LF ends a message as LF does, when a read ends at any byte",
             .timeLimit(.minutes(2)))

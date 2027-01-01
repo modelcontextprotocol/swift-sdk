@@ -79,7 +79,7 @@
             return FileDescriptor(rawValue: duplicated)
         }
     }
-#elseif os(Windows)
+#elseif canImport(ucrt)
     /// Helpers for creating test pipes whose handles child processes don't inherit, the
     /// Windows counterpart of `FD_CLOEXEC`, so a child process started by a concurrent test
     /// cannot hold a write end open and delay EOF.

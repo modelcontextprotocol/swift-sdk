@@ -23,7 +23,7 @@ import Testing
 #endif
 
 // SlowlorisHTTPServer uses POSIX sockets.
-#if !os(Windows)
+#if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
     // MARK: - Loopback TCP test server for slowloris and oversized responses
 
     /// A minimal loopback HTTP/1.1 TCP server that can trickle bytes slowly,
@@ -345,7 +345,7 @@ struct OAuthHangFixesTests {
     private static let slowlorisTimeouts: [Duration] = [.seconds(1), .seconds(4), .seconds(12)]
 
     // SlowlorisHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("Slowloris server trickling 1 byte every 100ms fails promptly within OAuth fetch timeout", .timeLimit(.minutes(2)))
         func slowlorisTricklingBodyTimesOut() async throws {
             for (index, timeout) in Self.slowlorisTimeouts.enumerated() {
@@ -1764,7 +1764,7 @@ struct OAuthHangFixesTests {
     #endif
 
     // SlowlorisHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("Pre-cancelled oauthData and oauthResponse calls with zero timeout throw CancellationError", .timeLimit(.minutes(2)))
         func preCancelledOAuthCallsWithZeroTimeoutThrowCancellationError() async throws {
             let server = try SlowlorisHTTPServer()
@@ -1914,7 +1914,7 @@ struct OAuthHangFixesTests {
     }
 
     // SlowlorisHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("oauthResponse with credentialed httpAdditionalHeaders strips credentials on cross-origin validated redirect", .timeLimit(.minutes(2)))
         func oauthResponseCredentialedSessionStripsCredentialsCrossOrigin() async throws {
             let originServer = try SlowlorisHTTPServer()

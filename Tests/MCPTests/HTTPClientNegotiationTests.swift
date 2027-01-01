@@ -2096,7 +2096,7 @@ struct HTTPClientNegotiationTests {
     }
 
     // LoopbackHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("acceptStandaloneStream keeps a same-origin rotated 200 GET and replaces a cross-origin sessionless 200 GET")
         func acceptStandaloneStreamSessionRotationAndCrossOriginRedirectHandling() async throws {
             // Case 1: Same-origin 200 OK GET rotating Mcp-Session-Id (s1 -> s2) stays alive across notifications/initialized.

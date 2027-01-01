@@ -923,7 +923,7 @@ struct OAuthURLValidatorTests {
     }
 
     // LoopbackHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test(
             "URLSession.oauthData strips configuration credentials on cross-origin redirects",
             .timeLimit(.minutes(1)), arguments: [false, true])

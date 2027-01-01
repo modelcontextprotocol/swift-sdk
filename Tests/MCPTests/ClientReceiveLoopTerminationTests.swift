@@ -363,7 +363,7 @@ struct ClientReceiveLoopTerminationTests {
     }
 
     // LoopbackTCP uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test("A stdio input whose read fails fails the request in flight with the read error")
         func stdioReadErrorFailsInFlightRequest() async throws {
             // The client reads from a TCP socket, which the fake server resets: the client's next

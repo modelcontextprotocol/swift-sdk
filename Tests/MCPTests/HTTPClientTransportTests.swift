@@ -3086,7 +3086,7 @@ import Testing
     }
 
     // LoopbackHTTPServer uses POSIX sockets.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         // A real URLSession on loopback servers: on swift-corelibs-foundation a
         // URLProtocol can't report a redirect. The servers have no TLS, so a
         // redirect from https to http is covered by the unit tests of

@@ -480,7 +480,7 @@ struct ServerCardResponderTests {
             }
         #else
             // LoopbackHTTPServer uses POSIX sockets.
-            #if !os(Windows)
+            #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
                 @Test("Redirects of a real session are checked before they are followed", .timeLimit(.minutes(1)))
                 func loopbackRedirects() async throws {
                     let card = try JSONEncoder().encode(validCard)
@@ -553,7 +553,7 @@ struct ServerCardResponderTests {
         #endif
 
         // LoopbackHTTPServer uses POSIX sockets.
-        #if !os(Windows)
+        #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
             @Test(
                 "Credentials of the session's configuration follow a card redirect to the same origin only",
                 .timeLimit(.minutes(1)), arguments: [false, true])

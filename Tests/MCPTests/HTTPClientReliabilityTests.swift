@@ -2060,7 +2060,7 @@ struct HTTPClientConnectionLimitTests {
     }
 
     // The server uses POSIX sockets directly.
-    #if !os(Windows)
+    #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Suite("HTTP client SSE EOF keep-alive and concurrency", .timeLimit(.minutes(2)))
         struct HTTPClientSSEKeepAliveAndConcurrencyTests {
             /// Persistent HTTP/1.1 keep-alive server that serves chunked `text/event-stream`
