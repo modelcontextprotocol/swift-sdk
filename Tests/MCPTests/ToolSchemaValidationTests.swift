@@ -218,6 +218,53 @@ struct ToolSchemaValidationTests {
         #expect(refused(["$dynamicRef": "\u{1F}//example.invalid/schema\n"]))
     }
 
+    @Test("An $id may end in an empty fragment but cannot declare a resource with a nonempty one")
+    func resourceIdentifiersWithFragments() throws {
+        for keyword in ["$ref", "$dynamicRef"] {
+            #expect(refused([
+                "$defs": ["a": ["$id": "https://example.invalid/a#name"]],
+                keyword: "https://example.invalid/a",
+            ]))
+            #expect(refused([
+                "$id": "https://example.invalid/root",
+                "$defs": ["a": ["$id": "a#name"]],
+                keyword: "a",
+            ]))
+            #expect(refused([
+                "$id": "https://example.invalid/root/#name",
+                "$defs": ["a": ["$id": "a"]],
+                keyword: "https://example.invalid/root/a",
+            ]))
+            try SchemaPrecheck.check([
+                "$id": "https://example.invalid/root#",
+                "$defs": ["a": ["$id": "a#"]],
+                keyword: "https://example.invalid/a",
+            ])
+        }
+    }
+
+    @Test("A padded reference cannot match a bundled document or a declared network resource")
+    func paddedReferences() throws {
+        for keyword in ["$ref", "$dynamicRef"] {
+            #expect(refused([keyword: " https://json-schema.org/draft/2020-12/schema"]))
+            #expect(refused([
+                "$id": "https://example.invalid/root",
+                keyword: "https://example.invalid/root\u{1F}",
+            ]))
+            #expect(refused([
+                "$id": "https://example.invalid/root",
+                "$defs": ["a": ["$id": "a"]],
+                keyword: "\ta",
+            ]))
+            // The same declared resource with no padding is resolved locally.
+            try SchemaPrecheck.check([
+                "$id": "https://example.invalid/root",
+                "$defs": ["a": ["$id": "a"]],
+                keyword: "a",
+            ])
+        }
+    }
+
     @Test("An empty reference identifies its enclosing resource")
     func emptyReferenceUsesCurrentBase() throws {
         for reference in ["", "#"] {
@@ -619,6 +666,18 @@ struct ToolSchemaValidationTests {
         #expect(typed.metadata["keywordLocations"] == .array([.string("/properties/sum/type")]))
         #expect(typed.metadata["issueCount"] == "1")
         #expect(!"\(typed.metadata)".contains("secret"))
+
+        // A thrown error may quote the result in its message. Keep only the reason.
+        let thrown = try #require(
+            try await failureLog(
+                engine: ScriptedEngine(mode: .throwingOnOutput),
+                result: .structured(["sum": "secret-user-value"])))
+        #expect(thrown.metadata["tool"] == "add")
+        #expect(thrown.metadata["reason"] == "could not be validated (invalidSchema)")
+        #expect(thrown.metadata["keywordLocations"] == nil)
+        #expect(thrown.metadata["issueCount"] == nil)
+        #expect(!"\(thrown.metadata)".contains("engine detail"))
+        #expect(!"\(thrown.metadata)".contains("secret"))
 
         // No issue applies: the reason only.
         let missing = try #require(try await failureLog(engine: TinyEngine(), result: .text("secret-user-value")))

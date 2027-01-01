@@ -234,9 +234,11 @@ enum SchemaPrecheck {
                 var canDeclare = pending.canDeclare
                 if case .string(let rawID)? = object["$id"] {
                     let id = rawID.trimmingCharacters(in: uriPadding)
-                    // A synthetic scheme lets us check references below this node. It
-                    // cannot establish a resource here or anywhere in this subtree.
-                    canDeclare = canDeclare && id == rawID && !needsScheme(id, against: base)
+                    // JSON Schema 2020-12 section 8.2.1 allows only an empty fragment on $id.
+                    // Keep the base to check descendants. A padded or fragmented $id
+                    // or a synthetic scheme cannot establish resources in this subtree.
+                    let hasNonEmptyFragment = id.utf8.dropLast().contains(UInt8(ascii: "#"))
+                    canDeclare = canDeclare && id == rawID && !hasNonEmptyFragment && !needsScheme(id, against: base)
                     base = documentPart(resolve(id, against: base))
                     if canDeclare, resources[base] == nil { resources[base] = pending.schema }
                 }
@@ -246,7 +248,13 @@ enum SchemaPrecheck {
                         guard !needsScheme(text, against: base) else {
                             throw JSONSchemaValidationError(.unresolvedReference, "a reference needs an absolute base")
                         }
-                        references.append(resolve(text, against: base))
+                        let target = resolve(text, against: base)
+                        // Trimming is for classification only. An engine looks up the
+                        // original reference, so a padded URI cannot claim a local match.
+                        if text != reference, let scheme = scheme(of: documentPart(target)), fetchingSchemes.contains(scheme) {
+                            throw JSONSchemaValidationError(.unresolvedReference, "a reference has surrounding whitespace or controls")
+                        }
+                        references.append(target)
                     }
                 }
                 let depth = pending.depth + 1

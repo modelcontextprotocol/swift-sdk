@@ -65,6 +65,9 @@ An empty reference names the current document (RFC 3986 section 4.4). Only the e
 2020-12 document URIs receive the meta-schema exception. Scheme and host comparisons ignore
 case, while paths retain their case. A scheme inferred for a network-path `$id` without an
 absolute base serves only to check references below it. That subtree cannot declare resources.
+The same restriction applies to an `$id` with surrounding whitespace or controls, or a
+nonempty fragment. A trailing `#` alone is allowed. A network or file reference with
+surrounding whitespace or controls cannot match a local or bundled resource.
 
 Successful completed calls with an output schema require structured content. On object-only
 revisions, omission is allowed only if the schema's top-level `type` explicitly excludes
