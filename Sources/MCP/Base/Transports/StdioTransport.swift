@@ -1895,7 +1895,7 @@ import Synchronization
                         return .failure(MCPError.connectionClosed)
                     }
                     var written: DWORD = 0
-                    let chunk = DWORD(min(buffer.count - offset, Int(UInt32.max)))
+                    let chunk = DWORD(clamping: buffer.count - offset)
                     let start = buffer.baseAddress! + offset
                     guard WriteFile(handle.value, start, chunk, &written, nil) else {
                         let error = GetLastError()
@@ -1908,6 +1908,12 @@ import Synchronization
                             return .failure(MCPError.transportError(Errno.brokenPipe))
                         }
                         return .failure(MCPError.transportError(Win32Error(code: error)))
+                    }
+                    // A full pipe in the legacy PIPE_NOWAIT mode: trying again would spin. The
+                    // call succeeded, so GetLastError() has no code for this.
+                    guard written > 0 else {
+                        return .failure(
+                            MCPError.transportError(Win32Error(code: DWORD(ERROR_WRITE_FAULT))))
                     }
                     offset += Int(written)
                 }

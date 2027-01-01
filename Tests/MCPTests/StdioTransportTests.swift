@@ -45,7 +45,7 @@ struct StdioTransportTests {
         case nonBlocking
 
         #if os(Windows)
-            /// A Windows pipe is always blocking.
+            /// `O_NONBLOCK` is POSIX.
             static var allCases: [DescriptorMode] { [.blocking] }
         #endif
 
@@ -319,7 +319,7 @@ struct StdioTransportTests {
         return Data((prefix + padding + suffix).utf8)
     }
 
-    // It fills the output until a non-blocking write fails, and Windows pipes have no non-blocking mode.
+    // It fills the output until a write fails with EAGAIN, which only POSIX has.
     #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         @Test(
             "A send cancelled before it writes anything leaves the output to the next send",
@@ -591,7 +591,7 @@ struct StdioTransportTests {
     ) async throws {
         try await offThreadPool {
             #if os(Windows)
-                // Windows has no non-blocking pipes: the write blocks until the reader has
+                // A pipe is blocking on Windows by default: the write waits until the reader has
                 // taken every byte, and a reader that stops early leaves it to the test's
                 // time limit.
                 _ = try writer.writeAll(bytes)
@@ -2395,6 +2395,8 @@ struct StdioTransportTests {
     // MARK: - Windows
 
     // They check CR LF framing and the I/O threads, which only the Windows transport has.
+    // Their cleanup closes the writer before the input: that ends a read a failure left waiting,
+    // and closing the input would wait for that read.
     #if canImport(WinSDK)
         @Test(
             "CR LF ends a message as LF does, when a read ends at any byte",
@@ -2403,8 +2405,8 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                try? input.close()
                 try? writer.close()
+                try? input.close()
                 try? reader.close()
                 try? output.close()
             }
@@ -2436,8 +2438,8 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                try? input.close()
                 try? writer.close()
+                try? input.close()
                 try? reader.close()
                 try? output.close()
             }
@@ -2621,8 +2623,8 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                try? input.close()
                 try? writer.close()
+                try? input.close()
                 try? output.close()
             }
             let transport = StdioTransport(input: input, output: output, logger: nil)
@@ -2643,6 +2645,87 @@ struct StdioTransportTests {
             await transport.disconnect()
         }
 
+        /// The code of the `Win32Error` that a result carries in a `transportError`.
+        private static func win32Code(_ outcome: Outcome<Void>) -> DWORD? {
+            guard case .transportError(let error) = outcome.mcpError else { return nil }
+            return (error as? Win32Error)?.code
+        }
+
+        @Test(
+            "A failed read finishes the stream with transportError and its code; sends still work",
+            .timeLimit(.minutes(2)))
+        func testFailedReadFinishesWithWin32Error() async throws {
+            // The write end of a pipe: a read from it fails with ERROR_ACCESS_DENIED.
+            let (otherEnd, input) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? otherEnd.close()
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let (messages, outcome) = await Self.collect(await transport.receive())
+            #expect(!outcome.didTimeOut)
+            #expect(messages.isEmpty)
+            #expect(Self.win32Code(outcome) == DWORD(ERROR_ACCESS_DENIED), "Got \(outcome)")
+            // Logs and descriptions keep the code.
+            let error = try #require(outcome.mcpError)
+            #expect(error.description.contains("Win32Error(5)"))
+            #expect(LogRedaction.error(Win32Error(code: DWORD(ERROR_ACCESS_DENIED))) == "Win32Error(5)")
+
+            // The output is a descriptor of its own: sends go on until disconnect().
+            try await transport.send(Data("{}".utf8))
+            #expect(try await Self.read(reader, upTo: 3) == Data("{}\n".utf8))
+            await transport.disconnect()
+            await #expect(throws: MCPError.connectionClosed) { try await transport.send(Data("{}".utf8)) }
+        }
+
+        @Test("A failed write throws transportError with its code", .timeLimit(.minutes(2)))
+        func testFailedWriteThrowsWin32Error() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            // The read end of a pipe: a write to it fails with ERROR_ACCESS_DENIED.
+            let (output, otherEnd) = try CloseOnExec.makePipe()
+            defer {
+                try? writer.close()
+                try? input.close()
+                try? output.close()
+                try? otherEnd.close()
+            }
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            let result = await outcome(within: .seconds(30)) { try await transport.send(Data("{}".utf8)) }
+            #expect(Self.win32Code(result) == DWORD(ERROR_ACCESS_DENIED), "Got \(result)")
+            #expect(await transport.activeSends == 0)
+            await transport.disconnect()
+        }
+
+        @Test("A write that succeeds without writing anything fails the send", .timeLimit(.minutes(2)))
+        func testWriteOfZeroBytesThrows() async throws {
+            let (input, writer) = try CloseOnExec.makePipe()
+            let (reader, output) = try CloseOnExec.makePipe()
+            defer {
+                try? writer.close()
+                try? input.close()
+                try? reader.close()
+                try? output.close()
+            }
+            // In this mode, WriteFile reports success with zero bytes when the pipe is full.
+            let handle = try #require(HANDLE(bitPattern: _get_osfhandle(output.rawValue)))
+            var mode = DWORD(PIPE_NOWAIT)
+            try #require(
+                SetNamedPipeHandleState(handle, &mode, nil, nil), "Win32 error \(GetLastError())")
+            let transport = StdioTransport(input: input, output: output, logger: nil)
+            try await transport.connect()
+            // Nothing reads the other end, and the message is larger than the pipe's buffer.
+            let message = Data(repeating: UInt8(ascii: "a"), count: 512 * 1024)
+            let result = await outcome(within: .seconds(30)) { try await transport.send(message) }
+            #expect(Self.win32Code(result) == DWORD(ERROR_WRITE_FAULT), "Got \(result)")
+            #expect(await transport.activeSends == 0)
+            await transport.disconnect()
+        }
+
         @Test(
             "Every concurrent disconnect() returns only once the threads have stopped reading and writing",
             .timeLimit(.minutes(2)))
@@ -2650,8 +2733,8 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                try? input.close()
                 try? writer.close()
+                try? input.close()
                 try? reader.close()
                 try? output.close()
             }
@@ -2678,7 +2761,8 @@ struct StdioTransportTests {
                 }
                 #expect(hadStopped)
             }
-            await #expect(throws: MCPError.connectionClosed) { try await send.value }
+            let sent = await outcome(within: .seconds(30)) { try await send.value }
+            #expect(sent.mcpError == .connectionClosed, "Got \(sent)")
         }
 
         @Test(
@@ -2688,7 +2772,6 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                // The writer first, as in testReadStartingAfterCancellation(disconnects:).
                 try? writer.close()
                 try? input.close()
                 try? reader.close()
@@ -2731,8 +2814,6 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                // The writer first: it ends a read that a failure left waiting, and closing
-                // the input would wait for that read.
                 try? writer.close()
                 try? input.close()
                 try? reader.close()
@@ -2825,7 +2906,6 @@ struct StdioTransportTests {
             let (input, writer) = try CloseOnExec.makePipe()
             let (reader, output) = try CloseOnExec.makePipe()
             defer {
-                // The writer first, as in testReadStartingAfterCancellation(disconnects:).
                 try? writer.close()
                 try? input.close()
                 try? reader.close()
