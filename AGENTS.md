@@ -403,12 +403,17 @@ while mockConnection.state != .cancelled && ContinuousClock.now < deadline {
 #expect(mockConnection.state == .cancelled)
 ```
 
-- **Generous deadlines for loaded CI runners**: Linux CI runners execute the full test suite
-  concurrently on 2 cores, where cooperative-pool scheduling across async hops can stall individual
-  tasks for 10+ seconds during startup. Use generous wait/polling deadlines (`.seconds(30)`, matching
-  `eventually` in `Tests/MCPTests/Helpers/Eventually.swift`) instead of tight 1–5s bounds, rely on
-  `.timeLimit(.minutes(2))` on async suites/tests to catch real deadlocks, and never use wall-clock
-  elapsed-time assertions to verify correctness.
+- **Generous deadlines and no competing tight timers on loaded CI runners**: CI runners (2-core
+  Linux VMs, macOS, and iOS Simulators) execute the full test suite concurrently, where
+  cooperative-pool scheduling across async hops can stall individual tasks for hundreds of
+  milliseconds on macOS/iOS and 10+ seconds during Linux startup. Use generous wait/polling
+  deadlines (`.seconds(30)`, matching `eventually` in `Tests/MCPTests/Helpers/Eventually.swift`)
+  instead of tight 1–5s bounds, rely on `.timeLimit(.minutes(2))` on async suites/tests to catch
+  real deadlocks, and never use wall-clock elapsed-time assertions to verify correctness. Likewise,
+  never rely on an async hop or short backoff (e.g., `10ms`) completing before a tight internal
+  timeout (e.g., `80–150ms` `connectTimeout` or request timeout): eliminate the competing timer
+  with explicit synchronization or zero delay (e.g., `initialDelay: .zero`) when possible, or
+  separate the two timers by a wide margin (e.g., `1ms` vs. `1s+`).
 
 - **Shared global state**: the HTTP and OAuth tests share `MockURLProtocol`. Put new tests in a
   `.serialized` suite with the `.httpClientTransportSetup` trait, or use the key-isolated helpers
