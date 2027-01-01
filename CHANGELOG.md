@@ -60,6 +60,13 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
     `description`, `debugDescription`, and `customMirror` while keeping JSON-RPC wire `message` and
     `data.uri` unchanged. `OAuthAuthorizationError` for `.authorizationResponseStateMismatch` now
     leaves `expected` and `actual` empty so raw CSRF state nonces are not stored or logged.
+- Resource templates added with `Server.addResourceTemplate(_:handler:)` now match URIs in which the
+  template's literal text is percent-encoded, as RFC 6570 expansion does for non-ASCII characters and
+  spaces. `docs://ガイド/{page}` matches `docs://%E3%82%AC%E3%82%A4%E3%83%89/intro` instead of failing
+  with `MCPError.resourceNotFound(uri:message:)`. If a broader template such as `docs://{+rest}` is
+  also registered, it used to answer that URI; now the more specific template does. Static resources
+  added with `Server.addResource(_:handler:)` match the percent-encoded form of their URI too, so they
+  still take precedence over templates.
 
 ## 1.0.0
 

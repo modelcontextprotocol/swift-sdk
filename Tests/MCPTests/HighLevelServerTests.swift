@@ -925,6 +925,76 @@ struct HighLevelServerTests {
         }
     }
 
+    @Test("Percent-encoded resource URIs keep static and longest-prefix precedence", arguments: protocolModes)
+    func percentEncodedResourceRouting(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "encoded-server", version: "1.0.0")
+        try await server.addResourceTemplate(
+            Resource.Template(uriTemplate: "docs://{+rest}", name: "any")
+        ) { uri, vars, _ in
+            [.text("any:\(vars["rest"] ?? "")", uri: uri)]
+        }
+        try await server.addResourceTemplate(
+            Resource.Template(uriTemplate: "docs://ガイド/{page}", name: "guide")
+        ) { uri, vars, _ in
+            [.text("guide:\(vars["page"] ?? "")", uri: uri)]
+        }
+        let readme = await server.addResource(Resource(name: "readme", uri: "docs://ガイド/readme")) { _ in
+            [.text("static-readme", uri: "docs://ガイド/readme")]
+        }
+
+        let client = try await connectPair(server: server, mode: mode)
+        defer { Task { await client.disconnect(); await server.stop() } }
+
+        let plain = "docs://ガイド"
+        let encoded = "docs://%E3%82%AC%E3%82%A4%E3%83%89"
+        for prefix in [plain, encoded] {
+            // The static resource beats both templates
+            let fixed = try await client.readResource(uri: "\(prefix)/readme")
+            #expect(fixed.contents.first?.body == .text("static-readme"))
+
+            // The longer literal prefix beats {+rest}, and the handler gets the URI as sent
+            let page = try await client.readResource(uri: "\(prefix)/intro")
+            #expect(page.contents.first?.body == .text("guide:intro"))
+            #expect(page.contents.first?.uri == "\(prefix)/intro")
+        }
+
+        // A resource registered at the encoded URI itself wins for that URI only
+        let exact = await server.addResource(Resource(name: "exact", uri: "\(encoded)/readme")) { _ in
+            [.text("exact-readme", uri: "\(encoded)/readme")]
+        }
+        #expect(try await client.readResource(uri: "\(encoded)/readme").contents.first?.body == .text("exact-readme"))
+        #expect(try await client.readResource(uri: "\(plain)/readme").contents.first?.body == .text("static-readme"))
+        await exact.remove()
+        #expect(try await client.readResource(uri: "\(encoded)/readme").contents.first?.body == .text("static-readme"))
+
+        // Removing the static resource removes both forms
+        await readme.remove()
+        for prefix in [plain, encoded] {
+            let fallback = try await client.readResource(uri: "\(prefix)/readme")
+            #expect(fallback.contents.first?.body == .text("guide:readme"))
+        }
+    }
+
+    @Test("Static resources whose URIs expand to the same URI are served in registration order")
+    func staticResourceExpansionCollision() throws {
+        var registry = ResourceRegistry()
+        // Both expand to "docs://%C3%A9%20x"
+        let first = Resource(name: "first", uri: "docs://é x")
+        let second = Resource(name: "second", uri: "docs://é%20x")
+        _ = registry.registerResource(first) { _ in [] }
+        _ = registry.registerResource(second) { _ in [] }
+
+        let expanded = "docs://%C3%A9%20x"
+        #expect(registry.staticEntry(forURI: expanded)?.resource.name == "first")
+        #expect(registry.staticEntry(forURI: second.uri)?.resource.name == "second")
+        let removedFirst = registry.removeResource(forURI: first.uri)
+        #expect(removedFirst)
+        #expect(registry.staticEntry(forURI: expanded)?.resource.name == "second")
+        let removedSecond = registry.removeResource(forURI: second.uri)
+        #expect(removedSecond)
+        #expect(registry.staticEntry(forURI: expanded) == nil)
+    }
+
     // MARK: - Dynamic list_changed Notifications
 
     @Test("Dynamic add and remove emit list_changed notifications in both eras", arguments: protocolModes)

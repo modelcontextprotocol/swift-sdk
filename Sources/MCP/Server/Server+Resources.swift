@@ -21,6 +21,9 @@ struct ResourceRegistry: Sendable {
     private var nextID: UInt64 = 0
     private var resourceOrder: [ExactString] = []
     private var staticEntries: [ExactString: StaticEntry] = [:]
+    /// Keys of `staticEntries` by their RFC 6570 §3.1 literal expansion, for
+    /// URIs that expansion changes. The first registered key wins.
+    private var staticKeysByExpandedURI: [ExactString: ExactString] = [:]
     private var templateOrder: [ExactString] = []
     private var templateEntries: [ExactString: TemplateEntry] = [:]
     /// Template keys sorted by descending `literalPrefixLength`, breaking ties
@@ -47,6 +50,10 @@ struct ResourceRegistry: Sendable {
         let key = ExactString(resource.uri)
         if staticEntries[key] == nil {
             resourceOrder.append(key)
+            let expanded = Self.expandedKey(key)
+            if expanded != key, staticKeysByExpandedURI[expanded] == nil {
+                staticKeysByExpandedURI[expanded] = key
+            }
         }
         staticEntries[key] = StaticEntry(id: id, resource: resource, handler: handler)
         return id
@@ -58,6 +65,12 @@ struct ResourceRegistry: Sendable {
         if let matchingID, existing.id != matchingID { return false }
         staticEntries.removeValue(forKey: key)
         resourceOrder.removeAll { $0 == key }
+        let expanded = Self.expandedKey(key)
+        if staticKeysByExpandedURI[expanded] == key {
+            staticKeysByExpandedURI[expanded] = resourceOrder.first {
+                $0 != expanded && Self.expandedKey($0) == expanded
+            }
+        }
         return true
     }
 
@@ -88,8 +101,16 @@ struct ResourceRegistry: Sendable {
         return true
     }
 
+    /// The static resource registered at `uri`, or else the one whose URI
+    /// expands to `uri` as an RFC 6570 §3.1 literal.
     func staticEntry(forURI uri: String) -> StaticEntry? {
-        staticEntries[ExactString(uri)]
+        let key = ExactString(uri)
+        if let entry = staticEntries[key] { return entry }
+        return staticKeysByExpandedURI[key].flatMap { staticEntries[$0] }
+    }
+
+    private static func expandedKey(_ key: ExactString) -> ExactString {
+        ExactString(String(decoding: URITemplate.expandLiteral(Array(key.value.utf8)), as: UTF8.self))
     }
 
     func matchingTemplate(forURI uri: String) -> (entry: TemplateEntry, variables: [String: String])? {
@@ -175,6 +196,10 @@ extension Server {
 
     /// Registers a static resource at its exact URI.
     ///
+    /// When the URI has characters that a URI cannot hold, such as non-ASCII
+    /// text or spaces, the resource is also served at the percent-encoded form
+    /// of the URI. A resource registered at that exact form takes precedence.
+    ///
     /// Static resources take precedence over resource templates when serving
     /// `resources/read`. Built-in resources installed via
     /// ``serveAppResources(_:listsInResources:)`` and
@@ -238,6 +263,11 @@ extension Server {
     /// across `/` segments), and path-segment `{/variable}` expressions (RFC
     /// 6570 §3.2.6, matching `/` followed by a single non-`/` segment). Matched
     /// variable values are percent-decoded before being passed to `handler`.
+    ///
+    /// Literal text that a URI cannot hold, such as non-ASCII characters or
+    /// spaces, matches both as written and percent-encoded with uppercase hex
+    /// digits, as RFC 6570 §3.1 expands it. `handler` receives the URI as the
+    /// client sent it.
     ///
     /// When reading a resource, exact static resources registered via
     /// ``addResource(_:handler:)`` are checked first, followed by templates

@@ -10,6 +10,13 @@ import Foundation
 /// length *|template|* (bounded by ``maxTemplateLength`` and ``maxTokenCount``)
 /// with no catastrophic backtracking.
 ///
+/// Literal characters that a URI cannot hold, such as non-ASCII text or spaces,
+/// match both verbatim and percent-encoded, the form RFC 6570 §3.1 expansion
+/// gives them. Only that form matches: lowercase hex digits (`%e3`) and
+/// literals that are encoded only in part do not. A URI that fails the verbatim
+/// pass is matched a second time against the expanded literals, which at most
+/// doubles the matching time.
+///
 /// Repeated variable names (such as `mirror://{id}/copy/{id}`) require equal
 /// decoded values under the deterministic leftmost non-backtracking match
 /// rather than performing general backreference search, preserving linear-time
@@ -47,6 +54,9 @@ struct URITemplate: Sendable, Equatable {
     let rawTemplate: String
     /// The parsed sequence of literal and variable tokens.
     let tokens: [Token]
+    /// `tokens` with literals as RFC 6570 §3.1 expands them, or `nil` when
+    /// expansion leaves every literal unchanged.
+    private let expandedTokens: [Token]?
     /// The UTF-8 byte length of the leading literal prefix, used for
     /// longest-literal-prefix matching priority.
     let literalPrefixLength: Int
@@ -69,6 +79,7 @@ struct URITemplate: Sendable, Equatable {
         let bytes = Array(template.utf8)
         guard bytes.count <= Self.maxTemplateLength else {
             self.tokens = []
+            self.expandedTokens = nil
             self.isValid = false
             self.literalPrefixLength = 0
             self.minimumLength = 0
@@ -151,6 +162,11 @@ struct URITemplate: Sendable, Equatable {
 
         if valid {
             self.tokens = parsed
+            let expanded = parsed.map { token -> Token in
+                guard case .literal(let literal) = token else { return token }
+                return .literal(Self.expandLiteral(literal))
+            }
+            self.expandedTokens = expanded == parsed ? nil : expanded
             self.isValid = true
             if case .literal(let prefix)? = parsed.first {
                 self.literalPrefixLength = prefix.count
@@ -172,6 +188,7 @@ struct URITemplate: Sendable, Equatable {
             self.variableCount = varCount
         } else {
             self.tokens = []
+            self.expandedTokens = nil
             self.isValid = false
             self.literalPrefixLength = 0
             self.minimumLength = 0
@@ -191,17 +208,26 @@ struct URITemplate: Sendable, Equatable {
     func matchWithStepCount(_ uri: String) -> (variables: [String: String]?, steps: Int) {
         guard isValid else { return (nil, 0) }
 
+        let verbatim = match(uri, against: tokens)
+        guard verbatim.variables == nil, let expandedTokens else { return verbatim }
+        let expanded = match(uri, against: expandedTokens)
+        return (expanded.variables, verbatim.steps + expanded.steps)
+    }
+
+    /// Matches `uri` against `candidateTokens`, which is either ``tokens`` or
+    /// `expandedTokens`.
+    private func match(_ uri: String, against candidateTokens: [Token]) -> (variables: [String: String]?, steps: Int) {
         let n = uri.utf8.count
         guard n <= Self.maxURILength, n >= minimumLength else { return (nil, 0) }
 
-        if tokens.isEmpty {
+        if candidateTokens.isEmpty {
             return (n == 0 ? [:] : nil, 0)
         }
 
         // Fast literal prefix check before copying URI bytes or allocating DP tables.
-        if case .literal(let prefix) = tokens[0] {
+        if case .literal(let prefix) = candidateTokens[0] {
             guard uri.utf8.starts(with: prefix) else { return (nil, 0) }
-            if tokens.count == 1 {
+            if candidateTokens.count == 1 {
                 return (n == prefix.count ? [:] : nil, 0)
             }
         }
@@ -209,7 +235,7 @@ struct URITemplate: Sendable, Equatable {
         let bytes = Array(uri.utf8)
 
         // Fast literal suffix check before allocating DP tables.
-        if case .literal(let suffix) = tokens[tokens.count - 1] {
+        if case .literal(let suffix) = candidateTokens[candidateTokens.count - 1] {
             guard n >= suffix.count, bytes[(n - suffix.count)..<n].elementsEqual(suffix) else {
                 return (nil, 0)
             }
@@ -223,7 +249,7 @@ struct URITemplate: Sendable, Equatable {
         var nextVariableIndex = 0
         var steps = 0
 
-        for token in tokens {
+        for token in candidateTokens {
             var nextReachable = [Bool](repeating: false, count: n + 1)
             var anyReachable = false
 
@@ -275,8 +301,8 @@ struct URITemplate: Sendable, Equatable {
         var variables: [String: String] = [:]
         var pos = n
         var varIndex = variableCount - 1
-        for tokenIndex in stride(from: tokens.count - 1, through: 0, by: -1) {
-            switch tokens[tokenIndex] {
+        for tokenIndex in stride(from: candidateTokens.count - 1, through: 0, by: -1) {
+            switch candidateTokens[tokenIndex] {
             case .literal(let literal):
                 guard pos >= literal.count else { return (nil, steps) }
                 pos -= literal.count
@@ -295,6 +321,33 @@ struct URITemplate: Sendable, Equatable {
         }
 
         return (variables, steps)
+    }
+
+    /// Percent-encodes the bytes of a literal that are not allowed in a URI, as
+    /// RFC 6570 §3.1 literal expansion does. Reserved and unreserved characters
+    /// and existing percent-encoded triplets are kept.
+    static func expandLiteral(_ literal: [UInt8]) -> [UInt8] {
+        let hexDigits = Array("0123456789ABCDEF".utf8)
+        var expanded: [UInt8] = []
+        expanded.reserveCapacity(literal.count)
+        for (index, byte) in literal.enumerated() {
+            let isTriplet =
+                byte == UInt8(ascii: "%") && index + 2 < literal.count
+                && isHexDigit(literal[index + 1]) && isHexDigit(literal[index + 2])
+            if isTriplet || isURICharacter(byte) {
+                expanded.append(byte)
+            } else {
+                expanded.append(UInt8(ascii: "%"))
+                expanded.append(hexDigits[Int(byte >> 4)])
+                expanded.append(hexDigits[Int(byte & 0x0F)])
+            }
+        }
+        return expanded
+    }
+
+    /// Whether `b` is an RFC 3986 reserved or unreserved character.
+    private static func isURICharacter(_ b: UInt8) -> Bool {
+        isVarChar(b) || "-.~:/?#[]@!$&'()*+,;=".utf8.contains(b)
     }
 
     /// Parses the inside of `{...}` as a Level-1 `varname`, reserved `+varname`,

@@ -127,6 +127,64 @@ struct URITemplateTests {
         #expect(empty.match("nonempty") == nil)
     }
 
+    @Test("Literals outside the URI character set match their RFC 6570 percent-encoded expansion")
+    func percentEncodedLiterals() {
+        let guide = URITemplate("docs://ガイド/{page}")
+        #expect(guide.isValid)
+        #expect(guide.match("docs://%E3%82%AC%E3%82%A4%E3%83%89/intro") == ["page": "intro"])
+        #expect(guide.match("docs://ガイド/intro") == ["page": "intro"])
+        #expect(guide.match("docs://%E3%82%AC/intro") == nil)
+
+        // A literal after the variable, and an encoded value next to it
+        let suffix = URITemplate("docs://{page}/概要")
+        #expect(suffix.match("docs://a%20b/%E6%A6%82%E8%A6%81") == ["page": "a b"])
+
+        // Characters that are ASCII but not allowed in a URI
+        let spaced = URITemplate("file:///user guide/{+path}")
+        #expect(spaced.match("file:///user%20guide/a/b.md") == ["path": "a/b.md"])
+
+        // Reserved characters and existing triplets are copied unchanged
+        let kept = URITemplate("docs://a%20b/(1)/{id}")
+        #expect(kept.match("docs://a%20b/(1)/7") == ["id": "7"])
+        #expect(kept.match("docs://a%2520b/(1)/7") == nil)
+        #expect(kept.match("docs://a%20b/%281%29/7") == nil)
+
+        // A lone `%` is encoded, a triplet at the end of a literal is not
+        let percent = URITemplate("stats://100%/{x}")
+        #expect(percent.match("stats://100%25/7") == ["x": "7"])
+        let trailing = URITemplate("docs://é%20{x}")
+        #expect(trailing.match("docs://%C3%A9%20foo") == ["x": "foo"])
+
+        // A template that is one literal
+        let single = URITemplate("docs://ガイド")
+        #expect(single.match("docs://%E3%82%AC%E3%82%A4%E3%83%89") == [:])
+        #expect(single.match("docs://%E3%82%AC%E3%82%A4%E3%83%89/x") == nil)
+
+        // Lowercase hex digits and partly encoded literals do not match
+        #expect(guide.match("docs://%e3%82%ac%e3%82%a4%e3%83%89/intro") == nil)
+        #expect(guide.match("docs://%E3%82%ACイド/intro") == nil)
+    }
+
+    @Test("A URI that needs both literal passes stays within twice the single-pass step bound")
+    func expandedLiteralStepBound() {
+        let template = URITemplate("x://" + (0..<20).map { "{+v\($0)}" }.joined(separator: "é"))
+        #expect(template.isValid)
+
+        let bound = { (uri: String) in template.tokens.count * (uri.utf8.count + 1) }
+
+        let encoded = "x://" + String(repeating: "aa%C3%A9", count: 19) + "aa"
+        let match = template.matchWithStepCount(encoded)
+        #expect(match.variables != nil)
+        #expect(match.steps <= 2 * bound(encoded))
+
+        // 18 of the 19 separators in each form, so both passes fail only on the last one
+        let miss = "x://" + String(repeating: "aaéaa%C3%A9", count: 18) + "aa"
+        let missResult = template.matchWithStepCount(miss)
+        #expect(missResult.variables == nil)
+        #expect(missResult.steps > bound(miss) / 2)
+        #expect(missResult.steps <= 2 * bound(miss))
+    }
+
     @Test("Dotted and percent-encoded RFC 6570 variable names compile and extract values")
     func dottedAndPercentEncodedVariableNames() {
         let template = URITemplate("item://{user.id}/{a%20b}")
