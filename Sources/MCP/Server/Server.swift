@@ -5853,7 +5853,16 @@ public actor Server {
     ) -> (items: [Element], modified: Bool) {
         if warnTools {
             warnAboutToolNames(in: items.compactMap(name))
-            warnAboutInputSchemas(in: items.compactMap { item in name(item).map { ($0, inputSchema(item)) } })
+            // Only tools with a schema problem are collected; a compliant
+            // list builds an empty array, which does not allocate.
+            let invalidSchemas: [(name: String, schema: Value?)] = items.compactMap { item in
+                let schema = inputSchema(item)
+                guard Tool.inputSchemaProblem(schema) != nil, let toolName = name(item) else { return nil }
+                return (toolName, schema)
+            }
+            if !invalidSchemas.isEmpty {
+                warnAboutInputSchemas(in: invalidSchemas)
+            }
         }
         var result = items
         var modified = false
@@ -5924,7 +5933,7 @@ public actor Server {
     }
 
     /// Logs the tools in a `tools/list` result whose `inputSchema` is not a
-    /// JSON object, each once. The result is sent unchanged.
+    /// JSON Schema object with `"type": "object"`, each once. The result is sent unchanged.
     private func warnAboutInputSchemas(in tools: [(name: String, schema: Value?)]) {
         for (name, problem) in toolNameWarnings.inputSchemaWarnings(for: tools) {
             logger?.warning(

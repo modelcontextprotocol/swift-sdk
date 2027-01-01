@@ -442,11 +442,14 @@ extension Tool {
 
 /// Tool names that were logged as invalid or duplicate (SEP-986), and tools
 /// whose `inputSchema` was logged as invalid, so that each is logged once.
-/// Kept to `limit` entries: a server that makes up names cannot make the set
-/// grow without bound.
+/// Each kind is kept to `limit` entries, in its own set: a server that makes
+/// up names cannot make a set grow without bound, and SEP-986 name warnings
+/// (a SHOULD) cannot use up the budget of `inputSchema` warnings (a MUST).
 struct ToolNameWarnings: Sendable {
     /// Bounded keys of the logged names (see `key(_:_:)`).
     private(set) var logged: Set<String> = []
+    /// Bounded keys of the tools logged for their `inputSchema`.
+    private(set) var loggedInputSchemas: Set<String> = []
     private let limit = 1000
 
     /// The warnings for `names` not logged before: one for each name with the
@@ -477,9 +480,11 @@ struct ToolNameWarnings: Sendable {
     mutating func inputSchemaWarnings(for tools: [(name: String, schema: Value?)]) -> [(name: String, problem: String)] {
         var result: [(name: String, problem: String)] = []
         for (name, schema) in tools {
+            // The check is cheap; only a tool with a problem builds a key.
+            guard let problem = Tool.inputSchemaProblem(schema) else { continue }
             let key = Self.key("inputSchema", name)
-            if canRecord(key), let problem = Tool.inputSchemaProblem(schema) {
-                logged.insert(key)
+            if canRecord(key, in: loggedInputSchemas) {
+                loggedInputSchemas.insert(key)
                 result.append((name, problem))
             }
         }
@@ -487,7 +492,11 @@ struct ToolNameWarnings: Sendable {
     }
 
     private func canRecord(_ key: String) -> Bool {
-        logged.count < limit && !logged.contains(key)
+        canRecord(key, in: logged)
+    }
+
+    private func canRecord(_ key: String, in set: Set<String>) -> Bool {
+        set.count < limit && !set.contains(key)
     }
 
     /// The key of `name` for `kind`: the name itself when it is short, and a

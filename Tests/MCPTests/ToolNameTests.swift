@@ -183,6 +183,23 @@ struct ToolInputSchemaTests {
         #expect(Tool.inputSchemaProblem(schema) != nil)
     }
 
+    @Test("SEP-986 name warnings do not use up the inputSchema warning budget")
+    func separateBudget() {
+        var warnings = ToolNameWarnings()
+        let badNames = (0..<1000).map { "bad name \($0)" }
+        #expect(warnings.warnings(for: badNames, checkDuplicates: false).count == 1000)
+        #expect(warnings.warnings(for: ["bad name 1000"], checkDuplicates: false).isEmpty)
+        #expect(warnings.inputSchemaWarnings(for: [("emptySchema", [:])]).map(\.name) == ["emptySchema"])
+    }
+
+    @Test("A compliant inputSchema records no warning key")
+    func compliantRecordsNothing() {
+        var warnings = ToolNameWarnings()
+        #expect(warnings.inputSchemaWarnings(for: [("ok", ["type": "object"])]).isEmpty)
+        #expect(warnings.loggedInputSchemas.isEmpty)
+        #expect(warnings.logged.isEmpty)
+    }
+
     @Test("The server lists every tool and warns once for each invalid inputSchema")
     func listed() async throws {
         let log = CapturingLogHandler()
