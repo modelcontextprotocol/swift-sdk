@@ -374,14 +374,28 @@ enum SchemaPrecheck {
 struct ToolSchemaChecks: Sendable {
     let input: Swift.Result<any PreparedJSONSchema, JSONSchemaValidationError>
     let output: Swift.Result<any PreparedJSONSchema, JSONSchemaValidationError>?
-    /// Whether the output schema can only be met by an object (`"type": "object"`).
-    let outputIsObject: Bool
+    /// The handshake exception only applies when the top-level type rules out objects.
+    private let outputExcludesObject: Bool
 
     init(tool: Tool, engine: any JSONSchemaEngine) {
         input = Self.compile(tool.inputSchema, engine)
         output = tool.outputSchema.map { Self.compile($0, engine) }
-        let type = tool.outputSchema?.objectValue?["type"]
-        outputIsObject = type == "object" || type == ["object"]
+        // Leave composition and references to the engine. Without a definite exclusion,
+        // a successful call still needs structured content.
+        func isNonObjectType(_ value: Value) -> Bool {
+            switch value.stringValue {
+            case "array", "boolean", "integer", "null", "number", "string": true
+            default: false
+            }
+        }
+        switch tool.outputSchema?.objectValue?["type"] {
+        case .array(let types):
+            outputExcludesObject = !types.isEmpty && types.allSatisfy(isNonObjectType)
+        case let type?:
+            outputExcludesObject = isNonObjectType(type)
+        case nil:
+            outputExcludesObject = false
+        }
     }
 
     private static func compile(
@@ -494,11 +508,11 @@ struct ToolSchemaChecks: Sendable {
     /// The fault of a result that must not be returned, else `nil`.
     ///
     /// At revisions where `structuredContent` must be an object, a result without it
-    /// passes unless the output schema requires an object.
+    /// passes only if the schema explicitly excludes objects.
     func checkResult(_ result: CallTool.Result, objectOnly: Bool) -> ResultFault? {
         guard let output, result.resultType == .complete, !result.isError else { return nil }
         guard let structured = result.structuredContent else {
-            if objectOnly && !outputIsObject { return nil }
+            if objectOnly && outputExcludesObject { return nil }
             return ResultFault(reason: "no structured content")
         }
         do throws(JSONSchemaValidationError) {

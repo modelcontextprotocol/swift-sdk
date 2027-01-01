@@ -432,6 +432,45 @@ struct ToolSchemaValidationTests {
         #expect(try await client.callTool(name: "add", arguments: ["a": 1, "b": 2]).structuredContent == ["sum": 3])
     }
 
+    @Test("Missing structured content needs an explicit non-object type on handshake revisions")
+    func missingStructuredContent() async throws {
+        let schemas: [Value] = [
+            ["$defs": ["result": ["type": "object"]], "$ref": "#/$defs/result"],
+            ["allOf": [["type": "object"]]],
+            ["properties": ["sum": ["type": "integer"]], "required": ["sum"]],
+            ["type": ["array", "object"]], ["type": ["object"]], false, true,
+        ]
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        for (index, schema) in schemas.enumerated() {
+            let name = "tool-\(index)"
+            await server.addTool(Tool(name: name, outputSchema: schema)) { _, _ in .text("unstructured") }
+            await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+                try await call(server, name, [:])
+            }
+        }
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .handshake))
+        try await client.connect(transport: ct)
+        for index in schemas.indices {
+            await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+                try await client.callTool(name: "tool-\(index)")
+            }
+        }
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("Only a nonempty list of non-object types permits text-only handshake results")
+    func outputTypeLists() {
+        for (types, permitsText) in [(["array", "null"], true), (["object", "string"], false), ([], false)] {
+            let tool = Tool(name: "union", outputSchema: ["type": .array(types.map(Value.string))])
+            let checks = ToolSchemaChecks(tool: tool, engine: TinyEngine())
+            #expect((checks.checkResult(.text("value"), objectOnly: true) == nil) == permitsText)
+            #expect(checks.checkResult(.text("value"), objectOnly: false) != nil)
+        }
+    }
+
     @Test("A non-object output schema is checked by revision")
     func nonObjectOutputSchemaDiffersByRevision() async throws {
         // A tool whose output schema is not an object can return no structuredContent at
