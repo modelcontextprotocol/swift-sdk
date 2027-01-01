@@ -843,6 +843,7 @@ final class Connection: @unchecked Sendable {
     #if os(Windows)
         private var process: Process?
         private var toServer: FileDescriptor?
+        private var fromServer: FileDescriptor?
     #elseif !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
         private var process: Process?
         private var toServer: Pipe?
@@ -866,7 +867,15 @@ final class Connection: @unchecked Sendable {
             // Foundation's `FileHandle` has no `fileDescriptor` on Windows: the pipes come
             // from swift-system, and the child gets its ends as file handles.
             let (childInput, input) = try FileDescriptor.pipe()
-            let (output, childOutput) = try FileDescriptor.pipe()
+            let output: FileDescriptor
+            let childOutput: FileDescriptor
+            do {
+                (output, childOutput) = try FileDescriptor.pipe()
+            } catch {
+                try? childInput.close()
+                try? input.close()
+                throw error
+            }
             let childStandardInput = FileHandle(fileDescriptor: childInput.rawValue, closeOnDealloc: true)
             let childStandardOutput = FileHandle(fileDescriptor: childOutput.rawValue, closeOnDealloc: true)
             let child = Process()
@@ -874,11 +883,19 @@ final class Connection: @unchecked Sendable {
             child.arguments = Array(options.stdio.dropFirst())
             child.standardInput = childStandardInput
             child.standardOutput = childStandardOutput
-            try child.run()
-            try childStandardInput.close()
-            try childStandardOutput.close()
+            do {
+                try child.run()
+            } catch {
+                // The child's ends close with their file handles.
+                try? input.close()
+                try? output.close()
+                throw error
+            }
+            try? childStandardInput.close()
+            try? childStandardOutput.close()
             process = child
             toServer = input
+            fromServer = output
             transport = StdioTransport(input: output, output: input)
         #else
             let input = Pipe()
@@ -901,6 +918,8 @@ final class Connection: @unchecked Sendable {
         #if os(Windows)
             try? toServer?.close()
             process?.terminate()
+            // Last: closing it waits for a read, which ends once the child has exited.
+            try? fromServer?.close()
         #elseif !(os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
             try? toServer?.fileHandleForWriting.close()
             process?.terminate()
