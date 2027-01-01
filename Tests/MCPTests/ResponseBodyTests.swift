@@ -1226,7 +1226,7 @@ struct ResponseBodyTests {
             //    delegate queue before the consumer reads `body`, ignores extra chunks
             //    after truncation, and delivers exactly `maximumBytes` cleanly.
             do {
-                let stopCount = Mutex(0)
+                let stopCount = Locked(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
@@ -1248,7 +1248,7 @@ struct ResponseBodyTests {
             // 2. Exact-cap boundary (`data.count == remaining`) on an open stream:
             //    truncates and cancels immediately once `maximumBytes` bytes arrive.
             do {
-                let stopCount = Mutex(0)
+                let stopCount = Locked(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
@@ -1286,7 +1286,7 @@ struct ResponseBodyTests {
                 }
                 #expect(emptyError?.code == .networkConnectionLost)
 
-                let stopCount = Mutex(0)
+                let stopCount = Locked(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
@@ -1392,7 +1392,7 @@ struct ResponseBodyTests {
 
             // 1. JSON 200 response: resolver caps at 12 bytes and cancels on delegate queue before read.
             do {
-                let stopCount = Mutex(0)
+                let stopCount = Locked(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
@@ -1417,7 +1417,7 @@ struct ResponseBodyTests {
 
             // 2. Non-200 error response: resolver caps at 8 bytes even if Content-Type is text/event-stream.
             do {
-                let stopCount = Mutex(0)
+                let stopCount = Locked(0)
                 let (url, key) = CancelProbeURLProtocol.url(
                     .init(
                         completeImmediately: false,
@@ -1509,7 +1509,7 @@ struct ResponseBodyTests {
             let key = UUID().uuidString
             let headersGate = AuthorizerGate()
             let resumedCount = AtomicCount()
-            let headersSent = Mutex(false)
+            let headersSent = Locked(false)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 await headersGate.wait()
@@ -1551,40 +1551,43 @@ struct ResponseBodyTests {
             #expect(resumedCount.value == 1)
         }
 
-        // Case 2: Following a 302 redirect invokes onResumed exactly once for the initial request.
-        do {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let resumedCount = AtomicCount()
-            let seenPaths = Mutex<[String]>([])
-            let finalURL = "\(server.baseURL)/final"
+        // LoopbackHTTPServer uses POSIX sockets.
+        #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
+            // Case 2: Following a 302 redirect invokes onResumed exactly once for the initial request.
+            do {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let resumedCount = AtomicCount()
+                let seenPaths = Locked<[String]>([])
+                let finalURL = "\(server.baseURL)/final"
 
-            server.respond = { request in
-                seenPaths.withLock { $0.append(request.path) }
-                if request.path == "/start" {
-                    return (302, ["Location": finalURL], Data())
+                server.respond = { request in
+                    seenPaths.withLock { $0.append(request.path) }
+                    if request.path == "/start" {
+                        return (302, ["Location": finalURL], Data())
+                    }
+                    return (200, ["Content-Type": "text/plain"], Data("redirected".utf8))
                 }
-                return (200, ["Content-Type": "text/plain"], Data("redirected".utf8))
+
+                let config = URLSessionConfiguration.ephemeral
+                let session = URLSession(configuration: config)
+                let redirects = OAuthRedirectGuard(
+                    policy: .validated, validator: OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true))
+                let streaming = StreamingSession(configuration: config, redirects: redirects)
+                defer { streaming.invalidate(along: session) }
+
+                let (body, response) = try await session.responseBody(
+                    for: URLRequest(url: try #require(URL(string: "\(server.baseURL)/start"))),
+                    streaming: streaming,
+                    onResumed: { resumedCount.increment() }
+                )
+                let data = try await body.collect()
+                #expect((response as? HTTPURLResponse)?.statusCode == 200)
+                #expect(data == Data("redirected".utf8))
+                #expect(seenPaths.withLock { $0 } == ["/start", "/final"])
+                #expect(resumedCount.value == 1)
             }
-
-            let config = URLSessionConfiguration.ephemeral
-            let session = URLSession(configuration: config)
-            let redirects = OAuthRedirectGuard(
-                policy: .validated, validator: OAuthURLPolicy(allowLoopbackHTTPForAuthorizationServer: true))
-            let streaming = StreamingSession(configuration: config, redirects: redirects)
-            defer { streaming.invalidate(along: session) }
-
-            let (body, response) = try await session.responseBody(
-                for: URLRequest(url: try #require(URL(string: "\(server.baseURL)/start"))),
-                streaming: streaming,
-                onResumed: { resumedCount.increment() }
-            )
-            let data = try await body.collect()
-            #expect((response as? HTTPURLResponse)?.statusCode == 200)
-            #expect(data == Data("redirected".utf8))
-            #expect(seenPaths.withLock { $0 } == ["/start", "/final"])
-            #expect(resumedCount.value == 1)
-        }
+        #endif
 
         // Case 3: An already-invalidated StreamingSession still invokes onResumed before throwing connectionClosed.
         do {
@@ -1593,7 +1596,7 @@ struct ResponseBodyTests {
             let streaming = StreamingSession(configuration: config)
             streaming.invalidate(along: session)
 
-            let resumedCount = Mutex(0)
+            let resumedCount = Locked(0)
             await #expect(throws: MCPError.connectionClosed) {
                 _ = try await session.responseBody(
                     for: URLRequest(url: URL(string: "http://127.0.0.1:9/mcp")!),
@@ -2053,7 +2056,7 @@ struct ResponseBodyTests {
             combined.append(Data(repeating: UInt8(ascii: "a"), count: 128))
             combined.append(UInt8(ascii: "\n"))
 
-            let stopCount = Mutex(0)
+            let stopCount = Locked(0)
             let (url, key) = CancelProbeURLProtocol.url(
                 .init(
                     completeImmediately: false,
@@ -2081,7 +2084,7 @@ struct ResponseBodyTests {
             let line = "data: " + String(repeating: "b", count: 30) + "\n"
             let combined = Data(("id: 1\ndata: {\"ok\":true}\n\n" + line + line + line + "\n").utf8)
 
-            let stopCount = Mutex(0)
+            let stopCount = Locked(0)
             let (url, key) = CancelProbeURLProtocol.url(
                 .init(
                     completeImmediately: false,
@@ -2117,7 +2120,7 @@ struct ResponseBodyTests {
 
         // 1. Open stream starts uncompleted and marks completed on explicit cancel().
         do {
-            let stopCount = Mutex(0)
+            let stopCount = Locked(0)
             let (url, key) = CancelProbeURLProtocol.url(
                 .init(
                     completeImmediately: false,
@@ -2152,7 +2155,7 @@ struct ResponseBodyTests {
 
         // 3. Dropping an unconsumed live ResponseBody cancels the underlying task on Owner.deinit.
         do {
-            let stopCount = Mutex(0)
+            let stopCount = Locked(0)
             let (url, key) = CancelProbeURLProtocol.url(
                 .init(
                     completeImmediately: false,
@@ -2171,7 +2174,7 @@ struct ResponseBodyTests {
         // 4. Verify ResponseBody.cancel() suppresses task.cancel() on a live task once completed.
         do {
             let started = Flag()
-            let stopCount = Mutex(0)
+            let stopCount = Locked(0)
             let (url, key) = CancelProbeURLProtocol.url(
                 .init(
                     completeImmediately: false,

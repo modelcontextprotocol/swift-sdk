@@ -4,6 +4,8 @@
     import Glibc
 #elseif canImport(Musl)
     import Musl
+#elseif canImport(ucrt)
+    import ucrt
 #endif
 
 #if canImport(System)
@@ -75,6 +77,22 @@
                 throw Errno(rawValue: errno)
             }
             return FileDescriptor(rawValue: duplicated)
+        }
+    }
+#elseif os(Windows)
+    /// Helpers for creating test pipes whose handles child processes don't inherit, the
+    /// Windows counterpart of `FD_CLOEXEC`, so a child process started by a concurrent test
+    /// cannot hold a write end open and delay EOF.
+    enum CloseOnExec {
+        /// Creates a pipe whose handles are not inheritable.
+        static func makePipe() throws -> (readEnd: FileDescriptor, writeEnd: FileDescriptor) {
+            var fds: [Int32] = [-1, -1]
+            guard _pipe(&fds, 65536, _O_BINARY | _O_NOINHERIT) == 0 else {
+                var code: errno_t = 0
+                _ = _get_errno(&code)
+                throw Errno(rawValue: code)
+            }
+            return (FileDescriptor(rawValue: fds[0]), FileDescriptor(rawValue: fds[1]))
         }
     }
 #endif

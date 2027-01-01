@@ -82,6 +82,8 @@ Then connect, list the tools and call `greet`:
   result: `ListTools.Result` and `CallTool.Result`. See [client.md](client.md).
 - `FileDescriptor` comes from `System` on Apple platforms and from
   `SystemPackage` (swift-system) elsewhere.
+- On Windows, `FileHandle` has no `fileDescriptor`. The example's Windows
+  branch makes the pipes with `FileDescriptor.pipe()` instead.
 
 Finally, disconnect and close the server's standard input, so that the server
 exits:

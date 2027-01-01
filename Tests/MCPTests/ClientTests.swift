@@ -4,6 +4,12 @@ import Testing
 
 @testable import MCP
 
+#if canImport(System)
+    import System
+#else
+    @preconcurrency import SystemPackage
+#endif
+
 @Suite("Client Tests", .timeLimit(.minutes(2)))
 struct ClientTests {
     @Test("Client connect and disconnect")
@@ -1777,7 +1783,7 @@ struct ClientConnectionStateTests {
             let second = Task { try await client.waitUntilDisconnected() }
             #expect(await eventually { await client.disconnectWaiterCount == 2 })
 
-            let failure = MCPError.transportError(POSIXError(.ECONNRESET))
+            let failure = MCPError.transportError(Errno.connectionReset)
             await transport.finishStream(throwing: failure)
             for waiter in [first, second] {
                 let result = await outcome(within: .seconds(30)) { try await waiter.value }

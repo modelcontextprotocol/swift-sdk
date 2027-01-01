@@ -8,6 +8,12 @@ import Testing
     import FoundationNetworking
 #endif
 
+#if canImport(System)
+    import System
+#else
+    @preconcurrency import SystemPackage
+#endif
+
 // Tasks (SEP-1686, SEP-2663): the wire forms of both generations, and the
 // server at 2026-07-28.
 
@@ -5911,7 +5917,7 @@ private actor FlakyTransport: TransportWrapper {
         sent.append(String(decoding: data, as: UTF8.self))
         if let failing, (try? JSONDecoder().decode(Value.self, from: data))?.objectValue?["method"] == .string(failing) {
             self.failing = nil
-            throw MCPError.transportError(POSIXError(.ECONNRESET))
+            throw MCPError.transportError(Errno.connectionReset)
         }
         try await wrapped.send(data, options: options)
     }

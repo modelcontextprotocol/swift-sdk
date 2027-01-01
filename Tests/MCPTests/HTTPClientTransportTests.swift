@@ -3085,860 +3085,863 @@ import Testing
         }
     }
 
-    // A real URLSession on loopback servers: on swift-corelibs-foundation a
-    // URLProtocol can't report a redirect. The servers have no TLS, so a
-    // redirect from https to http is covered by the unit tests of
-    // HTTPRedirect in OAuthURLValidatorTests.
-    @Suite("HTTP client transport redirects", .serialized, .timeLimit(.minutes(2)))
-    struct HTTPClientTransportRedirectTests {
-        let message = Data(#"{"jsonrpc":"2.0","method":"tools/list","id":7}"#.utf8)
-        let response = Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
+    // LoopbackHTTPServer uses POSIX sockets.
+    #if !os(Windows)
+        // A real URLSession on loopback servers: on swift-corelibs-foundation a
+        // URLProtocol can't report a redirect. The servers have no TLS, so a
+        // redirect from https to http is covered by the unit tests of
+        // HTTPRedirect in OAuthURLValidatorTests.
+        @Suite("HTTP client transport redirects", .serialized, .timeLimit(.minutes(2)))
+        struct HTTPClientTransportRedirectTests {
+            let message = Data(#"{"jsonrpc":"2.0","method":"tools/list","id":7}"#.utf8)
+            let response = Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
 
-        /// The first of `logs` that contains `text`, or `nil` when none does
-        /// within `timeout`.
-        static func firstLog(
-            containing text: String, in logs: AsyncStream<String>, within timeout: Duration = .seconds(30)
-        ) async -> String? {
-            await withTaskGroup(of: String?.self) { group in
-                group.addTask {
-                    for await message in logs where message.contains(text) { return message }
-                    return nil
+            /// The first of `logs` that contains `text`, or `nil` when none does
+            /// within `timeout`.
+            static func firstLog(
+                containing text: String, in logs: AsyncStream<String>, within timeout: Duration = .seconds(30)
+            ) async -> String? {
+                await withTaskGroup(of: String?.self) { group in
+                    group.addTask {
+                        for await message in logs where message.contains(text) { return message }
+                        return nil
+                    }
+                    group.addTask {
+                        try? await Task.sleep(for: timeout)
+                        return nil
+                    }
+                    let first = await group.next() ?? nil
+                    group.cancelAll()
+                    return first
                 }
-                group.addTask {
-                    try? await Task.sleep(for: timeout)
-                    return nil
+            }
+
+            @Test("A redirect to a scheme other than http and https is not followed")
+            func redirectToOtherScheme() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = ["/mcp": (307, ["Location": "ftp://127.0.0.1:\(server.port)/x"], Data())]
+                let log = CapturingLogHandler()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer(),
+                    logger: Logger(label: "mcp.test.redirect-scheme") { _ in log })
+                try await transport.connect()
+
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
                 }
-                let first = await group.next() ?? nil
-                group.cancelAll()
-                return first
+                // As for any redirect that is not followed, the 3xx is the answer.
+                #expect((underlying as? HTTPStatusError)?.statusCode == 307, "\(underlying)")
+                #expect(server.requested == ["/mcp"])
+                #expect(log.messages.contains("Redirect not followed: its target is not an http or https URL"))
+                await transport.disconnect()
             }
-        }
 
-        @Test("A redirect to a scheme other than http and https is not followed")
-        func redirectToOtherScheme() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = ["/mcp": (307, ["Location": "ftp://127.0.0.1:\(server.port)/x"], Data())]
-            let log = CapturingLogHandler()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer(),
-                logger: Logger(label: "mcp.test.redirect-scheme") { _ in log })
-            try await transport.connect()
+            // The refused hop is never requested, so it needs no listener off the
+            // machine: `.invalid` never resolves (RFC 6761 §6.4), and a hop the
+            // transport did follow would fail to connect instead of answering 307.
+            @Test("A redirect from a loopback host to http on another host is not followed")
+            func redirectOffLoopbackIsNotFollowed() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = ["/mcp": (307, ["Location": "http://mcp.invalid/x"], Data())]
+                let log = CapturingLogHandler()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    logger: Logger(label: "mcp.test.redirect-off-loopback") { _ in log })
+                try await transport.connect()
 
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            // As for any redirect that is not followed, the 3xx is the answer.
-            #expect((underlying as? HTTPStatusError)?.statusCode == 307, "\(underlying)")
-            #expect(server.requested == ["/mcp"])
-            #expect(log.messages.contains("Redirect not followed: its target is not an http or https URL"))
-            await transport.disconnect()
-        }
-
-        // The refused hop is never requested, so it needs no listener off the
-        // machine: `.invalid` never resolves (RFC 6761 §6.4), and a hop the
-        // transport did follow would fail to connect instead of answering 307.
-        @Test("A redirect from a loopback host to http on another host is not followed")
-        func redirectOffLoopbackIsNotFollowed() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = ["/mcp": (307, ["Location": "http://mcp.invalid/x"], Data())]
-            let log = CapturingLogHandler()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                logger: Logger(label: "mcp.test.redirect-off-loopback") { _ in log })
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            #expect((underlying as? HTTPStatusError)?.statusCode == 307, "\(underlying)")
-            #expect(server.requested == ["/mcp"])
-            #expect(log.messages.contains(
-                "Redirect not followed: it goes from a loopback host to http on a host that is not a loopback host"))
-            await transport.disconnect()
-        }
-
-        @Test("A redirect from loopback http to loopback http on another port is followed, with its body")
-        func redirectToOtherLoopbackPort() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            server.routes = ["/mcp": (307, ["Location": "\(other.baseURL)/landed"], Data())]
-            other.routes = ["/landed": (200, ["Content-Type": "application/json"], response)]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-            #expect(other.requests.map(\.path) == ["/landed"])
-            #expect(other.requests.first?.body == message)
-            await transport.disconnect()
-        }
-
-        @Test(
-            "A 301, 302 or 303 makes a POST a GET without a body, and a 308 keeps both, with a proof for the hop's method",
-            arguments: [(301, "GET"), (302, "GET"), (303, "GET"), (308, "POST")])
-        func methodOfRedirect(status: Int, method: String) async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (status, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            #expect(server.requested == ["/mcp", "/landed"])
-            let landed = try #require(server.requests.last)
-            #expect(landed.method == method)
-            #expect(landed.body == (method == "POST" ? message : Data()))
-            CredentialHeadersAuthorizer.expect(
-                [
-                    "authorization": CredentialHeadersAuthorizer.authorization,
-                    "dpop": CredentialHeadersAuthorizer.proof(for: method, URL(string: "\(server.baseURL)/landed")!),
-                ], in: landed.headers, sourceLocation: #_sourceLocation)
-            await transport.disconnect()
-        }
-
-        @Test("A same-origin hop for which the authorizer has no headers carries none, and its 401 is a challenge for the endpoint")
-        func sameOriginHopWithoutHeaders() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (401, ["WWW-Authenticate": "DPoP"], Data()),
-            ]
-            let authorizer = RecordingRedirectAuthorizer()
-            let endpoint = URL(string: "\(server.baseURL)/mcp")!
-            let transport = HTTPClientTransport(
-                endpoint: endpoint, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            #expect((underlying as? HTTPStatusError)?.statusCode == 401, "\(underlying)")
-            // Not protectedResourceMismatch: the authorizer handles it, for the endpoint.
-            let challenge = try #require(authorizer.challenges.first)
-            #expect(authorizer.challenges.count == 1)
-            #expect(challenge.statusCode == 401)
-            #expect(challenge.endpoint == endpoint)
-            // The redirected hop carried no Authorization, not the first request's token.
-            #expect(challenge.sentAuthorization == nil)
-            let landed = try #require(server.requests.last)
-            #expect(landed.path == "/landed")
-            CredentialHeadersAuthorizer.expect(
-                [
-                    "authorization": nil, "dpop": nil,
-                    "proxy-authorization": CredentialHeadersAuthorizer.proxyAuthorization,
-                    "cookie": CredentialHeadersAuthorizer.cookie,
-                ], in: landed.headers, sourceLocation: #_sourceLocation)
-            await transport.disconnect()
-        }
-
-        @Test("A 401 after a same-origin redirect reports the final hop's Authorization header")
-        func redirectedChallengeReportsFinalHopAuthorization() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (401, ["WWW-Authenticate": "Bearer"], Data()),
-            ]
-            let authorizer = RecordingRedirectAuthorizer(landedHeaders: ["Authorization": "Bearer rotated"])
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer)
-            try await transport.connect()
-
-            _ = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            let challenge = try #require(authorizer.challenges.first)
-            #expect(challenge.sentAuthorization == "Bearer rotated")
-            await transport.disconnect()
-        }
-
-        @Test("A same-origin redirect to a URL with a fragment fails with a single transportError wrapping invalidResourceURI")
-        func redirectToFragmentSingleWrapped() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed#frag"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer())
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            let oauthError = try #require(underlying as? OAuthAuthorizationError)
-            #expect(oauthError.code == .invalidResourceURI)
-            #expect(server.requested == ["/mcp"])
-            await transport.disconnect()
-        }
-
-        @Test("A stateful session's Mcp-Session-Id follows a redirect to the same origin only", arguments: [false, true])
-        func sessionIDRedirect(crossOrigin: Bool) async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let landing = crossOrigin ? other : server
-            let calls = Mutex(0)
-            server.respond = { request in
-                let n = calls.withLock { c -> Int in
-                    c += 1
-                    return c
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
                 }
-                if n == 1 {
-                    return (
-                        200,
-                        ["Content-Type": "application/json", "Mcp-Session-Id": "sess-123"],
-                        Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
-                    )
-                }
-                if request.path == "/mcp" {
-                    return (307, ["Location": "\(landing.baseURL)/landed"], Data())
-                }
-                return nil
+                #expect((underlying as? HTTPStatusError)?.statusCode == 307, "\(underlying)")
+                #expect(server.requested == ["/mcp"])
+                #expect(log.messages.contains(
+                    "Redirect not followed: it goes from a loopback host to http on a host that is not a loopback host"))
+                await transport.disconnect()
             }
-            landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
-            try await transport.connect()
 
-            // First request establishes the session ID.
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-            // Second request redirects with Mcp-Session-Id set.
-            try await transport.send(message)
-            #expect(try await iterator.next() == response)
+            @Test("A redirect from loopback http to loopback http on another port is followed, with its body")
+            func redirectToOtherLoopbackPort() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                server.routes = ["/mcp": (307, ["Location": "\(other.baseURL)/landed"], Data())]
+                other.routes = ["/landed": (200, ["Content-Type": "application/json"], response)]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
+                try await transport.connect()
 
-            #expect(server.requests[1].headers["mcp-session-id"] == "sess-123")
-            let landed = try #require(landing.requests.first { $0.path == "/landed" })
-            #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-123"))
-            await transport.disconnect()
-        }
-
-        @Test("A 404 from a cross-origin redirect hop without Mcp-Session-Id does not expire the session")
-        func crossOriginRedirect404DoesNotExpireSession() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let calls = Mutex(0)
-            server.respond = { request in
-                let n = calls.withLock { c -> Int in
-                    c += 1
-                    return c
-                }
-                if n == 1 {
-                    return (
-                        200,
-                        ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"],
-                        Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
-                    )
-                }
-                if n == 2 {
-                    return (307, ["Location": "\(other.baseURL)/missing"], Data())
-                }
-                return (200, ["Content-Type": "application/json"], Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8))
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+                #expect(other.requests.map(\.path) == ["/landed"])
+                #expect(other.requests.first?.body == message)
+                await transport.disconnect()
             }
-            other.routes["/missing"] = (404, [:], Data())
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
-            try await transport.connect()
 
-            // Establish the session.
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-            #expect(await transport.sessionID == "sess-live")
+            @Test(
+                "A 301, 302 or 303 makes a POST a GET without a body, and a 308 keeps both, with a proof for the hop's method",
+                arguments: [(301, "GET"), (302, "GET"), (303, "GET"), (308, "POST")])
+            func methodOfRedirect(status: Int, method: String) async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (status, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
+                try await transport.connect()
 
-            // Redirect cross-origin to a 404: Mcp-Session-Id was stripped, so the session stays alive.
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                #expect(server.requested == ["/mcp", "/landed"])
+                let landed = try #require(server.requests.last)
+                #expect(landed.method == method)
+                #expect(landed.body == (method == "POST" ? message : Data()))
+                CredentialHeadersAuthorizer.expect(
+                    [
+                        "authorization": CredentialHeadersAuthorizer.authorization,
+                        "dpop": CredentialHeadersAuthorizer.proof(for: method, URL(string: "\(server.baseURL)/landed")!),
+                    ], in: landed.headers, sourceLocation: #_sourceLocation)
+                await transport.disconnect()
             }
-            let statusError = try #require(underlying as? HTTPStatusError)
-            #expect(statusError.statusCode == 404)
-            #expect(!statusError.isSessionExpired)
-            #expect(other.requests.first?.headers["mcp-session-id"] == nil)
-            #expect(await transport.sessionID == "sess-live")
 
-            // A follow-up request on the original endpoint still sends the live session ID.
-            try await transport.send(message)
-            #expect(try await iterator.next() == response)
-            #expect(server.requests.last?.headers["mcp-session-id"] == "sess-live")
-            await transport.disconnect()
-        }
+            @Test("A same-origin hop for which the authorizer has no headers carries none, and its 401 is a challenge for the endpoint")
+            func sameOriginHopWithoutHeaders() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (401, ["WWW-Authenticate": "DPoP"], Data()),
+                ]
+                let authorizer = RecordingRedirectAuthorizer()
+                let endpoint = URL(string: "\(server.baseURL)/mcp")!
+                let transport = HTTPClientTransport(
+                    endpoint: endpoint, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
+                try await transport.connect()
 
-        @Test("A cross-origin 2xx redirect response cannot overwrite or initialize Mcp-Session-Id on POST")
-        func crossOriginRedirectPostIgnoresForeignSessionID() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                #expect((underlying as? HTTPStatusError)?.statusCode == 401, "\(underlying)")
+                // Not protectedResourceMismatch: the authorizer handles it, for the endpoint.
+                let challenge = try #require(authorizer.challenges.first)
+                #expect(authorizer.challenges.count == 1)
+                #expect(challenge.statusCode == 401)
+                #expect(challenge.endpoint == endpoint)
+                // The redirected hop carried no Authorization, not the first request's token.
+                #expect(challenge.sentAuthorization == nil)
+                let landed = try #require(server.requests.last)
+                #expect(landed.path == "/landed")
+                CredentialHeadersAuthorizer.expect(
+                    [
+                        "authorization": nil, "dpop": nil,
+                        "proxy-authorization": CredentialHeadersAuthorizer.proxyAuthorization,
+                        "cookie": CredentialHeadersAuthorizer.cookie,
+                    ], in: landed.headers, sourceLocation: #_sourceLocation)
+                await transport.disconnect()
+            }
 
-            // Case 1: existing live session is not overwritten by a foreign origin.
-            do {
+            @Test("A 401 after a same-origin redirect reports the final hop's Authorization header")
+            func redirectedChallengeReportsFinalHopAuthorization() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (401, ["WWW-Authenticate": "Bearer"], Data()),
+                ]
+                let authorizer = RecordingRedirectAuthorizer(landedHeaders: ["Authorization": "Bearer rotated"])
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer)
+                try await transport.connect()
+
+                _ = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                let challenge = try #require(authorizer.challenges.first)
+                #expect(challenge.sentAuthorization == "Bearer rotated")
+                await transport.disconnect()
+            }
+
+            @Test("A same-origin redirect to a URL with a fragment fails with a single transportError wrapping invalidResourceURI")
+            func redirectToFragmentSingleWrapped() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed#frag"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer())
+                try await transport.connect()
+
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                let oauthError = try #require(underlying as? OAuthAuthorizationError)
+                #expect(oauthError.code == .invalidResourceURI)
+                #expect(server.requested == ["/mcp"])
+                await transport.disconnect()
+            }
+
+            @Test("A stateful session's Mcp-Session-Id follows a redirect to the same origin only", arguments: [false, true])
+            func sessionIDRedirect(crossOrigin: Bool) async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let landing = crossOrigin ? other : server
                 let calls = Mutex(0)
-                server.respond = { _ in
+                server.respond = { request in
                     let n = calls.withLock { c -> Int in
                         c += 1
                         return c
                     }
                     if n == 1 {
-                        return (200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"], response)
+                        return (
+                            200,
+                            ["Content-Type": "application/json", "Mcp-Session-Id": "sess-123"],
+                            Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
+                        )
                     }
-                    if n == 2 {
-                        return (307, ["Location": "\(other.baseURL)/foreign"], Data())
+                    if request.path == "/mcp" {
+                        return (307, ["Location": "\(landing.baseURL)/landed"], Data())
                     }
-                    return (200, ["Content-Type": "application/json"], response)
+                    return nil
                 }
-                other.routes["/foreign"] = (
-                    200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
-                )
+                landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
                 let transport = HTTPClientTransport(
                     endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
                 try await transport.connect()
+
+                // First request establishes the session ID.
+                try await transport.send(message)
                 var iterator = await transport.receive().makeAsyncIterator()
-
+                #expect(try await iterator.next() == response)
+                // Second request redirects with Mcp-Session-Id set.
                 try await transport.send(message)
+                #expect(try await iterator.next() == response)
+
+                #expect(server.requests[1].headers["mcp-session-id"] == "sess-123")
+                let landed = try #require(landing.requests.first { $0.path == "/landed" })
+                #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-123"))
+                await transport.disconnect()
+            }
+
+            @Test("A 404 from a cross-origin redirect hop without Mcp-Session-Id does not expire the session")
+            func crossOriginRedirect404DoesNotExpireSession() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let calls = Mutex(0)
+                server.respond = { request in
+                    let n = calls.withLock { c -> Int in
+                        c += 1
+                        return c
+                    }
+                    if n == 1 {
+                        return (
+                            200,
+                            ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"],
+                            Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8)
+                        )
+                    }
+                    if n == 2 {
+                        return (307, ["Location": "\(other.baseURL)/missing"], Data())
+                    }
+                    return (200, ["Content-Type": "application/json"], Data(#"{"jsonrpc":"2.0","result":{},"id":7}"#.utf8))
+                }
+                other.routes["/missing"] = (404, [:], Data())
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
+                try await transport.connect()
+
+                // Establish the session.
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
                 #expect(try await iterator.next() == response)
                 #expect(await transport.sessionID == "sess-live")
 
-                try await transport.send(message)
-                #expect(try await iterator.next() == response)
+                // Redirect cross-origin to a 404: Mcp-Session-Id was stripped, so the session stays alive.
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                let statusError = try #require(underlying as? HTTPStatusError)
+                #expect(statusError.statusCode == 404)
+                #expect(!statusError.isSessionExpired)
+                #expect(other.requests.first?.headers["mcp-session-id"] == nil)
                 #expect(await transport.sessionID == "sess-live")
 
+                // A follow-up request on the original endpoint still sends the live session ID.
                 try await transport.send(message)
                 #expect(try await iterator.next() == response)
                 #expect(server.requests.last?.headers["mcp-session-id"] == "sess-live")
                 await transport.disconnect()
             }
 
-            // Case 2: unset sessionID stays nil when a cross-origin redirect returns Mcp-Session-Id.
-            do {
-                server.respond = nil
-                server.routes = ["/mcp": (307, ["Location": "\(other.baseURL)/foreign"], Data())]
-                other.routes["/foreign"] = (
-                    200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
+            @Test("A cross-origin 2xx redirect response cannot overwrite or initialize Mcp-Session-Id on POST")
+            func crossOriginRedirectPostIgnoresForeignSessionID() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+
+                // Case 1: existing live session is not overwritten by a foreign origin.
+                do {
+                    let calls = Locked(0)
+                    server.respond = { _ in
+                        let n = calls.withLock { c -> Int in
+                            c += 1
+                            return c
+                        }
+                        if n == 1 {
+                            return (200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"], response)
+                        }
+                        if n == 2 {
+                            return (307, ["Location": "\(other.baseURL)/foreign"], Data())
+                        }
+                        return (200, ["Content-Type": "application/json"], response)
+                    }
+                    other.routes["/foreign"] = (
+                        200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
+                    )
+                    let transport = HTTPClientTransport(
+                        endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
+                    try await transport.connect()
+                    var iterator = await transport.receive().makeAsyncIterator()
+
+                    try await transport.send(message)
+                    #expect(try await iterator.next() == response)
+                    #expect(await transport.sessionID == "sess-live")
+
+                    try await transport.send(message)
+                    #expect(try await iterator.next() == response)
+                    #expect(await transport.sessionID == "sess-live")
+
+                    try await transport.send(message)
+                    #expect(try await iterator.next() == response)
+                    #expect(server.requests.last?.headers["mcp-session-id"] == "sess-live")
+                    await transport.disconnect()
+                }
+
+                // Case 2: unset sessionID stays nil when a cross-origin redirect returns Mcp-Session-Id.
+                do {
+                    server.respond = nil
+                    server.routes = ["/mcp": (307, ["Location": "\(other.baseURL)/foreign"], Data())]
+                    other.routes["/foreign"] = (
+                        200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-foreign"], response
+                    )
+                    let transport = HTTPClientTransport(
+                        endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
+                    try await transport.connect()
+                    var iterator = await transport.receive().makeAsyncIterator()
+
+                    try await transport.send(message)
+                    #expect(try await iterator.next() == response)
+                    #expect(await transport.sessionID == nil)
+                    await transport.disconnect()
+                }
+            }
+
+            @Test("A cross-origin 2xx redirect response cannot overwrite Mcp-Session-Id on the GET stream")
+            func crossOriginRedirectGetStreamIgnoresForeignSessionID() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/ping"}"#.utf8)
+                let sseBody = Data("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\"}\n\n".utf8)
+                server.respond = { request in
+                    if request.method == "POST" {
+                        return (200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"], response)
+                    }
+                    return (307, ["Location": "\(other.baseURL)/events"], Data())
+                }
+                other.routes["/events"] = (
+                    200, ["Content-Type": "text/event-stream", "Mcp-Session-Id": "sess-foreign-get"], sseBody
                 )
                 let transport = HTTPClientTransport(
-                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false)
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
+                    protocolVersion: Version.latestHandshake)
                 try await transport.connect()
                 var iterator = await transport.receive().makeAsyncIterator()
 
+                // POST establishes sess-live, triggering the standalone GET stream which redirects to other.
                 try await transport.send(message)
+                var received: [Data] = []
+                while received.count < 2, let next = try await iterator.next() {
+                    received.append(next)
+                }
+                #expect(received.contains(response))
+                #expect(received.contains(notification))
+                #expect(other.requests.first?.path == "/events")
+                #expect(other.requests.first?.headers["mcp-session-id"] == nil)
+                #expect(await transport.sessionID == "sess-live")
+                await transport.disconnect()
+            }
+
+            @Test("The authorizer sees a redirected request's response for the URL that answered it")
+            func responseURLAfterRedirect() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json", "DPoP-Nonce": "n1"], response),
+                ]
+                let authorizer = RecordingRedirectAuthorizer()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer)
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
                 #expect(try await iterator.next() == response)
-                #expect(await transport.sessionID == nil)
+
+                // A DPoP nonce is recorded for the origin of that URL (RFC 9449 §8).
+                #expect(authorizer.responses.map(\.url) == [URL(string: "\(server.baseURL)/landed")!])
+                #expect(authorizer.responses.first?.nonce == "n1")
+                await transport.disconnect()
+            }
+
+            // Cookies of the configuration's cookie storage are not request
+            // headers: URLSession adds those of each hop's URL. Cookies ignore
+            // the port (RFC 6265 §8.5), so another port on the host gets them,
+            // and not the Cookie header of the request.
+            @Test(
+                "A cookie a redirect sets goes to the next hop from the cookie storage; a request's Cookie doesn't cross origins",
+                arguments: [false, true])
+            func cookieStorageAcrossRedirect(crossOrigin: Bool) async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let landing = crossOrigin ? other : server
+                server.routes = [
+                    "/mcp": (307, ["Location": "\(landing.baseURL)/landed", "Set-Cookie": "stored=1; Path=/"], Data())
+                ]
+                landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    requestModifier: { request in
+                        // The platforms differ on a request's Cookie next to stored ones on one origin.
+                        if crossOrigin { request.setValue("app=1", forHTTPHeaderField: "Cookie") }
+                    })
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                let landed = try #require(landing.requests.first { $0.path == "/landed" })
+                #expect(landed.headers["cookie"] == "stored=1")
+                await transport.disconnect()
+            }
+
+            @Test("A 307 to the same origin keeps the method and body, with the authorizer's headers for its URL")
+            func sameOriginRedirect() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                #expect(server.requested == ["/mcp", "/landed"])
+                let landed = try #require(server.requests.last)
+                CredentialHeadersAuthorizer.expect(
+                    [
+                        "authorization": CredentialHeadersAuthorizer.authorization,
+                        "dpop": CredentialHeadersAuthorizer.proof(for: "POST", URL(string: "\(server.baseURL)/landed")!),
+                        "proxy-authorization": CredentialHeadersAuthorizer.proxyAuthorization,
+                        "cookie": CredentialHeadersAuthorizer.cookie,
+                    ], in: landed.headers, sourceLocation: #_sourceLocation)
+                #expect(landed.body == message)
+                await transport.disconnect()
+            }
+
+            @Test("A 401 from another origin that a redirect led to fails at once, naming the redirect target")
+            func crossOriginChallengeFailsFast() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let target = "\(other.baseURL)/landed?sig=q-secret"
+                // The endpoint asks for a token, then redirects the request that has one.
+                server.respond = { request in
+                    request.headers["authorization"] == nil
+                        ? (401, ["WWW-Authenticate": "Bearer"], Data()) : (307, ["Location": target], Data())
+                }
+                other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
+                let tokens = RecordingTokenClient()
+                let authorizer = OAuthAuthorizer(
+                    configuration: .clientCredentials(
+                        authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
+                    urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
+                    clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer)
+                try await transport.connect()
+
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                let oauthError = try #require(underlying as? OAuthAuthorizationError)
+                #expect(oauthError.code == .protectedResourceMismatch)
+                #expect(oauthError.actual == ["\(other.baseURL)/landed"])
+                let description = oauthError.errorDescription ?? ""
+                #expect(description.contains("configure \(other.baseURL)/landed as the endpoint"), "\(description)")
+                #expect(!description.contains("q-secret"), "\(description)")
+                // One token, for the first 401; the second came from the other origin.
+                #expect(tokens.calls.count == 1)
+                #expect(server.requests.map { $0.headers["authorization"] } == [nil, "Bearer token-1"])
+                #expect(other.requests.count == 1)
+                #expect(other.requests.first?.headers["authorization"] == nil)
+                await transport.disconnect()
+            }
+
+            @Test("A 401 after a hop through another origin and back fails at once, without credentials on the way back")
+            func challengeAfterReturnFailsFast() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let back = "\(server.baseURL)/back"
+                // The endpoint asks for a token, then redirects the request that has
+                // one away; the other origin sends it back, where it moves on to a
+                // URL that asks again.
+                server.respond = { request in
+                    switch (request.path, request.headers["authorization"]) {
+                    case ("/mcp", nil): (401, ["WWW-Authenticate": "Bearer"], Data())
+                    case ("/mcp", _): (307, ["Location": "\(other.baseURL)/hop"], Data())
+                    case ("/back", _): (307, ["Location": "/landed"], Data())
+                    default: (401, ["WWW-Authenticate": "Bearer"], Data())
+                    }
+                }
+                other.respond = { _ in (307, ["Location": back], Data()) }
+                let tokens = RecordingTokenClient()
+                let authorizer = OAuthAuthorizer(
+                    configuration: .clientCredentials(
+                        authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
+                    urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
+                    clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
+                try await transport.connect()
+
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                let oauthError = try #require(underlying as? OAuthAuthorizationError)
+                #expect(oauthError.code == .protectedResourceMismatch)
+                #expect(oauthError.actual == ["\(other.baseURL)/hop"])
+                let description = oauthError.errorDescription ?? ""
+                #expect(
+                    description.contains("and from there to \(server.baseURL)/landed, which it reached without credentials"),
+                    "\(description)")
+                // One token, for the first 401; the hops after the other origin had no credentials.
+                #expect(tokens.calls.count == 1)
+                #expect(server.requested == ["/mcp", "/mcp", "/back", "/landed"])
+                #expect(other.requested == ["/hop"])
+                for hop in [other.requests[0], server.requests[2], server.requests[3]] {
+                    CredentialHeadersAuthorizer.expect(
+                        ["authorization": nil, "dpop": nil, "proxy-authorization": nil, "cookie": nil],
+                        in: hop.headers, sourceLocation: #_sourceLocation)
+                }
+                await transport.disconnect()
+            }
+
+            @Test("A same-origin redirect whose headers the authorizer can't make fails with the authorizer's error")
+            func redirectWithoutHeadersIsNotFollowed() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let log = CapturingLogHandler()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer(failingPath: "/landed"),
+                    logger: Logger(label: "mcp.test.redirect-failure") { _ in log })
+                try await transport.connect()
+
+                let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
+                guard case .transportError(let underlying) = error else {
+                    Issue.record("Expected transportError, got \(String(describing: error))")
+                    return
+                }
+                // The authorizer's error, not the 307 it left unanswered.
+                #expect((underlying as? URLError)?.code == .userAuthenticationRequired, "\(underlying)")
+                #expect(server.requested == ["/mcp"])
+                #expect(log.messages.contains("Redirect not followed: no authorization headers for its target"))
+                await transport.disconnect()
+            }
+
+            @Test("A 401 from another origin that a redirect led the GET stream to is not passed to the authorizer")
+            func crossOriginChallengeOfGETStreamFailsFast() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                server.respond = { _ in (307, ["Location": "\(other.baseURL)/landed"], Data()) }
+                other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
+                let tokens = RecordingTokenClient()
+                let authorizer = OAuthAuthorizer(
+                    configuration: .clientCredentials(
+                        authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
+                    urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
+                    clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
+                let (logs, sink) = AsyncStream<String>.makeStream()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
+                    sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.latestHandshake, authorizer: authorizer,
+                    logger: Logger(label: "mcp.test.get-redirect") { _ in StreamingLogHandler(sink: sink) })
+                try await transport.connect()
+
+                // The GET stream logs its failure and tries again later.
+                let failure = await Self.firstLog(containing: "SSE connection error", in: logs)
+                await transport.disconnect()
+                let message = try #require(failure)
+                #expect(message.contains("configure \(other.baseURL)/landed as the endpoint"), "\(message)")
+                #expect(tokens.calls.isEmpty)
+                #expect(other.requests.allSatisfy { $0.headers["authorization"] == nil })
+            }
+
+            @Test("A redirect loop ends after 20 redirects", .timeLimit(.minutes(1)))
+            func redirectLimit() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.respond = { request in
+                    let hop = Int(request.path.split(separator: "/").last ?? "") ?? 0
+                    return (307, ["Location": "/hop/\(hop + 1)"], Data())
+                }
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/hop/0")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: CredentialHeadersAuthorizer())
+                try await transport.connect()
+
+                // A URLError of the session is thrown as is.
+                let error = await #expect(throws: URLError.self) { try await transport.send(message) }
+                #expect(error?.code == .httpTooManyRedirects)
+                // The first request and 20 redirects, as on every platform.
+                #expect(server.requested == (0...20).map { "/hop/\($0)" })
+                await transport.disconnect()
+            }
+
+            @Test("Cancelling a request while the authorizer makes a redirect's headers cancels that call", .timeLimit(.minutes(1)))
+            func cancelDuringRedirectDecision() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let authorizer = RedirectWaitingAuthorizer()
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    authorizer: authorizer)
+                try await transport.connect()
+
+                let sending = Task { try await transport.send(message) }
+                for await _ in authorizer.entered { break }
+                sending.cancel()
+                // The call for the redirect sees the cancellation, and the request fails.
+                for await _ in authorizer.cancelled { break }
+                await #expect(throws: (any Error).self) { try await sending.value }
+                #expect(server.requested == ["/mcp"])
+                await transport.disconnect()
+            }
+
+            @Test(
+                "An Authorization of the configuration follows a redirect to the same origin only",
+                arguments: [false, true])
+            func configurationCredentials(crossOrigin: Bool) async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let landing = crossOrigin ? other : server
+                server.routes = ["/mcp": (307, ["Location": "\(landing.baseURL)/landed"], Data())]
+                landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
+                let configuration = URLSessionConfiguration.ephemeral
+                // Names in any case.
+                configuration.httpAdditionalHeaders = [
+                    "authorization": "Bearer config-token",
+                    "PROXY-AUTHORIZATION": CredentialHeadersAuthorizer.proxyAuthorization, "cookie": "sid=config",
+                    "mcp-session-id": "sess-config", "X-Config": "kept",
+                ]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false)
+                // The caller's configuration is not changed.
+                #expect(configuration.httpAdditionalHeaders?["authorization"] as? String == "Bearer config-token")
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                let first = try #require(server.requests.first)
+                #expect(first.headers["authorization"] == "Bearer config-token")
+                #expect(first.headers["proxy-authorization"] == CredentialHeadersAuthorizer.proxyAuthorization)
+                #expect(first.headers["cookie"] == "sid=config")
+                #expect(first.headers["mcp-session-id"] == "sess-config")
+                let landed = try #require(landing.requests.first { $0.path == "/landed" })
+                #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer config-token"))
+                #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=config"))
+                #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-config"))
+                #expect(
+                    landed.headers["proxy-authorization"] == (crossOrigin ? nil : CredentialHeadersAuthorizer.proxyAuthorization))
+                #expect(landed.headers["x-config"] == "kept")
+                await transport.disconnect()
+            }
+
+            @Test("A request's Authorization wins over the configuration's, also after a redirect")
+            func requestCredentialWinsOverConfiguration() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                server.routes = [
+                    "/mcp": (307, ["Location": "/landed"], Data()),
+                    "/landed": (200, ["Content-Type": "application/json"], response),
+                ]
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpAdditionalHeaders = ["Authorization": "Bearer config-token"]
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false,
+                    requestModifier: { request in
+                        request.setValue("Bearer request-token", forHTTPHeaderField: "Authorization")
+                    })
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                #expect(server.requested == ["/mcp", "/landed"])
+                #expect(server.requests.map { $0.headers["authorization"] } == ["Bearer request-token", "Bearer request-token"])
+                await transport.disconnect()
+            }
+
+            @Test(
+                "Without an authorizer, a requestModifier's Authorization and Cookie follow a redirect to the same origin only",
+                arguments: [false, true])
+            func modifierCredentials(crossOrigin: Bool) async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let landing = crossOrigin ? other : server
+                server.routes = ["/mcp": (307, ["Location": "\(landing.baseURL)/landed"], Data())]
+                landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
+                    requestModifier: { request in
+                        request.setValue("Bearer user-token", forHTTPHeaderField: "Authorization")
+                        request.setValue(CredentialHeadersAuthorizer.proxyAuthorization, forHTTPHeaderField: "Proxy-Authorization")
+                        request.setValue("sid=user", forHTTPHeaderField: "Cookie")
+                        request.setValue("a-proof", forHTTPHeaderField: "DPoP")
+                        request.setValue("kept", forHTTPHeaderField: "X-Custom")
+                    })
+                try await transport.connect()
+
+                try await transport.send(message)
+                var iterator = await transport.receive().makeAsyncIterator()
+                #expect(try await iterator.next() == response)
+
+                let landed = try #require(landing.requests.first { $0.path == "/landed" })
+                CredentialHeadersAuthorizer.expect(
+                    [
+                        "authorization": crossOrigin ? nil : "Bearer user-token",
+                        "proxy-authorization": crossOrigin ? nil : CredentialHeadersAuthorizer.proxyAuthorization,
+                        "cookie": crossOrigin ? nil : "sid=user",
+                        "dpop": nil,
+                    ], in: landed.headers, sourceLocation: #_sourceLocation)
+                await transport.disconnect()
+            }
+
+            @Test("Cross-origin redirect reply to notifications/initialized logs a warning and does not wake standalone GET")
+            func crossOriginRedirectOnInitializedDoesNotWakeStandaloneGET() async throws {
+                let server = try LoopbackHTTPServer()
+                defer { server.stop() }
+                let other = try LoopbackHTTPServer()
+                defer { other.stop() }
+                let gets = Mutex(0)
+                let initReply = Data(
+                    #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
+                        .utf8)
+                server.respond = { request in
+                    if request.method == "GET" {
+                        gets.withLock { $0 += 1 }
+                        return (405, [:], Data())
+                    }
+                    let text = String(decoding: request.body, as: UTF8.self)
+                    if text.contains("notifications/initialized") {
+                        return (307, ["Location": "\(other.baseURL)/landed"], Data())
+                    }
+                    return (
+                        200,
+                        ["Content-Type": "application/json", HTTPHeaderName.sessionID: "origin-session"],
+                        initReply
+                    )
+                }
+                other.routes["/landed"] = (202, [:], Data())
+
+                let log = CapturingLogHandler(minimumLevel: .debug)
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "\(server.baseURL)/mcp")!,
+                    configuration: .ephemeral,
+                    opensStandaloneStream: true,
+                    sessionIDWaitTimeout: .seconds(60),
+                    logger: Logger(label: "mcp.test.redirect-initialized-loopback") { _ in log })
+                try await transport.connect()
+                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
+                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+
+                #expect(other.requests.map(\.path) == ["/landed"])
+                #expect(
+                    log.messages.contains(
+                        "Ignoring notifications/initialized on a response redirected across origins"))
+                #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
+                #expect(gets.withLock { $0 } == 0)
                 await transport.disconnect()
             }
         }
-
-        @Test("A cross-origin 2xx redirect response cannot overwrite Mcp-Session-Id on the GET stream")
-        func crossOriginRedirectGetStreamIgnoresForeignSessionID() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/ping"}"#.utf8)
-            let sseBody = Data("data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/ping\"}\n\n".utf8)
-            server.respond = { request in
-                if request.method == "POST" {
-                    return (200, ["Content-Type": "application/json", "Mcp-Session-Id": "sess-live"], response)
-                }
-                return (307, ["Location": "\(other.baseURL)/events"], Data())
-            }
-            other.routes["/events"] = (
-                200, ["Content-Type": "text/event-stream", "Mcp-Session-Id": "sess-foreign-get"], sseBody
-            )
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
-                protocolVersion: Version.latestHandshake)
-            try await transport.connect()
-            var iterator = await transport.receive().makeAsyncIterator()
-
-            // POST establishes sess-live, triggering the standalone GET stream which redirects to other.
-            try await transport.send(message)
-            var received: [Data] = []
-            while received.count < 2, let next = try await iterator.next() {
-                received.append(next)
-            }
-            #expect(received.contains(response))
-            #expect(received.contains(notification))
-            #expect(other.requests.first?.path == "/events")
-            #expect(other.requests.first?.headers["mcp-session-id"] == nil)
-            #expect(await transport.sessionID == "sess-live")
-            await transport.disconnect()
-        }
-
-        @Test("The authorizer sees a redirected request's response for the URL that answered it")
-        func responseURLAfterRedirect() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json", "DPoP-Nonce": "n1"], response),
-            ]
-            let authorizer = RecordingRedirectAuthorizer()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer)
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            // A DPoP nonce is recorded for the origin of that URL (RFC 9449 §8).
-            #expect(authorizer.responses.map(\.url) == [URL(string: "\(server.baseURL)/landed")!])
-            #expect(authorizer.responses.first?.nonce == "n1")
-            await transport.disconnect()
-        }
-
-        // Cookies of the configuration's cookie storage are not request
-        // headers: URLSession adds those of each hop's URL. Cookies ignore
-        // the port (RFC 6265 §8.5), so another port on the host gets them,
-        // and not the Cookie header of the request.
-        @Test(
-            "A cookie a redirect sets goes to the next hop from the cookie storage; a request's Cookie doesn't cross origins",
-            arguments: [false, true])
-        func cookieStorageAcrossRedirect(crossOrigin: Bool) async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let landing = crossOrigin ? other : server
-            server.routes = [
-                "/mcp": (307, ["Location": "\(landing.baseURL)/landed", "Set-Cookie": "stored=1; Path=/"], Data())
-            ]
-            landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                requestModifier: { request in
-                    // The platforms differ on a request's Cookie next to stored ones on one origin.
-                    if crossOrigin { request.setValue("app=1", forHTTPHeaderField: "Cookie") }
-                })
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            let landed = try #require(landing.requests.first { $0.path == "/landed" })
-            #expect(landed.headers["cookie"] == "stored=1")
-            await transport.disconnect()
-        }
-
-        @Test("A 307 to the same origin keeps the method and body, with the authorizer's headers for its URL")
-        func sameOriginRedirect() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer(), requestModifier: CredentialHeadersAuthorizer.modify)
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            #expect(server.requested == ["/mcp", "/landed"])
-            let landed = try #require(server.requests.last)
-            CredentialHeadersAuthorizer.expect(
-                [
-                    "authorization": CredentialHeadersAuthorizer.authorization,
-                    "dpop": CredentialHeadersAuthorizer.proof(for: "POST", URL(string: "\(server.baseURL)/landed")!),
-                    "proxy-authorization": CredentialHeadersAuthorizer.proxyAuthorization,
-                    "cookie": CredentialHeadersAuthorizer.cookie,
-                ], in: landed.headers, sourceLocation: #_sourceLocation)
-            #expect(landed.body == message)
-            await transport.disconnect()
-        }
-
-        @Test("A 401 from another origin that a redirect led to fails at once, naming the redirect target")
-        func crossOriginChallengeFailsFast() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let target = "\(other.baseURL)/landed?sig=q-secret"
-            // The endpoint asks for a token, then redirects the request that has one.
-            server.respond = { request in
-                request.headers["authorization"] == nil
-                    ? (401, ["WWW-Authenticate": "Bearer"], Data()) : (307, ["Location": target], Data())
-            }
-            other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
-            let tokens = RecordingTokenClient()
-            let authorizer = OAuthAuthorizer(
-                configuration: .clientCredentials(
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
-                urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
-                clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer)
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            let oauthError = try #require(underlying as? OAuthAuthorizationError)
-            #expect(oauthError.code == .protectedResourceMismatch)
-            #expect(oauthError.actual == ["\(other.baseURL)/landed"])
-            let description = oauthError.errorDescription ?? ""
-            #expect(description.contains("configure \(other.baseURL)/landed as the endpoint"), "\(description)")
-            #expect(!description.contains("q-secret"), "\(description)")
-            // One token, for the first 401; the second came from the other origin.
-            #expect(tokens.calls.count == 1)
-            #expect(server.requests.map { $0.headers["authorization"] } == [nil, "Bearer token-1"])
-            #expect(other.requests.count == 1)
-            #expect(other.requests.first?.headers["authorization"] == nil)
-            await transport.disconnect()
-        }
-
-        @Test("A 401 after a hop through another origin and back fails at once, without credentials on the way back")
-        func challengeAfterReturnFailsFast() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let back = "\(server.baseURL)/back"
-            // The endpoint asks for a token, then redirects the request that has
-            // one away; the other origin sends it back, where it moves on to a
-            // URL that asks again.
-            server.respond = { request in
-                switch (request.path, request.headers["authorization"]) {
-                case ("/mcp", nil): (401, ["WWW-Authenticate": "Bearer"], Data())
-                case ("/mcp", _): (307, ["Location": "\(other.baseURL)/hop"], Data())
-                case ("/back", _): (307, ["Location": "/landed"], Data())
-                default: (401, ["WWW-Authenticate": "Bearer"], Data())
-                }
-            }
-            other.respond = { _ in (307, ["Location": back], Data()) }
-            let tokens = RecordingTokenClient()
-            let authorizer = OAuthAuthorizer(
-                configuration: .clientCredentials(
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
-                urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
-                clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer, requestModifier: CredentialHeadersAuthorizer.modify)
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            let oauthError = try #require(underlying as? OAuthAuthorizationError)
-            #expect(oauthError.code == .protectedResourceMismatch)
-            #expect(oauthError.actual == ["\(other.baseURL)/hop"])
-            let description = oauthError.errorDescription ?? ""
-            #expect(
-                description.contains("and from there to \(server.baseURL)/landed, which it reached without credentials"),
-                "\(description)")
-            // One token, for the first 401; the hops after the other origin had no credentials.
-            #expect(tokens.calls.count == 1)
-            #expect(server.requested == ["/mcp", "/mcp", "/back", "/landed"])
-            #expect(other.requested == ["/hop"])
-            for hop in [other.requests[0], server.requests[2], server.requests[3]] {
-                CredentialHeadersAuthorizer.expect(
-                    ["authorization": nil, "dpop": nil, "proxy-authorization": nil, "cookie": nil],
-                    in: hop.headers, sourceLocation: #_sourceLocation)
-            }
-            await transport.disconnect()
-        }
-
-        @Test("A same-origin redirect whose headers the authorizer can't make fails with the authorizer's error")
-        func redirectWithoutHeadersIsNotFollowed() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let log = CapturingLogHandler()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer(failingPath: "/landed"),
-                logger: Logger(label: "mcp.test.redirect-failure") { _ in log })
-            try await transport.connect()
-
-            let error = await #expect(throws: MCPError.self) { try await transport.send(message) }
-            guard case .transportError(let underlying) = error else {
-                Issue.record("Expected transportError, got \(String(describing: error))")
-                return
-            }
-            // The authorizer's error, not the 307 it left unanswered.
-            #expect((underlying as? URLError)?.code == .userAuthenticationRequired, "\(underlying)")
-            #expect(server.requested == ["/mcp"])
-            #expect(log.messages.contains("Redirect not followed: no authorization headers for its target"))
-            await transport.disconnect()
-        }
-
-        @Test("A 401 from another origin that a redirect led the GET stream to is not passed to the authorizer")
-        func crossOriginChallengeOfGETStreamFailsFast() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            server.respond = { _ in (307, ["Location": "\(other.baseURL)/landed"], Data()) }
-            other.respond = { _ in (401, ["WWW-Authenticate": "Bearer"], Data()) }
-            let tokens = RecordingTokenClient()
-            let authorizer = OAuthAuthorizer(
-                configuration: .clientCredentials(
-                    authentication: .clientSecretBasic(clientID: "client", clientSecret: "secret")),
-                urlValidator: MockURLValidator(), discoveryClient: MockDiscoveryClient(), tokenEndpointClient: tokens,
-                clientRegistrar: MockClientRegistrar(), authCodeFlow: MockAuthCodeFlow())
-            let (logs, sink) = AsyncStream<String>.makeStream()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: true,
-                sessionIDWaitTimeout: .milliseconds(50), protocolVersion: Version.latestHandshake, authorizer: authorizer,
-                logger: Logger(label: "mcp.test.get-redirect") { _ in StreamingLogHandler(sink: sink) })
-            try await transport.connect()
-
-            // The GET stream logs its failure and tries again later.
-            let failure = await Self.firstLog(containing: "SSE connection error", in: logs)
-            await transport.disconnect()
-            let message = try #require(failure)
-            #expect(message.contains("configure \(other.baseURL)/landed as the endpoint"), "\(message)")
-            #expect(tokens.calls.isEmpty)
-            #expect(other.requests.allSatisfy { $0.headers["authorization"] == nil })
-        }
-
-        @Test("A redirect loop ends after 20 redirects", .timeLimit(.minutes(1)))
-        func redirectLimit() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.respond = { request in
-                let hop = Int(request.path.split(separator: "/").last ?? "") ?? 0
-                return (307, ["Location": "/hop/\(hop + 1)"], Data())
-            }
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/hop/0")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: CredentialHeadersAuthorizer())
-            try await transport.connect()
-
-            // A URLError of the session is thrown as is.
-            let error = await #expect(throws: URLError.self) { try await transport.send(message) }
-            #expect(error?.code == .httpTooManyRedirects)
-            // The first request and 20 redirects, as on every platform.
-            #expect(server.requested == (0...20).map { "/hop/\($0)" })
-            await transport.disconnect()
-        }
-
-        @Test("Cancelling a request while the authorizer makes a redirect's headers cancels that call", .timeLimit(.minutes(1)))
-        func cancelDuringRedirectDecision() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let authorizer = RedirectWaitingAuthorizer()
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                authorizer: authorizer)
-            try await transport.connect()
-
-            let sending = Task { try await transport.send(message) }
-            for await _ in authorizer.entered { break }
-            sending.cancel()
-            // The call for the redirect sees the cancellation, and the request fails.
-            for await _ in authorizer.cancelled { break }
-            await #expect(throws: (any Error).self) { try await sending.value }
-            #expect(server.requested == ["/mcp"])
-            await transport.disconnect()
-        }
-
-        @Test(
-            "An Authorization of the configuration follows a redirect to the same origin only",
-            arguments: [false, true])
-        func configurationCredentials(crossOrigin: Bool) async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let landing = crossOrigin ? other : server
-            server.routes = ["/mcp": (307, ["Location": "\(landing.baseURL)/landed"], Data())]
-            landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
-            let configuration = URLSessionConfiguration.ephemeral
-            // Names in any case.
-            configuration.httpAdditionalHeaders = [
-                "authorization": "Bearer config-token",
-                "PROXY-AUTHORIZATION": CredentialHeadersAuthorizer.proxyAuthorization, "cookie": "sid=config",
-                "mcp-session-id": "sess-config", "X-Config": "kept",
-            ]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false)
-            // The caller's configuration is not changed.
-            #expect(configuration.httpAdditionalHeaders?["authorization"] as? String == "Bearer config-token")
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            let first = try #require(server.requests.first)
-            #expect(first.headers["authorization"] == "Bearer config-token")
-            #expect(first.headers["proxy-authorization"] == CredentialHeadersAuthorizer.proxyAuthorization)
-            #expect(first.headers["cookie"] == "sid=config")
-            #expect(first.headers["mcp-session-id"] == "sess-config")
-            let landed = try #require(landing.requests.first { $0.path == "/landed" })
-            #expect(landed.headers["authorization"] == (crossOrigin ? nil : "Bearer config-token"))
-            #expect(landed.headers["cookie"] == (crossOrigin ? nil : "sid=config"))
-            #expect(landed.headers["mcp-session-id"] == (crossOrigin ? nil : "sess-config"))
-            #expect(
-                landed.headers["proxy-authorization"] == (crossOrigin ? nil : CredentialHeadersAuthorizer.proxyAuthorization))
-            #expect(landed.headers["x-config"] == "kept")
-            await transport.disconnect()
-        }
-
-        @Test("A request's Authorization wins over the configuration's, also after a redirect")
-        func requestCredentialWinsOverConfiguration() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            server.routes = [
-                "/mcp": (307, ["Location": "/landed"], Data()),
-                "/landed": (200, ["Content-Type": "application/json"], response),
-            ]
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpAdditionalHeaders = ["Authorization": "Bearer config-token"]
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: configuration, opensStandaloneStream: false,
-                requestModifier: { request in
-                    request.setValue("Bearer request-token", forHTTPHeaderField: "Authorization")
-                })
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            #expect(server.requested == ["/mcp", "/landed"])
-            #expect(server.requests.map { $0.headers["authorization"] } == ["Bearer request-token", "Bearer request-token"])
-            await transport.disconnect()
-        }
-
-        @Test(
-            "Without an authorizer, a requestModifier's Authorization and Cookie follow a redirect to the same origin only",
-            arguments: [false, true])
-        func modifierCredentials(crossOrigin: Bool) async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let landing = crossOrigin ? other : server
-            server.routes = ["/mcp": (307, ["Location": "\(landing.baseURL)/landed"], Data())]
-            landing.routes["/landed"] = (200, ["Content-Type": "application/json"], response)
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!, configuration: .ephemeral, opensStandaloneStream: false,
-                requestModifier: { request in
-                    request.setValue("Bearer user-token", forHTTPHeaderField: "Authorization")
-                    request.setValue(CredentialHeadersAuthorizer.proxyAuthorization, forHTTPHeaderField: "Proxy-Authorization")
-                    request.setValue("sid=user", forHTTPHeaderField: "Cookie")
-                    request.setValue("a-proof", forHTTPHeaderField: "DPoP")
-                    request.setValue("kept", forHTTPHeaderField: "X-Custom")
-                })
-            try await transport.connect()
-
-            try await transport.send(message)
-            var iterator = await transport.receive().makeAsyncIterator()
-            #expect(try await iterator.next() == response)
-
-            let landed = try #require(landing.requests.first { $0.path == "/landed" })
-            CredentialHeadersAuthorizer.expect(
-                [
-                    "authorization": crossOrigin ? nil : "Bearer user-token",
-                    "proxy-authorization": crossOrigin ? nil : CredentialHeadersAuthorizer.proxyAuthorization,
-                    "cookie": crossOrigin ? nil : "sid=user",
-                    "dpop": nil,
-                ], in: landed.headers, sourceLocation: #_sourceLocation)
-            await transport.disconnect()
-        }
-
-        @Test("Cross-origin redirect reply to notifications/initialized logs a warning and does not wake standalone GET")
-        func crossOriginRedirectOnInitializedDoesNotWakeStandaloneGET() async throws {
-            let server = try LoopbackHTTPServer()
-            defer { server.stop() }
-            let other = try LoopbackHTTPServer()
-            defer { other.stop() }
-            let gets = Mutex(0)
-            let initReply = Data(
-                #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{},"serverInfo":{"name":"s","version":"1"}}}"#
-                    .utf8)
-            server.respond = { request in
-                if request.method == "GET" {
-                    gets.withLock { $0 += 1 }
-                    return (405, [:], Data())
-                }
-                let text = String(decoding: request.body, as: UTF8.self)
-                if text.contains("notifications/initialized") {
-                    return (307, ["Location": "\(other.baseURL)/landed"], Data())
-                }
-                return (
-                    200,
-                    ["Content-Type": "application/json", HTTPHeaderName.sessionID: "origin-session"],
-                    initReply
-                )
-            }
-            other.routes["/landed"] = (202, [:], Data())
-
-            let log = CapturingLogHandler(minimumLevel: .debug)
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "\(server.baseURL)/mcp")!,
-                configuration: .ephemeral,
-                opensStandaloneStream: true,
-                sessionIDWaitTimeout: .seconds(60),
-                logger: Logger(label: "mcp.test.redirect-initialized-loopback") { _ in log })
-            try await transport.connect()
-            try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
-            await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-            #expect(await eventually { log.messages.contains { $0.contains("Starting SSE retry loop") } })
-            try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
-
-            #expect(other.requests.map(\.path) == ["/landed"])
-            #expect(
-                log.messages.contains(
-                    "Ignoring notifications/initialized on a response redirected across origins"))
-            #expect(!log.messages.contains { $0.contains("Session readiness signal triggered for SSE task") })
-            #expect(gets.withLock { $0 } == 0)
-            await transport.disconnect()
-        }
-    }
+    #endif
 
     /// Authorizes a request to every path but `/landed`, for which it returns
     /// `landedHeaders` (default empty, as one whose token expired since the

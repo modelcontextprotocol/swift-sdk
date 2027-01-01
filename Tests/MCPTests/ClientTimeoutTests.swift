@@ -116,6 +116,15 @@ final class TestClock: Sendable {
         let continuation: CheckedContinuation<Void, any Error>
     }
 
+    /// What ``sleepUntil(_:)`` does after looking at the state. A type of `TestClock`
+    /// rather than local to the closure: the Windows compiler fails to build the
+    /// debug info of the local enum.
+    private enum SleepAction {
+        case resumeNow
+        case cancelNow
+        case park([CheckedContinuation<Void, any Error>])
+    }
+
     private struct State {
         var current: ContinuousClock.Instant
         var wallDate: Date
@@ -249,12 +258,7 @@ final class TestClock: Sendable {
         let waiterID = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
-                enum Action {
-                    case resumeNow
-                    case cancelNow
-                    case park([CheckedContinuation<Void, any Error>])
-                }
-                let action: Action = state.withLock { state in
+                let action: SleepAction = state.withLock { state in
                     if Task.isCancelled {
                         return .cancelNow
                     }

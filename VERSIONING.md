@@ -98,8 +98,8 @@ visionOS releases of the same year as the oldest of them. For 1.x that is macOS 
 18, iOS 18, tvOS 18, watchOS 11 and visionOS 2, the minimums in `Package.swift`. Linux needs a
 Swift 6.2.3 or later toolchain with glibc or the static musl SDK. 0.12 is the last release line for
 macOS 13 and 14 and their matching releases (iOS 16 and 17, for example). On Windows, CI builds
-the `MCP` target with Swift 6.2 and later, but without `StdioTransport` and without running the
-tests.
+the package with Swift 6.2 and later and runs the `StdioTransport` tests; the other tests do not
+run there yet.
 
 The minimums hold for the whole major version: a minor or patch release does not raise them,
 even after a newer macOS ships. A later raise follows the same rule, in a major release only:

@@ -7,6 +7,10 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Features
 
+- Added `StdioTransport` for Windows, with the same API as on the other platforms. It reads and
+  writes on two threads of its own, takes messages that end with CR LF, and throws
+  `Errno.brokenPipe` when the peer has closed its end. The input and output handles must be
+  separate and opened for synchronous I/O.
 - Added redacted `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
   `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
   `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,

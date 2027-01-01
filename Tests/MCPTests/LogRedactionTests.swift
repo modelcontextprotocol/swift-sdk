@@ -972,13 +972,14 @@ struct LogRedactionTests {
         let nsCocoaError = NSError(domain: NSCocoaErrorDomain, code: CocoaError.fileNoSuchFile.rawValue, userInfo: ["token": "nscocoa-secret"])
         #expect(LogRedaction.error(nsCocoaError) == "CocoaError(\(CocoaError.fileNoSuchFile.rawValue))")
 
-        let nsPosixError = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.ECONNRESET.rawValue), userInfo: ["token": "nsposix-secret"])
-        #expect(LogRedaction.error(nsPosixError) == "POSIXError(\(POSIXErrorCode.ECONNRESET.rawValue))")
+        // EACCES rather than a socket error: Windows's POSIXErrorCode has no ECONNRESET.
+        let nsPosixError = NSError(domain: NSPOSIXErrorDomain, code: Int(POSIXErrorCode.EACCES.rawValue), userInfo: ["token": "nsposix-secret"])
+        #expect(LogRedaction.error(nsPosixError) == "POSIXError(\(POSIXErrorCode.EACCES.rawValue))")
 
         // POSIXError and CocoaError preserve numeric error codes without leaking userInfo.
-        let posixErr = POSIXError(.ECONNRESET, userInfo: ["token": "posix-secret"])
+        let posixErr = POSIXError(.EACCES, userInfo: ["token": "posix-secret"])
         let formattedPOSIX = LogRedaction.error(posixErr)
-        #expect(formattedPOSIX == "POSIXError(\(POSIXErrorCode.ECONNRESET.rawValue))")
+        #expect(formattedPOSIX == "POSIXError(\(POSIXErrorCode.EACCES.rawValue))")
         #expect(!formattedPOSIX.contains("posix-secret"))
 
         let cocoaErr = CocoaError(.fileNoSuchFile, userInfo: ["token": "cocoa-secret"])
@@ -995,6 +996,12 @@ struct LogRedactionTests {
         // Errno, RequestTimeoutError, and NWError arms of LogRedaction.error.
         let formattedErrno = LogRedaction.error(Errno.connectionReset)
         #expect(formattedErrno == "Errno(\(Errno.connectionReset.rawValue))")
+
+        #if os(Windows)
+            let win32Error = Win32Error(code: 5)
+            #expect(LogRedaction.error(win32Error) == "Win32Error(5)")
+            #expect(MCPError.transportError(win32Error).description.contains("Win32Error(5)"))
+        #endif
 
         let timeoutErr = RequestTimeoutError(
             method: "tools/call\r\nFAKE",

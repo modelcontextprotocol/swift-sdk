@@ -897,9 +897,9 @@ struct HTTPClientNegotiationTests {
         // Case 1: 401 challenge on notifications/initialized retries to 202; GET must not fire before 202.
         do {
             let key = UUID().uuidString
-            let initializedAttempts = Mutex(0)
-            let initializedAccepted = Mutex(false)
-            let gets = Mutex<[Bool]>([])
+            let initializedAttempts = Locked(0)
+            let initializedAccepted = Locked(false)
+            let gets = Locked<[Bool]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -952,7 +952,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: 500 on notifications/initialized must not transition handshakeState or wake GET.
         do {
             let key = UUID().uuidString
-            let gets = Mutex(0)
+            let gets = Locked(0)
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
                     gets.withLock { $0 += 1 }
@@ -995,8 +995,8 @@ struct HTTPClientNegotiationTests {
         // Case 1: initialized -> 2026-07-28 -> 2025-11-25 must wait for a new session instead of opening GET with nil session ID.
         do {
             let key = UUID().uuidString
-            let sessionCounter = Mutex(0)
-            let getSessions = Mutex<[String?]>([])
+            let sessionCounter = Locked(0)
+            let getSessions = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -1056,8 +1056,8 @@ struct HTTPClientNegotiationTests {
         // Case 2: 404 session expiry resets handshake state and re-initialization restarts GET with the new session ID.
         do {
             let key = UUID().uuidString
-            let sessionCounter = Mutex(0)
-            let getSessions = Mutex<[String?]>([])
+            let sessionCounter = Locked(0)
+            let getSessions = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -1453,9 +1453,9 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getModifierEntered = Mutex(false)
-            let initializedAccepted = Mutex(false)
-            let gets = Mutex<[(afterInitialized: Bool, sessionID: String?)]>([])
+            let getModifierEntered = Locked(false)
+            let initializedAccepted = Locked(false)
+            let gets = Locked<[(afterInitialized: Bool, sessionID: String?)]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -1537,7 +1537,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: POST initialize SSE stream resumption (isStandalone == false) must not be deferred while .awaitingInitialized.
         do {
             let key = UUID().uuidString
-            let resumedEventIDs = Mutex<[String?]>([])
+            let resumedEventIDs = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -1716,7 +1716,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let gate = AuthorizerGate()
-            let modifierEntered = Mutex(false)
+            let modifierEntered = Locked(false)
             let log = CapturingLogHandler(minimumLevel: .debug)
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" { return Self.reply(request, status: 405) }
@@ -1768,7 +1768,7 @@ struct HTTPClientNegotiationTests {
         // Case 1: GET accepted with 200 OK for the current session under sessionIDWaitTimeout: .zero stays alive.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -1825,7 +1825,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: Pre-initialize 200 OK GET sent without a session ID is still replaced on notifications/initialized.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2006,7 +2006,7 @@ struct HTTPClientNegotiationTests {
         // Case 1: notifications/initialized assigns a new session ID (sentSessionID was nil).
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2051,7 +2051,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: notifications/initialized rotates an existing session ID (s1 -> s2).
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2095,116 +2095,119 @@ struct HTTPClientNegotiationTests {
         }
     }
 
-    @Test("acceptStandaloneStream keeps a same-origin rotated 200 GET and replaces a cross-origin sessionless 200 GET")
-    func acceptStandaloneStreamSessionRotationAndCrossOriginRedirectHandling() async throws {
-        // Case 1: Same-origin 200 OK GET rotating Mcp-Session-Id (s1 -> s2) stays alive across notifications/initialized.
-        do {
-            let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
-            let log = CapturingLogHandler(minimumLevel: .debug)
+    // LoopbackHTTPServer uses POSIX sockets.
+    #if !os(Windows)
+        @Test("acceptStandaloneStream keeps a same-origin rotated 200 GET and replaces a cross-origin sessionless 200 GET")
+        func acceptStandaloneStreamSessionRotationAndCrossOriginRedirectHandling() async throws {
+            // Case 1: Same-origin 200 OK GET rotating Mcp-Session-Id (s1 -> s2) stays alive across notifications/initialized.
+            do {
+                let key = UUID().uuidString
+                let getSessions = Locked<[String?]>([])
+                let log = CapturingLogHandler(minimumLevel: .debug)
 
-            await IsolatedMockURLProtocol.setHandler(key: key) { request in
-                if request.httpMethod == "GET" {
-                    getSessions.withLock {
-                        $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                await IsolatedMockURLProtocol.setHandler(key: key) { request in
+                    if request.httpMethod == "GET" {
+                        getSessions.withLock {
+                            $0.append(request.value(forHTTPHeaderField: HTTPHeaderName.sessionID))
+                        }
+                        return Self.reply(
+                            request,
+                            status: 200,
+                            data: Data("retry: 60000\n\n".utf8),
+                            headers: [
+                                HTTPHeaderName.contentType: "text/event-stream",
+                                HTTPHeaderName.sessionID: "rotated-get-s2",
+                            ])
                     }
-                    return Self.reply(
-                        request,
-                        status: 200,
-                        data: Data("retry: 60000\n\n".utf8),
-                        headers: [
-                            HTTPHeaderName.contentType: "text/event-stream",
-                            HTTPHeaderName.sessionID: "rotated-get-s2",
-                        ])
+                    let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
+                    if object["method"] == .string(Initialize.name) {
+                        return Self.reply(
+                            request,
+                            data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
+                            headers: [HTTPHeaderName.sessionID: "init-get-s1"])
+                    }
+                    return Self.reply(request, status: 202)
                 }
-                let object = try JSONDecoder().decode(Value.self, from: Self.body(of: request)).objectValue ?? [:]
-                if object["method"] == .string(Initialize.name) {
-                    return Self.reply(
-                        request,
-                        data: try Self.response(object["id"] ?? .null, result: Self.initializeResult),
-                        headers: [HTTPHeaderName.sessionID: "init-get-s1"])
+
+                let transport = HTTPClientTransport(
+                    endpoint: endpoint,
+                    configuration: configuration(key: key),
+                    sessionIDWaitTimeout: .zero,
+                    logger: Logger(label: "mcp.test.rotated-get-kept") { _ in log })
+                try await withCleanup {
+                    try await transport.connect()
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                    await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                    #expect(
+                        await eventually {
+                            log.messages.contains { $0.contains("Waiting before SSE reconnection") }
+                        })
+                    let generationBefore = await transport.standaloneStreamGeneration
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                    #expect(await transport.standaloneStreamGeneration == generationBefore)
+                    #expect(await transport.sessionID == "rotated-get-s2")
+                    #expect(getSessions.withLock { $0 } == ["init-get-s1"])
+                } cleanup: {
+                    await transport.disconnect()
                 }
-                return Self.reply(request, status: 202)
             }
 
-            let transport = HTTPClientTransport(
-                endpoint: endpoint,
-                configuration: configuration(key: key),
-                sessionIDWaitTimeout: .zero,
-                logger: Logger(label: "mcp.test.rotated-get-kept") { _ in log })
-            try await withCleanup {
-                try await transport.connect()
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
-                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-                #expect(
-                    await eventually {
-                        log.messages.contains { $0.contains("Waiting before SSE reconnection") }
-                    })
-                let generationBefore = await transport.standaloneStreamGeneration
-                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
-                #expect(await transport.standaloneStreamGeneration == generationBefore)
-                #expect(await transport.sessionID == "rotated-get-s2")
-                #expect(getSessions.withLock { $0 } == ["init-get-s1"])
-            } cleanup: {
-                await transport.disconnect()
+            // Case 2: Cross-origin redirected 200 OK GET on a sessionless server is replaced on notifications/initialized.
+            do {
+                let origin = try LoopbackHTTPServer()
+                let otherOrigin = try LoopbackHTTPServer()
+                defer {
+                    origin.stop()
+                    otherOrigin.stop()
+                }
+
+                let initData = try Self.response(1, result: Self.initializeResult)
+                let originGetCount = Locked(0)
+                let otherOriginURL = "\(otherOrigin.baseURL)/mcp"
+                let log = CapturingLogHandler(minimumLevel: .debug)
+
+                origin.respond = { request in
+                    if request.method == "GET" {
+                        let count = originGetCount.withLock {
+                            $0 += 1
+                            return $0
+                        }
+                        if count == 1 {
+                            return (302, ["Location": otherOriginURL], Data())
+                        }
+                        return (405, [:], Data())
+                    }
+                    if String(decoding: request.body, as: UTF8.self).contains(Initialize.name) {
+                        return (200, [HTTPHeaderName.contentType: "application/json"], initData)
+                    }
+                    return (202, [:], Data())
+                }
+                otherOrigin.respond = { _ in
+                    (200, [HTTPHeaderName.contentType: "text/event-stream"], Data("retry: 60000\n\n".utf8))
+                }
+
+                let transport = HTTPClientTransport(
+                    endpoint: try #require(URL(string: "\(origin.baseURL)/mcp")),
+                    sessionIDWaitTimeout: .zero,
+                    logger: Logger(label: "mcp.test.cross-origin-sessionless-get") { _ in log })
+                try await withCleanup {
+                    try await transport.connect()
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
+                    await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
+                    #expect(
+                        await eventually {
+                            log.messages.contains { $0.contains("Waiting before SSE reconnection") }
+                        })
+                    let generationBefore = await transport.standaloneStreamGeneration
+                    try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+                    #expect(await transport.standaloneStreamGeneration > generationBefore)
+                    #expect(await eventually { originGetCount.withLock { $0 == 2 } })
+                } cleanup: {
+                    await transport.disconnect()
+                }
             }
         }
-
-        // Case 2: Cross-origin redirected 200 OK GET on a sessionless server is replaced on notifications/initialized.
-        do {
-            let origin = try LoopbackHTTPServer()
-            let otherOrigin = try LoopbackHTTPServer()
-            defer {
-                origin.stop()
-                otherOrigin.stop()
-            }
-
-            let initData = try Self.response(1, result: Self.initializeResult)
-            let originGetCount = Mutex(0)
-            let otherOriginURL = "\(otherOrigin.baseURL)/mcp"
-            let log = CapturingLogHandler(minimumLevel: .debug)
-
-            origin.respond = { request in
-                if request.method == "GET" {
-                    let count = originGetCount.withLock {
-                        $0 += 1
-                        return $0
-                    }
-                    if count == 1 {
-                        return (302, ["Location": otherOriginURL], Data())
-                    }
-                    return (405, [:], Data())
-                }
-                if String(decoding: request.body, as: UTF8.self).contains(Initialize.name) {
-                    return (200, [HTTPHeaderName.contentType: "application/json"], initData)
-                }
-                return (202, [:], Data())
-            }
-            otherOrigin.respond = { _ in
-                (200, [HTTPHeaderName.contentType: "text/event-stream"], Data("retry: 60000\n\n".utf8))
-            }
-
-            let transport = HTTPClientTransport(
-                endpoint: try #require(URL(string: "\(origin.baseURL)/mcp")),
-                sessionIDWaitTimeout: .zero,
-                logger: Logger(label: "mcp.test.cross-origin-sessionless-get") { _ in log })
-            try await withCleanup {
-                try await transport.connect()
-                try await transport.send(Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.utf8))
-                await transport.didNegotiate(protocolVersion: Version.v2025_11_25)
-                #expect(
-                    await eventually {
-                        log.messages.contains { $0.contains("Waiting before SSE reconnection") }
-                    })
-                let generationBefore = await transport.standaloneStreamGeneration
-                try await transport.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
-                #expect(await transport.standaloneStreamGeneration > generationBefore)
-                #expect(await eventually { originGetCount.withLock { $0 == 2 } })
-            } cleanup: {
-                await transport.disconnect()
-            }
-        }
-    }
+    #endif
 
     @Test("Re-initializing clears stale in-flight notifications/initialized tokens so standalone GET does not stall")
     func reInitializeClearsStaleInFlightInitializedTokens() async throws {
@@ -2348,7 +2351,7 @@ struct HTTPClientNegotiationTests {
         // Case 1: Pre-ready GET accepted for s1, then notifications/initialized rotates to s2.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2401,7 +2404,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: Pre-ready GET accepted for nil (no session ID on initialize), then notifications/initialized assigns s1.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2458,9 +2461,9 @@ struct HTTPClientNegotiationTests {
             let key = UUID().uuidString
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
-            let getSessions = Mutex<[String?]>([])
-            let firstStreamStopped = Mutex(false)
-            let sessionCounter = Mutex(0)
+            let getSessions = Locked<[String?]>([])
+            let firstStreamStopped = Locked(false)
+            let sessionCounter = Locked(0)
             let initPayload = try Self.response(1, result: Self.initializeResult)
             let initPayload2 = try Self.response(2, result: Self.initializeResult)
             let log = CapturingLogHandler(minimumLevel: .debug)
@@ -2535,8 +2538,8 @@ struct HTTPClientNegotiationTests {
         // Case 2: Backoff-sleeping standalone GET from session 1 is replaced on notifications/initialized for session 2.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
-            let sessionCounter = Mutex(0)
+            let getSessions = Locked<[String?]>([])
+            let sessionCounter = Locked(0)
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2596,10 +2599,10 @@ struct HTTPClientNegotiationTests {
         // Case 1: Stale pre-initialize GET returns 200 with Mcp-Session-Id after POST initialize.
         do {
             let key = UUID().uuidString
-            let staleGetEntered = Mutex(false)
+            let staleGetEntered = Locked(false)
             let staleGetGate = AuthorizerGate()
-            let getSessions = Mutex<[String?]>([])
-            let initializedSentSessions = Mutex<[String?]>([])
+            let getSessions = Locked<[String?]>([])
+            let initializedSentSessions = Locked<[String?]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2680,9 +2683,9 @@ struct HTTPClientNegotiationTests {
         // must still be rejected and replaced on notifications/initialized.
         do {
             let key = UUID().uuidString
-            let staleGetEntered = Mutex(false)
+            let staleGetEntered = Locked(false)
             let staleGetGate = AuthorizerGate()
-            let getCount = Mutex(0)
+            let getCount = Locked(0)
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2742,8 +2745,8 @@ struct HTTPClientNegotiationTests {
         // Case 1: Session expiry (404) clears lastEventID before the new session opens GET.
         do {
             let key = UUID().uuidString
-            let getHeaders = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
-            let sessionCounter = Mutex(0)
+            let getHeaders = Locked<[(sessionID: String?, lastEventID: String?)]>([])
+            let sessionCounter = Locked(0)
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -2815,7 +2818,7 @@ struct HTTPClientNegotiationTests {
         // Case 2: Pre-ready GET replaced on notifications/initialized session rotation clears lastEventID.
         do {
             let key = UUID().uuidString
-            let getHeaders = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
+            let getHeaders = Locked<[(sessionID: String?, lastEventID: String?)]>([])
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -3049,8 +3052,8 @@ struct HTTPClientNegotiationTests {
         // Case 1: Initial POST initialize fails with HTTP 200 + JSON-RPC error + stray Mcp-Session-Id.
         do {
             let key = UUID().uuidString
-            let getSessions = Mutex<[String?]>([])
-            let initAttempt = Mutex(0)
+            let getSessions = Locked<[String?]>([])
+            let initAttempt = Locked(0)
             let initPayload = try Self.response(2, result: Self.initializeResult)
             let errorPayload = Data(
                 #"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"Unsupported protocol version"}}"#.utf8)
@@ -3110,9 +3113,9 @@ struct HTTPClientNegotiationTests {
             let key = UUID().uuidString
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
-            let getSessions = Mutex<[String?]>([])
-            let firstStreamStopped = Mutex(false)
-            let initAttempt = Mutex(0)
+            let getSessions = Locked<[String?]>([])
+            let firstStreamStopped = Locked(false)
+            let initAttempt = Locked(0)
             let initPayload = try Self.response(1, result: Self.initializeResult)
             let reinitErrorPayload = Data(
                 #"{"jsonrpc":"2.0","id":2,"error":{"code":-32600,"message":"Already initialized"}}"#.utf8)
@@ -3282,7 +3285,7 @@ struct HTTPClientNegotiationTests {
         // Case 1: Direct non-resumed SSE initialize carrying a JSON-RPC error does not adopt sessionID or open GET.
         do {
             let key = UUID().uuidString
-            let gets = Mutex(0)
+            let gets = Locked(0)
             let sseError = Data(
                 "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"bad init\"}}\n\n".utf8)
 
@@ -3327,7 +3330,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
-            let standaloneGets = Mutex<[String?]>([])
+            let standaloneGets = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -3370,8 +3373,8 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
-            let resumeRequests = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
-            let standaloneGets = Mutex<[String?]>([])
+            let resumeRequests = Locked<[(sessionID: String?, lastEventID: String?)]>([])
+            let standaloneGets = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -3427,8 +3430,8 @@ struct HTTPClientNegotiationTests {
         // pending sessionID and opens no standalone GET.
         do {
             let key = UUID().uuidString
-            let resumeCount = Mutex(0)
-            let standaloneGets = Mutex(0)
+            let resumeCount = Locked(0)
+            let standaloneGets = Locked(0)
             let sseError = Data(
                 "id: p2\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32602,\"message\":\"resumed err\"}}\n\n"
                     .utf8)
@@ -3482,7 +3485,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
-            let standaloneGets = Mutex<[String?]>([])
+            let standaloneGets = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -3532,8 +3535,8 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
-            let resumeRequests = Mutex<[(sessionID: String?, lastEventID: String?)]>([])
-            let standaloneGets = Mutex<[String?]>([])
+            let resumeRequests = Locked<[(sessionID: String?, lastEventID: String?)]>([])
+            let standaloneGets = Locked<[String?]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -3604,8 +3607,8 @@ struct HTTPClientNegotiationTests {
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
             let initPayload = String(decoding: try Self.response(1, result: Self.initializeResult), as: UTF8.self)
-            let pingReplySessionIDs = Mutex<[String?]>([])
-            let standaloneGets = Mutex<[String?]>([])
+            let pingReplySessionIDs = Locked<[String?]>([])
+            let standaloneGets = Locked<[String?]>([])
             let (pingRepliedStream, pingRepliedContinuation) = AsyncStream<Void>.makeStream()
 
             KeyedStreamingURLProtocol.setHandler(key: key) { request in
@@ -3699,10 +3702,10 @@ struct HTTPClientNegotiationTests {
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
             let initPayload = try Self.response(1, result: Self.initializeResult)
-            let pingReplySessionIDs = Mutex<[String?]>([])
-            let getSessions = Mutex<[String?]>([])
-            let firstStreamStopped = Mutex(false)
-            let initAttempt = Mutex(0)
+            let pingReplySessionIDs = Locked<[String?]>([])
+            let getSessions = Locked<[String?]>([])
+            let firstStreamStopped = Locked(false)
+            let initAttempt = Locked(0)
             let (pingRepliedStream, pingRepliedContinuation) = AsyncStream<Void>.makeStream()
 
             KeyedStreamingURLProtocol.setHandler(key: key) { request in
@@ -3832,10 +3835,10 @@ struct HTTPClientNegotiationTests {
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
             let initPayload = try Self.response(1, result: Self.initializeResult)
-            let pingReplySessionIDs = Mutex<[String?]>([])
-            let getSessions = Mutex<[String?]>([])
-            let firstStreamStopped = Mutex(false)
-            let initAttempt = Mutex(0)
+            let pingReplySessionIDs = Locked<[String?]>([])
+            let getSessions = Locked<[String?]>([])
+            let firstStreamStopped = Locked(false)
+            let initAttempt = Locked(0)
             let (finishInitStream, finishInitContinuation) = AsyncStream<Void>.makeStream()
             let (modifierEnteredStream, modifierEnteredContinuation) = AsyncStream<Void>.makeStream()
             let (releaseModifierStream, releaseModifierContinuation) = AsyncStream<Void>.makeStream()
@@ -3978,10 +3981,10 @@ struct HTTPClientNegotiationTests {
             defer { KeyedStreamingURLProtocol.clearHandler(key: key) }
 
             let initPayload = try Self.response(1, result: Self.initializeResult)
-            let normalReplySessionIDs = Mutex<[String?]>([])
-            let getSessions = Mutex<[String?]>([])
-            let firstStreamStopped = Mutex(false)
-            let initAttempt = Mutex(0)
+            let normalReplySessionIDs = Locked<[String?]>([])
+            let getSessions = Locked<[String?]>([])
+            let firstStreamStopped = Locked(false)
+            let initAttempt = Locked(0)
             let (finishInitStream, finishInitContinuation) = AsyncStream<Void>.makeStream()
             let (modifierEnteredStream, modifierEnteredContinuation) = AsyncStream<Void>.makeStream()
             let (releaseModifierStream, releaseModifierContinuation) = AsyncStream<Void>.makeStream()
@@ -4144,10 +4147,10 @@ struct HTTPClientNegotiationTests {
 
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getModifierEntered = Mutex(false)
-            let getReceived = Mutex(false)
+            let getModifierEntered = Locked(false)
+            let getReceived = Locked(false)
             let connectFinished = Flag()
-            let events = Mutex<[String]>([])
+            let events = Locked<[String]>([])
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -4243,7 +4246,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let headersGate = AuthorizerGate()
-            let getArrived = Mutex(false)
+            let getArrived = Locked(false)
             let log = CapturingLogHandler(minimumLevel: .debug)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
@@ -4343,9 +4346,9 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getEntered = Mutex(false)
-            let initializedReplied = Mutex(false)
-            let dispatchSleepEntered = Mutex(false)
+            let getEntered = Locked(false)
+            let initializedReplied = Locked(false)
+            let dispatchSleepEntered = Locked(false)
             let dispatchSleepGate = HTTPClientTransport.SessionIDSignal()
             let log = CapturingLogHandler(minimumLevel: .debug)
 
@@ -4425,7 +4428,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getEntered = Mutex(false)
+            let getEntered = Locked(false)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -4780,7 +4783,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getEntered = Mutex(false)
+            let getEntered = Locked(false)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {
@@ -4823,7 +4826,7 @@ struct HTTPClientNegotiationTests {
         do {
             let key = UUID().uuidString
             let getGate = AuthorizerGate()
-            let getEntered = Mutex(false)
+            let getEntered = Locked(false)
 
             await IsolatedMockURLProtocol.setHandler(key: key) { request in
                 if request.httpMethod == "GET" {

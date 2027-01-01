@@ -220,7 +220,7 @@ struct ClientReceiveLoopTerminationTests {
 
         let context = try await client.send(Ping.request())
         try await transport.waitUntilSent(Ping.name)
-        let failure = MCPError.transportError(POSIXError(.ECONNRESET))
+        let failure = MCPError.transportError(Errno.connectionReset)
         await transport.finishStream(throwing: failure)
 
         let result = await outcome(within: Self.completionLimit) { try await context.value }
@@ -362,69 +362,72 @@ struct ClientReceiveLoopTerminationTests {
         await client.disconnect()
     }
 
-    @Test("A stdio input whose read fails fails the request in flight with the read error")
-    func stdioReadErrorFailsInFlightRequest() async throws {
-        // The client reads from a TCP socket, which the fake server resets: the client's next
-        // read fails with ECONNRESET. It writes to a pipe.
-        final class CloseOnce: Sendable {
-            private let closed = Mutex(false)
-            func claim() -> Bool {
-                closed.withLock {
-                    let was = $0
-                    $0 = true
-                    return !was
+    // LoopbackTCP uses POSIX sockets.
+    #if !os(Windows)
+        @Test("A stdio input whose read fails fails the request in flight with the read error")
+        func stdioReadErrorFailsInFlightRequest() async throws {
+            // The client reads from a TCP socket, which the fake server resets: the client's next
+            // read fails with ECONNRESET. It writes to a pipe.
+            final class CloseOnce: Sendable {
+                private let closed = Mutex(false)
+                func claim() -> Bool {
+                    closed.withLock {
+                        let was = $0
+                        $0 = true
+                        return !was
+                    }
                 }
             }
-        }
-        let (clientInput, serverOutput) = try LoopbackTCP.connectedPair()
-        let serverOutputClosed = CloseOnce()
-        defer {
-            _ = close(clientInput)
-            if serverOutputClosed.claim() {
-                _ = close(serverOutput)
-            }
-        }
-        let (serverInput, clientOutput) = try CloseOnExec.makePipe()
-        defer {
-            try? clientOutput.close()
-            try? serverInput.close()
-        }
-        let transport = StdioTransport(
-            input: FileDescriptor(rawValue: clientInput), output: clientOutput, logger: nil)
-        let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
-
-        // Answers initialize, reads notifications/initialized and the ping, then resets the
-        // connection. Its reads block, so it runs off the cooperative pool.
-        let server = Task {
-            try await offThreadPool {
-                let initialize = try Self.readLine(from: serverInput)
-                try FileDescriptor(rawValue: serverOutput).writeAll(
-                    try Self.initializeResponse(to: initialize) + Data("\n".utf8))
-                _ = try Self.readLine(from: serverInput)
-                _ = try Self.readLine(from: serverInput)
+            let (clientInput, serverOutput) = try LoopbackTCP.connectedPair()
+            let serverOutputClosed = CloseOnce()
+            defer {
+                _ = close(clientInput)
                 if serverOutputClosed.claim() {
-                    LoopbackTCP.reset(serverOutput)
+                    _ = close(serverOutput)
                 }
             }
-        }
+            let (serverInput, clientOutput) = try CloseOnExec.makePipe()
+            defer {
+                try? clientOutput.close()
+                try? serverInput.close()
+            }
+            let transport = StdioTransport(
+                input: FileDescriptor(rawValue: clientInput), output: clientOutput, logger: nil)
+            let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)
 
-        try await client.connect(transport: transport)
-        let context = try await client.send(Ping.request())
-        let served = await outcome(within: Self.completionLimit) { try await server.value }
-        #expect(!served.didTimeOut && served.error == nil, "the fake server didn't reset the connection")
+            // Answers initialize, reads notifications/initialized and the ping, then resets the
+            // connection. Its reads block, so it runs off the cooperative pool.
+            let server = Task {
+                try await offThreadPool {
+                    let initialize = try Self.readLine(from: serverInput)
+                    try FileDescriptor(rawValue: serverOutput).writeAll(
+                        try Self.initializeResponse(to: initialize) + Data("\n".utf8))
+                    _ = try Self.readLine(from: serverInput)
+                    _ = try Self.readLine(from: serverInput)
+                    if serverOutputClosed.claim() {
+                        LoopbackTCP.reset(serverOutput)
+                    }
+                }
+            }
 
-        let result = await outcome(within: Self.completionLimit) { try await context.value }
-        #expect(!result.didTimeOut, "the request never completed after the read failed")
-        // Before the fix the read error ended the stream as end of file: connectionClosed.
-        guard case .transportError(let error) = result.mcpError else {
-            Issue.record("Expected transportError(ECONNRESET), got \(result)")
+            try await client.connect(transport: transport)
+            let context = try await client.send(Ping.request())
+            let served = await outcome(within: Self.completionLimit) { try await server.value }
+            #expect(!served.didTimeOut && served.error == nil, "the fake server didn't reset the connection")
+
+            let result = await outcome(within: Self.completionLimit) { try await context.value }
+            #expect(!result.didTimeOut, "the request never completed after the read failed")
+            // Before the fix the read error ended the stream as end of file: connectionClosed.
+            guard case .transportError(let error) = result.mcpError else {
+                Issue.record("Expected transportError(ECONNRESET), got \(result)")
+                await client.disconnect()
+                return
+            }
+            #expect(error as? Errno == .connectionReset)
+
             await client.disconnect()
-            return
         }
-        #expect(error as? Errno == .connectionReset)
-
-        await client.disconnect()
-    }
+    #endif
 
     @Test("An in-memory peer disconnecting fails the request in flight")
     func inMemoryPeerDisconnectFailsInFlightRequest() async throws {
