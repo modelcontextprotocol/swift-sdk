@@ -1149,7 +1149,44 @@ struct StatelessTaskServerTests {
         #expect(done["statusMessage"]?.stringValue?.contains("nope") == true)
     }
 
-    #if HTTPClient || !canImport(FoundationNetworking)
+    private struct TaskBridgedURLError: CustomNSError, LocalizedError, Sendable {
+        static var errorDomain: String { "NSURLErrorDomain" }
+        let errorCode: Int
+        let failingURL: URL
+        let localizedMessage: String?
+
+        var errorUserInfo: [String: Any] {
+            var info: [String: Any] = [
+                "NSErrorFailingURLKey": failingURL,
+                "NSErrorFailingURLStringKey": failingURL.absoluteString,
+            ]
+            if let localizedMessage { info[NSLocalizedDescriptionKey] = localizedMessage }
+            return info
+        }
+
+        var errorDescription: String? { localizedMessage }
+    }
+
+    private static func makeTaskURLError(code: Int, url: URL, localizedMessage: String? = nil) -> any Swift.Error {
+        #if HTTPClient || !canImport(FoundationNetworking)
+            var userInfo: [String: Any] = [
+                NSURLErrorFailingURLErrorKey: url,
+                NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+            ]
+            if let localizedMessage {
+                userInfo[NSLocalizedDescriptionKey] = localizedMessage
+            }
+            let urlCode: URLError.Code = switch code {
+            case -1001: .timedOut
+            case -1004: .cannotConnectToHost
+            default: .unknown
+            }
+            return URLError(urlCode, userInfo: userInfo)
+        #else
+            return TaskBridgedURLError(errorCode: code, failingURL: url, localizedMessage: localizedMessage)
+        #endif
+    }
+
     @Test("A task failing with transportError(URLError) omits the failing URL from statusMessage")
     func transportErrorStatusMessageOmitsURL() async throws {
         let manager = TaskManager()
@@ -1161,13 +1198,7 @@ struct StatelessTaskServerTests {
         await server.setHandler(for: CallTool.self) { _, handlerContext in
             try await handlerContext.runAsTask { _ in
                 let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
-                let urlError = URLError(
-                    .cannotConnectToHost,
-                    userInfo: [
-                        NSURLErrorFailingURLErrorKey: upstreamURL,
-                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
-                    ]
-                )
+                let urlError = Self.makeTaskURLError(code: -1004, url: upstreamURL)
                 throw MCPError.transportError(urlError)
             }
         }
@@ -1190,7 +1221,7 @@ struct StatelessTaskServerTests {
         }
         #expect(task["status"] == "failed")
         let statusMessage = try #require(task["statusMessage"]?.stringValue)
-        #expect(statusMessage == "Transport error: URLError(code: \(URLError.cannotConnectToHost.rawValue))")
+        #expect(statusMessage == "Transport error: URLError(code: -1004)")
         #expect(!statusMessage.contains("internal.example.com"))
         #expect(!statusMessage.contains("pass-secret"))
         #expect(!statusMessage.contains("query-secret"))
@@ -1214,23 +1245,20 @@ struct StatelessTaskServerTests {
         await server.setHandler(for: CallTool.self) { params, handlerContext in
             try await handlerContext.runAsTask { _ in
                 let upstreamURL = URL(string: "https://user:pass-secret@internal.example.com/v1?k=query-secret")!
-                let urlError = URLError(
-                    .timedOut,
-                    userInfo: [
-                        NSURLErrorFailingURLErrorKey: upstreamURL,
-                        NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
-                        NSLocalizedDescriptionKey: "timed out calling \(upstreamURL.absoluteString)",
-                    ]
+                let urlError = Self.makeTaskURLError(
+                    code: -1001,
+                    url: upstreamURL,
+                    localizedMessage: "timed out calling \(upstreamURL.absoluteString)"
                 )
                 switch params.name {
                 case "urlerr", "inlineerr":
                     throw urlError
                 case "nserr":
                     throw NSError(
-                        domain: NSURLErrorDomain,
-                        code: URLError.cannotFindHost.rawValue,
+                        domain: "NSURLErrorDomain",
+                        code: -1003,
                         userInfo: [
-                            NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+                            "NSErrorFailingURLStringKey": upstreamURL.absoluteString,
                             NSLocalizedDescriptionKey: "cannot find \(upstreamURL.absoluteString)",
                         ]
                     )
@@ -1256,9 +1284,9 @@ struct StatelessTaskServerTests {
         defer { Task { await wire.stop() } }
 
         let taskCases: [(Int, String, String)] = [
-            (1, "urlerr", "Internal error: URLError(code: \(URLError.timedOut.rawValue))"),
-            (3, "nserr", "Internal error: URLError(code: \(URLError.cannotFindHost.rawValue))"),
-            (5, "decodeerr", "Internal error: ResultDecodingError(Demo.Result): URLError(code: \(URLError.timedOut.rawValue))"),
+            (1, "urlerr", "Internal error: URLError(code: -1001)"),
+            (3, "nserr", "Internal error: URLError(code: -1003)"),
+            (5, "decodeerr", "Internal error: ResultDecodingError(Demo.Result): URLError(code: -1001)"),
             (7, "oautherr", "Internal error: OAuthAuthorizationError(code: authorizationServerMetadataDiscoveryFailed)"),
             (9, "carderr", "Internal error: ServerCardError(insecureURL)"),
         ]
@@ -1295,12 +1323,11 @@ struct StatelessTaskServerTests {
         )
         let inlineErr = try #require(inlineReply.first?.objectValue?["error"]?.objectValue)
         let inlineMessage = try #require(inlineErr["message"]?.stringValue)
-        #expect(inlineMessage == "Internal error: URLError(code: \(URLError.timedOut.rawValue))")
+        #expect(inlineMessage == "Internal error: URLError(code: -1001)")
         #expect(!inlineMessage.contains("internal.example.com"))
         #expect(!inlineMessage.contains("pass-secret"))
         #expect(!inlineMessage.contains("query-secret"))
     }
-    #endif
 
     @Test("Without a principal hook only the overall limit applies")
     func noPrincipalLimit() async throws {

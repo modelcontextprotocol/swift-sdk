@@ -316,6 +316,24 @@ struct ClientRetryTests {
             #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
         #endif
         #expect(!RetryPolicy.isTransientError(Errno.permissionDenied))
+
+        // CustomNSError in NSURLErrorDomain (matches Linux FoundationNetworking.URLError when HTTPClient is disabled).
+        struct BridgedURLError: CustomNSError {
+            static var errorDomain: String { "NSURLErrorDomain" }
+            let errorCode: Int
+        }
+        struct OtherDomainError: CustomNSError {
+            static var errorDomain: String { "com.example.other" }
+            let errorCode: Int
+        }
+        for code in [-1001, -1003, -1004, -1005, -1006, -1009] {
+            let bridged = BridgedURLError(errorCode: code)
+            #expect(RetryPolicy.isTransientError(bridged), "Bridged NSURLError \(code)")
+            #expect(RetryPolicy.isTransientError(MCPError.transportError(bridged)), "Wrapped bridged NSURLError \(code)")
+        }
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: -1000)))
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: -999)))
+        #expect(!RetryPolicy.isTransientError(OtherDomainError(errorCode: -1001)))
     }
 
     // MARK: - RFC 9110 Retry-After Parsing & Backoff Math

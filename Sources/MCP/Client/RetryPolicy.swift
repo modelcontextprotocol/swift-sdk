@@ -338,6 +338,14 @@ extension RetryPolicy {
                 }
             }
         #endif
+        if let custom = current as? any CustomNSError,
+            type(of: custom).errorDomain == "NSURLErrorDomain"
+        {
+            // ABI-stable NSURLError codes: timedOut (-1001), cannotFindHost (-1003),
+            // cannotConnectToHost (-1004), networkConnectionLost (-1005),
+            // dnsLookupFailed (-1006), notConnectedToInternet (-1009).
+            return [-1001, -1003, -1004, -1005, -1006, -1009].contains(custom.errorCode)
+        }
         if let errno = current as? Errno {
             return errno == .resourceTemporarilyUnavailable
                 || errno == .interrupted

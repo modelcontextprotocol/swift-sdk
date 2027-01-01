@@ -559,6 +559,25 @@ enum LogRedaction {
                     return "URLError(code: \(urlError.code.rawValue))"
                 }
             #endif
+            if let custom = error as? any CustomNSError,
+                type(of: custom).errorDomain == "NSURLErrorDomain"
+            {
+                let userInfo = custom.errorUserInfo
+                if let failingURL = userInfo["NSErrorFailingURLKey"] as? URL {
+                    return "URLError(code: \(custom.errorCode), url: \(url(failingURL)))"
+                }
+                if let failureURLString = userInfo["NSErrorFailingURLStringKey"] as? String,
+                    !failureURLString.isEmpty
+                {
+                    return "URLError(code: \(custom.errorCode), url: \(urlString(failureURLString)))"
+                }
+                if let detail = userInfo[NSLocalizedDescriptionKey] as? String,
+                    detail.hasPrefix("OAuth HTTP ")
+                {
+                    return "URLError(code: \(custom.errorCode), \(peerText(detail, limit: 256)))"
+                }
+                return "URLError(code: \(custom.errorCode))"
+            }
             #if canImport(Security)
                 if let storageError = error as? KeychainOAuthTokenStorage.StorageError {
                     return peerText(storageError.description, limit: 512)
