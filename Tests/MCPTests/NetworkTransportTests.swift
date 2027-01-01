@@ -2793,16 +2793,19 @@ import Testing
             }
 
             // Case 2: reconnect dials fail and a subsequent retry backoff exhausts connectTimeout.
+            // Keep connectTimeout well above the 1 ms initial backoff so concurrent CI scheduling
+            // stalls cannot exhaust the budget before the first reconnect dial runs, while the
+            // multiplied retry backoff (15-30 s) reliably hits connectTimeout.
             do {
                 let (transport, made) = Self.dialing(
                     { index in index == 0 ? [.ready] : [.failed(.posix(.ECONNREFUSED))] },
-                    connectTimeout: .milliseconds(150),
+                    connectTimeout: .seconds(1),
                     reconnection: .init(
                         isEnabled: true,
                         maximumAttempts: 5,
-                        initialDelay: .milliseconds(10),
-                        maximumDelay: .seconds(10),
-                        multiplier: 1000.0))
+                        initialDelay: .milliseconds(1),
+                        maximumDelay: .seconds(30),
+                        multiplier: 100_000.0))
                 let first = try #require(made.latest)
                 first.holdReceivesUntilCancelled()
                 let stream = await transport.receive()
@@ -2853,14 +2856,16 @@ import Testing
 
         @Test("Reconnect dial timing out without waiting error falls back to ETIMEDOUT", .timeLimit(.minutes(2)))
         func testReconnectDialTimeoutWithoutWaitingErrorFallsBackToETIMEDOUT() async throws {
+            // Use `initialDelay: .zero` so reconnect enters the dial immediately instead of
+            // racing a short initial backoff sleep against `connectTimeout` under CI load.
             let (transport, made) = Self.dialing(
                 { index in index == 0 ? [.ready] : [.preparing] },
                 connectTimeout: .milliseconds(80),
                 reconnection: .init(
                     isEnabled: true,
                     maximumAttempts: 3,
-                    initialDelay: .milliseconds(10),
-                    maximumDelay: .milliseconds(10),
+                    initialDelay: .zero,
+                    maximumDelay: .zero,
                     multiplier: 1.0))
             let first = try #require(made.latest)
             first.holdReceivesUntilCancelled()
@@ -2879,6 +2884,7 @@ import Testing
             }
             #expect((underlying as? NWError) == .posix(.ETIMEDOUT))
             #expect(made.count == 2)
+            #expect(await transport.reconnectBackoffCount == 0)
             await transport.disconnect()
         }
 

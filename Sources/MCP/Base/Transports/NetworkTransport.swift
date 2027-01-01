@@ -1238,11 +1238,13 @@ import Logging
         ) async -> (any NetworkConnectionProtocol)? {
             do {
                 let firstDelay = plan.reconnection.jitteredBackoffDelay(forAttempt: 1)
-                await noteReconnectBackoff(on: weakSelf)
-                try await sleepForReconnect(firstDelay, until: plan.deadline)
-                guard !Task.isCancelled else { return nil }
-                guard ContinuousClock.now < plan.deadline else {
-                    throw await giveUpReconnect(lastError: plan.initialError, on: weakSelf)
+                if firstDelay > .zero {
+                    await noteReconnectBackoff(on: weakSelf)
+                    try await sleepForReconnect(firstDelay, until: plan.deadline)
+                    guard !Task.isCancelled else { return nil }
+                    guard ContinuousClock.now < plan.deadline else {
+                        throw await giveUpReconnect(lastError: plan.initialError, on: weakSelf)
+                    }
                 }
 
                 try await runDialLoop(
