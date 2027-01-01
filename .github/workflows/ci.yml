@@ -218,7 +218,7 @@ jobs:
   # The job has only read access and no token.
   windows-build:
     name: Windows Build
-    uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@87329d126a6992483ba89aabefa1eaef1e5b0aad
+    uses: swiftlang/github-workflows/.github/workflows/swift_package_test.yml@e8b910942e79fb2c0654a87804d8f16e2304285c
     with:
       enable_linux_checks: false
       enable_windows_checks: true
