@@ -58,8 +58,18 @@ dialects' `definitions`, `dependencies`, `additionalItems` and array-form `items
 engines that support them, but an `$id` below them, or below a pointer target, does not count as
 declaring a URI: a 2020-12 engine sees no resource there and would fetch it. A network-path
 reference (`//host/...`) without an absolute base (none, or only a relative `$id`) counts as a
-network URI. Engine-defined reasons and messages are cut and stripped of hidden characters
-before they reach a log or a tool error.
+network URI. Engine-defined reasons and messages are stripped of hidden characters and
+limited by retained Unicode scalars before they reach a log or a tool error.
+
+An empty reference names the current document (RFC 3986 section 4.4). Only the exact bundled
+2020-12 document URIs receive the meta-schema exception. Scheme and host comparisons ignore
+case, while paths retain their case. A scheme inferred for a network-path `$id` without an
+absolute base serves only to check references below it. That subtree cannot declare resources.
+
+Successful completed calls with an output schema require structured content. On object-only
+revisions, omission is allowed only if the schema's top-level `type` explicitly excludes
+objects. The SDK leaves `$ref` and composition to the engine. A missing type alone gives no
+evidence that objects are excluded.
 
 ## Engine contract
 
