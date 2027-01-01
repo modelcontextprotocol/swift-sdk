@@ -391,6 +391,20 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == true)
     }
 
+    @Test("Diagnostic limits count retained Unicode scalars and stop at the first extra one")
+    func diagnosticScalarLimits() {
+        let hidden = "\u{0}\u{7F}\u{85}\u{9F}\u{061C}\u{200E}\u{2028}\u{2029}\u{202E}\u{2069}\u{FFFF}"
+        #expect(ToolSchemaChecks.modelText("a" + hidden + "b" + hidden, limit: 2) == "ab")
+        #expect(ToolSchemaChecks.modelText("a" + hidden + "bc", limit: 2) == "ab...")
+        #expect(ToolSchemaChecks.modelText("文🧪", limit: 2) == "文🧪")
+        let long = "x" + String(repeating: "\u{301}", count: 100_000)
+        #expect(ToolSchemaChecks.modelText(long, limit: 2) == "x\u{301}...")
+        let reason = JSONSchemaValidationError.Reason(rawValue: hidden + long)
+        #expect(reason.logText == "x" + String(repeating: "\u{301}", count: 63) + "...")
+        let error = JSONSchemaValidationError(.invalidSchema, long)
+        #expect(error.logText.unicodeScalars.count == 512 + 3)
+    }
+
     @Test("An engine's own reason is cut and stripped before it is logged or shown")
     func engineDefinedReasonIsSanitized() async throws {
         let forged = JSONSchemaValidationError.Reason(rawValue: "spent\u{1B}[2J\n\u{2028}forged entry" + String(repeating: "x", count: 100))

@@ -115,7 +115,7 @@ extension JSONSchemaValidationError.Reason {
 
 extension JSONSchemaValidationError {
     /// The reason and the details for logs, stripped of hidden characters and cut.
-    var logText: String { ToolSchemaChecks.modelText(description, limit: 512) }
+    var logText: String { ToolSchemaChecks.modelText(reason.logText, ": ", message, limit: 512) }
 }
 
 /// A schema that cannot be used, or a check that cannot finish.
@@ -414,21 +414,22 @@ struct ToolSchemaChecks: Sendable {
         return nil
     }
 
-    /// Text shown to the model or logged: C0 and C1 controls, bidirectional controls,
-    /// line and paragraph separators and noncharacters dropped, length capped.
-    static func modelText(_ text: String, limit: Int = 200) -> String {
-        let kept = String(String.UnicodeScalarView(text.unicodeScalars.filter { !isHidden($0) }))
-        return kept.count > limit ? String(kept.prefix(limit)) + "..." : kept
-    }
-
-    /// Characters that change how text reads without being visible.
-    private static func isHidden(_ scalar: Unicode.Scalar) -> Bool {
-        switch scalar.value {
-        case 0...0x1F, 0x7F...0x9F: return true  // C0, DEL, C1
-        case 0x061C, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return true  // bidi controls
-        case 0x2028, 0x2029: return true  // line and paragraph separators
-        default: return scalar.properties.isNoncharacterCodePoint
+    /// Keep at most `limit` visible scalars, even when many form one grapheme.
+    /// Read the parts separately so a long engine message needs no intermediate copy.
+    static func modelText(_ parts: String..., limit: Int = 200) -> String {
+        var kept = String.UnicodeScalarView()
+        var remaining = limit
+        for part in parts {
+            for scalar in part.unicodeScalars {
+                if LogRedaction.isDisallowedDisplayScalar(scalar) || scalar.properties.isNoncharacterCodePoint {
+                    continue
+                }
+                guard remaining > 0 else { return String(kept) + "..." }
+                kept.append(scalar)
+                remaining -= 1
+            }
         }
+        return String(kept)
     }
 
     /// The outcome of checking a call's arguments.
