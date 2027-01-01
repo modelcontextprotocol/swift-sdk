@@ -326,15 +326,15 @@ extension Server.HandlerContext {
     ///   - message: The message to display to the user.
     ///   - url: The URL to direct the user to.
     ///   - elicitationID: Unique identifier for this elicitation. Required by 2025-11-25, the
-    ///     only version this method sends at, so pass a non-empty ID: an empty string is
-    ///     left out of the request.
+    ///     only version this method sends at: an empty ID throws ``MCPError/invalidParams(_:)``.
     ///   - meta: Optional request metadata.
     /// - Returns: The elicitation result containing the user's action.
     /// - Throws: ``MCPError/requestFinished`` after the handler returned; `CancellationError`
     ///   after the request was cancelled; ``MCPError/notConnected`` when the server is not
     ///   connected or the context was created without a server; ``MCPError/invalidRequest(_:)``
-    ///   at 2026-07-28; ``MCPError/methodNotFound(_:)`` in strict mode when the client did not
-    ///   declare URL elicitation.
+    ///   at 2026-07-28; ``MCPError/invalidParams(_:)`` when `elicitationID` is empty;
+    ///   ``MCPError/methodNotFound(_:)`` in strict mode when the client did not declare URL
+    ///   elicitation.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
     public func requestElicitation(
         message: String,

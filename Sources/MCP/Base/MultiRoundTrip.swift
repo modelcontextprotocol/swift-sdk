@@ -67,9 +67,9 @@ public enum InputRequest: Hashable, Sendable {
     /// - Parameters:
     ///   - message: The prompt explaining why the user should visit `url`.
     ///   - url: The external URL for the user to visit.
-    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). Pass
-    ///     `""` to leave `elicitationId` out of the request, as 2026-07-28 requires; an
-    ///     empty ID is left out at every protocol version.
+    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). It is left
+    ///     out at 2026-07-28, which removed it; at 2025-11-25 an empty ID is replaced with a
+    ///     generated one.
     ///   - meta: Optional request metadata.
     /// - Returns: An ``elicitation(_:)`` input request configured for URL mode.
     /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
@@ -316,6 +316,22 @@ public enum InputRequirement: Hashable, Sendable {
         case .requests(let requests, _): return .requests(requests, requestState: state)
         case .requestState: return .requestState(state)
         }
+    }
+
+    /// The requirement as 2026-07-28 sends it: see ``InputRequest/shapedForStateless``.
+    var shapedForStateless: InputRequirement {
+        guard case .requests(let requests, let state) = self else { return self }
+        return .requests(requests.mapValues(\.shapedForStateless), requestState: state)
+    }
+}
+
+extension InputRequest {
+    /// The request as 2026-07-28 sends it. That revision removed `elicitationId`
+    /// from URL-mode elicitations, so an ID is cleared and left out.
+    var shapedForStateless: InputRequest {
+        guard case .elicitation(.url(var url)) = self, !url.elicitationID.isEmpty else { return self }
+        url.elicitationID = ""
+        return .elicitation(.url(url))
     }
 }
 

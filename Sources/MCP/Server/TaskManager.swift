@@ -192,7 +192,7 @@ public struct TaskRecord: Hashable, Codable, Sendable {
             guard detailed else { return snapshot }
             switch status {
             case .inputRequired where !inputRequests.isEmpty:
-                snapshot.inputRequests = inputRequests
+                snapshot.inputRequests = inputRequests.mapValues(\.shapedForStateless)
             case .completed:
                 snapshot.result = result.map(Self.completeResult)
             case .failed:
@@ -1890,9 +1890,9 @@ public struct TaskContext: Sendable {
     /// - Parameters:
     ///   - message: The message to display to the user.
     ///   - url: The URL to direct the user to.
-    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). Pass
-    ///     `""` to leave `elicitationId` out of the request, as 2026-07-28 requires; an
-    ///     empty ID is left out at every protocol version.
+    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). It is left
+    ///     out at 2026-07-28, which removed it; at 2025-11-25 an empty ID is replaced with a
+    ///     generated one.
     ///   - meta: Optional request metadata.
     /// - Returns: The elicitation result containing the user's action.
     /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when

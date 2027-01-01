@@ -200,10 +200,9 @@ public enum CreateElicitation: Method {
         /// - Parameters:
         ///   - message: The message displayed to the user describing the request.
         ///   - url: The URL for the user to visit.
-        ///   - elicitationID: The unique identifier for this elicitation (2025-11-25).
-        ///     `""` leaves `elicitationId` out of the
-        ///     request, as 2026-07-28 requires; an empty ID is left out at every
-        ///     protocol version.
+        ///   - elicitationID: The unique identifier for this elicitation, required by
+        ///     2025-11-25 and removed by 2026-07-28. `""` is left out when encoding; the
+        ///     server also leaves any ID out at 2026-07-28.
         ///   - meta: Optional request metadata.
         /// - Returns: URL-mode ``CreateElicitation/Parameters``.
         /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
@@ -382,9 +381,9 @@ public enum CreateElicitation: Method {
             /// - Parameters:
             ///   - message: The message displayed to the user describing the request.
             ///   - url: The URL for the user to visit.
-            ///   - elicitationID: The unique identifier for this elicitation (2025-11-25).
-            ///     `""` leaves `elicitationId` out of the request, as 2026-07-28
-            ///     requires; an empty ID is left out at every protocol version.
+            ///   - elicitationID: The unique identifier for this elicitation, required by
+            ///     2025-11-25 and removed by 2026-07-28. `""` is left out when encoding; the
+            ///     server also leaves any ID out at 2026-07-28.
             ///   - meta: Optional request metadata.
             public init(
                 message: String,
@@ -578,9 +577,7 @@ public enum CreateElicitation: Method {
 
 extension CreateElicitation.Parameters: Codable {
     private enum CodingKeys: String, CodingKey {
-        case mode, message, requestedSchema, url
-        case elicitationID = "elicitationId"
-        case meta = "_meta"
+        case mode
     }
 
     public init(from decoder: Decoder) throws {
@@ -606,11 +603,7 @@ extension CreateElicitation.Parameters: Codable {
         case .url(let params):
             try params.encode(to: encoder)
         case .form(let params):
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(params.message, forKey: .message)
-            try container.encodeIfPresent(params.mode, forKey: .mode)
-            try container.encodeIfPresent(params.requestedSchema, forKey: .requestedSchema)
-            try container.encodeIfPresent(params.meta, forKey: .meta)
+            try params.encode(to: encoder)
         }
     }
 }
