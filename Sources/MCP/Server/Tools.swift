@@ -19,7 +19,12 @@ public struct Tool: Hashable, Codable, Sendable {
     public var title: String?
     /// The tool description
     public var description: String?
-    /// The tool input schema
+    /// The tool input schema.
+    ///
+    /// It must be a JSON Schema object with `"type": "object"`, as the
+    /// specification requires. A server that lists a tool with any other
+    /// value, such as `nil` or `[:]`, logs a warning once for the tool and
+    /// still lists it.
     public var inputSchema: Value
     /// Optional set of sized icons that the client can display in a user interface
     public var icons: [Icon]?
@@ -415,12 +420,36 @@ extension Tool {
     }
 }
 
-/// Tool names that were logged as invalid or duplicate, so that each is
-/// logged once. Kept to `limit` names: a server that makes up names cannot
-/// make the set grow without bound.
+// MARK: - Tool input schemas
+
+extension Tool {
+    /// Why `schema` is not an input schema the specification allows, or `nil`.
+    ///
+    /// The specification (2025-11-25 and 2026-07-28) requires `inputSchema`
+    /// to be a JSON Schema object with `"type": "object"`. A `Value` that
+    /// compiles, such as `nil` (`Value.null`), `[:]` or `["type": "string"]`,
+    /// lists a tool that strict clients reject, so the server logs a warning.
+    /// It still lists the tool.
+    static func inputSchemaProblem(_ schema: Value?) -> String? {
+        guard let schema else { return "the tool has no inputSchema" }
+        guard let object = schema.objectValue else { return "inputSchema is not a JSON object" }
+        guard object["type"] == .string("object") else {
+            return #"inputSchema does not have "type": "object""#
+        }
+        return nil
+    }
+}
+
+/// Tool names that were logged as invalid or duplicate (SEP-986), and tools
+/// whose `inputSchema` was logged as invalid, so that each is logged once.
+/// Each kind is kept to `limit` entries, in its own set: a server that makes
+/// up names cannot make a set grow without bound, and SEP-986 name warnings
+/// (a SHOULD) cannot use up the budget of `inputSchema` warnings (a MUST).
 struct ToolNameWarnings: Sendable {
     /// Bounded keys of the logged names (see `key(_:_:)`).
     private(set) var logged: Set<String> = []
+    /// Bounded keys of the tools logged for their `inputSchema`.
+    private(set) var loggedInputSchemas: Set<String> = []
     private let limit = 1000
 
     /// The warnings for `names` not logged before: one for each name with the
@@ -446,8 +475,28 @@ struct ToolNameWarnings: Sendable {
         return result
     }
 
+    /// The warnings for tools whose input schema the specification does not
+    /// allow, each tool name logged once.
+    mutating func inputSchemaWarnings(for tools: [(name: String, schema: Value?)]) -> [(name: String, problem: String)] {
+        var result: [(name: String, problem: String)] = []
+        for (name, schema) in tools {
+            // The check is cheap; only a tool with a problem builds a key.
+            guard let problem = Tool.inputSchemaProblem(schema) else { continue }
+            let key = Self.key("inputSchema", name)
+            if canRecord(key, in: loggedInputSchemas) {
+                loggedInputSchemas.insert(key)
+                result.append((name, problem))
+            }
+        }
+        return result
+    }
+
     private func canRecord(_ key: String) -> Bool {
-        logged.count < limit && !logged.contains(key)
+        canRecord(key, in: logged)
+    }
+
+    private func canRecord(_ key: String, in set: Set<String>) -> Bool {
+        set.count < limit && !set.contains(key)
     }
 
     /// The key of `name` for `kind`: the name itself when it is short, and a

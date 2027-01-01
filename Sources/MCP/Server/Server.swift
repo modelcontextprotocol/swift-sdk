@@ -820,7 +820,7 @@ public actor Server {
     private var undeclaredCapabilityMethods: Set<String> = []
     /// Tool names logged as invalid or duplicate (SEP-986).
     private var toolNameWarnings = ToolNameWarnings()
-    /// The `toolRegistry.generation` already checked for SEP-986 tool-name warnings on this connection.
+    /// The `toolRegistry.generation` already checked for SEP-986 tool-name and `inputSchema` warnings on this connection.
     private var warnedToolRegistryGeneration: UInt64?
 
     /// Runs and keeps tasks; set by ``serveTasks(with:)``.
@@ -5746,13 +5746,14 @@ public actor Server {
             if let cached = toolRegistry.cachedListResult(for: cacheKey) {
                 resultData = cached
             } else {
-                let needsNameWarning = warnedToolRegistryGeneration != currentGeneration
+                let needsListWarning = warnedToolRegistryGeneration != currentGeneration
                 let checkRegistryHeaders = policy.dropInvalidHeaderTools && toolRegistry.hasAnyHeaderAnnotations
                 let tools = postProcessListedTools(
                     toolRegistry.orderedEntries,
                     policy: policy,
-                    warnNames: needsNameWarning,
+                    warnTools: needsListWarning,
                     name: { $0.tool.name },
+                    inputSchema: { $0.tool.inputSchema },
                     hasInvalidHeader: { entry in
                         guard checkRegistryHeaders, case .invalid = entry.toolInfo.headers else { return nil }
                         return Self.invalidHeaderError(in: entry.tool.inputSchema)
@@ -5760,7 +5761,7 @@ public actor Server {
                     hasExecution: { $0.tool.execution != nil },
                     clearingExecution: { $0.tool.execution = nil }
                 ).items.map(\.tool)
-                if needsNameWarning {
+                if needsListWarning {
                     warnedToolRegistryGeneration = currentGeneration
                 }
                 let result = ListTools.Result(tools: tools)
@@ -5788,6 +5789,7 @@ public actor Server {
             result.tools,
             policy: policy,
             name: \.name,
+            inputSchema: \.inputSchema,
             hasInvalidHeader: { Self.invalidHeaderError(in: $0.inputSchema) },
             hasExecution: { $0.execution != nil },
             clearingExecution: { $0.execution = nil })
@@ -5835,21 +5837,32 @@ public actor Server {
             ])
     }
 
-    /// Applies every `tools/list` post-processing rule (SEP-986 name warnings, SEP-2243
-    /// invalid `x-mcp-header` filtering on stateless requests, and `execution` stripping
-    /// outside 2025-11-25) through one shared helper across typed, cached-registry, and
-    /// `Value`-based paths.
+    /// Applies every `tools/list` post-processing rule (SEP-986 name warnings, `inputSchema`
+    /// warnings, SEP-2243 invalid `x-mcp-header` filtering on stateless requests, and
+    /// `execution` stripping outside 2025-11-25) through one shared helper across typed,
+    /// cached-registry, and `Value`-based paths. `warnTools` gates both kinds of warning.
     private func postProcessListedTools<Element>(
         _ items: [Element],
         policy: ListToolsPostProcessing,
-        warnNames: Bool = true,
+        warnTools: Bool = true,
         name: (Element) -> String?,
+        inputSchema: (Element) -> Value?,
         hasInvalidHeader: (Element) -> (any Swift.Error)?,
         hasExecution: (Element) -> Bool,
         clearingExecution: (inout Element) -> Void
     ) -> (items: [Element], modified: Bool) {
-        if warnNames {
+        if warnTools {
             warnAboutToolNames(in: items.compactMap(name))
+            // Only tools with a schema problem are collected; a compliant
+            // list builds an empty array, which does not allocate.
+            let invalidSchemas: [(name: String, schema: Value?)] = items.compactMap { item in
+                let schema = inputSchema(item)
+                guard Tool.inputSchemaProblem(schema) != nil, let toolName = name(item) else { return nil }
+                return (toolName, schema)
+            }
+            if !invalidSchemas.isEmpty {
+                warnAboutInputSchemas(in: invalidSchemas)
+            }
         }
         var result = items
         var modified = false
@@ -5892,6 +5905,7 @@ public actor Server {
             tools,
             policy: policy,
             name: { $0.objectValue?[Tool.CodingKeys.name.rawValue]?.stringValue },
+            inputSchema: { $0.objectValue?[Tool.CodingKeys.inputSchema.rawValue] },
             hasInvalidHeader: { tool in
                 Self.invalidHeaderError(
                     in: tool.objectValue?[Tool.CodingKeys.inputSchema.rawValue] ?? .null)
@@ -5914,6 +5928,16 @@ public actor Server {
         for (name, problem) in toolNameWarnings.warnings(for: names, checkDuplicates: true) {
             logger?.warning(
                 "Tool name does not follow the specification (SEP-986): \(problem)",
+                metadata: ["tool": "\(LogRedaction.peerText(name))"])
+        }
+    }
+
+    /// Logs the tools in a `tools/list` result whose `inputSchema` is not a
+    /// JSON Schema object with `"type": "object"`, each once. The result is sent unchanged.
+    private func warnAboutInputSchemas(in tools: [(name: String, schema: Value?)]) {
+        for (name, problem) in toolNameWarnings.inputSchemaWarnings(for: tools) {
+            logger?.warning(
+                "Tool inputSchema does not follow the specification: \(problem)",
                 metadata: ["tool": "\(LogRedaction.peerText(name))"])
         }
     }
