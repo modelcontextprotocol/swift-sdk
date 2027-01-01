@@ -173,13 +173,66 @@ struct ToolSchemaValidationTests {
         #expect(ran.withLock { $0 } == false)
     }
 
+    private func refused(_ schema: Value) -> Bool {
+        do { try SchemaPrecheck.check(schema); return false } catch { return error.reason == .unresolvedReference }
+    }
+
+    @Test("Only a real base can establish a network resource")
+    func resourceIdentityRequiresARealBase() throws {
+        for keyword in ["$ref", "$dynamicRef"] {
+            #expect(refused([
+                "$defs": ["a": ["$id": "//example.invalid/a"]],
+                keyword: "https://example.invalid/a",
+            ]))
+            #expect(refused([
+                "$id": "//example.invalid/root/",
+                "$defs": ["a": ["$id": "a"]],
+                keyword: "https://example.invalid/root/a",
+            ]))
+            #expect(refused([
+                "$id": "local", "$defs": ["a": ["$id": "//example.invalid/root/", keyword: "child"]],
+            ]))
+            // With a real base the resource inherits a known scheme (RFC 3986 section 5.2).
+            try SchemaPrecheck.check([
+                "$id": "https://example.invalid/root",
+                "$defs": ["a": ["$id": "//example.invalid/a"]],
+                keyword: "https://example.invalid/a",
+            ])
+        }
+    }
+
+    @Test("The bundled 2020-12 documents match exactly apart from scheme, host and fragment")
+    func bundledMetaSchemas() throws {
+        let base = "https://json-schema.org/draft/2020-12/"
+        for name in [
+            "schema", "meta/core", "meta/applicator", "meta/unevaluated", "meta/validation",
+            "meta/meta-data", "meta/format-annotation", "meta/format-assertion", "meta/content",
+        ] {
+            try SchemaPrecheck.check(["$ref": .string(base + name)])
+        }
+        try SchemaPrecheck.check(["$ref": "HTTPS://JSON-SCHEMA.ORG/draft/2020-12/schema#meta"])
+        for name in ["other", "../other", "SCHEMA", "schema?query", "meta/core/"] {
+            #expect(refused(["$ref": .string(base + name)]))
+        }
+        #expect(refused(["$ref": " \tHTTPS://example.invalid/schema "]))
+        #expect(refused(["$dynamicRef": "\u{1F}//example.invalid/schema\n"]))
+    }
+
+    @Test("An empty reference identifies its enclosing resource")
+    func emptyReferenceUsesCurrentBase() throws {
+        for reference in ["", "#"] {
+            try SchemaPrecheck.check(["$id": "https://example.invalid/root", "$ref": .string(reference)])
+            try SchemaPrecheck.check([
+                "$id": "https://example.invalid/root",
+                "$defs": ["a": ["$id": "relative", "$dynamicRef": .string(reference)]],
+            ])
+        }
+    }
+
     @Test("The pre-check refuses only references that would need fetching")
     func sdkRefusesOnlyReferencesThatWouldNeedFetching() throws {
         // Strict both ways: a refusal must be for a reference, and an allowed schema
         // must pass without any error.
-        func refused(_ schema: Value) -> Bool {
-            do { try SchemaPrecheck.check(schema); return false } catch { return error.reason == .unresolvedReference }
-        }
         func allowed(_ schema: Value, sourceLocation: SourceLocation = #_sourceLocation) {
             #expect(throws: Never.self, sourceLocation: sourceLocation) { try SchemaPrecheck.check(schema) }
         }

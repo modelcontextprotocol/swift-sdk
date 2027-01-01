@@ -178,7 +178,18 @@ enum SchemaPrecheck {
     /// URI schemes that would make an engine reach outside the process.
     private static let fetchingSchemes: Set<String> = ["http", "https", "ftp", "ws", "wss", "file"]
     /// The 2020-12 meta-schemas; engines bundle them, so a reference to one is not a fetch.
-    private static let metaSchemaPrefix = "https://json-schema.org/draft/2020-12/"
+    private static let metaSchemas: Set<String> = [
+        "https://json-schema.org/draft/2020-12/schema",
+        "https://json-schema.org/draft/2020-12/meta/core",
+        "https://json-schema.org/draft/2020-12/meta/applicator",
+        "https://json-schema.org/draft/2020-12/meta/unevaluated",
+        "https://json-schema.org/draft/2020-12/meta/validation",
+        "https://json-schema.org/draft/2020-12/meta/meta-data",
+        "https://json-schema.org/draft/2020-12/meta/format-annotation",
+        "https://json-schema.org/draft/2020-12/meta/format-assertion",
+        "https://json-schema.org/draft/2020-12/meta/content",
+    ]
+    private static let uriPadding = CharacterSet(charactersIn: "\u{0}"..."\u{20}")
 
     /// Keywords that are subschema positions only in older dialects. A 2020-12 engine
     /// treats them as unknown, so an `$id` below them declares no resource it can use.
@@ -189,8 +200,8 @@ enum SchemaPrecheck {
         /// The base URI in effect, `""` for a document without an absolute `$id`.
         var base: String
         var depth: Int
-        /// Reached through a keyword of an older dialect.
-        var legacy = false
+        /// Only schema positions with a trustworthy base can establish local resources.
+        var canDeclare = true
     }
 
     /// Refuses, before any engine sees it, a schema that nests too deeply or whose
@@ -203,7 +214,7 @@ enum SchemaPrecheck {
     /// a schema position, wherever it points, so the target is visited too.
     static func check(_ schema: Value) throws(JSONSchemaValidationError) {
         var resources: [String: Value] = ["": schema]
-        var references: [(target: String, base: String)] = []
+        var references: [String] = []
         var visited: Set<String> = []
         var stack = [Pending(schema: schema, base: "", depth: 0)]
         var nodes = 0
@@ -220,30 +231,37 @@ enum SchemaPrecheck {
                 }
                 guard case .object(let object) = pending.schema else { continue }
                 var base = pending.base
-                if case .string(let id)? = object["$id"] {
+                var canDeclare = pending.canDeclare
+                if case .string(let rawID)? = object["$id"] {
+                    let id = rawID.trimmingCharacters(in: uriPadding)
+                    // A synthetic scheme lets us check references below this node. It
+                    // cannot establish a resource here or anywhere in this subtree.
+                    canDeclare = canDeclare && id == rawID && !needsScheme(id, against: base)
                     base = documentPart(resolve(id, against: base))
-                    // Under an older dialect's keyword, the $id still sets the base for the
-                    // references below it, but it cannot vouch for a network URI.
-                    if !pending.legacy, resources[base] == nil { resources[base] = pending.schema }
+                    if canDeclare, resources[base] == nil { resources[base] = pending.schema }
                 }
                 for keyword in ["$ref", "$dynamicRef"] {
                     if case .string(let reference)? = object[keyword] {
-                        references.append((resolve(reference, against: base), base))
+                        let text = reference.trimmingCharacters(in: uriPadding)
+                        guard !needsScheme(text, against: base) else {
+                            throw JSONSchemaValidationError(.unresolvedReference, "a reference needs an absolute base")
+                        }
+                        references.append(resolve(text, against: base))
                     }
                 }
                 let depth = pending.depth + 1
                 for (key, child) in object {
-                    let legacy = pending.legacy || legacyKeywords.contains(key)
+                    let childCanDeclare = canDeclare && !legacyKeywords.contains(key)
                     if schemaKeywords.contains(key) {
                         if case .array(let items) = child, key == "items" {
-                            for item in items { stack.append(.init(schema: item, base: base, depth: depth, legacy: true)) }
+                            for item in items { stack.append(.init(schema: item, base: base, depth: depth, canDeclare: false)) }
                         } else {
-                            stack.append(.init(schema: child, base: base, depth: depth, legacy: legacy))
+                            stack.append(.init(schema: child, base: base, depth: depth, canDeclare: childCanDeclare))
                         }
                     } else if schemaMapKeywords.contains(key), case .object(let members) = child {
-                        for member in members.values { stack.append(.init(schema: member, base: base, depth: depth, legacy: legacy)) }
+                        for member in members.values { stack.append(.init(schema: member, base: base, depth: depth, canDeclare: childCanDeclare)) }
                     } else if schemaArrayKeywords.contains(key), case .array(let items) = child {
-                        for item in items { stack.append(.init(schema: item, base: base, depth: depth, legacy: legacy)) }
+                        for item in items { stack.append(.init(schema: item, base: base, depth: depth, canDeclare: childCanDeclare)) }
                     }
                 }
             }
@@ -251,7 +269,7 @@ enum SchemaPrecheck {
             // even when they sit under `const`, `default` or an unknown keyword.
             guard followed < references.count else { break }
             while followed < references.count {
-                let (target, _) = references[followed]
+                let target = references[followed]
                 followed += 1
                 let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
                 guard parts.count == 2, parts[1].hasPrefix("/") || parts[1].hasPrefix("%2F") || parts[1].hasPrefix("%2f"),
@@ -261,13 +279,13 @@ enum SchemaPrecheck {
                 else { continue }
                 // A pointer target may sit under data or an unknown keyword, where a 2020-12
                 // engine sees no resource: its $id does not vouch for a network URI.
-                stack.append(.init(schema: found, base: base, depth: 0, legacy: true))
+                stack.append(.init(schema: found, base: base, depth: 0, canDeclare: false))
             }
         }
-        for (target, _) in references {
+        for target in references {
             let document = documentPart(target)
             guard let scheme = scheme(of: document), fetchingSchemes.contains(scheme),
-                !document.lowercased().hasPrefix(metaSchemaPrefix)
+                !metaSchemas.contains(document)
             else { continue }
             guard resources[document] != nil else {
                 throw JSONSchemaValidationError(.unresolvedReference, "a reference would need fetching")
@@ -285,18 +303,19 @@ enum SchemaPrecheck {
         return name.lowercased()
     }
 
+    /// A network-path reference inherits its scheme from an absolute base (RFC 3986 section 5.2).
+    private static func needsScheme(_ text: String, against base: String) -> Bool {
+        text.hasPrefix("//") && (base.isEmpty || base.hasPrefix(relativeBase))
+    }
+
     /// Resolves a URI reference against a base (RFC 3986 section 5.2). The result keeps a
     /// fetching scheme whenever the reference or its base has one, even when Foundation
     /// cannot parse the text, so that no spelling slips past the check above.
     private static func resolve(_ text: String, against base: String) -> String {
         if scheme(of: text) != nil { return normalized(text) }
-        if text.hasPrefix("#") { return base + text }
-        // A network-path reference ("//host/...") names a host. Without an absolute base
-        // (none, or only a relative `$id`), treat it as a network URI, so that it is
-        // refused unless the document declares it.
-        if text.hasPrefix("//"), base.isEmpty || base.hasPrefix(relativeBase) {
-            return normalized("https:" + text)
-        }
+        // RFC 3986 section 4.4: an empty reference names the current document.
+        if text.isEmpty || text.hasPrefix("#") { return base + text }
+        if needsScheme(text, against: base) { return normalized("https:" + text) }
         if base.isEmpty { return relativeBase + text }
         if let url = URL(string: text, relativeTo: URL(string: base))?.absoluteURL, url.scheme != nil {
             return normalized(url.absoluteString)
@@ -332,7 +351,7 @@ enum SchemaPrecheck {
         for token in decoded.split(separator: "/", omittingEmptySubsequences: false).dropFirst() {
             // The resource root's own $id is already in rootBase.
             if !first, case .object(let object) = current, case .string(let id)? = object["$id"] {
-                base = documentPart(resolve(id, against: base))
+                base = documentPart(resolve(id.trimmingCharacters(in: uriPadding), against: base))
             }
             first = false
             let key = token.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
