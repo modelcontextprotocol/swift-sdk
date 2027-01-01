@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -189,12 +189,14 @@ public enum MCPError: Swift.Error, Sendable {
     /// `ResultDecodingError` wrappers) so internal upstream hosts and paths are not exposed to
     /// downstream peers.
     fileprivate static func wireTransportErrorMessage(_ error: any Swift.Error) -> String {
-        if let urlError = error as? URLError {
-            return "URLError(code: \(urlError.code.rawValue))"
-        }
+        #if HTTPClient || !canImport(FoundationNetworking)
+            if let urlError = error as? URLError {
+                return "URLError(code: \(urlError.code.rawValue))"
+            }
+        #endif
         if type(of: error) is NSError.Type,
             let nsError = (error as Any) as? NSError,
-            nsError.domain == NSURLErrorDomain
+            nsError.domain == "NSURLErrorDomain"
         {
             return "URLError(code: \(nsError.code))"
         }
@@ -225,12 +227,16 @@ public enum MCPError: Swift.Error, Sendable {
         if let mcpError = error as? MCPError {
             return mcpError
         }
-        if error is URLError
-            || error is ResultDecodingError
+        #if HTTPClient || !canImport(FoundationNetworking)
+            if error is URLError {
+                return .internalError(Self.wireTransportErrorMessage(error))
+            }
+        #endif
+        if error is ResultDecodingError
             || error is OAuthAuthorizationError
             || error is ServerCardError
             || (type(of: error) is NSError.Type
-                && ((error as Any) as? NSError)?.domain == NSURLErrorDomain)
+                && ((error as Any) as? NSError)?.domain == "NSURLErrorDomain")
         {
             return .internalError(Self.wireTransportErrorMessage(error))
         }
@@ -869,7 +875,12 @@ public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvert
     /// `HTTPStatusError`, and `ResultDecodingError`) via ``LogRedaction``.
     private static func summary(of error: any Swift.Error) -> String {
         guard let error = error as? DecodingError else {
-            if error is URLError || error is MCPError || error is OAuthAuthorizationError
+            #if HTTPClient || !canImport(FoundationNetworking)
+                if error is URLError {
+                    return LogRedaction.error(error)
+                }
+            #endif
+            if error is MCPError || error is OAuthAuthorizationError
                 || error is HTTPStatusError || error is ResultDecodingError
                 || error is CocoaError || error is POSIXError || error is InvalidRequestStateError
                 || type(of: error) is NSError.Type

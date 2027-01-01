@@ -3,6 +3,7 @@ import MCP
 
 // Snippets for docs/protocol.md, sections "Authorization" and "Security".
 
+#if HTTPClient
 /// A machine-to-machine client.
 func clientCredentialsTransport(endpoint: URL, secret: String) -> HTTPClientTransport {
     // snippet: auth-client-credentials
@@ -95,6 +96,7 @@ func workloadConfiguration(readToken: @escaping @Sendable () throws -> String) -
     // endsnippet
     return configuration
 }
+#endif
 
 // snippet: auth-token-storage
 /// Illustrates resource-keyed storage in memory. To keep tokens across launches,
@@ -116,6 +118,7 @@ actor PersistentTokenStorage: OAuthTokenStorage {
 }
 // endsnippet
 
+#if HTTPClient
 #if canImport(Security)
 /// Builds an authorizer that can find its stored token on the first request.
 // snippet: auth-keychain
@@ -138,6 +141,7 @@ func authorizerWithStorage(configuration: OAuthConfiguration) -> OAuthAuthorizer
     // endsnippet
     return authorizer
 }
+#endif
 
 /// Checks a token. A real server verifies a JWT signature or calls introspection.
 func verifyToken(_ token: String) -> (subject: String, audience: [String], expiresAt: Date, scopes: Set<String>)? {
@@ -233,6 +237,7 @@ func serverWithSharedRequestStateKey(key: Data) throws -> Server {
     return server
 }
 
+#if HTTPClient
 func authorizationLimitedConfiguration() -> OAuthConfiguration {
     // snippet: auth-authorization-limits
     var configuration = OAuthConfiguration.clientCredentials(
@@ -242,3 +247,4 @@ func authorizationLimitedConfiguration() -> OAuthConfiguration {
     // endsnippet
     return configuration
 }
+#endif

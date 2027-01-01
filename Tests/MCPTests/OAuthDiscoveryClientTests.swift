@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -567,4 +568,5 @@ import Testing
         func append(_ url: URL) { urls.append(url) }
     }
 
+#endif
 #endif

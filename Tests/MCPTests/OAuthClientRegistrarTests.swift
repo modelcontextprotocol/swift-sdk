@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Crypto
 import Testing
@@ -1121,4 +1122,5 @@ import Testing
         }
     }
 
+#endif
 #endif

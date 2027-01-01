@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -297,3 +298,4 @@ struct OAuthClientRegistrar: Sendable {
 }
 
 extension OAuthClientRegistrar: OAuthClientRegistering {}
+#endif

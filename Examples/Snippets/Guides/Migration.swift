@@ -83,6 +83,7 @@ func describeAuthorizationError(_ error: any Error) -> String {
 }
 // endsnippet
 
+#if HTTPClient
 // snippet: migration-open-struct
 /// A `switch` over an open struct needs a `default`.
 func describeGrant(_ grantType: OAuthConfiguration.GrantType) -> String {
@@ -93,6 +94,7 @@ func describeGrant(_ grantType: OAuthConfiguration.GrantType) -> String {
     }
 }
 // endsnippet
+#endif
 
 // snippet: migration-client-results
 /// The convenience methods return the request's result.
@@ -303,6 +305,7 @@ func collectHTTPResponse(_ response: HTTPResponse) async throws -> (
 }
 // endsnippet
 
+#if HTTPClient
 // snippet: migration-oauth-configuration
 /// Builds OAuth configurations using grant-specific factories and `Duration` windows.
 func makeOAuthConfigurations(
@@ -322,6 +325,7 @@ func makeOAuthConfigurations(
     return (interactive, machine)
 }
 // endsnippet
+#endif
 
 // snippet: migration-renamed
 /// Examples of 0.12.1 APIs renamed to follow the Swift API Design Guidelines.

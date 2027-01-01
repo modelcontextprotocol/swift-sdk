@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -231,4 +232,5 @@ import Testing
         }
     }
 
+#endif
 #endif

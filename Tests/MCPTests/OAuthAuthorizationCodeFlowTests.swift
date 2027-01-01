@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Testing
 
@@ -1141,3 +1142,4 @@ struct OAuthAuthorizationCodeFlowTests {
         }
     #endif
 }
+#endif

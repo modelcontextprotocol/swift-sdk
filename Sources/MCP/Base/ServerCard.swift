@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -567,9 +567,6 @@ extension ServerCard {
 // MARK: - Client
 
 extension ServerCard {
-    /// The largest card ``fetch(from:session:)`` reads: 1 MiB.
-    public static let maximumByteCount = 1 << 20
-
     /// Returns the recommended location of the card for the server at `endpoint`:
     /// `<endpoint>/server-card`.
     ///
@@ -586,6 +583,10 @@ extension ServerCard {
         components.fragment = nil
         return components.url ?? endpoint.appendingPathComponent("server-card")
     }
+
+    #if HTTPClient
+    /// The largest card ``fetch(from:session:)`` reads: 1 MiB.
+    public static let maximumByteCount = 1 << 20
 
     /// The outcome of a fetch with an entity tag.
     ///
@@ -718,6 +719,7 @@ extension ServerCard {
             .insecureURL,
             "A Server Card needs https, or http on a loopback host, and no private IP address: \(LogRedaction.url(url))")
     }
+    #endif
 }
 
 // MARK: - Consistency with server/discover

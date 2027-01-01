@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 struct HTTPAuthenticationChallengeError: Error {
     let statusCode: Int
     let headers: [String: String]

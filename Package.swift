@@ -97,6 +97,13 @@ let package = Package(
             name: "mcp-interop-client",
             targets: ["MCPInteropClient"])
     ],
+    traits: [
+        .trait(
+            name: "HTTPClient",
+            description: "Includes HTTPClientTransport, OAuth 2.1 client authorization, and ServerCard.fetch (uses URLSession / FoundationNetworking)."
+        ),
+        .default(enabledTraits: ["HTTPClient"]),
+    ],
     dependencies: [
         .package(url: "https://github.com/swiftlang/swift-docc-plugin", from: "1.4.0"),
         .package(url: "https://github.com/apple/swift-system.git", from: "1.0.0"),

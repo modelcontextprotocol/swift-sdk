@@ -3,7 +3,7 @@ import Foundation
 import Synchronization
 import Testing
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -337,7 +337,7 @@ struct ServerCardResponderTests {
     }
 }
 
-#if swift(>=6.1)
+#if swift(>=6.1) && HTTPClient
     @Suite("Server Cards: fetching")
     struct ServerCardFetchTests {
         private let url = URL(string: "https://example.com/mcp/server-card")!

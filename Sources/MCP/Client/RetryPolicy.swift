@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -323,19 +323,21 @@ extension RetryPolicy {
         if let httpError = current as? HTTPStatusError {
             return [408, 429, 502, 503, 504].contains(httpError.statusCode)
         }
-        if let urlError = current as? URLError {
-            switch urlError.code {
-            case .timedOut,
-                .networkConnectionLost,
-                .cannotConnectToHost,
-                .cannotFindHost,
-                .dnsLookupFailed,
-                .notConnectedToInternet:
-                return true
-            default:
-                return false
+        #if HTTPClient || !canImport(FoundationNetworking)
+            if let urlError = current as? URLError {
+                switch urlError.code {
+                case .timedOut,
+                    .networkConnectionLost,
+                    .cannotConnectToHost,
+                    .cannotFindHost,
+                    .dnsLookupFailed,
+                    .notConnectedToInternet:
+                    return true
+                default:
+                    return false
+                }
             }
-        }
+        #endif
         if let errno = current as? Errno {
             return errno == .resourceTemporarilyUnavailable
                 || errno == .interrupted

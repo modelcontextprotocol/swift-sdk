@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -1792,3 +1793,4 @@ struct OAuthWaiterCoalescingTests {
         #expect(tokenClient.capturedRequests.map { $0.parameters["refresh_token"] } == ["rt-good"])
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Logging
 import Synchronization
@@ -424,4 +425,5 @@ import Testing
         }
     }
 
+#endif
 #endif

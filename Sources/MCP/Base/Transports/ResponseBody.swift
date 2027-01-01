@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Synchronization
 
@@ -1210,3 +1211,4 @@ struct StreamingSession: Sendable {
         #endif
     }
 }
+#endif

@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Logging
 import Testing
@@ -867,4 +868,5 @@ struct HTTPClientBoundedEventIDSetTests {
         }
     }
 
+#endif
 #endif

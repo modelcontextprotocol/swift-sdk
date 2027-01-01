@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 import Testing
@@ -11,14 +11,17 @@ import Testing
 @Suite("Protocol snippets", .timeLimit(.minutes(2)))
 struct ProtocolSnippetTests {
     @Test func configurableTransportLimits() async {
+        #if HTTPClient
         let http = httpWithLargeMessages(endpoint: URL(string: "https://example.com/mcp")!)
         #expect(await http.maximumMessageLength == 64 << 20)
+        #endif
         #if canImport(Darwin) || canImport(Glibc) || canImport(Musl)
         let stdio = stdioWithLargeMessages()
         #expect(await stdio.maximumMessageLength == 64 << 20)
         #endif
     }
 
+    #if HTTPClient
     @Test func directHTTPConfiguresHandshakeRevision() async {
         let modifier: (@Sendable (inout URLRequest) async throws -> Void)? = nil
         let transport = directHTTPTransport(endpoint: URL(string: "https://example.com/mcp")!,
@@ -26,6 +29,7 @@ struct ProtocolSnippetTests {
         #expect(await transport.protocolVersion == Version.v2025_11_25)
         await transport.disconnect()
     }
+    #endif
 
     @Test func handshakeNegotiatesLatestHandshakeRevision() async throws {
         let version = try await connectWithHandshake(server: await makeLifecycleServer())
@@ -250,6 +254,7 @@ struct ProtocolSnippetTests {
         await transport.disconnect()
     }
 
+    #if HTTPClient
     @Test func authorizationLimitsConfiguration() {
         let configuration = authorizationLimitedConfiguration()
         #expect(configuration.authorizationLimits.maximumAuthorizationAttempts == 4)
@@ -271,4 +276,5 @@ struct ProtocolSnippetTests {
         let dpop = try #require(configuration.dpop)
         #expect(dpop.keyThumbprint.count == 43)
     }
+    #endif
 }

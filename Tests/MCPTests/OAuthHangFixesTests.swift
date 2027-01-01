@@ -1,3 +1,4 @@
+#if HTTPClient
 import Crypto
 import Foundation
 import Synchronization
@@ -2399,3 +2400,4 @@ struct OAuthHangFixesTests {
         #expect(await postCancelPolls.value <= 2)
     }
 }
+#endif

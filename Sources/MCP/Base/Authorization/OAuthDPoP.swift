@@ -1,8 +1,5 @@
+#if HTTPClient
 import Foundation
-
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
 
 import Crypto
 import Synchronization
@@ -400,3 +397,4 @@ final class DPoPProofSigner: Sendable {
         return Data(bytes).base64URLEncodedString()
     }
 }
+#endif

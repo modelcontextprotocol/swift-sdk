@@ -4,7 +4,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -24,7 +24,7 @@ import Testing
 enum TransportKind: String, CaseIterable, Sendable, CustomTestStringConvertible {
     case inMemory
     case stdio
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         case httpClient
     #endif
     case statefulServer
@@ -69,7 +69,7 @@ private struct TransportFixture: Sendable {
                     for descriptor in [input, writer, reader, output] { try? descriptor.close() }
                 })
 
-        #if swift(>=6.1)
+        #if swift(>=6.1) && HTTPClient
             case .httpClient:
                 let key = UUID().uuidString
                 let configuration = URLSessionConfiguration.ephemeral

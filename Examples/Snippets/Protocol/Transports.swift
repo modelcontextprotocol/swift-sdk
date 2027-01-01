@@ -1,6 +1,6 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 import Logging
@@ -46,6 +46,7 @@ import MCP
     }
 #endif
 
+#if HTTPClient
 /// Connects to a Streamable HTTP server.
 func connectOverHTTP(endpoint: URL) async throws -> Client {
     // snippet: transport-http-client
@@ -60,6 +61,7 @@ func connectOverHTTP(endpoint: URL) async throws -> Client {
     // endsnippet
     return client
 }
+#endif
 
 /// Builds a server. Each HTTP session gets its own instance.
 @Sendable func makeHTTPServer() async -> Server {
@@ -266,6 +268,7 @@ func stdioWithLargeMessages() -> StdioTransport {
 #endif
 // endsnippet
 
+#if HTTPClient
 // snippet: transport-http-limit
 func httpWithLargeMessages(endpoint: URL) -> HTTPClientTransport {
     HTTPClientTransport(endpoint: endpoint, maximumMessageLength: 64 << 20) { request in
@@ -288,3 +291,4 @@ func directHTTPTransport(
     // endsnippet
     return transport
 }
+#endif

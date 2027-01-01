@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -132,3 +133,4 @@ enum OAuthFormEncoding {
         return string.addingPercentEncoding(withAllowedCharacters: allowed) ?? string
     }
 }
+#endif

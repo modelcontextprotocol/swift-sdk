@@ -1,3 +1,4 @@
+#if HTTPClient
 import Synchronization
 
 /// Runs async operations one at a time, in arrival order.
@@ -116,3 +117,4 @@ final class AsyncGate: Sendable {
         next?.resume()
     }
 }
+#endif

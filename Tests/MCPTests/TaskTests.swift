@@ -4,7 +4,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -1149,6 +1149,7 @@ struct StatelessTaskServerTests {
         #expect(done["statusMessage"]?.stringValue?.contains("nope") == true)
     }
 
+    #if HTTPClient || !canImport(FoundationNetworking)
     @Test("A task failing with transportError(URLError) omits the failing URL from statusMessage")
     func transportErrorStatusMessageOmitsURL() async throws {
         let manager = TaskManager()
@@ -1299,6 +1300,7 @@ struct StatelessTaskServerTests {
         #expect(!inlineMessage.contains("pass-secret"))
         #expect(!inlineMessage.contains("query-secret"))
     }
+    #endif
 
     @Test("Without a principal hook only the overall limit applies")
     func noPrincipalLimit() async throws {

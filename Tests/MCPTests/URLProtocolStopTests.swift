@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Testing
 
@@ -102,3 +103,4 @@ struct URLProtocolStopTests {
         }
     #endif
 }
+#endif

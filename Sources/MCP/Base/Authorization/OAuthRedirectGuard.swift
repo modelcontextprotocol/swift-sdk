@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -266,3 +267,4 @@ extension URLSession {
         }
     }
 }
+#endif

@@ -724,6 +724,7 @@ struct ValueTests {
         }
         await cancelServer.stop()
 
+        #if HTTPClient
         // 6. OAuthAuthorizer.audiences(of:) enforces maximumCodingDepth even when a top-level "aud" claim is present.
         func jwtWithAudience(innerDepth: Int) -> String {
             let payload =
@@ -741,6 +742,7 @@ struct ValueTests {
                 == ["https://example.com"])
         #expect(OAuthAuthorizer.audiences(of: jwtWithAudience(innerDepth: Value.maximumCodingDepth)) == nil)
         #expect(OAuthAuthorizer.audiences(of: jwtWithAudience(innerDepth: 480)) == nil)
+        #endif
 
         // 7. Non-UTF-8 (UTF-16LE/BE and UTF-32LE) single-flip payloads (`\"` alone or `∀` U+2200 alone)
         //    flip nestingDepthExceeds into string mode (so nestingDepthExceeds returns false), proving
@@ -779,6 +781,7 @@ struct ValueTests {
         }
         await utf16Server.stop()
 
+        #if HTTPClient
         // 8. OutgoingMessage preserves envelope headers across _meta variants without falling back unnecessarily.
         let deepTypedOutgoing =
             Data(
@@ -818,8 +821,10 @@ struct ValueTests {
         #expect(outgoingEmpty.method == Ping.name)
         #expect(outgoingEmpty.requestID == .string("req-93"))
         #expect(outgoingEmpty.protocolVersion == "")
+        #endif
     }
 
+    #if HTTPClient
     @Test("OutgoingMessage extracts responseID identically on scanner fast path and EnvelopeProbe fallback")
     func outgoingMessageResponseIDParity() {
         // Fast path (TopLevelJSONScanner).
@@ -959,6 +964,7 @@ struct ValueTests {
             #"{"jsonrpc":"2.0","id":"srv-1","method":"ping"}"#.data(using: .utf16LittleEndian))
         #expect(HTTPClientTransport.incomingRequestID(in: utf16Req) == nil)
     }
+    #endif
 
     @Test(
         "StatelessHTTPServerTransport preserves invalidResponse handoff and invalid-request diagnostics above depth 80",

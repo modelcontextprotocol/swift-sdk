@@ -4,7 +4,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -50,6 +50,7 @@ struct FileDescriptorLeakTests {
         func set() { flag.store(true, ordering: .releasing) }
     }
 
+    #if HTTPClient
     /// Observes `URLSession` invalidation without creating a retain cycle; also lets
     /// `WeakBox` verify that both the session and any Darwin `ForwardingSessionDelegate`
     /// wrapping it have been released.
@@ -65,6 +66,7 @@ struct FileDescriptorLeakTests {
             invalidated.set()
         }
     }
+    #endif
 
     private static func extractJSONID(from data: Data) -> String {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -492,6 +494,7 @@ struct FileDescriptorLeakTests {
             }
         }
 
+        #if HTTPClient
         @Test("HTTPClientTransport closes all sockets across 50 clean disconnect and 50 drop cycles with open GET SSE streams")
         func httpClientCyclesDoNotLeakSockets() async throws {
             let server = try StreamingSSELoopbackServer()
@@ -751,6 +754,7 @@ struct FileDescriptorLeakTests {
             let stopped = await server.stopAndWait()
             #expect(stopped, "LoopbackHTTPServer did not finish closing within timeout")
         }
+        #endif
     #endif
 
     #if canImport(Network)

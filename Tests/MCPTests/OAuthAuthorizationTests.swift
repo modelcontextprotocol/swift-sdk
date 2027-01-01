@@ -7,7 +7,7 @@ import Crypto
     import CryptoKit
 #endif
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -447,6 +447,7 @@ struct OAuthAuthorizationTests {
         #expect(omitted == nil)
     }
 
+    #if HTTPClient
     // MARK: - Built-in private_key_jwt Signer
 
     private static func makeClientAssertion(
@@ -589,6 +590,7 @@ struct OAuthAuthorizationTests {
             let signature = try P256.Signing.ECDSASignature(rawRepresentation: signatureData)
             #expect(key.publicKey.isValidSignature(signature, for: signingInput))
         }
+    #endif
     #endif
 
     // MARK: - WWW-Authenticate Parser Edge Cases
@@ -761,6 +763,7 @@ struct OAuthAuthorizationTests {
         #expect(result == nil)
     }
 
+    #if HTTPClient
     @Test("OAuthConfiguration EndpointOverrides supports in-place mutation and Hashable")
     func testEndpointOverridesMutationAndHashable() {
         var config = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "c"))
@@ -773,6 +776,7 @@ struct OAuthAuthorizationTests {
             resource: resourceURL))
         #expect(Set([config.endpointOverrides]).count == 1)
     }
+    #endif
 
     @Test("HTTPChallengeResult enforces shouldRetry invariant")
     func testHTTPChallengeResultInvariant() {
@@ -936,14 +940,17 @@ struct OAuthAuthorizationTests {
         try await storage.clear(for: resource)
         #expect(try await storage.load(for: resource) == nil)
 
+        #if HTTPClient
         // The authorizer takes it, and finds a token stored for its endpoint.
         try await storage.save(Self.storedToken("persisted"), for: resource)
         let authorizer = OAuthAuthorizer(
             configuration: .clientCredentials(authentication: .publicClient(clientID: "client")), tokenStorage: storage)
         let headers = try await authorizer.authorizationHeaders(for: resource, method: "POST")
         #expect(headers["Authorization"] == "Bearer persisted")
+        #endif
     }
 
+    #if HTTPClient
     // MARK: - Proactive Token Refresh
 
     @Test("prepare does nothing when proactiveRefreshWindow is zero")
@@ -994,6 +1001,7 @@ struct OAuthAuthorizationTests {
         // Token must be unchanged — refresh requires cached AS metadata.
         #expect(storage.load(for: endpoint)?.value == "original-token")
     }
+    #endif
 
     // MARK: - WWW-Authenticate Bare Scheme Detection
 
@@ -1058,6 +1066,7 @@ struct OAuthAuthorizationTests {
         #expect(!token.isExpired(at: now, skew: .zero))
     }
 
+    #if HTTPClient
     @Test("AuthorizationLimits clamps non-positive maximumAuthorizationAttempts to 1")
     func testAuthorizationLimitsClampsMaximumAuthorizationAttempts() {
         let policy = OAuthConfiguration.AuthorizationLimits(maximumAuthorizationAttempts: 0)
@@ -1073,6 +1082,7 @@ struct OAuthAuthorizationTests {
         #expect(discovered.tokenEndpoint == defaultOverrides.tokenEndpoint)
         #expect(discovered.resource == defaultOverrides.resource)
     }
+    #endif
 
     // MARK: - BearerTokenValidator Audience and Expiry Tests
 

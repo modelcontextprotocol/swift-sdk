@@ -7,6 +7,14 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Features
 
+- Added a default-enabled `HTTPClient` SwiftPM package trait (#513). Default builds are unchanged.
+  Disabling default traits (`.package(url: ..., from: "1.1.0", traits: [])`) excludes the
+  `URLSession` / `FoundationNetworking`-backed client APIs (`HTTPClientTransport`, OAuth 2.1 client
+  flows, and `ServerCard.fetch`) so server-only and stdio-only Linux binaries built with
+  `--static-swift-stdlib` no longer require `libcurl.so.4` at runtime, while keeping `Server`,
+  `Client`, `StdioTransport`, `InMemoryTransport`, `NetworkTransport`, HTTP server transports,
+  server-side OAuth validation (`BearerTokenValidator`, `ProtectedResourceMetadataResponder`), and
+  `ServerCardResponder` available via `import MCP`.
 - Added redacted `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
   `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
   `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,

@@ -303,9 +303,11 @@ struct GuidesSnippetTests {
         #expect(describeAuthorizationError(tokenError) == "Token request failed: 400 invalid_grant")
         #expect(describeAuthorizationError(MCPError.connectionClosed) == MCPError.connectionClosed.localizedDescription)
 
+        #if HTTPClient
         #expect(describeGrant(.authorizationCode) == "interactive")
         #expect(describeGrant(.clientCredentials) == "machine to machine")
         #expect(describeGrant(.jwtBearer) == "machine to machine")
+        #endif
     }
 
     @Test("Migrated client results, connection info, content, and HTTP errors")
@@ -546,6 +548,7 @@ struct GuidesSnippetTests {
         #expect(collectedStream.payload == Data("data: one\n\ndata: two\n\n".utf8))
     }
 
+    #if HTTPClient
     @Test("Migrated OAuth configuration factories and Duration windows")
     func migratedOAuthConfiguration() throws {
         struct StubDelegate: OAuthAuthorizationDelegate {
@@ -565,6 +568,7 @@ struct GuidesSnippetTests {
         #expect(machine.authentication == .publicClient(clientID: "my-client"))
         #expect(machine.proactiveRefreshWindow == .seconds(90))
     }
+    #endif
 
     @Test("Migrated renamed APIs")
     func migratedRenamedAPIs() async throws {

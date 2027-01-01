@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -202,3 +203,4 @@ struct OAuthIssuerTests {
         #expect(registrar.registerCallCount == 1)
     }
 }
+#endif

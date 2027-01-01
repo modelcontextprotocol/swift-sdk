@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -324,6 +324,7 @@ struct ClientConfigurationCodingTests {
     }
 }
 
+#if HTTPClient
 @Suite("Outgoing message fields")
 struct OutgoingMessageTests {
     @Test("A request's fields are read in one pass")
@@ -1121,4 +1122,5 @@ struct OutgoingMessageTests {
             return data
         }
     }
+#endif
 #endif

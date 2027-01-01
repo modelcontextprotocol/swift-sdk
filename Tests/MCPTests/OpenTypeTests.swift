@@ -5,6 +5,7 @@ import Testing
 
 @Suite("Open types")
 struct OpenTypeTests {
+    #if HTTPClient
     @Test("Grant types carry their grant_type values")
     func grantTypes() {
         #expect(OAuthConfiguration.GrantType.authorizationCode.rawValue == "authorization_code")
@@ -62,6 +63,7 @@ struct OpenTypeTests {
         let cimd = Authentication.clientIDMetadataDocument(URL(string: "https://client.example.com/metadata.json")!)
         #expect(try cimd.registered(clientID: "new", clientSecret: nil) == .publicClient(clientID: "new"))
     }
+    #endif
 
     @Test("OAuthAccessToken.TokenType compares and hashes case-insensitively and round-trips")
     func accessTokenType() throws {
@@ -87,6 +89,7 @@ struct OpenTypeTests {
         #expect(String(decoding: try JSONEncoder().encode(custom), as: UTF8.self) == #""MAC""#)
     }
 
+    #if HTTPClient
     @Test("OAuthTokenExchange.TokenType exposes standard URIs and round-trips custom values")
     func tokenExchangeTokenType() throws {
         typealias TokenType = OAuthTokenExchange.TokenType
@@ -101,6 +104,7 @@ struct OpenTypeTests {
         #expect(custom == "urn:example:custom")
         #expect(String(decoding: try JSONEncoder().encode(custom), as: UTF8.self) == #""urn:example:custom""#)
     }
+    #endif
 
     @Test("Bearer validation results compare by outcome")
     func bearerResults() {

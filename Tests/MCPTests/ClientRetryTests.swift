@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -259,14 +259,16 @@ struct ClientRetryTests {
             #expect(RetryPolicy.isTransientError(http), "Unwrapped HTTP \(status)")
             #expect(RetryPolicy.isTransientError(MCPError.transportError(http)), "Wrapped HTTP \(status)")
         }
-        for code in [
-            URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost,
-            .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
-        ] {
-            let urlError = URLError(code)
-            #expect(RetryPolicy.isTransientError(urlError), "Unwrapped URLError \(code)")
-            #expect(RetryPolicy.isTransientError(MCPError.transportError(urlError)), "Wrapped URLError \(code)")
-        }
+        #if HTTPClient || !canImport(FoundationNetworking)
+            for code in [
+                URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost,
+                .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+            ] {
+                let urlError = URLError(code)
+                #expect(RetryPolicy.isTransientError(urlError), "Unwrapped URLError \(code)")
+                #expect(RetryPolicy.isTransientError(MCPError.transportError(urlError)), "Wrapped URLError \(code)")
+            }
+        #endif
         for errno in [Errno.resourceTemporarilyUnavailable, .interrupted, .timedOut] {
             #expect(RetryPolicy.isTransientError(errno))
             #expect(RetryPolicy.isTransientError(MCPError.transportError(errno)))
@@ -309,8 +311,10 @@ struct ClientRetryTests {
             #expect(!RetryPolicy.isTransientError(http), "HTTP \(status) must not be transient")
             #expect(!RetryPolicy.isTransientError(MCPError.transportError(http)))
         }
-        #expect(!RetryPolicy.isTransientError(URLError(.badURL)))
-        #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
+        #if HTTPClient || !canImport(FoundationNetworking)
+            #expect(!RetryPolicy.isTransientError(URLError(.badURL)))
+            #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
+        #endif
         #expect(!RetryPolicy.isTransientError(Errno.permissionDenied))
     }
 
@@ -1135,6 +1139,7 @@ struct ClientRetryTests {
         }
     }
 
+    #if HTTPClient || !canImport(FoundationNetworking)
     @Test("connectionDidClose during Round 2 of readResource does not sleep or retry")
     func connectionDidCloseDuringRound2DoesNotRetry() async throws {
         let clock = TestClock(autoAdvance: true)
@@ -1253,6 +1258,7 @@ struct ClientRetryTests {
             await client.disconnect()
         }
     }
+    #endif
 
     @Test("disconnect() during Client.perform backoff sleep interrupts immediately with connectionClosed")
     func disconnectDuringBackoffSleepInterruptsRetry() async throws {
@@ -1614,7 +1620,7 @@ struct ClientRetryTests {
         }
     }
 
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         @Test("Client over HTTPClientTransport retries HTTP 429 (Retry-After) and HTTP 503 with fresh IDs")
         func httpClientTransportRetries429WithRetryAfterAnd503() async throws {
             let clock = TestClock(autoAdvance: true)

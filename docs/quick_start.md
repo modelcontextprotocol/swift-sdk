@@ -30,7 +30,37 @@ targets: [
 ]
 ```
 
-The library depends on swift-system, swift-log and swift-crypto.
+The library depends on swift-system, swift-log, swift-crypto and Yams.
+
+### Linux and package traits
+
+The package declares one default-enabled SwiftPM trait, `HTTPClient`, which
+provides the `URLSession` / `FoundationNetworking`-backed client features:
+`HTTPClientTransport`, OAuth 2.1 client authorization (`OAuthAuthorizer`,
+`OAuthConfiguration`, and related flows), and `ServerCard.fetch`.
+
+On glibc Linux, `FoundationNetworking` links dynamically against `libcurl`
+(`libcurl.so.4`), even when building with `--static-swift-stdlib`. In default
+builds, ensure `libcurl` is installed in the runtime image (for example
+`libcurl4` on Debian/Ubuntu or `libcurl` on RHEL), or cross-compile with the
+Static Linux SDK (musl), which links `libcurl` statically.
+
+For server-only or stdio-only deployments on Linux that do not need
+`HTTPClientTransport`, OAuth client flows, or `ServerCard.fetch`, disable the
+default trait to omit `FoundationNetworking` and remove the `libcurl` runtime
+dependency:
+
+```swift
+dependencies: [
+    .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.1.0", traits: [])
+]
+```
+
+With `traits: []`, `import MCP` still provides `Server`, `Client`,
+`StdioTransport`, `InMemoryTransport`, `NetworkTransport` (on Apple platforms),
+`StatelessHTTPServerTransport`, `StatefulHTTPServerTransport`, server-side
+OAuth validation (`BearerTokenValidator`, `ProtectedResourceMetadataResponder`),
+and `ServerCard` / `ServerCardResponder`.
 
 ## A stdio server
 

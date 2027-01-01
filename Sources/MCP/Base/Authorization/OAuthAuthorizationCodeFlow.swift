@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -534,3 +535,4 @@ extension AuthorizationCodeFlow: OAuthAuthorizationCodeFlowing {}
 /// Removed in 1.0: OAuthAuthorizer runs the authorization code flow itself.
 @available(*, unavailable, message: "OAuthAuthorizer runs the authorization code flow itself; present the URL through OAuthAuthorizationDelegate")
 public struct OAuthAuthorizationCodeFlow: Sendable {}
+#endif

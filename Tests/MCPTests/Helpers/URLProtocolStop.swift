@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -89,3 +90,4 @@ final class URLProtocolStop: @unchecked Sendable {
         }
     #endif
 }
+#endif

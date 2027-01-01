@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import MCP
 
@@ -24,3 +25,4 @@ func checkCard(_ card: ServerCard, with client: Client) async throws -> [ServerC
     return card.mismatches(with: live)
 }
 // endsnippet
+#endif

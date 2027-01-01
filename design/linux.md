@@ -104,6 +104,12 @@ Checked on ubi9 and noble:
 - On Linux, `ServerCard.fetch(from:session:)` and the OAuth requests are never answered from the
   session's `URLCache` (see above). `fetch(from:ifNoneMatch:session:)` revalidates a card the
   caller kept, on both platforms.
+- On glibc Linux, `FoundationNetworking` dynamically links `libcurl.so.4` even under
+  `--static-swift-stdlib`. The `HTTPClient` package trait (enabled by default) gates all
+  `FoundationNetworking` / `URLSession`-backed APIs (`HTTPClientTransport`, OAuth client flows, and
+  `ServerCard.fetch`), so server-only or stdio-only packages can pass `traits: []` to build without
+  a `libcurl` runtime dependency. The Static Linux SDK (musl) links `libcurl` statically, so it
+  works without a system `libcurl` even with `HTTPClient` enabled.
 
 ## Reproduce
 

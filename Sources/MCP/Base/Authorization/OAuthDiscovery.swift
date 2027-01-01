@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 // MARK: - Scope Selection Protocol
 
 /// Determines which OAuth scopes to request during token acquisition.

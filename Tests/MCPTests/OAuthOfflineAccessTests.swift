@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -692,3 +693,4 @@ struct OAuthOfflineAccessTests {
         #expect(OAuthAuthorizer.addingOfflineAccess(to: ["a"], if: false, asMetadata: metadata) == ["a"])
     }
 }
+#endif

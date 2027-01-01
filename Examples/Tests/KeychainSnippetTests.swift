@@ -1,4 +1,4 @@
-#if canImport(Security)
+#if canImport(Security) && HTTPClient
 import Testing
 
 @testable import ProtocolSnippets

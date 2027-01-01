@@ -59,6 +59,7 @@ func respond(to request: HTTPRequest, using transport: some HTTPServerTransport)
 }
 // endsnippet
 
+#if HTTPClient
 // snippet: http-client
 /// Connects to an MCP server over Streamable HTTP.
 func connectOverHTTP(to endpoint: URL) async throws -> Client {
@@ -68,3 +69,4 @@ func connectOverHTTP(to endpoint: URL) async throws -> Client {
     return client
 }
 // endsnippet
+#endif
