@@ -360,9 +360,15 @@ Other causes of requests that do not complete:
 - A stdio server that writes logs to standard output. The client cannot
   decode those lines and logs `Unexpected message received by client` at
   `warning`.
-- `URLSessionConfiguration.timeoutIntervalForRequest` bounds HTTP requests
-  (with a 3,600-second minimum idle timeout on `subscriptions/listen` POSTs
-  and SSE GET streams, preserving larger finite values), and
+- `URLSessionConfiguration.timeoutIntervalForRequest` bounds how long the
+  server of an HTTP request may stay silent. It is 3,600 seconds in
+  `HTTPClientTransport.defaultConfiguration` and 60 seconds in a
+  configuration you create, unless you raise it. Whenever the value is 3,600,
+  notifications and responses still get 60 seconds. A tool call that is
+  silent for longer than the value fails with
+  `URLError.timedOut`, whatever `requestTimeout` allows
+  (`subscriptions/listen` POSTs and SSE GET streams have a 3,600-second
+  minimum, preserving larger finite values). Also,
   `HTTPClientTransport(sessionIDWaitTimeout:)` (default 10 seconds; negative
   values clamp to zero) bounds the wait for session initialization
   (`notifications/initialized` after `initialize`, or a session ID when

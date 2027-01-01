@@ -309,7 +309,7 @@ struct HTTPClientBoundedEventIDSetTests {
             #expect(get.timeoutInterval == HTTPClientTransport.listenIdleTimeout)
         }
 
-        @Test("POST SSE resumption GET carries listenIdleTimeout while regular POST keeps default", .timeLimit(.minutes(2)))
+        @Test("POST SSE resumption GET carries listenIdleTimeout while a regular POST keeps the session's", .timeLimit(.minutes(2)))
         func resumptionGETUsesListenIdleTimeout() async throws {
             let (transport, key) = makeTransport(opensStandaloneStream: false)
             let requests = SSEHardeningRequests()
