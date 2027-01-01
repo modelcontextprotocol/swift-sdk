@@ -743,7 +743,7 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
             return nil
         }
         // Normalize valid HTTP literals; malformed ones retain the existing unsupported-version response.
-        let version = MCPRequestHeaders.literalValue(rawVersion) ?? rawVersion
+        let version = request.normalizedProtocolVersion ?? rawVersion
 
         // The header is single-valued. A repeated one arrives on several
         // field lines or joined with commas (RFC 9110 §5.3); at revisions

@@ -453,6 +453,55 @@ struct StatefulHTTPServerTransportTests {
         await transport.disconnect()
     }
 
+    @Test(
+        "OWS-padded 2024-11-05 headers suppress priming on POST, GET and resumed streams",
+        .timeLimit(.minutes(2)),
+        arguments: ["2024-11-05", " 2024-11-05 ", " \t2024-11-05\t "], ["post", "get", "resume"]
+    )
+    func testPaddedHandshakeSuppressesPriming(version: String, path: String) async throws {
+        let transport = StatefulHTTPServerTransport(validators: [ProtocolVersionValidator()])
+        let sessionID = try await initializeSession(transport: transport, protocolVersion: "2024-11-05")
+        defer { Task { await transport.disconnect() } }
+        let requestID = "ows-handshake"
+        let notification = Data(#"{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}"#.utf8)
+        let response: HTTPResponse
+        if path == "get" {
+            response = await transport.handleRequest(makeGETRequest(sessionID: sessionID, protocolVersion: version))
+            try await transport.send(notification)
+        } else if path == "post" {
+            response = await transport.handleRequest(makeStatefulPOSTRequest(
+                body: makeRequestBody(id: requestID), sessionID: sessionID, protocolVersion: version))
+            try await transport.send(makeResponseBody(id: requestID))
+        } else {
+            // Seed an open request stream with a real event, then resume after that event.
+            let original = await transport.handleRequest(makeStatefulPOSTRequest(
+                body: makeRequestBody(id: requestID), sessionID: sessionID, protocolVersion: "2024-11-05"))
+            guard case .stream(let originalStream) = original.body else {
+                Issue.record("Expected original POST stream")
+                return
+            }
+            try await transport.send(notification, options: .init(relatedRequestID: .string(requestID)))
+            var originalIterator = originalStream.makeAsyncIterator()
+            let event = String(decoding: try #require(try await originalIterator.next()), as: UTF8.self)
+            let idLine = try #require(event.split(separator: "\n").first { $0.hasPrefix("id: ") })
+            let eventID = String(idLine.dropFirst(4))
+            await transport.closeSSEStream(for: .string(requestID))
+            response = await transport.handleRequest(makeGETRequest(
+                sessionID: sessionID, lastEventID: eventID, protocolVersion: version))
+            try await transport.send(makeResponseBody(id: requestID))
+        }
+        #expect(response.statusCode == 200)
+        guard case .stream(let stream) = response.body else {
+            Issue.record("Expected SSE stream")
+            return
+        }
+        var iterator = stream.makeAsyncIterator()
+        let first = String(decoding: try #require(try await iterator.next()), as: UTF8.self)
+        // The first chunk must be the real message, never an empty-data priming event.
+        #expect(first.contains(path == "get" ? "notifications/tools/list_changed" : "result"))
+        #expect(!first.contains("data: \n\n"))
+    }
+
     @Test("Initialize with invalid session ID returns 500")
     func testInitializeWithInvalidSessionIDReturns500() async throws {
         // Control character \t is 0x09, outside valid range 0x21-0x7E

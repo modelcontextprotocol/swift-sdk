@@ -19,6 +19,9 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Fixes
 
+- `StatefulHTTPServerTransport` and sessionless `Server.HandlerContext` use the same normalized
+  `MCP-Protocol-Version` as validation, so HTTP space/tab padding does not change SSE priming
+  or the handler's protocol revision.
 - `StdioTransport` logs the count of bytes discarded after the last newline at EOF, without
   logging their content or changing the normal stream completion behavior.
 - `StatelessHTTPServerTransport` and `Server` reject unencoded `Mcp-Name` and recognized

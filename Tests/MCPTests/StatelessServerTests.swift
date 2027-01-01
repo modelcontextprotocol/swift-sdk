@@ -442,6 +442,31 @@ struct StatelessHTTPTests {
         return transport
     }
 
+    @Test(
+        "Sessionless handshake contexts use the normalized protocol version",
+        .timeLimit(.minutes(2)),
+        arguments: ["2025-11-25", " 2025-11-25 ", " \t2025-11-25\t "]
+    )
+    func testPaddedSessionlessHandshakeContext(version: String) async throws {
+        let server = await makeServer()
+        let recorder = ContextRecorder()
+        await server.setHandler(for: CallTool.self) { _, context in
+            await recorder.record(context)
+            return .init(content: [.text("ok")])
+        }
+        let transport = try await start(server)
+        defer { Task { await server.stop() } }
+        let response = await transport.handleRequest(statelessRequest(
+            #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo"}}"#,
+            version: version))
+        #expect(response.statusCode == 200)
+        let context = try #require(await recorder.context)
+        #expect(!context.isStateless)
+        #expect(context.protocolVersion == "2025-11-25")
+        #expect(context.profile == Version.profile(for: "2025-11-25"))
+        #expect(context.httpRequest?.value(forHeader: HTTPHeaderName.protocolVersion) == version)
+    }
+
     @Test("Routing helper recognizes stateless protocol versions")
     func testStatelessProtocolVersion() {
         #expect(statelessRequest("{}").statelessProtocolVersion == "2026-07-28")
