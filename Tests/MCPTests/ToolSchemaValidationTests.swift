@@ -480,8 +480,11 @@ struct ToolSchemaValidationTests {
         for (types, permitsText) in [(["array", "null"], true), (["object", "string"], false), ([], false)] {
             let tool = Tool(name: "union", outputSchema: ["type": .array(types.map(Value.string))])
             let checks = ToolSchemaChecks(tool: tool, engine: TinyEngine())
-            #expect((checks.checkResult(.text("value"), objectOnly: true) == nil) == permitsText)
-            #expect(checks.checkResult(.text("value"), objectOnly: false) != nil)
+            let handshake = Version.profile(for: Version.v2025_11_25)
+            let stateless = Version.profile(for: Version.v2026_07_28)
+            #expect((checks.checkResult(.text("value"), profile: handshake) == nil) == permitsText)
+            #expect((checks.checkResult(.text("value"), profile: nil) == nil) == permitsText)
+            #expect(checks.checkResult(.text("value"), profile: stateless) != nil)
         }
     }
 
@@ -508,6 +511,31 @@ struct ToolSchemaValidationTests {
             await client.disconnect()
             await server.stop()
         }
+    }
+
+    @Test(
+        "An explicit array result needs a protocol revision that supports it",
+        arguments: [Client.ProtocolMode.handshake, .stateless(version: Version.v2026_07_28)])
+    func explicitArrayResult(mode: Client.ProtocolMode) async throws {
+        let server = Server(name: "s", version: "1", schemaEngine: TinyEngine())
+        await server.addTool(Tool(name: "list", outputSchema: ["type": "array"])) { _, _ in
+            .structured([1, 2])
+        }
+        // A direct call without a wire revision still checks the value against its schema.
+        #expect(try await call(server, "list", [:]).structuredContent == [1, 2])
+        let (ct, st) = InMemoryTransport.makePair()
+        try await server.start(transport: st)
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: mode))
+        try await client.connect(transport: ct)
+        if mode == .handshake {
+            await #expect(throws: MCPError.internalError("Tool result does not match its output schema")) {
+                try await client.callTool(name: "list")
+            }
+        } else {
+            #expect(try await client.callTool(name: "list").structuredContent == [1, 2])
+        }
+        await client.disconnect()
+        await server.stop()
     }
 
     @Test("The model sees at most five sanitized issues")

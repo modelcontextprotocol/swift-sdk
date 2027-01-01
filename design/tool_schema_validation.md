@@ -6,8 +6,8 @@ the decisions; the guide is [Schema validation](../docs/server.md#schema-validat
 
 ## Bring your own engine
 
-`MCP` has no dependencies, and a JSON Schema 2020-12 engine with ECMA-262 regular expressions is
-thousands of lines. The SDK therefore defines two protocols, `JSONSchemaEngine` (compile once)
+To support JSON Schema 2020-12 without adding an engine dependency, the SDK defines two
+protocols, `JSONSchemaEngine` (compile once)
 and `PreparedJSONSchema` (validate many times), and ships no engine. An application passes an
 adapter as `schemaEngine` to `Server.init`. A first-party engine product, and validation by
 default in 2.0, are follow-ups ([#525](https://github.com/modelcontextprotocol/swift-sdk/issues/525)). Until then SEP-1613 and SEP-2106 stay Partial in the ROADMAP.
@@ -68,7 +68,10 @@ absolute base serves only to check references below it. That subtree cannot decl
 
 Successful completed calls with an output schema require structured content. On object-only
 revisions, omission is allowed only if the schema's top-level `type` explicitly excludes
-objects. The SDK leaves `$ref` and composition to the engine. A missing type alone gives no
+objects. A supplied value must still be an object on those revisions, even if an array
+would satisfy the schema. Direct calls without a protocol version keep the omission rule
+and validate supplied values against the schema without a wire-format restriction.
+The SDK leaves `$ref` and composition to the engine. A missing type alone gives no
 evidence that objects are excluded.
 
 ## Engine contract

@@ -474,7 +474,7 @@ struct ToolSchemaChecks: Sendable {
 
         /// Distinct keyword locations of the failed assertions, in the engine's order:
         /// at most ``maximumKeywordLocations``, each without hidden characters and cut
-        /// to 120 characters.
+        /// to 120 Unicode scalars plus an ellipsis if truncated.
         var keywordLocations: [String] = []
         /// How many issues the engine reported, including those beyond the kept locations.
         var issueCount = 0
@@ -508,13 +508,16 @@ struct ToolSchemaChecks: Sendable {
 
     /// The fault of a result that must not be returned, else `nil`.
     ///
-    /// At revisions where `structuredContent` must be an object, a result without it
-    /// passes only if the schema explicitly excludes objects.
-    func checkResult(_ result: CallTool.Result, objectOnly: Bool) -> ResultFault? {
+    /// A direct call without a negotiated revision keeps the handshake allowance for
+    /// missing content, but has no wire restriction on the shape of a supplied value.
+    func checkResult(_ result: CallTool.Result, profile: ProtocolProfile?) -> ResultFault? {
         guard let output, result.resultType == .complete, !result.isError else { return nil }
         guard let structured = result.structuredContent else {
-            if objectOnly && outputExcludesObject { return nil }
+            if profile?.allowsNonObjectStructuredContent != true && outputExcludesObject { return nil }
             return ResultFault(reason: "no structured content")
+        }
+        if profile?.allowsNonObjectStructuredContent == false, structured.objectValue == nil {
+            return ResultFault(reason: "structured content must be an object at this revision")
         }
         do throws(JSONSchemaValidationError) {
             let verdict = try output.get().validate(structured)

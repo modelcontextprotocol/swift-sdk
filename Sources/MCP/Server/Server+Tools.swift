@@ -393,13 +393,13 @@ extension Server {
                 metadata: ["tool": "\(MCPRequestHeaders.sanitized(toolName))", "reason": "\(error.reason.logText)"])
             throw MCPError.internalError("Tool schema cannot be used")
         }
-        let objectOnly = !(context.profile?.allowsNonObjectStructuredContent ?? false)
+        let profile = context.profile
         // A task-backed call is checked in runAsTask, when its work finishes.
         // A result that breaks the tool's own output schema is a server fault, not a tool
         // error the model could retry: -32603 with a generic message. The log names where
         // in the output schema it failed, never what the result holds.
         callContext.toolResultCheck = { result throws(MCPError) in
-            guard let fault = checks.checkResult(result, objectOnly: objectOnly) else { return result }
+            guard let fault = checks.checkResult(result, profile: profile) else { return result }
             var metadata = fault.metadata
             metadata["tool"] = "\(MCPRequestHeaders.sanitized(toolName))"
             logger?.error("Tool result does not match its output schema", metadata: metadata)
