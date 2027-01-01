@@ -32,8 +32,9 @@ if [[ "$(uname -s)" == Linux ]]; then
     NO_HTTP_BIN="$(swift build --disable-default-traits --show-bin-path)"
     for binary in HelloServer HTTPServerExample mcp-everything-server; do
         echo "ldd $NO_HTTP_BIN/$binary"
-        ldd "$NO_HTTP_BIN/$binary"
-        if ldd "$NO_HTTP_BIN/$binary" | grep -qiE 'FoundationNetworking|libcurl'; then
+        LDD_OUTPUT="$(ldd "$NO_HTTP_BIN/$binary")"
+        printf '%s\n' "$LDD_OUTPUT"
+        if grep -qiE 'FoundationNetworking|libcurl' <<< "$LDD_OUTPUT"; then
             echo "error: $binary unexpectedly links FoundationNetworking or libcurl when HTTPClient is disabled" >&2
             exit 1
         fi
