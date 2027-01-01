@@ -115,9 +115,10 @@ struct HTTPClientRetryBoundsTests {
     }
 }
 
-/// Collects log messages and metadata at `minimumLevel` (default: warning) and above.
+/// Collects log levels, messages and metadata at `minimumLevel` (default: warning) and above.
 final class CapturingLogHandler: LogHandler, @unchecked Sendable {
     struct Entry: Sendable {
+        let level: Logger.Level
         let message: String
         let metadata: Logger.Metadata
     }
@@ -147,7 +148,7 @@ final class CapturingLogHandler: LogHandler, @unchecked Sendable {
         guard level >= minimumLevel else { return }
         lock.withLock {
             let merged = self.metadata.merging(metadata ?? [:]) { _, new in new }
-            captured.append(Entry(message: message.description, metadata: merged))
+            captured.append(Entry(level: level, message: message.description, metadata: merged))
         }
     }
 }
