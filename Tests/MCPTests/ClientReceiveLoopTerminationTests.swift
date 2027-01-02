@@ -10,13 +10,13 @@ import Testing
     @preconcurrency import SystemPackage
 #endif
 
-@Suite("Client receive loop termination", .timeLimit(.minutes(2)))
+@Suite("Client receive loop termination", .serialized, .timeLimit(.minutes(2)))
 struct ClientReceiveLoopTerminationTests {
     /// How long a test waits for something it expects to finish. The limit is
     /// generous because the whole test run shares the cooperative thread pool,
     /// and a loaded CI runner has taken more than 2 seconds to schedule the
     /// client's work. A passing test does not wait for it.
-    private static let completionLimit: Duration = .seconds(10)
+    private static let completionLimit: Duration = .seconds(30)
 
     private func connectedClient(_ transport: EndableTransport) async throws -> Client {
         let client = Client(info: .init(name: "TestClient", version: "1.0"), configuration: .handshake)

@@ -619,7 +619,9 @@ struct CompletionTests {
     func testClientCompleteStateless() async throws {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
 
-        let client = Client(info: .init(name: "TestClient", version: "1.0"))
+        let client = Client(
+            info: .init(name: "TestClient", version: "1.0"),
+            configuration: .init(discoveryTimeout: nil))
         let server = Server(
             info: .init(name: "TestServer", version: "1.0"),
             capabilities: .init(completions: .init())

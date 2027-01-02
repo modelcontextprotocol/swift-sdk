@@ -338,7 +338,7 @@ struct ServerCardResponderTests {
 }
 
 #if swift(>=6.1)
-    @Suite("Server Cards: fetching")
+    @Suite("Server Cards: fetching", .serialized, .timeLimit(.minutes(2)))
     struct ServerCardFetchTests {
         private let url = URL(string: "https://example.com/mcp/server-card")!
 

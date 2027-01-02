@@ -19,7 +19,7 @@ import Testing
     @preconcurrency import SystemPackage
 #endif
 
-@Suite("Stdio Transport Tests")
+@Suite("Stdio Transport Tests", .serialized, .timeLimit(.minutes(2)))
 struct StdioTransportTests {
     @Test("Connection")
     func testStdioTransportConnection() async throws {

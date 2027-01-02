@@ -4261,7 +4261,7 @@ import Testing
         }
     }
 
-    @Suite("HTTP client transport sessions")
+    @Suite("HTTP client transport sessions", .serialized, .timeLimit(.minutes(2)))
     struct HTTPClientTransportSessionTests {
         let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
         let request = Data(#"{"jsonrpc":"2.0","id":"r1","method":"tools/list"}"#.utf8)

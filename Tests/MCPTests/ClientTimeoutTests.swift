@@ -551,7 +551,7 @@ private func connectStateless(_ client: Client, over transport: TimeoutTestTrans
 
 // MARK: - Timeout Test Suite
 
-@Suite("Client Timeout Tests", .timeLimit(.minutes(2)))
+@Suite("Client Timeout Tests", .serialized, .timeLimit(.minutes(2)))
 struct ClientTimeoutTests {
     // MARK: - RequestTimeout & Configuration Coding
 

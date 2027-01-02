@@ -266,7 +266,7 @@ struct RequestHeadersTests {
             .init(tools: [Tool(name: "deep", description: nil, inputSchema: schema)])
         }
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         _ = try await client.connect(transport: clientTransport)
         #expect(try await client.listTools().tools.map(\.name) == ["deep"])
         await client.disconnect()
@@ -461,7 +461,7 @@ struct RequestHeadersTests {
             await server.setHandler(for: ListTools.self) { _, _ in .init(tools: [deepTool, deepAnnotatedTool]) }
             await server.setHandler(for: CallTool.self) { _, _ in .init(content: [.text("ok")]) }
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             _ = try await client.connect(transport: clientTransport)
             #expect(try await client.listTools().tools.map(\.name) == ["deep"])
             let callResult = try await client.callTool(name: "deep", arguments: ["x": "ok"])

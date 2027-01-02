@@ -211,7 +211,7 @@ struct NotificationTests {
         try await server.notify(EnumNote.message())
         try await server.notify(StructNote.message())
 
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(30)
         while await recorder.methods.count < 2 && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }

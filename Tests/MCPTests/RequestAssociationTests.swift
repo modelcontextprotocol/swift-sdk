@@ -169,7 +169,7 @@ struct RequestAssociationTests {
     @Test("At 2026-07-28 a request from a handler throws")
     @available(*, deprecated, message: "Uses the deprecated roots and sampling APIs (SEP-2577)")
     func statelessInHandler() async throws {
-        let connection = try await Connection.make(configuration: .init())
+        let connection = try await Connection.make(configuration: .init(discoveryTimeout: nil))
         defer { Task { await connection.close() } }
         await #expect(
             throws: MCPError.invalidRequest(
@@ -185,7 +185,7 @@ struct RequestAssociationTests {
     func statelessOutsideHandler() async throws {
         // The client connected with server/discover: the connection served a
         // stateless request.
-        let connection = try await Connection.make(configuration: .init())
+        let connection = try await Connection.make(configuration: .init(discoveryTimeout: nil))
         defer { Task { await connection.close() } }
         let server = connection.server
         #expect(
