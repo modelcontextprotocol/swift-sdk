@@ -1647,6 +1647,37 @@ struct URLElicitationWithoutIDTests {
         #expect(record.inputRequests["eu"] == .elicitation(message: "Connect", url: Self.url, elicitationID: "abc"))
     }
 
+    @Test("A hand-built v2 task snapshot leaves elicitationId out, over the wire too")
+    func handBuiltTaskSnapshot() async throws {
+        let request = InputRequest.elicitation(message: "Connect", url: Self.url, elicitationID: "abc")
+        let snapshot = TaskSnapshot(
+            taskID: "t", status: .inputRequired, createdAt: Date(), inputRequests: ["eu": request])
+        let params = try Value(encoding: snapshot).objectValue?["inputRequests"]?.objectValue?["eu"]?
+            .objectValue?["params"]?.objectValue
+        #expect(params?["url"] == .string(Self.url))
+        #expect(params?.keys.contains("elicitationId") == false)
+        #expect(snapshot.inputRequests?["eu"] == request)
+
+        // A custom tasks/get handler returns it as is.
+        let server = Server(info: .init(name: "url", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: GetTask.self) { _, _ in snapshot }
+        let (client, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+        try await client.connect()
+        var incoming = await client.receive().makeAsyncIterator()
+        let meta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        try await client.send(
+            Data(#"{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"taskId":"t","_meta":\#(meta)}}"#.utf8))
+        let reply = try JSONDecoder().decode(Value.self, from: try #require(try await incoming.next()))
+        let wire = reply.objectValue?["result"]?.objectValue?["inputRequests"]?.objectValue?["eu"]?
+            .objectValue?["params"]?.objectValue
+        #expect(wire?["url"] == .string(Self.url))
+        #expect(wire?.keys.contains("elicitationId") == false)
+        await client.disconnect()
+        await server.stop()
+    }
+
     @Test("2025-11-25: an input request without an ID is sent with a generated one")
     func handshakeBridge() async throws {
         let server = await makeServer()

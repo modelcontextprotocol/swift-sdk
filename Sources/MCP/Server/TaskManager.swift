@@ -192,7 +192,7 @@ public struct TaskRecord: Hashable, Codable, Sendable {
             guard detailed else { return snapshot }
             switch status {
             case .inputRequired where !inputRequests.isEmpty:
-                snapshot.inputRequests = inputRequests.mapValues(\.shapedForStateless)
+                snapshot.inputRequests = inputRequests
             case .completed:
                 snapshot.result = result.map(Self.completeResult)
             case .failed:
