@@ -1541,3 +1541,237 @@ private func makeLateAskingServer() async -> (Server, AskProgress) {
     }
     return (server, progress)
 }
+
+// #539: 2026-07-28 removed `elicitationId` from URL-mode elicitation; 2025-11-25 requires it.
+@Suite("URL elicitation without an elicitationId", .timeLimit(.minutes(2)))
+struct URLElicitationWithoutIDTests {
+    private static let url = "https://example.com/connect"
+
+    private func makeServer(elicitationID: String = "") async -> Server {
+        let server = Server(info: .init(name: "url", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { params, _ in
+            if let reply = params.inputResponses?["eu"]?.elicitation {
+                return .init(content: [.text(reply.action.rawValue)])
+            }
+            return .inputRequired(
+                .requests(
+                    ["eu": .elicitation(message: "Connect", url: Self.url, elicitationID: elicitationID)],
+                    requestState: "s"))
+        }
+        return server
+    }
+
+    /// Connects a raw client end at 2025-11-25 and returns a reader for what the server sends.
+    private func handshake(
+        _ server: Server
+    ) async throws -> (InMemoryTransport, () async throws -> Value) {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+        try await clientEnd.connect()
+        var incoming = await clientEnd.receive().makeAsyncIterator()
+        let next: () async throws -> Value = {
+            try JSONDecoder().decode(Value.self, from: try #require(try await incoming.next()))
+        }
+        try await clientEnd.send(
+            Data(
+                #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"url":{}}},"clientInfo":{"name":"raw","version":"1"}}}"#
+                    .utf8))
+        _ = try await next()
+        try await clientEnd.send(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
+        try await clientEnd.send(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"connect"}}"#.utf8))
+        return (clientEnd, next)
+    }
+
+    @Test("2026-07-28: input_required leaves elicitationId out, even when the handler set one",
+          arguments: ["", "abc"])
+    func statelessWire(elicitationID: String) async throws {
+        let server = await makeServer(elicitationID: elicitationID)
+        let (client, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+        try await client.connect()
+        var incoming = await client.receive().makeAsyncIterator()
+        let meta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{"elicitation":{"url":{}}}}"#
+        try await client.send(
+            Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"connect","_meta":\#(meta)}}"#.utf8))
+        let reply = try JSONDecoder().decode(Value.self, from: try #require(try await incoming.next()))
+        let params = reply.objectValue?["result"]?.objectValue?["inputRequests"]?.objectValue?["eu"]?
+            .objectValue?["params"]?.objectValue
+        #expect(params?["url"] == .string(Self.url))
+        #expect(params?["mode"] == "url")
+        #expect(params?.keys.contains("elicitationId") == false)
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("2026-07-28: the client handler gets .url with an empty ID")
+    func statelessClient() async throws {
+        let received = Recorder<CreateElicitation.Parameters>()
+        let server = await makeServer()
+        let client = try await connect(
+            server, capabilities: .init(elicitation: .init(form: .init(), url: .init()))
+        ) { client in
+            await client.setElicitationHandler { params, _ in
+                await received.record(params)
+                return .init(action: .accept)
+            }
+        }
+        defer { Task { await client.disconnect(); await server.stop() } }
+        #expect(await client.connectionInfo?.isStateless == true)
+
+        let result = try await client.callTool(name: "connect")
+        #expect(result.content == [.text("accept")])
+        let delivered = await received.values
+        #expect(delivered.count == 1)
+        guard case .url(let urlParams)? = delivered.first else {
+            Issue.record("Expected URL mode, got \(String(describing: delivered.first))")
+            return
+        }
+        #expect(urlParams.url == Self.url)
+        #expect(urlParams.elicitationID == "")
+    }
+
+    @Test("v2 task snapshots leave elicitationId out of input requests")
+    func taskSnapshot() throws {
+        let record = TaskRecord(
+            id: "t", protocolVersion: "2026-07-28", method: "tools/call", createdAt: Date(),
+            status: .inputRequired,
+            inputRequests: ["eu": .elicitation(message: "Connect", url: Self.url, elicitationID: "abc")])
+        let snapshot = record.snapshot(detailed: true)
+        let encoded = try Value(encoding: snapshot)
+        let params = encoded.objectValue?["inputRequests"]?.objectValue?["eu"]?.objectValue?["params"]?
+            .objectValue
+        #expect(params?["url"] == .string(Self.url))
+        #expect(params?.keys.contains("elicitationId") == false)
+        // The stored request keeps its ID.
+        #expect(record.inputRequests["eu"] == .elicitation(message: "Connect", url: Self.url, elicitationID: "abc"))
+    }
+
+    @Test("A hand-built v2 task snapshot leaves elicitationId out, over the wire too")
+    func handBuiltTaskSnapshot() async throws {
+        let request = InputRequest.elicitation(message: "Connect", url: Self.url, elicitationID: "abc")
+        let snapshot = TaskSnapshot(
+            taskID: "t", status: .inputRequired, createdAt: Date(), inputRequests: ["eu": request])
+        let params = try Value(encoding: snapshot).objectValue?["inputRequests"]?.objectValue?["eu"]?
+            .objectValue?["params"]?.objectValue
+        #expect(params?["url"] == .string(Self.url))
+        #expect(params?.keys.contains("elicitationId") == false)
+        #expect(snapshot.inputRequests?["eu"] == request)
+
+        // A custom tasks/get handler returns it as is.
+        let server = Server(info: .init(name: "url", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: GetTask.self) { _, _ in snapshot }
+        let (client, serverEnd) = InMemoryTransport.makePair()
+        try await server.start(transport: serverEnd)
+        try await client.connect()
+        var incoming = await client.receive().makeAsyncIterator()
+        let meta =
+            #"{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}"#
+        try await client.send(
+            Data(#"{"jsonrpc":"2.0","id":1,"method":"tasks/get","params":{"taskId":"t","_meta":\#(meta)}}"#.utf8))
+        let reply = try JSONDecoder().decode(Value.self, from: try #require(try await incoming.next()))
+        let wire = reply.objectValue?["result"]?.objectValue?["inputRequests"]?.objectValue?["eu"]?
+            .objectValue?["params"]?.objectValue
+        #expect(wire?["url"] == .string(Self.url))
+        #expect(wire?.keys.contains("elicitationId") == false)
+        await client.disconnect()
+        await server.stop()
+    }
+
+    @Test("2025-11-25: an input request without an ID is sent with a generated one")
+    func handshakeBridge() async throws {
+        let server = await makeServer()
+        let (clientEnd, next) = try await handshake(server)
+        let request = try await next().objectValue
+        #expect(request?["method"] == "elicitation/create")
+        let params = request?["params"]?.objectValue
+        #expect(params?["url"] == .string(Self.url))
+        let generated = try #require(params?["elicitationId"]?.stringValue)
+        #expect(!generated.isEmpty)
+
+        let id = try #require(request?["id"])
+        let answer: Value = ["jsonrpc": "2.0", "id": id, "result": ["action": "accept"]]
+        try await clientEnd.send(try JSONEncoder().encode(answer))
+        let result = try await next().objectValue?["result"]?.objectValue
+        #expect(result?["content"] == [["type": "text", "text": "accept"]])
+        await clientEnd.disconnect()
+        await server.stop()
+    }
+
+    @Test("2025-11-25: an input request's own ID is sent as is")
+    func handshakeBridgeKeepsID() async throws {
+        let server = await makeServer(elicitationID: "abc")
+        let (clientEnd, next) = try await handshake(server)
+        let request = try await next().objectValue
+        #expect(request?["params"]?.objectValue?["elicitationId"] == "abc")
+        await clientEnd.disconnect()
+        await server.stop()
+    }
+
+    @Test("2025-11-25: requestElicitation with an empty elicitationID throws and sends nothing")
+    func handshakeDirect() async throws {
+        let thrown = Recorder<MCPError>()
+        let server = Server(info: .init(name: "url", version: "1.0"), capabilities: .init(tools: .init()))
+        await server.setHandler(for: CallTool.self) { _, context in
+            do {
+                _ = try await context.requestElicitation(
+                    message: "Connect", url: URL(string: Self.url)!, elicitationID: "")
+            } catch let error as MCPError {
+                await thrown.record(error)
+            }
+            return .init(content: [.text("done")])
+        }
+        let (clientEnd, next) = try await handshake(server)
+        // The next message is the tools/call result, not an elicitation/create request.
+        let response = try await next().objectValue
+        #expect(response?["id"] == 2)
+        #expect(response?["result"]?.objectValue?["content"] == [["type": "text", "text": "done"]])
+        #expect(
+            await thrown.values
+                == [.invalidParams("elicitationID must not be empty: 2025-11-25 requires elicitationId")])
+        await clientEnd.disconnect()
+        await server.stop()
+    }
+
+    @Test("2025-11-25: the client refuses a URL-mode request without elicitationId")
+    func handshakeClientRefuses() async throws {
+        let (clientEnd, serverEnd) = InMemoryTransport.makePair()
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            capabilities: .init(elicitation: .init(form: .init(), url: .init())), configuration: .handshake)
+        let received = Recorder<CreateElicitation.Parameters>()
+        await client.setElicitationHandler { params, _ in
+            await received.record(params)
+            return .decline
+        }
+        try await serverEnd.connect()
+        var incoming = await serverEnd.receive().makeAsyncIterator()
+        defer { Task { await client.disconnect(); await serverEnd.disconnect() } }
+        let connecting = Task { try await client.connect(transport: clientEnd) }
+        let initialize = try JSONDecoder().decode(Value.self, from: #require(try await incoming.next()))
+        let initID = try #require(initialize.objectValue?["id"])
+        let reply: Value = [
+            "jsonrpc": "2.0", "id": initID,
+            "result": ["protocolVersion": "2025-11-25", "capabilities": [:],
+                       "serverInfo": ["name": "s", "version": "1"]],
+        ]
+        try await serverEnd.send(JSONEncoder().encode(reply))
+        _ = try await connecting.value
+        _ = try await incoming.next()  // notifications/initialized
+
+        for (id, elicitationID) in [("missing", nil), ("empty", "")] as [(String, String?)] {
+            var params: [String: Value] = ["mode": "url", "message": "Connect", "url": .string(Self.url)]
+            if let elicitationID { params["elicitationId"] = .string(elicitationID) }
+            let request: Value = [
+                "jsonrpc": "2.0", "id": .string(id), "method": "elicitation/create", "params": .object(params),
+            ]
+            try await serverEnd.send(JSONEncoder().encode(request))
+            let response = try JSONDecoder().decode(Value.self, from: #require(try await incoming.next()))
+            expectWire(response, matches: ["id": .string(id), "error": [
+                "code": -32602,
+                "message": "Invalid params: URL-mode elicitation requires elicitationId at this protocol version",
+            ]])
+        }
+        #expect(await received.values.isEmpty)
+    }
+}

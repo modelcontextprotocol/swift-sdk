@@ -1890,7 +1890,9 @@ public struct TaskContext: Sendable {
     /// - Parameters:
     ///   - message: The message to display to the user.
     ///   - url: The URL to direct the user to.
-    ///   - elicitationID: Unique identifier for this elicitation.
+    ///   - elicitationID: The unique identifier for this elicitation (2025-11-25). It is left
+    ///     out at 2026-07-28, which removed it; at 2025-11-25 an empty ID is replaced with a
+    ///     generated one.
     ///   - meta: Optional request metadata.
     /// - Returns: The elicitation result containing the user's action.
     /// - Throws: ``MCPError/missingRequiredClientCapabilities(_:message:)`` when

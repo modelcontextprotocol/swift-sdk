@@ -164,6 +164,7 @@ public struct TaskSnapshot: Hashable, Sendable {
     public var pollInterval: Duration?
     /// The requests the client must fulfill, keyed by names the server
     /// chooses (2026-07-28, while the status is ``TaskStatus/inputRequired``).
+    /// Encoding leaves out a URL-mode `elicitationId`, which 2026-07-28 removed.
     public var inputRequests: [String: InputRequest]?
     /// The result of the request (2026-07-28, once the task completed): for
     /// a tool call, a `CallTool.Result`, see ``callToolResult``.
@@ -313,7 +314,9 @@ extension TaskSnapshot: Codable {
         case .v2:
             try container.encodeMillisecondsOrNull(timeToLive, forKey: .ttlMs)
             try container.encodeMilliseconds(pollInterval, forKey: .pollIntervalMs)
-            try container.encodeIfPresent(inputRequests, forKey: .inputRequests)
+            // v2 is 2026-07-28, which removed `elicitationId` from URL-mode elicitations.
+            try container.encodeIfPresent(
+                inputRequests?.mapValues(\.shapedForStateless), forKey: .inputRequests)
             try container.encodeIfPresent(result, forKey: .result)
             try container.encodeIfPresent(error, forKey: .error)
         }

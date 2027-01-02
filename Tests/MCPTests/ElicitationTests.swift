@@ -1094,3 +1094,116 @@ struct ElicitationIntegrationTests {
         }
     }
 }
+
+@Suite("Elicitation 2026-07-28 Spec Tests")
+struct Elicitation2026_07_28Tests {
+    /// `schema/2026-07-28/examples/ElicitRequestURLParams/elicit-sensitive-data.json`:
+    /// 2026-07-28 dropped `elicitationId` from URL-mode requests.
+    let specExample = """
+        {
+          "mode": "url",
+          "url": "https://mcp.example.com/ui/set_api_key",
+          "message": "Please provide your API key to continue."
+        }
+        """
+
+    @Test("URL mode parameters without elicitationId decode")
+    func testURLModeWithoutElicitationIDDecodes() throws {
+        let decoded = try JSONDecoder().decode(
+            CreateElicitation.Parameters.self, from: Data(specExample.utf8))
+
+        guard case .url(let params) = decoded else {
+            Issue.record("Expected URL mode, got \(decoded)")
+            return
+        }
+        #expect(params.message == "Please provide your API key to continue.")
+        #expect(params.url == "https://mcp.example.com/ui/set_api_key")
+        #expect(params.elicitationID == "")
+
+        let direct = try JSONDecoder().decode(
+            CreateElicitation.Parameters.URLMode.self, from: Data(specExample.utf8))
+        #expect(direct == params)
+    }
+
+    @Test("URL mode parameters without elicitationId re-encode without it")
+    func testURLModeWithoutElicitationIDRoundTrips() throws {
+        let decoded = try JSONDecoder().decode(
+            CreateElicitation.Parameters.self, from: Data(specExample.utf8))
+        let expected: Value = [
+            "mode": "url",
+            "url": "https://mcp.example.com/ui/set_api_key",
+            "message": "Please provide your API key to continue.",
+        ]
+
+        #expect(try Value(encoding: decoded) == expected)
+        guard case .url(let params) = decoded else {
+            Issue.record("Expected URL mode, got \(decoded)")
+            return
+        }
+        #expect(try Value(encoding: params) == expected)
+    }
+
+    @Test("URL mode parameters with an elicitationId still encode it")
+    func testURLModeWithElicitationIDEncodesIt() throws {
+        let params = CreateElicitation.Parameters.URLMode(
+            message: "Please authenticate",
+            url: "https://example.com/auth",
+            elicitationID: "elicit-123"
+        )
+
+        let viaEnum = try Value(encoding: CreateElicitation.Parameters.url(params))
+        #expect(viaEnum.objectValue?["elicitationId"] == "elicit-123")
+        #expect(try Value(encoding: params).objectValue?["elicitationId"] == "elicit-123")
+    }
+
+    @Test("A non-string elicitationId fails to decode", arguments: ["42", "true", "{}"])
+    func testNonStringElicitationIDThrows(raw: String) throws {
+        let json = #"{"mode":"url","message":"m","url":"https://example.com","elicitationId":\#(raw)}"#
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(CreateElicitation.Parameters.self, from: Data(json.utf8))
+        }
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(CreateElicitation.Parameters.URLMode.self, from: Data(json.utf8))
+        }
+    }
+
+    @Test("A null or empty elicitationId decodes as empty and re-encodes without it",
+          arguments: ["null", #""""#])
+    func testNullOrEmptyElicitationID(raw: String) throws {
+        let json = #"{"mode":"url","message":"m","url":"https://example.com","elicitationId":\#(raw)}"#
+        let decoded = try JSONDecoder().decode(CreateElicitation.Parameters.self, from: Data(json.utf8))
+        guard case .url(let params) = decoded else {
+            Issue.record("Expected URL mode, got \(decoded)")
+            return
+        }
+        #expect(params.elicitationID == "")
+        #expect(
+            try JSONDecoder().decode(CreateElicitation.Parameters.URLMode.self, from: Data(json.utf8)) == params)
+        let expected: Value = ["mode": "url", "message": "m", "url": "https://example.com"]
+        #expect(try Value(encoding: decoded) == expected)
+    }
+
+    @Test("An empty elicitationId is left out while _meta is kept")
+    func testEmptyElicitationIDKeepsMeta() throws {
+        let params = CreateElicitation.Parameters.URLMode(
+            message: "m", url: "https://example.com", elicitationID: "",
+            meta: Metadata(fields: ["own": "yes"]))
+        let encoded = try Value(encoding: CreateElicitation.Parameters.url(params)).objectValue
+        #expect(encoded?.keys.contains("elicitationId") == false)
+        #expect(encoded?["_meta"] == ["own": "yes"])
+
+        // Request-level metadata merges into the same `_meta`.
+        let request = CreateElicitation.request(.url(params), meta: Metadata(fields: ["extra": 1]))
+        let wire = try Value(encoding: request).objectValue?["params"]?.objectValue
+        #expect(wire?.keys.contains("elicitationId") == false)
+        #expect(wire?["_meta"]?.objectValue?["own"] == "yes")
+        #expect(wire?["_meta"]?.objectValue?["extra"] == 1)
+    }
+
+    @Test("Form mode encodes through Form")
+    func testFormEncodesThroughForm() throws {
+        let form = CreateElicitation.Parameters.Form(
+            message: "Fill", requestedSchema: .init(), meta: Metadata(fields: ["own": "yes"]))
+        #expect(try Value(encoding: CreateElicitation.Parameters.form(form)) == Value(encoding: form))
+    }
+}

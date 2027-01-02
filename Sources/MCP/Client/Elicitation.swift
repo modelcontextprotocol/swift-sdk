@@ -200,9 +200,13 @@ public enum CreateElicitation: Method {
         /// - Parameters:
         ///   - message: The message displayed to the user describing the request.
         ///   - url: The URL for the user to visit.
-        ///   - elicitationID: The unique identifier for this elicitation.
+        ///   - elicitationID: The unique identifier for this elicitation, required by
+        ///     2025-11-25 and removed by 2026-07-28. `""` is left out when encoding; the
+        ///     server also leaves any ID out at 2026-07-28.
         ///   - meta: Optional request metadata.
         /// - Returns: URL-mode ``CreateElicitation/Parameters``.
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
         public static func url(
             message: String,
             url: String,
@@ -338,6 +342,9 @@ public enum CreateElicitation: Method {
         public typealias FormParameters = Form
 
         /// Parameters for URL-based elicitation
+        ///
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2025-11-25/client/elicitation
+        /// - SeeAlso: https://modelcontextprotocol.io/specification/2026-07-28/client/elicitation
         public struct URLMode: Hashable, Codable, Sendable {
             /// Message displayed to the user describing the request
             public var message: String
@@ -345,7 +352,11 @@ public enum CreateElicitation: Method {
             public let mode: Elicitation.Mode
             /// URL for the user to visit
             public var url: String
-            /// Unique identifier for this elicitation
+            /// Unique identifier for this elicitation.
+            ///
+            /// Required by 2025-11-25. 2026-07-28 removed it from URL-mode
+            /// requests, so a request without one decodes with an empty string,
+            /// and an empty string is left out when encoding.
             public var elicitationID: String
 
             /// Renamed to ``elicitationID``.
@@ -370,7 +381,9 @@ public enum CreateElicitation: Method {
             /// - Parameters:
             ///   - message: The message displayed to the user describing the request.
             ///   - url: The URL for the user to visit.
-            ///   - elicitationID: The unique identifier for this elicitation.
+            ///   - elicitationID: The unique identifier for this elicitation, required by
+            ///     2025-11-25 and removed by 2026-07-28. `""` is left out when encoding; the
+            ///     server also leaves any ID out at 2026-07-28.
             ///   - meta: Optional request metadata.
             public init(
                 message: String,
@@ -415,8 +428,20 @@ public enum CreateElicitation: Method {
                 self.mode = .url
                 self.message = try container.decode(String.self, forKey: .message)
                 self.url = try container.decode(String.self, forKey: .url)
-                self.elicitationID = try container.decode(String.self, forKey: .elicitationID)
+                self.elicitationID =
+                    try container.decodeIfPresent(String.self, forKey: .elicitationID) ?? ""
                 self.meta = try container.decodeIfPresent(Metadata.self, forKey: .meta)
+            }
+
+            public func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(message, forKey: .message)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(url, forKey: .url)
+                if !elicitationID.isEmpty {
+                    try container.encode(elicitationID, forKey: .elicitationID)
+                }
+                try container.encodeIfPresent(meta, forKey: .meta)
             }
         }
 
@@ -552,9 +577,7 @@ public enum CreateElicitation: Method {
 
 extension CreateElicitation.Parameters: Codable {
     private enum CodingKeys: String, CodingKey {
-        case mode, message, requestedSchema, url
-        case elicitationID = "elicitationId"
-        case meta = "_meta"
+        case mode
     }
 
     public init(from decoder: Decoder) throws {
@@ -574,26 +597,13 @@ extension CreateElicitation.Parameters: Codable {
     }
 
     public func encode(to encoder: Encoder) throws {
-        if case .unknown(let mode, let params) = self {
-            try UnknownBlock.encode(params, kind: mode.rawValue, key: "mode", to: encoder)
-            return
-        }
-        var container = encoder.container(keyedBy: CodingKeys.self)
-
         switch self {
-        case .form(let params):
-            try container.encode(params.message, forKey: .message)
-            try container.encodeIfPresent(params.mode, forKey: .mode)
-            try container.encodeIfPresent(params.requestedSchema, forKey: .requestedSchema)
-            try container.encodeIfPresent(params.meta, forKey: .meta)
+        case .unknown(let mode, let params):
+            try UnknownBlock.encode(params, kind: mode.rawValue, key: "mode", to: encoder)
         case .url(let params):
-            try container.encode(params.message, forKey: .message)
-            try container.encode(params.mode, forKey: .mode)
-            try container.encode(params.url, forKey: .url)
-            try container.encode(params.elicitationID, forKey: .elicitationID)
-            try container.encodeIfPresent(params.meta, forKey: .meta)
-        case .unknown:
-            return
+            try params.encode(to: encoder)
+        case .form(let params):
+            try params.encode(to: encoder)
         }
     }
 }

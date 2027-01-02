@@ -5,6 +5,7 @@ import struct Foundation.Date
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 import struct Foundation.URL
+import struct Foundation.UUID
 
 /// Model Context Protocol server
 public actor Server {
@@ -2607,6 +2608,7 @@ public actor Server {
             if context.isStateless {
                 try Self.checkInputRequests(
                     asking.inputRequests ?? [:], method: M.name, declared: context.clientCapabilities)
+                asking.inputRequirement = asking.inputRequirement?.shapedForStateless
                 if let state = asking.requestState, let boundary = requestStateBoundary {
                     do {
                         asking.requestState = try await boundary.seal(
@@ -2738,6 +2740,8 @@ public actor Server {
                 params = .form(form)
             case .url(var url):
                 url.meta = Self.stampingRelatedTask(relatedTask, onto: url.meta)
+                // 2025-11-25 requires an ID, which a request written for 2026-07-28 may not have.
+                if url.elicitationID.isEmpty { url.elicitationID = UUID().uuidString }
                 params = .url(url)
             case .unknown(let mode, let raw):
                 let (stamped, fallback) = Self.stampingRelatedTask(relatedTask, onto: raw)
@@ -3667,6 +3671,14 @@ public actor Server {
             request, context: context, cancellationReason: Self.stoppedWaitingReason)
     }
 
+    /// Refuses an empty ID: 2025-11-25, the only version that sends URL
+    /// elicitations as requests, requires `elicitationId`.
+    static func checkElicitationID(_ elicitationID: String) throws {
+        if elicitationID.isEmpty {
+            throw MCPError.invalidParams("elicitationID must not be empty: 2025-11-25 requires elicitationId")
+        }
+    }
+
     func requestURLElicitationFromContext(
         message: String,
         url: URL,
@@ -3685,6 +3697,7 @@ public actor Server {
         try validateClientCapability("URL elicitation", context: context) {
             $0.elicitation?.url != nil
         }
+        try Self.checkElicitationID(elicitationID)
         let request = CreateElicitation.request(
             .url(
                 .init(
@@ -4457,10 +4470,12 @@ public actor Server {
     /// - Parameters:
     ///   - message: The message to display to the user.
     ///   - url: The URL to direct the user to.
-    ///   - elicitationID: Unique identifier for this elicitation.
+    ///   - elicitationID: Unique identifier for this elicitation. Required by 2025-11-25, the
+    ///     only version this method sends at: an empty ID throws ``MCPError/invalidParams(_:)``.
     ///   - meta: Optional request metadata.
     /// - Returns: The elicitation result containing the action and optional content.
     /// - Throws: ``MCPError/notConnected`` when the server is not started;
+    ///   ``MCPError/invalidParams(_:)`` when `elicitationID` is empty;
     ///   ``MCPError/connectionClosed`` when the server stops while an uncancelled
     ///   caller is waiting; ``MCPError`` if the request fails; `CancellationError`
     ///   when the task that awaits this method is cancelled before the client
@@ -4477,6 +4492,7 @@ public actor Server {
         }
 
         try validateClientCapability("URL elicitation") { $0.elicitation?.url != nil }
+        try Self.checkElicitationID(elicitationID)
 
         let request = CreateElicitation.request(
             .url(

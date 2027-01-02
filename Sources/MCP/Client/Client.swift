@@ -2122,6 +2122,10 @@ public actor Client {
             }
             throw MCPError.invalidParams("The client did not declare elicitation mode '\(mode.rawValue)'")
         }
+        // 2025-11-25 requires `elicitationId`; 2026-07-28 removed it.
+        if !isStateless, case .url(let url) = params, url.elicitationID.isEmpty {
+            throw MCPError.invalidParams("URL-mode elicitation requires elicitationId at this protocol version")
+        }
     }
 
     /// Refuses a sampling request the client must not receive (SEP-1577).
