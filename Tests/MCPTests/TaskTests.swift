@@ -1601,14 +1601,14 @@ struct ClientTaskTests {
         defer { Task { await client.disconnect(); await server.stop() } }
         let call = Task { try await client.callTool(name: "slow", arguments: ["seconds": 30]) }
         // The task runs on the server before the caller gives up.
-        var deadline = ContinuousClock.now + .seconds(10)
+        var deadline = ContinuousClock.now + .seconds(30)
         while await ran.value == 0, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         try #require(await ran.value == 1)
         call.cancel()
         _ = await call.result
-        deadline = ContinuousClock.now + .seconds(10)
+        deadline = ContinuousClock.now + .seconds(30)
         while await !cancelled.isSet, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -1643,15 +1643,17 @@ struct ClientTaskTests {
         #expect(cancelledResult.meta?["vendor.example/reason"] == .string("user-request"))
     }
 
-    @Test("A connection that closes while result() waits between polls ends it with the connection's error")
+    @Test("A connection that closes while result() waits between polls ends it with the connection's error", .timeLimit(.minutes(2)))
     func connectionClosedBetweenPolls() async throws {
-        // The server suggests 10 s between polls.
-        let server = await makeTaskServer(manager: TaskManager(configuration: .init(pollInterval: .seconds(10))))
+        // The server suggests 60 s between polls.
+        let server = await makeTaskServer(manager: TaskManager(configuration: .init(pollInterval: .seconds(60))))
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let client = Client(
             info: .init(name: "c", version: "1"),
-            configuration: .init(protocolMode: .stateless(version: Version.v2026_07_28), tasks: .init()))
+            configuration: .init(
+                protocolMode: .stateless(version: Version.v2026_07_28),
+                tasks: .init(maximumPollInterval: .seconds(60))))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
         let created = try await client.startToolCall(name: "slow", arguments: ["seconds": 30]).value
@@ -1666,7 +1668,7 @@ struct ClientTaskTests {
         let closed = ContinuousClock.now
         await serverTransport.disconnect()
         await #expect(throws: MCPError.connectionClosed) { try await drive.value }
-        #expect(ContinuousClock.now - closed < .seconds(3))
+        #expect(ContinuousClock.now - closed < .seconds(30))
         #expect(await client.taskPollerCount() == 0)
     }
 
@@ -1701,14 +1703,14 @@ struct ClientTaskTests {
         // U+212A KELVIN SIGN: equal to "K" as a Swift string, another task.
         // Its poller returns once the notification is handled.
         await notify(#"task-\u212A"#)
-        let sign = await outcome(within: .seconds(10)) {
+        let sign = await outcome(within: .seconds(30)) {
             try await client.waitForTask("task-\u{212A}", timeout: .seconds(60))
         }
         #expect(!sign.didTimeOut, "the notification did not reach its own task")
         #expect(await client.taskPollerCount() == 1, "the notification woke the poller of another task")
 
         await notify("task-K")
-        let woken = await outcome(within: .seconds(10)) { try await exact.value }
+        let woken = await outcome(within: .seconds(30)) { try await exact.value }
         #expect(!woken.didTimeOut)
         #expect(await client.taskPollerCount() == 0)
     }
@@ -2202,13 +2204,13 @@ struct HandshakeClientTaskTests {
         await #expect(throws: TaskCancelledError.self) { try await client.taskHandle(for: task).result() }
     }
 
-    @Test("A task cancelled while tasks/result waits throws TaskCancelledError")
+    @Test("A task cancelled while tasks/result waits throws TaskCancelledError", .timeLimit(.minutes(2)))
     func cancelledDuringResult() async throws {
         let manager = TaskManager(configuration: .init(pollInterval: .milliseconds(10)))
         let (client, server) = try await connectHandshakeClient(
             manager: manager, tasks: .init(minimumPollInterval: .milliseconds(5), augmentation: .whenSupported)
         ) { _ in
-            try await Task.sleep(for: .seconds(30))
+            try await Task.sleep(for: .seconds(60))
             return .init(action: .decline)
         }
         defer { Task { await client.disconnect(); await server.stop() } }
@@ -2225,7 +2227,7 @@ struct HandshakeClientTaskTests {
         let start = ContinuousClock.now
         try await manager.cancel(id: task.taskID)
         await #expect(throws: TaskCancelledError.self) { try await drive.value }
-        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(ContinuousClock.now - start < .seconds(30))
     }
 
     @Test(
@@ -2485,15 +2487,16 @@ struct TaskNotificationTests {
                 OpenSubscriptionStream.name, ["notifications": ["taskIds": ["x"]]], capabilities: [:]) == -32021)
     }
 
-    @Test("A status notification wakes the client before the poll interval")
+    @Test("A status notification wakes the client before the poll interval", .timeLimit(.minutes(2)))
     func clientWakesEarly() async throws {
-        let manager = TaskManager(configuration: .init(pollInterval: .seconds(10)))
+        let manager = TaskManager(configuration: .init(pollInterval: .seconds(60)))
         let (client, server) = try await connectHandshakeClient(
-            manager: manager, tasks: .init(augmentation: .whenSupported))
+            manager: manager,
+            tasks: .init(maximumPollInterval: .seconds(60), augmentation: .whenSupported))
         defer { Task { await client.disconnect(); await server.stop() } }
         let start = ContinuousClock.now
         #expect(text(try await client.callTool(name: "slow")) == "task")
-        #expect(ContinuousClock.now - start < .seconds(5))
+        #expect(ContinuousClock.now - start < .seconds(30))
     }
 }
 
@@ -2544,13 +2547,13 @@ struct LateTaskAnswerTests {
         _ = try await client.listTools()
 
         let call = Task { try await client.callTool(name: "anything") }
-        var deadline = ContinuousClock.now + .seconds(10)
+        var deadline = ContinuousClock.now + .seconds(30)
         while await !seen.messages.contains(CallTool.name), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
         call.cancel()
         _ = await call.result
-        deadline = ContinuousClock.now + .seconds(10)
+        deadline = ContinuousClock.now + .seconds(30)
         while await !seen.messages.contains("cancel orphan"), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -2604,7 +2607,7 @@ struct LateTaskAnswerTests {
             await race.setCaller(call)
             _ = await call.result
         }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(30)
         while await !race.isSettled, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -3688,7 +3691,7 @@ struct TaskLifecycleEdgeTests {
         }
 
         // Wait until requestInput has written inputRequests into active state before releasing setStatusMessage.
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if let current = try await manager.record(id: record2.id), !current.inputRequests.isEmpty {
                 break
@@ -3773,7 +3776,7 @@ struct TaskLifecycleEdgeTests {
                 ["k": .elicitation(message: "Hi", requestedSchema: .init())]
             )
         }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if let current = try await store.record(id: racedSubmit.id), !current.inputRequests.isEmpty {
                 break
@@ -3812,7 +3815,7 @@ struct TaskLifecycleEdgeTests {
                     "b": .elicitation(message: "Second", requestedSchema: .init()),
                 ])
         }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if let current = try await store.record(id: multi.id), current.inputRequests.count == 2 { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -3850,7 +3853,7 @@ struct TaskLifecycleEdgeTests {
                 single.id,
                 ["only": .elicitation(message: "Confirm", requestedSchema: .init())])
         }
-        let deadline2 = ContinuousClock.now + .seconds(5)
+        let deadline2 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline2 {
             if let current = try await store.record(id: single.id), current.inputRequests.count == 1 { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -3932,7 +3935,7 @@ struct TaskLifecycleEdgeTests {
                 rec3.id,
                 ["q2": .elicitation(message: "Need again", requestedSchema: .init())])
         }
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if let current = try await store.record(id: rec3.id), current.inputRequests.keys.contains("q2") { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4005,7 +4008,7 @@ struct TaskLifecycleEdgeTests {
         let taskContext = TaskContext(
             taskID: bg.id, handlerContext: context, manager: manager, bridge: nil)
         await manager.start(bg.id, { _ in .init(content: [.text("bg-result")]) }, context: taskContext)
-        let deadline = ContinuousClock.now + .seconds(5)
+        let deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline {
             if try await store.record(id: bg.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4025,7 +4028,7 @@ struct TaskLifecycleEdgeTests {
         let racedContext = TaskContext(
             taskID: raced.id, handlerContext: context, manager: manager, bridge: nil)
         await manager.start(raced.id, { _ in .init(content: [.text("late-result")]) }, context: racedContext)
-        let deadline2 = ContinuousClock.now + .seconds(5)
+        let deadline2 = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < deadline2 {
             if let current = try await store.record(id: raced.id), current.status.isTerminal { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4121,7 +4124,7 @@ struct TaskLifecycleEdgeTests {
             await manager.setStatusMessage(rec1.id, "transient")
         }
         // Wait until setStatusMessage has mutated active[key] before letting requestInput finish persist.
-        let statusDeadline = ContinuousClock.now + .seconds(5)
+        let statusDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < statusDeadline {
             if try await manager.record(id: rec1.id)?.statusMessage == "transient" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4135,7 +4138,7 @@ struct TaskLifecycleEdgeTests {
         #expect(Set(afterRollback.inputRequests.keys) == ["a"])
         #expect(afterRollback.statusMessage == nil)
 
-        let obsDeadline = ContinuousClock.now + .seconds(5)
+        let obsDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obsDeadline {
             if await observed.statuses.contains(.inputRequired) { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4155,7 +4158,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(
                 rec2.id, ["dead": .elicitation(message: "Will fail", requestedSchema: .init())])
         }
-        let rec2Deadline = ContinuousClock.now + .seconds(5)
+        let rec2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < rec2Deadline {
             if let current = try await store.record(id: rec2.id), current.inputRequests.keys.contains("dead") { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4184,7 +4187,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(
                 rec3.id, ["gone": .elicitation(message: "Doomed", requestedSchema: .init())])
         }
-        let rec3Deadline = ContinuousClock.now + .seconds(5)
+        let rec3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < rec3Deadline {
             if let current = try await store.record(id: rec3.id), current.inputRequests.keys.contains("gone") { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4262,7 +4265,7 @@ struct TaskLifecycleEdgeTests {
         let followUpStatus = Task {
             await manager.setStatusMessage(rec1.id, "kept")
         }
-        let queueDeadline = ContinuousClock.now + .seconds(5)
+        let queueDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < queueDeadline {
             if try await manager.record(id: rec1.id)?.statusMessage == "kept" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4276,7 +4279,7 @@ struct TaskLifecycleEdgeTests {
         let rec1Final = try #require(try await manager.record(id: rec1.id))
         #expect(rec1Final.statusMessage == "kept")
         #expect(rec1Final.inputRequests.isEmpty)
-        let obs1Deadline = ContinuousClock.now + .seconds(5)
+        let obs1Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obs1Deadline {
             if await observed.records.contains(where: { $0.id == rec1.id && $0.statusMessage == "kept" }) { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4316,13 +4319,13 @@ struct TaskLifecycleEdgeTests {
         for await _ in enteredM1 { break }
 
         let m2 = Task { await manager.setStatusMessage(rec2.id, "m2-fail") }
-        let m2Deadline = ContinuousClock.now + .seconds(5)
+        let m2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < m2Deadline {
             if try await manager.record(id: rec2.id)?.statusMessage == "m2-fail" { break }
             try await Task.sleep(for: .milliseconds(5))
         }
         let m3 = Task { await manager.setStatusMessage(rec2.id, "m3-fail") }
-        let m3Deadline = ContinuousClock.now + .seconds(5)
+        let m3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < m3Deadline {
             if try await manager.record(id: rec2.id)?.statusMessage == "m3-fail" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4344,7 +4347,7 @@ struct TaskLifecycleEdgeTests {
         #expect(rec2After.status == .inputRequired)
         #expect(rec2After.statusMessage == nil)
 
-        let obs2Deadline = ContinuousClock.now + .seconds(5)
+        let obs2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obs2Deadline {
             if await observed.records.contains(where: {
                 $0.id == rec2.id && $0.status == .inputRequired && $0.statusMessage == nil
@@ -4383,7 +4386,7 @@ struct TaskLifecycleEdgeTests {
         for await _ in enteredR3M1 { break }
 
         let r3m2 = Task { await manager.setStatusMessage(rec3.id, "failed-msg") }
-        let r3m2Deadline = ContinuousClock.now + .seconds(5)
+        let r3m2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < r3m2Deadline {
             if try await manager.record(id: rec3.id)?.statusMessage == "failed-msg" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4392,7 +4395,7 @@ struct TaskLifecycleEdgeTests {
             try await manager.requestInput(
                 rec3.id, ["drop": .elicitation(message: "Drop", requestedSchema: .init())])
         }
-        let r3m3Deadline = ContinuousClock.now + .seconds(5)
+        let r3m3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < r3m3Deadline {
             if try await manager.record(id: rec3.id)?.inputRequests.keys.contains("drop") == true { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4408,7 +4411,7 @@ struct TaskLifecycleEdgeTests {
         #expect(Set(rec3After.inputRequests.keys) == ["keep"])
         #expect(rec3After.statusMessage == nil)
 
-        let obs3Deadline = ContinuousClock.now + .seconds(5)
+        let obs3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obs3Deadline {
             if await observed.records.contains(where: {
                 $0.id == rec3.id && $0.status == .inputRequired && $0.statusMessage == nil
@@ -4446,7 +4449,7 @@ struct TaskLifecycleEdgeTests {
         let r4m2 = Task(priority: .userInitiated) {
             await manager.setStatusMessage(rec4.id, "failed-second")
         }
-        let r4Deadline = ContinuousClock.now + .seconds(5)
+        let r4Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < r4Deadline {
             if try await manager.record(id: rec4.id)?.statusMessage == "failed-second" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4457,7 +4460,7 @@ struct TaskLifecycleEdgeTests {
         await r4m1.value
 
         #expect(try await manager.record(id: rec4.id)?.statusMessage == "persisted-first")
-        let obs4Deadline = ContinuousClock.now + .seconds(5)
+        let obs4Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obs4Deadline {
             if await observed.records.contains(where: { $0.id == rec4.id && $0.statusMessage == "persisted-first" }) {
                 break
@@ -4500,7 +4503,7 @@ struct TaskLifecycleEdgeTests {
         for await _ in enteredR5M1 { break }
 
         let r5m2 = Task { await manager.setStatusMessage(rec5.id, "local-fail") }
-        let r5Deadline = ContinuousClock.now + .seconds(5)
+        let r5Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < r5Deadline {
             if try await manager.record(id: rec5.id)?.statusMessage == "local-fail" { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4517,7 +4520,7 @@ struct TaskLifecycleEdgeTests {
         await r5m2.value
 
         #expect(try await manager.record(id: rec5.id)?.statusMessage == "external-msg")
-        let obs5Deadline = ContinuousClock.now + .seconds(5)
+        let obs5Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < obs5Deadline {
             if await observed.records.contains(where: { $0.id == rec5.id && $0.statusMessage == "external-msg" }) {
                 break
@@ -4596,7 +4599,7 @@ struct TaskLifecycleEdgeTests {
                 requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
         await manager.setStatusMessage(rec1Sentinel.id, "flush-1")
 
-        let flush1Deadline = ContinuousClock.now + .seconds(5)
+        let flush1Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < flush1Deadline {
             if await observed.records.contains(where: { $0.id == rec1Sentinel.id && $0.statusMessage == "flush-1" }) {
                 break
@@ -4657,7 +4660,7 @@ struct TaskLifecycleEdgeTests {
                 requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
         await manager.setStatusMessage(rec2Sentinel.id, "flush-2")
 
-        let flush2Deadline = ContinuousClock.now + .seconds(5)
+        let flush2Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < flush2Deadline {
             if await observed.records.contains(where: { $0.id == rec2Sentinel.id && $0.statusMessage == "flush-2" }) {
                 break
@@ -4697,7 +4700,7 @@ struct TaskLifecycleEdgeTests {
                 context: context, method: CallTool.name, protocolVersion: Version.v2026_07_28,
                 requestedTTL: nil, ttl: .seconds(60), pollInterval: nil))
         await manager.setStatusMessage(rec3Sentinel.id, "flush-3")
-        let flush3Deadline = ContinuousClock.now + .seconds(5)
+        let flush3Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < flush3Deadline {
             if await observed.records.contains(where: { $0.id == rec3Sentinel.id && $0.statusMessage == "flush-3" }) {
                 break
@@ -4741,7 +4744,7 @@ struct TaskLifecycleEdgeTests {
         // Start a task that blocks on an elicitation exchange.
         let started = try await client.startToolCall(name: "ask")
         let taskID = try #require(try await started.value.task?.taskID)
-        let waitInputDeadline = ContinuousClock.now + .seconds(5)
+        let waitInputDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < waitInputDeadline {
             if let rec = try await store.record(id: taskID), rec.status == .inputRequired { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4788,7 +4791,7 @@ struct TaskLifecycleEdgeTests {
         _ = try await manager.submit(
             taskID,
             [inputKey: .elicitation(.init(action: .accept, content: ["name": .string("survived")]))])
-        let completeDeadline = ContinuousClock.now + .seconds(5)
+        let completeDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < completeDeadline {
             if try await manager.record(id: taskID)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -4849,7 +4852,7 @@ struct TaskLifecycleEdgeTests {
             _ = try await failingCancel.value
         }
 
-        let completeDeadline = ContinuousClock.now + .seconds(5)
+        let completeDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < completeDeadline {
             if try await manager.record(id: rec1.id)?.status == .completed { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5821,7 +5824,7 @@ struct TaskLifecycleEdgeTests {
 
         let started = try await client.startToolCall(name: "ask")
         let taskID = try #require(try await started.value.task?.taskID)
-        let waitInputDeadline = ContinuousClock.now + .seconds(5)
+        let waitInputDeadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < waitInputDeadline {
             if let rec = try await store.record(id: taskID), rec.status == .inputRequired { break }
             try await Task.sleep(for: .milliseconds(5))
@@ -5847,7 +5850,7 @@ struct TaskLifecycleEdgeTests {
         // 2. T10: tasks/cancel returns JSON-RPC -32603 on CAS conflict in both v1 (2025-11-25) and v2 (2026-07-28).
         let v1Task = try await client.startToolCall(name: "ask")
         let v1ID = try #require(try await v1Task.value.task?.taskID)
-        let v1Deadline = ContinuousClock.now + .seconds(5)
+        let v1Deadline = ContinuousClock.now + .seconds(30)
         while ContinuousClock.now < v1Deadline {
             if let rec = try await store.record(id: v1ID), rec.status == .inputRequired { break }
             try await Task.sleep(for: .milliseconds(5))

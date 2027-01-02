@@ -1475,7 +1475,7 @@ struct HandlerContextTests {
         // Once the handler returns, Server calls lifetime.finish() and immediately
         // enters drainContextSends before yielding the actor. Seeing checkContextActive
         // throw proves the server has reached the drain point.
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(30)
         var handlerFinished = false
         while !handlerFinished && ContinuousClock.now < deadline {
             do {

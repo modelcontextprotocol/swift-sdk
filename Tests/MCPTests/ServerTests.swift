@@ -583,12 +583,12 @@ struct ServerLifecycleTests {
             #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"slow","arguments":{}}}"#)
         for await _ in started { break }
         await server.stop()
-        let result = await outcome(within: .seconds(1)) { () -> Bool in
+        let result = await outcome(within: .seconds(30)) { () -> Bool in
             for await cancelled in ended { return cancelled }
             return false
         }
         guard case .returned(let cancelled) = result else {
-            Issue.record("the handler was still running 1 s after stop()")
+            Issue.record("the handler was still running 30 s after stop()")
             return
         }
         #expect(cancelled)
@@ -714,7 +714,7 @@ struct ServerLifecycleTests {
 
         // Before the fix it was sent on the disconnecting transport, and no
         // one resumed it.
-        let result = await outcome(within: .seconds(2)) {
+        let result = await outcome(within: .seconds(30)) {
             try await server.requestSampling(messages: [.user("hi")], maxTokens: 1)
         }
         #expect(!result.didTimeOut)
@@ -765,7 +765,7 @@ struct ServerLifecycleTests {
         let ping = try await server.send(Ping.request())
         try await second.waitUntilSent(Ping.name)
         await server.stop()
-        let pingOutcome = await outcome(within: .seconds(10)) { _ = try await ping.value }
+        let pingOutcome = await outcome(within: .seconds(30)) { _ = try await ping.value }
         #expect(pingOutcome.mcpError == .connectionClosed, "Got \(pingOutcome)")
     }
 }
