@@ -936,7 +936,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         register(sseContinuation, for: .standalone)
 
         // Extract protocol version for priming event
-        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
+        let protocolVersion = request.normalizedProtocolVersion ?? defaultVersion
 
         // Send priming event
         sendPrimingEvent(
@@ -1117,7 +1117,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
         let generation = register(liveContinuation, for: replay.stream)
 
         // Send a new priming event so the client can resume again if disconnected
-        let protocolVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
+        let protocolVersion = request.normalizedProtocolVersion ?? defaultVersion
         sendPrimingEvent(
             on: replay.stream,
             continuation: liveContinuation,
@@ -1666,7 +1666,7 @@ public actor StatefulHTTPServerTransport: HTTPServerTransport {
             return min(version, negotiatedVersion(for: version))
         }
         // For other requests, use the header
-        return request.value(forHeader: HTTPHeaderName.protocolVersion) ?? defaultVersion
+        return request.normalizedProtocolVersion ?? defaultVersion
     }
 
     // MARK: - Session Helpers

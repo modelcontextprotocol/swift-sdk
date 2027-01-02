@@ -280,8 +280,15 @@ public struct HTTPRequest: Sendable {
         return !valuesMayContainCommas && values.first?.contains(",") == true
     }
 
+    /// The literal protocol-version header after HTTP optional-whitespace normalization.
+    /// Invalid literal characters return `nil`; the original headers remain unchanged.
+    var normalizedProtocolVersion: String? {
+        value(forHeader: HTTPHeaderName.protocolVersion).flatMap(MCPRequestHeaders.literalValue)
+    }
+
     /// The `MCP-Protocol-Version` header when it names a revision served
     /// without a session (2026-07-28 and later, or an unknown version).
+    /// Ignores surrounding HTTP spaces and tabs; returns `nil` for invalid literal characters.
     ///
     /// Use it to route a request: a non-`nil` value belongs to
     /// ``StatelessHTTPServerTransport``; anything else to the session-based
@@ -289,8 +296,7 @@ public struct HTTPRequest: Sendable {
     ///
     /// - Complexity: O(*n*), where *n* is the number of entries in ``headers``.
     public var statelessProtocolVersion: String? {
-        guard let version = value(forHeader: HTTPHeaderName.protocolVersion)?
-            .trimmingCharacters(in: .whitespaces), !version.isEmpty,
+        guard let version = normalizedProtocolVersion, !version.isEmpty,
             !Version.handshake.contains(version)
         else { return nil }
         return version

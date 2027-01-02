@@ -738,10 +738,12 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
 
         // Skip for non-POST methods (GET/DELETE don't carry protocol version)
         // Actually, per spec, all subsequent requests should include it
-        guard let version = request.value(forHeader: HTTPHeaderName.protocolVersion) else {
+        guard let rawVersion = request.value(forHeader: HTTPHeaderName.protocolVersion) else {
             // Per spec: if not received, assume default version
             return nil
         }
+        // Normalize valid HTTP literals; malformed ones retain the existing unsupported-version response.
+        let version = request.normalizedProtocolVersion ?? rawVersion
 
         // The header is single-valued. A repeated one arrives on several
         // field lines or joined with commas (RFC 9110 §5.3); at revisions
@@ -750,7 +752,7 @@ public struct ProtocolVersionValidator: HTTPRequestValidator {
         if request.isRepeated(HTTPHeaderName.protocolVersion) {
             let versions = request.values(forHeader: HTTPHeaderName.protocolVersion)
                 .flatMap { $0.split(separator: ",", omittingEmptySubsequences: false) }
-                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .compactMap { MCPRequestHeaders.literalValue(String($0)) }
             if versions.contains(where: { Version.profile(for: $0).usesStandardHeaders }) {
                 return .error(
                     statusCode: 400,

@@ -5125,7 +5125,7 @@ public actor Server {
         case .handshake where isSessionless:
             // No session: each request stands alone, and only its
             // `MCP-Protocol-Version` header says which revision it uses.
-            let header = httpRequest?.value(forHeader: HTTPHeaderName.protocolVersion)
+            let header = httpRequest?.normalizedProtocolVersion
             dispatchContext = HandlerContext(
                 server: self,
                 lifetime: lifetime,

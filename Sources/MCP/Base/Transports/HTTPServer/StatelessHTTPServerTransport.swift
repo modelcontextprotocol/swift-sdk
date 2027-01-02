@@ -1235,16 +1235,17 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
     /// Checks `Mcp-Method` and `Mcp-Name` against the body (SEP-2243).
     ///
     /// Applies to protocol revisions that define the headers. Values are
-    /// case-sensitive; surrounding whitespace is ignored.
+    /// case-sensitive; surrounding HTTP spaces and tabs are ignored.
     private static func standardHeaderError(
         _ request: HTTPRequest, fields: JSONRPCMessageFields.RequestFields
     ) -> MCPError? {
         guard usesStandardHeaders(request), let method = fields.method else { return nil }
 
-        let methodHeader = request.value(forHeader: MCPRequestHeaders.method)?
-            .trimmingCharacters(in: .whitespaces)
-        guard let methodHeader else {
+        guard let rawMethod = request.value(forHeader: MCPRequestHeaders.method) else {
             return .headerMismatch("Missing \(MCPRequestHeaders.method) header")
+        }
+        guard let methodHeader = MCPRequestHeaders.literalValue(rawMethod) else {
+            return .headerMismatch("\(MCPRequestHeaders.method) header has invalid characters")
         }
         // Single-valued: repeated on several field lines, or joined with
         // commas, which method names never contain (RFC 9110 §5.3).
@@ -1264,7 +1265,10 @@ public actor StatelessHTTPServerTransport: HTTPServerTransport {
         guard !request.isRepeated(MCPRequestHeaders.name, valuesMayContainCommas: true) else {
             return .headerMismatch("\(MCPRequestHeaders.name) header appears more than once")
         }
-        guard MCPRequestHeaders.decode(raw)?.isExactly(expected) == true else {
+        guard let decoded = MCPRequestHeaders.decode(raw) else {
+            return .headerMismatch("\(MCPRequestHeaders.name) header has invalid characters or Base64")
+        }
+        guard decoded.isExactly(expected) else {
             return .headerMismatch("\(MCPRequestHeaders.name) header does not match the request")
         }
         return nil

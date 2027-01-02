@@ -19,8 +19,17 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Fixes
 
+- `StatefulHTTPServerTransport` and sessionless `Server.HandlerContext` use the same normalized
+  `MCP-Protocol-Version` as validation, so HTTP space/tab padding does not change SSE priming
+  or the handler's protocol revision.
 - `StdioTransport` logs the count of bytes discarded after the last newline at EOF, without
   logging their content or changing the normal stream completion behavior.
+- `StatelessHTTPServerTransport` and `Server` reject unencoded `Mcp-Name` and recognized
+  `Mcp-Param-*` values containing non-ASCII or control characters (including interior tabs).
+  `Mcp-Method` validation and `HTTPRequest.statelessProtocolVersion` use the same printable-ASCII
+  check. Surrounding HTTP spaces and tabs and correctly Base64-encoded names and parameters remain supported.
+  `ProtocolVersionValidator` now also accepts surrounding HTTP spaces and tabs in `MCP-Protocol-Version`,
+  including on `StatefulHTTPServerTransport`.
 - `Client` bounds its general and progress inbound notification queues to 1,024 entries and 16 MiB
   of queued wire bytes each (retaining raw wire bytes while backed up, allowing a single oversized
   notification on an empty queue, dropping newest notifications on overflow with one initial

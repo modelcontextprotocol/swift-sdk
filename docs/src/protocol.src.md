@@ -316,7 +316,7 @@ Validation errors:
 - At 2026-07-28 JSON-RPC errors get an HTTP status: 404 for -32601; 400 for -32600, -32602, -32020, -32021 and -32022; 200 otherwise.
 - Before `connect()`, a POST that passes validation gets 503. After `disconnect()`, validators and responders still run first, and their rejection wins, also when the transport stops while they run; a request they let through gets 404. A request already in flight at that moment gets 503.
 
-The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`.
+The default validators, `StatelessHTTPServerTransport.defaultValidators`, are `OriginValidator.localhost()`, `AcceptHeaderValidator(mode: .requiresJSON)`, `ContentTypeValidator()`, `ProtocolVersionValidator()`; pass `validators:` to replace them. The transport accepts the versions in `Version.stateless + Version.handshake`; the `Server` then applies its own `protocolVersions`. The default `ProtocolVersionValidator` ignores surrounding HTTP spaces and tabs and rejects malformed or unsupported version headers with -32022 before the body/header comparisons.
 
 A 2026-07-28 request over HTTP needs these headers and `_meta` keys:
 
@@ -326,7 +326,7 @@ The transport checks, before the server sees the request:
 
 | Check | Error |
 |---|---|
-| `Mcp-Method` present and equal to `method`; `Mcp-Name` present and equal to the name, for methods that have one | 400, -32020 |
+| `Mcp-Method` present, valid printable ASCII and equal to `method`; `Mcp-Name` present, validly encoded and equal to the name, for methods that have one | 400, -32020 |
 | `MCP-Protocol-Version` header equal to `_meta` `protocolVersion` | 400, -32020 |
 | `MCP-Protocol-Version` is stateless but `_meta` has no version | 400, -32602 |
 | `_meta` names a stateless version but the header is missing or a handshake revision | 400, -32020 |
@@ -361,7 +361,7 @@ At 2026-07-28 the HTTP transports mirror parts of the body in headers so that pr
 
 %include Examples/Snippets/Protocol/Transports.swift transport-request-headers
 
-On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name` (see the table above). `Server` checks `Mcp-Param-*` for stateless `tools/call` requests that arrive over HTTP: it reads the input schemas from the `tools/list` handler, called for each such request with that request's context (up to 100 pages, nothing kept between calls, so per-caller lists work), and compares each header with the decoded argument. Headers for a tool it cannot find a schema for, including when the server has no `tools/list` handler, and calls with arguments or headers to a tool with an invalid annotation, are refused. A missing, extra or different value fails with -32020 `MCPError.headerMismatch`, HTTP 400. Handshake requests carry none of these headers and are not checked.
+On the server, `StatelessHTTPServerTransport` checks `Mcp-Method` and `Mcp-Name` (see the table above). `Server` checks `Mcp-Param-*` for stateless `tools/call` requests that arrive over HTTP: it reads the input schemas from the `tools/list` handler, called for each such request with that request's context (up to 100 pages, nothing kept between calls, so per-caller lists work), and compares each header with the decoded argument. Headers for a tool it cannot find a schema for, including when the server has no `tools/list` handler, and calls with arguments or headers to a tool with an invalid annotation, are refused. A missing, extra or different value, or an unencoded value containing non-ASCII or control characters, fails with -32020 `MCPError.headerMismatch`, HTTP 400. Surrounding HTTP spaces and tabs are ignored; Base64 encoding preserves whitespace and other characters that belong to the value. Handshake requests carry none of these headers and are not checked.
 
 ### In-memory
 
@@ -773,7 +773,7 @@ Every JSON-RPC error the SDK sends or receives is an `MCPError`. `code` is the J
 | `invalidParams(_:)` | -32602 | `{"detail"}` | Parameters do not decode; invalid stateless `_meta`; invalid or expired `requestState`; unknown, expired or foreign task id; cancelling a finished 2025-11-25 task. |
 | `internalError(_:)` | -32603 | `{"detail"}` | Handler threw a non-`MCPError`; protocol or server failure. |
 | `resourceNotFound(uri:message:)` | -32602 | `{"uri"}` | No resource at the URI (SEP-2164). Decoded from -32602 or the old -32002 when `data.uri` is set. |
-| `headerMismatch(_:)` | -32020 | `{"detail"}` | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` or `MCP-Protocol-Version` missing or different from the body. |
+| `headerMismatch(_:)` | -32020 | `{"detail"}` | `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` or `MCP-Protocol-Version` missing or different from the body; invalid characters in `Mcp-Method` or invalid characters/encoding in `Mcp-Name` or `Mcp-Param-*`. |
 | `missingRequiredClientCapabilities(_:message:)` | -32021 | `{"requiredCapabilities"}` | An input-required result needs a client capability the request did not declare; a tool that requires tasks, a task method or a listen stream naming tasks from a client without the tasks extension. |
 | `unsupportedProtocolVersion(supported:requested:)` | -32022 | `{"supported", "requested"}` | Version not served; stateless request to the stateful transport. |
 | `urlElicitationRequired(message:elicitations:)` | -32042 | `{"elicitations"}` | The user must complete URL elicitations first (2025-11-25 only). |
