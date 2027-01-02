@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@Suite("offThreadPool")
+@Suite("offThreadPool", .timeLimit(.minutes(2)))
 struct OffThreadPoolTests {
     /// Work items that block until all of them have started, or a deadline.
     private final class Rendezvous: @unchecked Sendable {
@@ -40,14 +40,14 @@ struct OffThreadPoolTests {
     @Test("Many blocked work items run at once while async code keeps running")
     func blockedWorkRunsAtOnce() async throws {
         let rendezvous = Rendezvous(count: 24)
-        let deadline = Date().addingTimeInterval(10)
+        let deadline = Date().addingTimeInterval(45)
         try await withThrowingTaskGroup(of: Bool.self) { group in
             for _ in 0..<rendezvous.count {
                 group.addTask { try await offThreadPool { rendezvous.arrive(deadline: deadline) } }
             }
             // Async code on the pool: it runs only while the blocked work
             // leaves the pool's threads free.
-            let waitLimit = ContinuousClock.now + .seconds(10)
+            let waitLimit = ContinuousClock.now + .seconds(30)
             while rendezvous.startedCount < rendezvous.count, ContinuousClock.now < waitLimit {
                 try await Task.sleep(for: .milliseconds(10))
             }

@@ -90,7 +90,7 @@ private func connect(
     try await server.start(transport: serverTransport)
     let client = Client(
         info: .init(name: "probe", version: "1.0"), capabilities: capabilities,
-        configuration: .init(protocolMode: mode, multiRoundTrip: multiRoundTrip))
+        configuration: .init(protocolMode: mode, discoveryTimeout: nil, multiRoundTrip: multiRoundTrip))
     await configure(client)
     try await client.connect(transport: clientTransport)
     return client

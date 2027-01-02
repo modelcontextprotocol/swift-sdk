@@ -974,7 +974,9 @@ struct PerformanceOptimizationTests {
         await server1.setHandler(for: CallTool.self) { params, _ in .init(content: [.text(params.name)]) }
         try await server1.start(transport: st1)
 
-        let client = Client(info: .init(name: "hdr-cli", version: "1.0"))
+        let client = Client(
+            info: .init(name: "hdr-cli", version: "1.0"),
+            configuration: .init(discoveryTimeout: nil))
         defer {
             Task {
                 await client.disconnect()
@@ -1035,7 +1037,9 @@ struct PerformanceOptimizationTests {
             return .init(content: [.text("ok")])
         }
         try await server.start(transport: st)
-        let client = Client(info: .init(name: "meta-cli", version: "1.0"))
+        let client = Client(
+            info: .init(name: "meta-cli", version: "1.0"),
+            configuration: .init(discoveryTimeout: nil))
         defer {
             Task {
                 await client.disconnect()

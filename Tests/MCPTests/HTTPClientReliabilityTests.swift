@@ -2070,65 +2070,106 @@ struct HTTPClientConnectionLimitTests {
             case errorResponse = #"{"jsonrpc":"2.0","id":7,"error":{"code":-32601,"message":"Method not found"}}"#
         }
 
+        // Bound simultaneous LoopbackTCP listeners, threads, and URLSessions across the
+        // 40 parameterized cases so startup does not saturate low-vCPU CI runners, while
+        // keeping the suite faster than serializing 60+ seconds of 1-2s sleeps.
+        private static let idleTimeoutLimit = ConcurrencyLimit(limit: 4)
+
         // `notificationIdleTimeout` is 1 second. The server never answers a message that should
         // time out, and answers the others after 2 seconds.
         @Test(
             "Only notifications and responses on the default timeout get the short one",
             .timeLimit(.minutes(2)), arguments: Setup.allCases, Message.allCases)
         func idleTimeout(setup: Setup, message: Message) async throws {
-            var configuration = HTTPClientTransport.defaultConfiguration
-            var modified: TimeInterval?
-            var timesOut = message != .request
-            switch setup {
-            case .unchanged: break
-            case .otherPropertyChanged: configuration.httpMaximumConnectionsPerHost = 8
-            case .shorter: (configuration.timeoutIntervalForRequest, timesOut) = (1, true)
-            case .longer: (configuration.timeoutIntervalForRequest, timesOut) = (90, false)
-            case .system: (configuration, timesOut) = (.ephemeral, false)
-            case .modifierShorter: (modified, timesOut) = (1, true)
-            case .modifierLonger: (modified, timesOut) = (90, false)
-            #if canImport(Darwin)
-                case .infinite: (configuration.timeoutIntervalForRequest, timesOut) = (.infinity, false)
-            #endif
+            try await Self.idleTimeoutLimit.withPermit {
+                var configuration = HTTPClientTransport.defaultConfiguration
+                var modified: TimeInterval?
+                var timesOut = message != .request
+                switch setup {
+                case .unchanged: break
+                case .otherPropertyChanged: configuration.httpMaximumConnectionsPerHost = 8
+                case .shorter: (configuration.timeoutIntervalForRequest, timesOut) = (1, true)
+                case .longer: (configuration.timeoutIntervalForRequest, timesOut) = (90, false)
+                case .system: (configuration, timesOut) = (.ephemeral, false)
+                case .modifierShorter: (modified, timesOut) = (1, true)
+                case .modifierLonger: (modified, timesOut) = (90, false)
+                #if canImport(Darwin)
+                    case .infinite: (configuration.timeoutIntervalForRequest, timesOut) = (.infinity, false)
+                #endif
+                }
+
+                let (listener, port) = try LoopbackTCP.bindListener()
+                let (serverEnd, serverEndContinuation) = AsyncStream<Void>.makeStream()
+                Thread { [timesOut] in
+                    let connection = LoopbackTCP.acceptConnection(on: listener)
+                    var buffer = [UInt8](repeating: 0, count: 4096)
+                    if !timesOut, LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {
+                        Thread.sleep(forTimeInterval: 2)
+                        LoopbackTCP.writeAll(
+                            Data("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
+                            to: connection)
+                    }
+                    while LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {}
+                    _ = close(connection)
+                    serverEndContinuation.finish()
+                }.start()
+
+                let transport = HTTPClientTransport(
+                    endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!, configuration: configuration,
+                    opensStandaloneStream: false,
+                    requestModifier: { [modified] in if let modified { $0.timeoutInterval = modified } })
+                var error: (any Swift.Error)?
+                do {
+                    try await transport.connect()
+                    try await HTTPClientTransport.$notificationIdleTimeout.withValue(1) {
+                        try await transport.send(Data(message.rawValue.utf8))
+                    }
+                } catch let caught { error = caught }
+                if timesOut {
+                    #expect((error as? URLError)?.code == .timedOut, "\(String(describing: error))")
+                } else {
+                    #expect(error == nil)
+                }
+
+                await transport.disconnect()
+                LoopbackTCP.wakeListener(onPort: port)  // if the client never connected
+                for await _ in serverEnd {}
+                _ = close(listener)
             }
+        }
+    }
 
-            let (listener, port) = try LoopbackTCP.bindListener()
-            let (serverEnd, serverEndContinuation) = AsyncStream<Void>.makeStream()
-            Thread { [timesOut] in
-                let connection = LoopbackTCP.acceptConnection(on: listener)
-                var buffer = [UInt8](repeating: 0, count: 4096)
-                if !timesOut, LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {
-                    Thread.sleep(forTimeInterval: 2)
-                    LoopbackTCP.writeAll(
-                        Data("HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8),
-                        to: connection)
-                }
-                while LoopbackTCP.readOnce(connection, into: &buffer, count: buffer.count) > 0 {}
-                _ = close(connection)
-                serverEndContinuation.finish()
-            }.start()
+    private actor ConcurrencyLimit {
+        private var available: Int
+        private var waiters: [CheckedContinuation<Void, Never>] = []
 
-            let transport = HTTPClientTransport(
-                endpoint: URL(string: "http://127.0.0.1:\(port)/mcp")!, configuration: configuration,
-                opensStandaloneStream: false,
-                requestModifier: { [modified] in if let modified { $0.timeoutInterval = modified } })
-            var error: (any Swift.Error)?
-            do {
-                try await transport.connect()
-                try await HTTPClientTransport.$notificationIdleTimeout.withValue(1) {
-                    try await transport.send(Data(message.rawValue.utf8))
-                }
-            } catch let caught { error = caught }
-            if timesOut {
-                #expect((error as? URLError)?.code == .timedOut, "\(String(describing: error))")
+        init(limit: Int) { self.available = limit }
+
+        func acquire() async {
+            if available > 0 {
+                available -= 1
+                return
+            }
+            await withCheckedContinuation { waiters.append($0) }
+        }
+
+        func release() {
+            if !waiters.isEmpty {
+                waiters.removeFirst().resume()
             } else {
-                #expect(error == nil)
+                available += 1
             }
+        }
 
-            await transport.disconnect()
-            LoopbackTCP.wakeListener(onPort: port)  // if the client never connected
-            for await _ in serverEnd {}
-            _ = close(listener)
+        nonisolated func withPermit(_ body: @Sendable () async throws -> Void) async throws {
+            await acquire()
+            do {
+                try await body()
+                await release()
+            } catch {
+                await release()
+                throw error
+            }
         }
     }
 
@@ -2137,7 +2178,7 @@ struct HTTPClientConnectionLimitTests {
         func add(_ value: TimeInterval) { values.append(value) }
     }
 
-    @Suite("HTTP client SSE EOF keep-alive and concurrency", .timeLimit(.minutes(2)))
+    @Suite("HTTP client SSE EOF keep-alive and concurrency", .serialized, .timeLimit(.minutes(2)))
     struct HTTPClientSSEKeepAliveAndConcurrencyTests {
         /// Persistent HTTP/1.1 keep-alive server that serves chunked `text/event-stream`
         /// responses to sequential POSTs on the same TCP connection and counts accepted sockets.

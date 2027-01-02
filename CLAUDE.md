@@ -140,6 +140,9 @@ while output reviewers need to see (conformance baselines, `interop/RESULTS.md`,
 
 **`Tests/MCPTests/`** — one test file per source area; most transport/client/server tests run
 against `InMemoryTransport` or `Helpers/MockTransport.swift` rather than real sockets/processes.
+Heavy suites (threads, loopback sockets, `URLSession`s) are `.serialized` or concurrency-bounded,
+and non-timeout stateless `Client` tests pass `discoveryTimeout: nil` to prevent loaded CI runners
+from tripping the 10s `server/discover` fallback (see `AGENTS.md`).
 
 ## Protocol versions
 
@@ -396,8 +399,10 @@ internal `ServerSentEventParser`. On Linux, `URLProtocol` mocks see
 
 Other Apple platforms: `scripts/ci/apple-platform.sh <iOS|tvOS|watchOS|visionOS|macCatalyst>
 [<simulator id>]` runs `xcodebuild build-for-testing` of the `mcp-swift-sdk-Package` scheme
-(every target, test bundles included) for the device SDK, unsigned, then `xcodebuild test` on
-the first simulator `-showdestinations` offers (result bundle `.build/apple/<platform>/`).
+(every target, test bundles included) for the device SDK unsigned, pre-boots the first simulator
+`-showdestinations` offers while running `build-for-testing` for it, waits for `simctl bootstatus -b`,
+and runs `test-without-building` with `-enableCodeCoverage NO` (result bundle
+`.build/apple/<platform>/`).
 Only `apple-ios` is a job (and a `ci.yml` matrix entry); another platform is one more line
 in each. Conformance and interop do not run there: the harnesses start fixtures as host
 processes. `Process` does not exist on iOS, tvOS, watchOS or visionOS (Mac Catalyst is

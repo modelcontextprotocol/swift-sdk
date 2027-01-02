@@ -417,7 +417,7 @@ struct HandlerContextTests {
 
         let client = Client(
             info: .init(name: "stateless-client", version: "1.0"),
-            configuration: .init(logLevel: .warning)
+            configuration: .init(logLevel: .warning, discoveryTimeout: nil)
         )
         await client.addNotificationHandler(for: LogMessageNotification.self) { message in
             logLevels.withLock { $0.append(message.params.level) }
@@ -1365,7 +1365,9 @@ struct HandlerContextTests {
         try await server.start(transport: serverTransport)
         defer { Task { await server.stop() } }
 
-        let client = Client(info: .init(name: "skill-caller", version: "1.0"))
+        let client = Client(
+            info: .init(name: "skill-caller", version: "1.0"),
+            configuration: .init(discoveryTimeout: nil))
         _ = try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
 
@@ -1566,7 +1568,8 @@ struct HandlerContextTests {
         let client = Client(
             name: "stateless-client",
             version: "1.0.0",
-            capabilities: [.elicitation]
+            capabilities: [.elicitation],
+            configuration: .init(discoveryTimeout: nil)
         )
         await client.setElicitationHandler { _, context in
             await captured.set(context)

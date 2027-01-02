@@ -230,7 +230,9 @@ struct ServerTests {
             await servers.add(server)
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: name, version: "1.0"), configuration: .init(protocolMode: mode))
+            let client = Client(
+                info: .init(name: name, version: "1.0"),
+                configuration: .init(protocolMode: mode, discoveryTimeout: nil))
             try await client.connect(transport: clientTransport)
             return client
         }
@@ -990,7 +992,9 @@ struct ServerCompletionTests {
             info: .init(name: "s", version: "1"), capabilities: .init(tools: .init(listChanged: true)))
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        let client = Client(
+            info: .init(name: "c", version: "1"),
+            configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         await client.addNotificationHandler(for: ToolListChangedNotification.self) { _ in }
         try await client.connect(transport: clientTransport)
         #expect(await eventually { await server.openSubscriptionCount == 1 })
@@ -1720,7 +1724,7 @@ struct DynamicServerCapabilitiesTests {
             do {
                 let (clientTransport, serverTransport) = InMemoryTransport.makePair()
                 try await server.start(transport: serverTransport)
-                let client = Client(info: .init(name: "c", version: "1"))
+                let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
                 let info = try await client.connect(transport: clientTransport)
                 #expect(info.isStateless)
                 #expect(info.capabilities == .init())
@@ -1930,7 +1934,7 @@ struct DynamicServerCapabilitiesTests {
         do {
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             let info = try await client.connect(transport: clientTransport)
             #expect(info.isStateless)
             #expect(info.capabilities == expected)
@@ -1971,7 +1975,7 @@ struct DynamicServerCapabilitiesTests {
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         let info = try await client.connect(transport: clientTransport)
         #expect(info.isStateless)
         #expect(info.capabilities == .init())
@@ -2019,7 +2023,7 @@ struct DynamicServerCapabilitiesTests {
 
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         let info = try await client.connect(transport: clientTransport)
         #expect(info.capabilities == .init(tools: .init(listChanged: true)))
         _ = try await client.listTools()
@@ -2044,7 +2048,7 @@ struct DynamicServerCapabilitiesTests {
         let server = Server(name: "late-handler", version: "1.0")
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         let initial = try await client.connect(transport: clientTransport)
         #expect(initial.isStateless)
         #expect(initial.capabilities == .init())
@@ -2133,7 +2137,7 @@ struct DynamicServerCapabilitiesTests {
 
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             let info = try await client.connect(transport: clientTransport)
             #expect(info.isStateless)
             #expect(info.capabilities.skills == .init())
@@ -2176,7 +2180,7 @@ struct DynamicServerCapabilitiesTests {
 
             let (clientTransport, serverTransport) = InMemoryTransport.makePair()
             try await server.start(transport: serverTransport)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             let info = try await client.connect(transport: clientTransport)
             #expect(info.isStateless)
             #expect(info.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
@@ -2218,7 +2222,7 @@ struct DynamicServerCapabilitiesTests {
             // 2026-07-28 advertises tools and the tasks extension
             let (sc, ss) = InMemoryTransport.makePair()
             try await server.start(transport: ss)
-            let sClient = Client(info: .init(name: "c", version: "1"))
+            let sClient = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             let sInfo = try await sClient.connect(transport: sc)
             #expect(sInfo.capabilities.tools == .init())
             #expect(sInfo.capabilities.extensions?[ExtensionID.tasks] != nil)
@@ -2237,7 +2241,7 @@ struct DynamicServerCapabilitiesTests {
 
             let (sc, ss) = InMemoryTransport.makePair()
             try await server.start(transport: ss)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             let info = try await client.connect(transport: sc)
             #expect(info.capabilities.tools == .init())
             #expect(info.capabilities.resources == .init(subscribe: true))
@@ -2315,7 +2319,7 @@ struct DynamicServerCapabilitiesTests {
 
             // Both 2026-07-28 and 2025-11-25 must refuse resources/directory/read with -32601
             // (verifying both capability gating and removal of the old catalog's default handler).
-            for config in [Client.Configuration.default, Client.Configuration.handshake] {
+            for config in [Client.Configuration(discoveryTimeout: nil), Client.Configuration.handshake] {
                 let (ct, st) = InMemoryTransport.makePair()
                 try await server.start(transport: st)
                 let client = Client(info: .init(name: "c", version: "1"), configuration: config)
@@ -2387,7 +2391,7 @@ struct DynamicServerCapabilitiesTests {
                 #expect(await explicitDirWithHandler.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
                 let (ct, st) = InMemoryTransport.makePair()
                 try await explicitDirWithHandler.start(transport: st)
-                let client = Client(info: .init(name: "c", version: "1"))
+                let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
                 _ = try await client.connect(transport: ct)
                 #expect(
                     try await client.readResourceDirectory(uri: "skill://custom").resources.map(\.uri)
@@ -2422,7 +2426,7 @@ struct DynamicServerCapabilitiesTests {
             #expect(await overrideServer.capabilities.skills == SkillsExtensionSettings(directoryRead: true))
             let (ct, st) = InMemoryTransport.makePair()
             try await overrideServer.start(transport: st)
-            let client = Client(info: .init(name: "c", version: "1"))
+            let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
             _ = try await client.connect(transport: ct)
             #expect(try await client.readResourceDirectory(uri: "skill://app").resources.map(\.uri) == ["skill://app/SKILL.md"])
             await client.disconnect()

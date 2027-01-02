@@ -2423,7 +2423,8 @@ struct LogRedactionTests {
 
         let client = Client(
             info: .init(name: "c", version: "1"),
-            capabilities: .init(elicitation: .init(form: .init()))
+            capabilities: .init(elicitation: .init(form: .init())),
+            configuration: .init(discoveryTimeout: nil)
         )
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect() } }
@@ -2593,7 +2594,7 @@ struct LogRedactionTests {
         try await unsealServer.start(transport: sTransport)
         defer { Task { await unsealServer.stop() } }
 
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         try await client.connect(transport: cTransport)
         defer { Task { await client.disconnect() } }
 

@@ -449,7 +449,7 @@ struct OutgoingMessageTests {
 }
 
 #if swift(>=6.1)
-    @Suite("HTTP error bodies")
+    @Suite("HTTP error bodies", .serialized, .timeLimit(.minutes(2)))
     struct HTTPErrorBodyTests {
         let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
         let request = Data(#"{"jsonrpc":"2.0","id":"r1","method":"tools/call","params":{"name":"x"}}"#.utf8)
@@ -679,7 +679,7 @@ struct OutgoingMessageTests {
         }
     }
 
-    @Suite("Discovery timeout over HTTP", .timeLimit(.minutes(2)))
+    @Suite("Discovery timeout over HTTP", .serialized, .timeLimit(.minutes(2)))
     struct DiscoveryTimeoutHTTPTests {
         @Test("A timed-out server/discover closes its POST")
         func closesTimedOutDiscover() async throws {
@@ -695,7 +695,7 @@ struct OutgoingMessageTests {
             let result = try await client.connect(transport: transport)
             #expect(result.protocolVersion == Version.v2025_11_25)
             // A loaded machine (a simulator in CI) can take over a second.
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(30)
             while await !UnansweredDiscoverProtocol.state.discoverStopped, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(5))
             }

@@ -195,7 +195,7 @@ private actor RootsCollector {
     func set(_ value: [Root]) { roots = value }
 }
 
-@Suite("Server, TaskManager, and SkillPackage hang fixes", .timeLimit(.minutes(2)))
+@Suite("Server, TaskManager, and SkillPackage hang fixes", .serialized, .timeLimit(.minutes(2)))
 struct ServerHangFixesTests {
     private static let listenRequest = Data(
         #"{"jsonrpc":"2.0","id":"listen-1","method":"subscriptions/listen","params":{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#

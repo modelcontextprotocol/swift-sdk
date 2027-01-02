@@ -15,7 +15,7 @@ import Testing
     import Network
 #endif
 
-@Suite("Response body")
+@Suite("Response body", .serialized, .timeLimit(.minutes(2)))
 struct ResponseBodyTests {
     /// Serves a 200 body in the chunks its script lists, then ends it or
     /// fails it.

@@ -414,6 +414,13 @@ while mockConnection.state != .cancelled && ContinuousClock.now < deadline {
   timeout (e.g., `80–150ms` `connectTimeout` or request timeout): eliminate the competing timer
   with explicit synchronization or zero delay (e.g., `initialDelay: .zero`) when possible, or
   separate the two timers by a wide margin (e.g., `1ms` vs. `1s+`).
+- **Prevent startup thundering herds and `discoveryTimeout` fallbacks**: Mark suites that spawn real
+  OS threads (`Thread`, `offThreadPool`), loopback TCP listeners (`LoopbackTCP`, `NWListener`), or
+  many `URLSession` instances `.serialized` (with `.timeLimit(.minutes(2))`), or cap concurrency
+  across parameterized cases with a permit limiter when serializing long sleeps would dominate suite
+  runtime. In non-timeout tests that assert `2026-07-28`/stateless behavior with `.automatic`, pass
+  `configuration: .init(discoveryTimeout: nil)` so a loaded CI runner does not trip the default 10s
+  `server/discover` timeout and silently fall back to `2025-11-25` `initialize`.
 
 - **Shared global state**: the HTTP and OAuth tests share `MockURLProtocol`. Put new tests in a
   `.serialized` suite with the `.httpClientTransportSetup` trait, or use the key-isolated helpers

@@ -79,7 +79,7 @@ xcodebuild -version
 
 # The device SDK: no device needed, and no signing (nothing is installed).
 ci_step "xcodebuild build-for-testing ($BUILD_DESTINATION)"
-"${XCODEBUILD[@]}" build-for-testing -destination "$BUILD_DESTINATION" CODE_SIGNING_ALLOWED=NO
+"${XCODEBUILD[@]}" build-for-testing -destination "$BUILD_DESTINATION" -enableCodeCoverage NO CODE_SIGNING_ALLOWED=NO
 
 if [[ -z "$DESTINATION_ID" ]]; then
     # Lines such as `{ platform:iOS Simulator, arch:arm64, id:<UDID>, OS:27.0, name:iPhone 17 }`
@@ -108,7 +108,7 @@ if [[ "$PLATFORM" != macCatalyst ]]; then
 fi
 
 ci_step "xcodebuild build-for-testing ($TEST_DESTINATION)"
-"${XCODEBUILD[@]}" build-for-testing -destination "$TEST_DESTINATION"
+"${XCODEBUILD[@]}" build-for-testing -destination "$TEST_DESTINATION" -enableCodeCoverage NO
 
 if [[ "$PLATFORM" != macCatalyst ]]; then
     ci_step "xcrun simctl bootstatus $DESTINATION_ID"
@@ -117,4 +117,4 @@ fi
 
 ci_step "xcodebuild test-without-building ($TEST_DESTINATION)"
 rm -rf "$OUT/Tests.xcresult"
-"${XCODEBUILD[@]}" test-without-building -destination "$TEST_DESTINATION" -resultBundlePath "$OUT/Tests.xcresult"
+"${XCODEBUILD[@]}" test-without-building -destination "$TEST_DESTINATION" -enableCodeCoverage NO -resultBundlePath "$OUT/Tests.xcresult"

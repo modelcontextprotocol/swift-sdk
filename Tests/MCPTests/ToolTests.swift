@@ -516,7 +516,7 @@ struct ToolTests {
         }
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
-        let client = Client(info: .init(name: "c", version: "1"))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(discoveryTimeout: nil))
         try await client.connect(transport: clientTransport)
         defer { Task { await client.disconnect(); await server.stop() } }
 
@@ -1253,7 +1253,7 @@ struct ToolTests {
 
         let (clientEnd, serverEnd) = InMemoryTransport.makePair(logger: logger)
         try await server.start(transport: serverEnd)
-        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         try await client.connect(transport: clientEnd)
 
         let first = try await client.listTools()
@@ -1324,7 +1324,7 @@ struct ToolTests {
         // Stateless (2026-07-28): drops bad_header_tool, strips execution, preserves cursor and custom cache hints.
         let (c1, s1) = InMemoryTransport.makePair()
         try await server.start(transport: s1)
-        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         try await statelessClient.connect(transport: c1)
         let p1 = try await statelessClient.listTools()
         #expect(p1.tools.map(\.name) == ["good_tool"])
@@ -1416,7 +1416,7 @@ struct ToolTests {
         // Stateless (2026-07-28): runs custom RawResult handler (not registry), drops invalid header tool, strips execution.
         let (c1, s1) = InMemoryTransport.makePair()
         try await server.start(transport: s1)
-        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic))
+        let statelessClient = Client(info: .init(name: "c", version: "1"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         try await statelessClient.connect(transport: c1)
         let statelessList = try await statelessClient.listTools()
         #expect(statelessList.tools.map(\.name) == ["custom_good"])
@@ -1620,7 +1620,7 @@ struct ToolTests {
             try await okServer.start(transport: s1)
             let client = Client(
                 info: .init(name: "c", version: "1"),
-                configuration: stateless ? .init(protocolMode: .automatic) : .handshake)
+                configuration: stateless ? .init(protocolMode: .automatic, discoveryTimeout: nil) : .handshake)
             try await client.connect(transport: c1)
             let listed = try await client.listTools()
             #expect(listed.tools.map(\.name) == ["deep_ok"])

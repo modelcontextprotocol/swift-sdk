@@ -5,7 +5,7 @@ import Testing
     import FoundationNetworking
 #endif
 
-@Suite("URLProtocolStop")
+@Suite("URLProtocolStop", .serialized, .timeLimit(.minutes(2)))
 struct URLProtocolStopTests {
     /// Every event, in order.
     private final class Events: @unchecked Sendable {

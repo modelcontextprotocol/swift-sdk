@@ -250,7 +250,7 @@ struct ClientToolHeaderCacheTests {
 
     @Test("Every valid tool of a page is recorded before an invalid one is reported")
     func recordedBeforeWarning() async throws {
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         let (records, sink) = AsyncStream<[String]>.makeStream()
         let transport = MockTransport(
             logger: Logger(label: "test.header-record") { _ in HeaderRecordLogHandler(client: client, sink: sink) })
@@ -336,7 +336,7 @@ struct ClientCustomTransportHeaderTests {
         let (clientTransport, serverTransport) = InMemoryTransport.makePair()
         try await server.start(transport: serverTransport)
         let transport = HeaderForwardingTransport(clientTransport)
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         try await client.connect(transport: transport)
         #expect(await client.connectionInfo?.isStateless == true)
 
@@ -413,7 +413,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("-32022 is retried once with a listed stateless version")
     func testRetryOnUnsupportedVersion() async throws {
         let transport = MockTransport()
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -438,7 +438,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("A server without serverInfo connects with nil serverInfo")
     func testDiscoverWithoutServerInfo() async throws {
         let transport = MockTransport()
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         let connecting = Task { try await client.connect(transport: transport) }
         let first = try await sent(transport, count: 1)
         try await reply(
@@ -456,7 +456,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("Method not found on server/discover falls back to initialize")
     func testFallbackOnMethodNotFound() async throws {
         let transport = MockTransport()
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -477,7 +477,7 @@ struct ClientDiscoveryNegotiationTests {
     @Test("-32022 listing only handshake versions falls back to initialize")
     func testFallbackOnHandshakeOnly() async throws {
         let transport = MockTransport()
-        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+        let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
         let connecting = Task { try await client.connect(transport: transport) }
 
         let first = try await sent(transport, count: 1)
@@ -618,7 +618,7 @@ struct ClientDiscoveryNegotiationTests {
                 return (response, try JSONEncoder().encode(body))
             }
 
-            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic))
+            let client = Client(info: .init(name: "probe", version: "1.0"), configuration: .init(protocolMode: .automatic, discoveryTimeout: nil))
             try await client.connect(transport: transport)
             #expect(try await client.listTools().tools.map(\.name) == ["route"])
             _ = try await client.callTool(name: "route", arguments: ["region": "Zürich", "count": 3, "note": "n"])

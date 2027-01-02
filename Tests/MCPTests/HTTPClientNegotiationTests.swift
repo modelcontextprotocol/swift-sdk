@@ -10,7 +10,7 @@ import Testing
 #endif
 
 #if swift(>=6.1)
-@Suite("HTTP client initialization and negotiation", .timeLimit(.minutes(2)))
+@Suite("HTTP client initialization and negotiation", .serialized, .timeLimit(.minutes(2)))
 struct HTTPClientNegotiationTests {
     private let endpoint = URL(string: "http://127.0.0.1:9/mcp")!
 
