@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -973,3 +974,4 @@ struct OAuthRefreshScopeTests {
         }
     }
 }
+#endif

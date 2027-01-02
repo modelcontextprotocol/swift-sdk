@@ -1,3 +1,4 @@
+#if HTTPClient
 import Dispatch
 import Foundation
 import Synchronization
@@ -2216,3 +2217,4 @@ struct ResponseBodyTests {
         }
     }
 }
+#endif

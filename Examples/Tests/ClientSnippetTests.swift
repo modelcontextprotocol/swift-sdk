@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -681,6 +681,7 @@ struct ClientAppSnippetTests {
     }
 }
 
+#if HTTPClient
 /// Answers every request with the same Server Card, or 404 for a path other
 /// than /mcp/server-card.
 private final class FixedCardProtocol: URLProtocol {
@@ -713,9 +714,11 @@ private final class FixedCardProtocol: URLProtocol {
 
     override func stopLoading() { lock.withLock { stopped = true } }
 }
+#endif
 
 @Suite("Client Server Card snippets")
 struct ClientServerCardSnippetTests {
+    #if HTTPClient
     @Test("Read a card, fill in its URL, and check it against the live server")
     func serverCard() async throws {
         let configuration = URLSessionConfiguration.ephemeral
@@ -730,6 +733,7 @@ struct ClientServerCardSnippetTests {
         // The demo server has another name and version than the card.
         #expect(try await checkCard(card, with: client).map(\.field) == [.name, .version])
     }
+    #endif
 
     @Test("Timeouts and retries client snippets")
     func timeoutsAndRetriesSnippets() async throws {

@@ -4,7 +4,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -494,7 +494,7 @@ struct ClientDiscoveryNegotiationTests {
     }
 }
 
-#if swift(>=6.1)
+#if swift(>=6.1) && HTTPClient
     // Shares MockURLProtocol's global handler, so it runs inside the
     // serialized HTTP client suite.
     extension HTTPClientTransportTests {

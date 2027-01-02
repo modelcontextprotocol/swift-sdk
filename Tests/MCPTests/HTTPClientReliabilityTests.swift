@@ -12,13 +12,14 @@ import Testing
 #elseif canImport(Musl)
     import Musl
 #endif
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
 // Retry bounds, reconnection backoff, cancellation of in-flight POSTs, and
 // authorization challenges on GET streams.
 
+#if HTTPClient
 @Suite("HTTP client retry bounds")
 struct HTTPClientRetryBoundsTests {
     @Test("A server's retry value is clamped")
@@ -114,6 +115,7 @@ struct HTTPClientRetryBoundsTests {
         #expect(id(#"{"jsonrpc":"2.0","id":"r1","method":"m","error":5}"#) == nil)
     }
 }
+#endif
 
 /// Collects log levels, messages and metadata at `minimumLevel` (default: warning) and above.
 final class CapturingLogHandler: LogHandler, @unchecked Sendable {
@@ -172,6 +174,7 @@ struct HTTPStatusErrorDescriptionTests {
     }
 }
 
+#if HTTPClient
 @Suite("HTTP client connection limit warning")
 struct HTTPClientConnectionLimitTests {
     @Test("A configuration at the platform's default connection limit is reported")
@@ -3054,4 +3057,5 @@ struct HTTPClientConnectionLimitTests {
             #expect(received.withLock { $0 }.isEmpty)
         }
     }
+#endif
 #endif

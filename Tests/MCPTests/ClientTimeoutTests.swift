@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -2250,7 +2250,7 @@ struct ClientTimeoutTests {
     @Test("HTTPClientTransport retains authorizationEnd after POST ends, and connect/MRTR preserve it across steps")
     func authorizationEndRetainedAfterPostAndPreservedAcrossFallbackAndMRTR() async throws {
         // 1. HTTPClientTransport retains authorizationEnd(of:) after POST completes and clears it on disconnect()
-        #if swift(>=6.1)
+        #if swift(>=6.1) && HTTPClient
             let (session, key) = makeIsolatedSession()
             let endpoint = URL(string: "https://example.com/mcp")!
             let request = Ping.request()
@@ -2561,7 +2561,7 @@ struct ClientTimeoutTests {
 
     // MARK: - Exact Authorization Duration Tracking on HTTPClientTransport
 
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         @Test("HTTPClientTransport without authorizer or custom requestModifier records no authorization state")
         func httpClientTransportNoAuthRecordsNoAuthorization() async throws {
             let clock = TestClock()
@@ -5393,7 +5393,7 @@ struct ClientTimeoutTests {
         await client.disconnect()
     }
 
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         @Test("POST SSE stream resumption OAuth sign-in is excluded from requestTimeout")
         func postSSEResumptionOAuthIsExcludedFromRequestTimeout() async throws {
             let clock = TestClock()
@@ -5687,7 +5687,7 @@ struct ClientTimeoutTests {
     #endif
 }
 
-#if swift(>=6.1)
+#if swift(>=6.1) && HTTPClient
     func makeIsolatedHTTPConfiguration() -> (configuration: URLSessionConfiguration, key: String) {
         let key = UUID().uuidString
         let config = URLSessionConfiguration.ephemeral
@@ -5711,7 +5711,9 @@ struct ClientTimeoutTests {
         }
         return data
     }
+#endif
 
+#if swift(>=6.1)
     func decodeJSONRPCID(from json: [String: Any]) throws -> ID {
         guard let rawID = json["id"] else {
             return .number(0)
@@ -5789,6 +5791,7 @@ struct ClientTimeoutTests {
         }
     }
 
+    #if HTTPClient
     private final class MockOAuthAuthorizer: HTTPClientAuthorizer {
         private struct State {
             var token: String?
@@ -5826,6 +5829,7 @@ struct ClientTimeoutTests {
             return .retry
         }
     }
+    #endif
 #endif
 
 private extension Client {

@@ -38,6 +38,7 @@ struct QuickStartSnippetTests {
         await transport.disconnect()
     }
 
+    #if HTTPClient
     @Test("The HTTP client fails cleanly without a server")
     func httpClient() async throws {
         // Port 9 (discard) has no MCP server: connect throws instead of hanging.
@@ -45,4 +46,5 @@ struct QuickStartSnippetTests {
             _ = try await connectOverHTTP(to: URL(string: "http://127.0.0.1:9/mcp")!)
         }
     }
+    #endif
 }

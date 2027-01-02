@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Testing
 
@@ -53,3 +54,4 @@ struct OAuthClientSecretBasicTests {
         #expect(decoded == "client:%C3%A9%E2%82%AC")
     }
 }
+#endif

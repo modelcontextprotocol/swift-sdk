@@ -5,10 +5,6 @@ import MCP
 @preconcurrency import NIOPosix
 @preconcurrency import NIOHTTP1
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 actor HTTPApp {
     /// Configuration for the HTTP application.
     struct Configuration: Sendable {

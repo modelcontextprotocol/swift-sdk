@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -312,6 +312,38 @@ struct ClientRetryTests {
         #expect(!RetryPolicy.isTransientError(URLError(.badURL)))
         #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
         #expect(!RetryPolicy.isTransientError(Errno.permissionDenied))
+
+        // CustomNSError and plain NSError in NSURLErrorDomain (e.g. from custom transports).
+        struct BridgedURLError: CustomNSError {
+            static var errorDomain: String { NSURLErrorDomain }
+            let errorCode: Int
+        }
+        struct OtherDomainError: CustomNSError {
+            static var errorDomain: String { "com.example.other" }
+            let errorCode: Int
+        }
+        for code in [
+            URLError.timedOut.rawValue,
+            URLError.cannotFindHost.rawValue,
+            URLError.cannotConnectToHost.rawValue,
+            URLError.networkConnectionLost.rawValue,
+            URLError.dnsLookupFailed.rawValue,
+            URLError.notConnectedToInternet.rawValue,
+        ] {
+            let bridged = BridgedURLError(errorCode: code)
+            #expect(RetryPolicy.isTransientError(bridged), "Bridged NSURLError \(code)")
+            #expect(RetryPolicy.isTransientError(MCPError.transportError(bridged)), "Wrapped bridged NSURLError \(code)")
+
+            let nsError = NSError(domain: NSURLErrorDomain, code: code)
+            #expect(RetryPolicy.isTransientError(nsError), "NSError NSURLErrorDomain \(code)")
+            #expect(RetryPolicy.isTransientError(MCPError.transportError(nsError)), "Wrapped NSError NSURLErrorDomain \(code)")
+        }
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: URLError.badURL.rawValue)))
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: URLError.cancelled.rawValue)))
+        #expect(!RetryPolicy.isTransientError(OtherDomainError(errorCode: URLError.timedOut.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: NSURLErrorDomain, code: URLError.badURL.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: "com.example.other", code: URLError.timedOut.rawValue)))
     }
 
     // MARK: - RFC 9110 Retry-After Parsing & Backoff Math
@@ -1614,7 +1646,7 @@ struct ClientRetryTests {
         }
     }
 
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         @Test("Client over HTTPClientTransport retries HTTP 429 (Retry-After) and HTTP 503 with fresh IDs")
         func httpClientTransportRetries429WithRetryAfterAnd503() async throws {
             let clock = TestClock(autoAdvance: true)

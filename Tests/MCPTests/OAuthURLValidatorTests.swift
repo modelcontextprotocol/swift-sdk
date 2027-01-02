@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -456,6 +456,7 @@ struct OAuthURLValidatorTests {
             URL(string: "https://auth.example.com/token")!, context: "Token endpoint", allowingLoopback: false)
     }
 
+    #if HTTPClient
     // MARK: - Redirects
 
     @Test("Discovery redirects must stay https and public")
@@ -985,5 +986,6 @@ struct OAuthURLValidatorTests {
             #expect(data == Data("{}".utf8))
             #expect(URLCacheProbe.hadURLCache(path: path) == false)
         }
+    #endif
     #endif
 }

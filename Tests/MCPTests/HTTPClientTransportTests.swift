@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Logging
 import Synchronization
@@ -5742,3 +5743,4 @@ import Testing
         }
     }
 #endif  // swift(>=6.1)
+#endif

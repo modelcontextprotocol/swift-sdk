@@ -8,7 +8,7 @@ Modern AI applications rarely work in isolation—they query APIs, inspect live 
 
 ![Model Context Protocol architecture showing a host app using MCP.Client communicating over a transport with an MCP.Server exposing tools, resources, prompts, skills, tasks, and UI views](mcp-overview)
 
-Built with Swift 6 actors and strict concurrency, `MCP` runs across Apple platforms and Linux with zero framework lock-in.
+Built with Swift 6 actors and strict concurrency, `MCP` runs across Apple platforms and Linux with zero framework lock-in. On glibc Linux, default builds link `FoundationNetworking` (`libcurl.so.4`); server-only or stdio-only packages can opt out by disabling the default `HTTPClient` package trait (`traits: []`), which omits ``HTTPClientTransport``, OAuth client flows, and ``ServerCard/fetch(from:session:)`` while keeping all server transports, server-side OAuth validation, and ``StdioTransport``. The Static Linux SDK (musl) links `libcurl` statically even with `HTTPClient` enabled.
 
 ### Your First Server and Client
 

@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Synchronization
 import Testing
@@ -3215,3 +3216,4 @@ struct AsyncGateTests {
         #expect(value == 42)
     }
 }
+#endif

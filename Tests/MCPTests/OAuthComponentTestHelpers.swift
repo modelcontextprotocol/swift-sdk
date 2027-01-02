@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 
 #if canImport(FoundationNetworking)
@@ -128,4 +129,5 @@
         }
     }
 
+#endif
 #endif

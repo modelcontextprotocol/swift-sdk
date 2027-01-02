@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -277,3 +278,4 @@ struct OAuthDiscoveryClient: Sendable {
 }
 
 extension OAuthDiscoveryClient: OAuthDiscoveryFetching {}
+#endif

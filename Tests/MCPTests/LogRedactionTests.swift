@@ -9,7 +9,7 @@ import Testing
 #if canImport(FoundationModels) && !os(tvOS)
     import FoundationModels
 #endif
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 #if canImport(Network)
@@ -228,6 +228,7 @@ struct LogRedactionTests {
         }
     }
 
+    #if HTTPClient
     @Test("OAuthConfiguration.TokenEndpointAuthentication redacts client secrets and CIMD URL secrets")
     func tokenEndpointAuthenticationRedaction() {
         let basic = OAuthConfiguration.TokenEndpointAuthentication.clientSecretBasic(
@@ -423,6 +424,7 @@ struct LogRedactionTests {
             #expect(text.contains("ent-client"), "\(text)")
         }
     }
+    #endif
 
     @Test("HTTPRequest and HTTPResponse redact header values, cookies, and raw bodies")
     func httpRequestAndResponseRedaction() {
@@ -960,8 +962,10 @@ struct LogRedactionTests {
         #expect(!formattedProxy.contains("proxy-secret"))
         #expect(formattedProxy == "URLError(code: \(URLError.cannotConnectToHost.rawValue))")
 
-        let oauthTimeout = OAuthFetchLimits.timedOutError(after: .seconds(5))
-        #expect(LogRedaction.error(oauthTimeout).contains("timed out"))
+        #if HTTPClient
+            let oauthTimeout = OAuthFetchLimits.timedOutError(after: .seconds(5))
+            #expect(LogRedaction.error(oauthTimeout).contains("timed out"))
+        #endif
 
         // Genuine NSError logs domain and code without userInfo, and Cocoa/POSIX domains map consistently.
         let nsError = NSError(domain: "com.example.net", code: 503, userInfo: ["token": "ns-secret"])
@@ -1123,28 +1127,30 @@ struct LogRedactionTests {
 
     @Test("OAuthAuthorizationError omits CSRF state tokens and redacts URLs across all channels")
     func oauthAuthorizationErrorRedaction() {
-        // extractCode must not store CSRF state tokens on state mismatch.
-        let flow = AuthorizationCodeFlow()
-        let redirectURI = URL(string: "https://app.example.com/callback")!
-        let callback = URL(string: "https://app.example.com/callback?code=c1&state=actual-csrf-secret")!
-        do {
-            _ = try flow.extractCode(
-                from: callback,
-                expectedRedirectURI: redirectURI,
-                expectedState: "expected-csrf-secret"
-            )
-            Issue.record("Expected state mismatch error")
-        } catch let error as OAuthAuthorizationError {
-            #expect(error.code == .authorizationResponseStateMismatch)
-            #expect(error.expected.isEmpty)
-            #expect(error.actual.isEmpty)
-            for text in allRepresentationChannels(of: error) {
-                #expect(!text.contains("expected-csrf-secret"), "\(text)")
-                #expect(!text.contains("actual-csrf-secret"), "\(text)")
+        #if HTTPClient
+            // extractCode must not store CSRF state tokens on state mismatch.
+            let flow = AuthorizationCodeFlow()
+            let redirectURI = URL(string: "https://app.example.com/callback")!
+            let callback = URL(string: "https://app.example.com/callback?code=c1&state=actual-csrf-secret")!
+            do {
+                _ = try flow.extractCode(
+                    from: callback,
+                    expectedRedirectURI: redirectURI,
+                    expectedState: "expected-csrf-secret"
+                )
+                Issue.record("Expected state mismatch error")
+            } catch let error as OAuthAuthorizationError {
+                #expect(error.code == .authorizationResponseStateMismatch)
+                #expect(error.expected.isEmpty)
+                #expect(error.actual.isEmpty)
+                for text in allRepresentationChannels(of: error) {
+                    #expect(!text.contains("expected-csrf-secret"), "\(text)")
+                    #expect(!text.contains("actual-csrf-secret"), "\(text)")
+                }
+            } catch {
+                Issue.record("Unexpected error: \(error)")
             }
-        } catch {
-            Issue.record("Unexpected error: \(error)")
-        }
+        #endif
 
         // Even a manually constructed state mismatch error must never leak expected/actual in descriptions/mirrors.
         let manual = OAuthAuthorizationError(
@@ -1229,6 +1235,7 @@ struct LogRedactionTests {
         #expect(!unicodeOAuth.localizedDescription.contains("\r"))
         #expect(!unicodeOAuth.localizedDescription.contains("\u{202E}"))
 
+        #if HTTPClient
         // Duplicate `iss` query parameters are stored and redacted independently so a second `iss` with credentials cannot hide inside the first URL's path.
         let dupIssCallback = URL(
             string: "https://app.example/cb?code=c&state=s&iss=https://as.example/v1&iss=https://user:dup-iss-pass@evil.example/cb?tok=dup-iss-q"
@@ -1250,8 +1257,10 @@ struct LogRedactionTests {
                 #expect(text.contains("https://evil.example/cb"), "\(text)")
             }
         }
+        #endif
     }
 
+    #if HTTPClient
     @Test("OAuthAuthorizer does not echo invalid protected resource URI strings in errors")
     func oauthAuthorizerInvalidResourceURIRedaction() async throws {
         struct StubDiscovery: OAuthDiscoveryFetching {
@@ -1306,6 +1315,7 @@ struct LogRedactionTests {
             }
         }
     }
+    #endif
 
     // MARK: - Null-ID Response & Malformed Frame Redaction (L1, L5)
 
@@ -1576,7 +1586,7 @@ struct LogRedactionTests {
 
     // MARK: - HTTPClientTransport Session ID, Last-Event-ID, and Peer Header Redaction (L2, L7, L8)
 
-    #if swift(>=6.1)
+    #if swift(>=6.1) && HTTPClient
         @Test("HTTPClientTransport omits session IDs and Last-Event-ID values from logs and sanitizes peer headers")
         func httpClientTransportSanitizationAndDemotion() async throws {
             let key = UUID().uuidString
@@ -1871,6 +1881,7 @@ struct LogRedactionTests {
 
     @Test("ServerCard.fetch, validate, responder, and refused HTTPClientRedirects warnings redact URL secrets and cap length")
     func serverCardAndRefusedRedirectRedaction() async throws {
+        #if HTTPClient
         // 1. ServerCardError redacts URL credentials, queries, and fragments on insecure URLs.
         let insecureCardURL = URL(string: "http://user:card-pass@card.example.com/.well-known/mcp.json?k=card-query#card-frag")!
         let cardError = await #expect(throws: ServerCardError.self) {
@@ -1884,6 +1895,7 @@ struct LogRedactionTests {
                 #expect(text.contains("http://card.example.com/.well-known/mcp.json"), "\(text)")
             }
         }
+        #endif
 
         // 2. ServerCard.validate() (problems()) and Remote.url(resolving:) redact untrusted card URLs and sanitize controls.
         var badCard = ServerCard(
@@ -1974,7 +1986,7 @@ struct LogRedactionTests {
         }
 
         // 4. ServerCard.fetch HTTP-status and bad-JSON decode paths redact URLs and DecodingError debugDescription.
-        #if swift(>=6.1)
+        #if swift(>=6.1) && HTTPClient
             let statusKey = UUID().uuidString
             let statusConfig = URLSessionConfiguration.ephemeral
             statusConfig.protocolClasses = [IsolatedMockURLProtocol.self]
@@ -2037,6 +2049,7 @@ struct LogRedactionTests {
             #endif
         #endif
 
+        #if HTTPClient
         // 5. Refused redirect warning uses LogRedaction.url (stripping secrets and bounding path length).
         let recorder = RedactionLogRecorder(level: .warning)
         var logger = Logger(label: "mcp.test.redirect.redaction") { _ in recorder }
@@ -2087,6 +2100,7 @@ struct LogRedactionTests {
         #expect(!authRecorder.containsSubstring("same-pass"))
         #expect(!authRecorder.containsSubstring("same-q"))
         #expect(!authRecorder.containsSubstring("same-frag"))
+        #endif
 
         // 7. RequestStateBoundary.unseal redacts custom RequestStateCodec errors via LogRedaction.error.
         struct ThrowingCodec: RequestStateCodec {
@@ -2342,20 +2356,111 @@ struct LogRedactionTests {
         #expect(capped.count <= 259)
     }
 
+    /// Models a `FoundationNetworking.URLError`-shaped `CustomNSError` without importing
+    /// `FoundationNetworking`, exercising the Linux `traits: []` fallback path on every platform.
+    private struct BridgedURLError: CustomNSError, CustomStringConvertible, LocalizedError, Sendable {
+        static var errorDomain: String { "NSURLErrorDomain" }
+        let errorCode: Int
+        let failingURL: URL?
+        let failingURLString: String?
+        let localizedMessage: String?
+
+        init(code: Int, failingURL: URL? = nil, failingURLString: String? = nil, localizedMessage: String? = nil) {
+            self.errorCode = code
+            self.failingURL = failingURL
+            self.failingURLString = failingURLString
+            self.localizedMessage = localizedMessage
+        }
+
+        var errorUserInfo: [String: Any] {
+            var info: [String: Any] = [:]
+            if let failingURL { info["NSErrorFailingURLKey"] = failingURL }
+            if let failingURLString { info["NSErrorFailingURLStringKey"] = failingURLString }
+            if let localizedMessage { info[NSLocalizedDescriptionKey] = localizedMessage }
+            return info
+        }
+
+        var errorDescription: String? { localizedMessage }
+        var description: String {
+            "BridgedURLError(\(errorCode)): \(failingURLString ?? localizedMessage ?? "")"
+        }
+    }
+
+    private static func makeURLLikeError(
+        code: Int,
+        url: URL,
+        localizedMessage: String? = nil
+    ) -> any Swift.Error {
+        var userInfo: [String: Any] = [
+            NSURLErrorFailingURLErrorKey: url,
+            NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+        ]
+        if let localizedMessage {
+            userInfo[NSLocalizedDescriptionKey] = localizedMessage
+        }
+        let urlCode: URLError.Code = switch code {
+        case -1001: .timedOut
+        case -1004: .cannotConnectToHost
+        default: .unknown
+        }
+        return URLError(urlCode, userInfo: userInfo)
+    }
+
+    @Test("CustomNSError in NSURLErrorDomain is redacted across wire errors, decoding errors, and LogRedaction")
+    func bridgedURLErrorRedaction() throws {
+        let upstreamURL = URL(string: "https://u:bridged-pass@upstream.internal.example/v1?k=bridged-q")!
+        let bridged = BridgedURLError(
+            code: -1004,
+            failingURL: upstreamURL,
+            failingURLString: upstreamURL.absoluteString,
+            localizedMessage: "cannot reach \(upstreamURL.absoluteString)"
+        )
+
+        // F1: internalWireError and transportError wire encoding omit upstream URLs and localizedDescription.
+        let internalWire = MCPError.internalWireError(for: bridged)
+        let internalWireText = String(decoding: try MCPJSON.makeEncoder().encode(internalWire), as: UTF8.self)
+        #expect(internalWireText.contains("URLError(code: -1004)"), "\(internalWireText)")
+        #expect(!internalWireText.contains("upstream.internal.example"), "\(internalWireText)")
+        #expect(!internalWireText.contains("bridged-pass"), "\(internalWireText)")
+        #expect(!internalWireText.contains("bridged-q"), "\(internalWireText)")
+
+        let transportWireText = String(
+            decoding: try MCPJSON.makeEncoder().encode(MCPError.transportError(bridged)), as: UTF8.self)
+        #expect(transportWireText.contains("URLError(code: -1004)"), "\(transportWireText)")
+        #expect(!transportWireText.contains("upstream.internal.example"), "\(transportWireText)")
+
+        // F1: ResultDecodingError uses LogRedaction instead of CustomStringConvertible.
+        let decodingErr = ResultDecodingError(
+            expectedTypeName: "Tools.Result", rawResult: ["secret": "raw-body"], underlyingError: bridged)
+        #expect(!decodingErr.description.contains("bridged-pass"), "\(decodingErr.description)")
+        #expect(!decodingErr.description.contains("bridged-q"), "\(decodingErr.description)")
+        #expect(decodingErr.description.contains("URLError(code: -1004, url: https://upstream.internal.example/v1)"), "\(decodingErr.description)")
+
+        // F3: LogRedaction.error preserves code, redacted URL, and OAuth HTTP detail while suppressing arbitrary descriptions.
+        let fromURL = LogRedaction.error(bridged)
+        #expect(fromURL == "URLError(code: -1004, url: https://upstream.internal.example/v1)")
+
+        let fromString = LogRedaction.error(
+            BridgedURLError(code: -1001, failingURLString: upstreamURL.absoluteString))
+        #expect(fromString == "URLError(code: -1001, url: https://upstream.internal.example/v1)")
+
+        let fromOAuthDetail = LogRedaction.error(
+            BridgedURLError(code: -1001, localizedMessage: "OAuth HTTP request timed out"))
+        #expect(fromOAuthDetail == "URLError(code: -1001, OAuth HTTP request timed out)")
+
+        let fromArbitraryDetail = LogRedaction.error(
+            BridgedURLError(code: -1005, localizedMessage: "proxy https://u:secret@proxy.internal failed"))
+        #expect(fromArbitraryDetail == "URLError(code: -1005)")
+    }
+
     @Test("MCPError.transportError wire encoding omits upstream URLs through nested wrappers")
     func transportErrorWireEncodingWrappers() throws {
         let upstreamURL = URL(string: "https://u:wrap-pass@upstream.internal.example/v1?k=wrap-q")!
-        let urlErr = URLError(
-            .cannotConnectToHost,
-            userInfo: [
-                NSURLErrorFailingURLErrorKey: upstreamURL,
-                NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
-            ]
-        )
+        let urlErr = Self.makeURLLikeError(code: -1004, url: upstreamURL)
         let nsURLErr = NSError(
-            domain: NSURLErrorDomain,
-            code: URLError.timedOut.rawValue,
-            userInfo: [NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString]
+            domain: "NSURLErrorDomain",
+            code: -1001,
+            userInfo: ["NSErrorFailingURLStringKey": upstreamURL.absoluteString]
         )
         let decodingOfURL = ResultDecodingError(
             expectedTypeName: "Tools.Result", rawResult: ["secret": "raw-body"], underlyingError: urlErr)
@@ -2370,9 +2475,17 @@ struct LogRedactionTests {
             headers: ["Authorization": "Bearer hdr-secret-val", "X-Request-Id": "req-1"]
         )
 
+        let nativeURLErr = URLError(
+            .cannotConnectToHost,
+            userInfo: [
+                NSURLErrorFailingURLErrorKey: upstreamURL,
+                NSURLErrorFailingURLStringErrorKey: upstreamURL.absoluteString,
+            ]
+        )
         let cases: [(MCPError, String)] = [
-            (.transportError(nsURLErr), "URLError(code: \(URLError.timedOut.rawValue))"),
-            (.transportError(decodingOfURL), "ResultDecodingError(Tools.Result): URLError(code: \(URLError.cannotConnectToHost.rawValue))"),
+            (.transportError(nsURLErr), "URLError(code: -1001)"),
+            (.transportError(nativeURLErr), "URLError(code: \(URLError.cannotConnectToHost.rawValue))"),
+            (.transportError(decodingOfURL), "ResultDecodingError(Tools.Result): URLError(code: -1004)"),
             (.transportError(oauthErr), "OAuthAuthorizationError(code: authorizationServerMetadataDiscoveryFailed)"),
             (.transportError(cardErr), "ServerCardError(insecureURL)"),
             (.transportError(statusErr), "Server error: 502"),
@@ -2394,13 +2507,10 @@ struct LogRedactionTests {
         struct SealFailingCodec: RequestStateCodec {
             func seal(_ plaintext: Data) async throws -> String {
                 let kmsURL = URL(string: "https://u:seal-kms-pass@kms.internal.example/seal?k=seal-kms-q")!
-                throw URLError(
-                    .cannotConnectToHost,
-                    userInfo: [
-                        NSURLErrorFailingURLErrorKey: kmsURL,
-                        NSURLErrorFailingURLStringErrorKey: kmsURL.absoluteString,
-                        NSLocalizedDescriptionKey: "cannot reach \(kmsURL.absoluteString)",
-                    ]
+                throw LogRedactionTests.makeURLLikeError(
+                    code: -1004,
+                    url: kmsURL,
+                    localizedMessage: "cannot reach \(kmsURL.absoluteString)"
                 )
             }
             func unseal(_ token: String) async throws -> Data { Data() }
@@ -2443,6 +2553,7 @@ struct LogRedactionTests {
         #expect(recorder.containsSubstring("https://kms.internal.example/seal"))
     }
 
+    #if HTTPClient
     @Test("OAuthConfiguration and privateKeyJWT mirrors redact signing keys and secrets")
     func oauthConfigurationAndPrivateKeyJWTMirrors() {
         let key = P256.Signing.PrivateKey()
@@ -2463,6 +2574,7 @@ struct LogRedactionTests {
             #expect(text.contains("https://client.example.com/meta.json"), "\(text)")
         }
     }
+    #endif
 
     @Test("MCPError.resourceNotFound bounds replacement work and redacts boundary-straddling URIs")
     func resourceNotFoundBoundedLiteralRedaction() {
@@ -2513,13 +2625,10 @@ struct LogRedactionTests {
         }
 
         let kmsURL = URL(string: "https://u:admit-pass@internal.example.com/send?k=admit-q")!
-        let sendURLErr = URLError(
-            .cannotConnectToHost,
-            userInfo: [
-                NSURLErrorFailingURLErrorKey: kmsURL,
-                NSURLErrorFailingURLStringErrorKey: kmsURL.absoluteString,
-                NSLocalizedDescriptionKey: "failed to send to \(kmsURL.absoluteString)",
-            ]
+        let sendURLErr = Self.makeURLLikeError(
+            code: -1004,
+            url: kmsURL,
+            localizedMessage: "failed to send to \(kmsURL.absoluteString)"
         )
         let recorder = RedactionLogRecorder(level: .warning)
         let logger = Logger(label: "test.admission.redaction") { _ in recorder }
@@ -2572,13 +2681,7 @@ struct LogRedactionTests {
             func seal(_ plaintext: Data) async throws -> String { "tok" }
             func unseal(_ token: String) async throws -> Data {
                 let u = URL(string: "https://u:unseal-kms-pass@kms.internal.example/unseal?k=unseal-kms-q")!
-                throw URLError(
-                    .cannotConnectToHost,
-                    userInfo: [
-                        NSURLErrorFailingURLErrorKey: u,
-                        NSURLErrorFailingURLStringErrorKey: u.absoluteString,
-                    ]
-                )
+                throw LogRedactionTests.makeURLLikeError(code: -1004, url: u)
             }
         }
         let unsealRecorder = RedactionLogRecorder(level: .warning)

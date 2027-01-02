@@ -1,3 +1,4 @@
+#if HTTPClient
 import Crypto
 import Foundation
 import Logging
@@ -3837,3 +3838,4 @@ struct OutgoingMessage: Sendable {
             cancelledRequestID: nil)
     }
 }
+#endif

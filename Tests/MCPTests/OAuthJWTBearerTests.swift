@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -1173,4 +1174,5 @@ struct OAuthJWTBearerDestinationTests {
         #expect(await requested.values.contains(loopbackTokenEndpoint) == allowed)
     }
 }
+#endif
 

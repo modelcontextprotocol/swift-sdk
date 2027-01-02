@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Logging
 import Synchronization
@@ -384,3 +385,4 @@ final class HTTPClientRedirects: HTTPRedirectDeciding {
         return request
     }
 }
+#endif

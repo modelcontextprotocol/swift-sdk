@@ -38,8 +38,13 @@ is 100% for clients and servers at 2025-11-25 and 2026-07-28; see
 
 - Swift 6.2.3 or later (Xcode 26.2 or later).
 - macOS 15, iOS 18, Mac Catalyst 18, watchOS 11, tvOS 18, visionOS 2, or Linux
-  with glibc or musl. For older deployment targets (macOS 13 or 14; iOS, Mac
-  Catalyst or tvOS 16 or 17; watchOS 9 or 10; visionOS 1), stay on 0.12
+  with glibc or musl. On glibc Linux, default builds link `FoundationNetworking`
+  and require `libcurl` (`libcurl.so.4`) at run time (the Static Linux musl SDK
+  links `libcurl` statically). Server-only or stdio-only packages can drop this
+  dependency by disabling default traits (`traits: []`; see
+  [Linux and package traits](docs/quick_start.md#linux-and-package-traits)). For
+  older deployment targets (macOS 13 or 14; iOS, Mac Catalyst or tvOS 16 or 17;
+  watchOS 9 or 10; visionOS 1), stay on 0.12
   ([platform policy](VERSIONING.md#platforms)).
 - The Foundation Models integration ([server](docs/server.md#tools-from-foundation-models),
   [client](docs/client.md#tools-in-a-foundation-models-session)) needs macOS 26, iOS 26,
@@ -54,6 +59,16 @@ dependencies: [
 targets: [
     .target(name: "MyTarget", dependencies: [.product(name: "MCP", package: "swift-sdk")])
 ]
+```
+
+For server-only or stdio-only packages that do not need `HTTPClientTransport`,
+OAuth client flows, or `ServerCard.fetch` (for example, Linux binaries that do
+not want a `libcurl` runtime dependency), disable the default `HTTPClient`
+package trait (available from 1.1.0; this omits those APIs on Apple platforms as
+well — see [docs/quick_start.md](docs/quick_start.md#linux-and-package-traits)):
+
+```swift
+.package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.1.0", traits: [])
 ```
 
 ## A server in 30 lines

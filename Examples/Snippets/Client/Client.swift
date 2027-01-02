@@ -66,7 +66,7 @@ func connectStatelessOnly(transport: any Transport) async throws -> Client {
     return client
 }
 
-#if canImport(System) && os(macOS)
+#if canImport(System) && os(macOS) && HTTPClient
     /// Creates the two transports most clients use.
     func makeClientTransports() throws -> [any Transport] {
         // snippet: transports

@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Testing
 
@@ -44,3 +45,4 @@ struct HTTPClientTransportConfigurationTests {
         #expect(configuration.httpCookieStorage === system.httpCookieStorage)
     }
 }
+#endif

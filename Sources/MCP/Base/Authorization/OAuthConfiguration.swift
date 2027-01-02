@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -1156,3 +1157,4 @@ extension OAuthConfiguration: CustomReflectable {
             displayStyle: .struct)
     }
 }
+#endif

@@ -5,7 +5,7 @@ import Testing
 
 @testable import MCP
 
-#if canImport(FoundationNetworking)
+#if HTTPClient && canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
 
@@ -111,6 +111,7 @@ private actor NearMissWrapper: TransportWrapper {
     }
 }
 
+#if HTTPClient
 /// A wrapper that records the session ID of the HTTP client transport it
 /// wraps each time `didNegotiate(protocolVersion:)` reaches it.
 private actor SessionIDAtNegotiation: TransportWrapper {
@@ -128,6 +129,7 @@ private actor SessionIDAtNegotiation: TransportWrapper {
         await wrapped.didNegotiate(protocolVersion: version)
     }
 }
+#endif
 
 /// Implements the requirements that have no default, and nothing else.
 private actor MinimalTransport: Transport {
@@ -284,11 +286,13 @@ struct TransportWrapperForwardingTests {
     func concreteCallsReachWitnesses() async throws {
         // An `async` call on the concrete type picks the `async` default when the
         // implementation is synchronous, so the SDK's implementations are `async`.
+        #if HTTPClient
         let client = HTTPClientTransport(endpoint: URL(string: "http://127.0.0.1:9/mcp")!, opensStandaloneStream: false)
         await client.didNegotiate(protocolVersion: "2026-07-28")
         #expect(await client.protocolVersion == "2026-07-28")
         #expect(await client.abandonRequest(.number(1)))
         await client.disconnect()
+        #endif
 
         let stateless = StatelessHTTPServerTransport()
         #expect(stateless.isSessionless)
@@ -310,7 +314,7 @@ struct TransportWrapperForwardingTests {
 
 // MARK: - Behavior behind a wrapper
 
-#if swift(>=6.1)
+#if swift(>=6.1) && HTTPClient
     @Suite("Wrapped transports keep their behavior", .timeLimit(.minutes(2)))
     struct WrappedTransportBehaviorTests {
         @Test("A wrapped HTTP client sends the negotiated MCP-Protocol-Version after initialize")

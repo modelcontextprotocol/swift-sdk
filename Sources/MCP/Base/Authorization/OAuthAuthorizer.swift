@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Synchronization
 
@@ -3013,3 +3014,4 @@ struct TokenStore: Sendable {
         }
     }
 }
+#endif

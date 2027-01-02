@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 
 #if canImport(FoundationNetworking)
@@ -17,3 +18,4 @@ struct SendableURLProtocol<P: URLProtocol>: @unchecked Sendable {
 
     init(_ value: P) { self.value = value }
 }
+#endif

@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 #if canImport(System)
     import System
 #else
@@ -323,8 +319,8 @@ extension RetryPolicy {
         if let httpError = current as? HTTPStatusError {
             return [408, 429, 502, 503, 504].contains(httpError.statusCode)
         }
-        if let urlError = current as? URLError {
-            switch urlError.code {
+        if let code = MCPError.urlErrorCode(for: current) {
+            switch URLError.Code(rawValue: code) {
             case .timedOut,
                 .networkConnectionLost,
                 .cannotConnectToHost,

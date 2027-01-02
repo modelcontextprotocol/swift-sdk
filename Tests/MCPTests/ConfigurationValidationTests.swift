@@ -180,6 +180,7 @@ struct ConfigurationValidationTests {
         server.maximumSubscriptionsPerStream = -1
         #expect(server.maximumSubscriptionStreams == 0)
         #expect(server.maximumSubscriptionStreamsPerPrincipal == 0 && server.maximumSubscriptionsPerStream == 0)
+        #if HTTPClient
         var oauth = OAuthConfiguration.clientCredentials(authentication: .publicClient(clientID: "test"))
         oauth.proactiveRefreshWindow = .seconds(-1)
         #expect(oauth.proactiveRefreshWindow == .zero)
@@ -188,5 +189,6 @@ struct ConfigurationValidationTests {
         limits.maximumAuthorizationAttempts = -1
         limits.maximumScopeUpgradeAttempts = 0
         #expect(limits.maximumAuthorizationAttempts == 1 && limits.maximumScopeUpgradeAttempts == 1)
+        #endif
     }
 }

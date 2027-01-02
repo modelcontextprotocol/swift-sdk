@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Synchronization
 import Testing
@@ -370,3 +371,4 @@ enum OAuthTestFixtures {
         value.map { Set($0.split(separator: " ").map(String.init)) }
     }
 }
+#endif

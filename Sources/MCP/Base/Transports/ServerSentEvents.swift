@@ -502,6 +502,7 @@ struct ServerSentEvents<Base: AsyncSequence>: AsyncSequence where Base.Element =
     }
 }
 
+#if HTTPClient
 /// The server-sent events of a chunked `ResponseBody`, fed chunk by chunk into
 /// `ServerSentEventParser.consume(_:onEvent:)`.
 struct ChunkedServerSentEvents: AsyncSequence {
@@ -564,12 +565,13 @@ struct ChunkedServerSentEvents: AsyncSequence {
     }
 }
 
-extension AsyncSequence where Element == UInt8 {
-    /// The server-sent events of a `text/event-stream` body.
-    var serverSentEvents: ServerSentEvents<Self> { ServerSentEvents(base: self) }
-}
-
 extension ResponseBody {
     /// The server-sent events of this response body, parsed directly from its `Data` chunks.
     var serverSentEvents: ChunkedServerSentEvents { ChunkedServerSentEvents(body: self) }
+}
+#endif
+
+extension AsyncSequence where Element == UInt8 {
+    /// The server-sent events of a `text/event-stream` body.
+    var serverSentEvents: ServerSentEvents<Self> { ServerSentEvents(base: self) }
 }

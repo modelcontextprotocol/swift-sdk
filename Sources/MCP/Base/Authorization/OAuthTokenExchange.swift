@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Synchronization
 
@@ -619,3 +620,4 @@ extension OAuthConfiguration.EnterpriseIdentityProvider: CustomReflectable {
             displayStyle: .struct)
     }
 }
+#endif

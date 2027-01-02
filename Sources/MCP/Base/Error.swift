@@ -1,9 +1,5 @@
 import Foundation
 
-#if canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 /// Information about a required URL elicitation.
 public struct URLElicitationInfo: Hashable, Sendable {
     /// Unique identifier for this elicitation.
@@ -183,20 +179,34 @@ public enum MCPError: Swift.Error, Sendable {
         }
     }
 
+    /// Returns the `NSURLErrorDomain` code for `URLError`, a `CustomNSError` bridging
+    /// `NSURLErrorDomain`, or an `NSError` in `NSURLErrorDomain`.
+    static func urlErrorCode(for error: any Swift.Error) -> Int? {
+        if let urlError = error as? URLError {
+            return urlError.code.rawValue
+        }
+        if let custom = error as? any CustomNSError,
+            type(of: custom).errorDomain == NSURLErrorDomain
+        {
+            return custom.errorCode
+        }
+        if type(of: error) is NSError.Type,
+            let nsError = (error as Any) as? NSError,
+            nsError.domain == NSURLErrorDomain
+        {
+            return nsError.code
+        }
+        return nil
+    }
+
     /// A redacted summary of an underlying transport error for JSON-RPC wire encoding (`message`
     /// and `data.error`), omitting failing `URLError`, `OAuthAuthorizationError`, and
     /// `ServerCardError` URLs (including through nested `.transportError` and
     /// `ResultDecodingError` wrappers) so internal upstream hosts and paths are not exposed to
     /// downstream peers.
     fileprivate static func wireTransportErrorMessage(_ error: any Swift.Error) -> String {
-        if let urlError = error as? URLError {
-            return "URLError(code: \(urlError.code.rawValue))"
-        }
-        if type(of: error) is NSError.Type,
-            let nsError = (error as Any) as? NSError,
-            nsError.domain == NSURLErrorDomain
-        {
-            return "URLError(code: \(nsError.code))"
+        if let code = Self.urlErrorCode(for: error) {
+            return "URLError(code: \(code))"
         }
         if case .transportError(let nested) = error as? MCPError {
             return "[\(MCPError.Code.transportError)] Transport error: \(Self.wireTransportErrorMessage(nested))"
@@ -225,12 +235,10 @@ public enum MCPError: Swift.Error, Sendable {
         if let mcpError = error as? MCPError {
             return mcpError
         }
-        if error is URLError
+        if Self.urlErrorCode(for: error) != nil
             || error is ResultDecodingError
             || error is OAuthAuthorizationError
             || error is ServerCardError
-            || (type(of: error) is NSError.Type
-                && ((error as Any) as? NSError)?.domain == NSURLErrorDomain)
         {
             return .internalError(Self.wireTransportErrorMessage(error))
         }
@@ -869,7 +877,8 @@ public struct ResultDecodingError: LocalizedError, Sendable, CustomStringConvert
     /// `HTTPStatusError`, and `ResultDecodingError`) via ``LogRedaction``.
     private static func summary(of error: any Swift.Error) -> String {
         guard let error = error as? DecodingError else {
-            if error is URLError || error is MCPError || error is OAuthAuthorizationError
+            if MCPError.urlErrorCode(for: error) != nil
+                || error is MCPError || error is OAuthAuthorizationError
                 || error is HTTPStatusError || error is ResultDecodingError
                 || error is CocoaError || error is POSIXError || error is InvalidRequestStateError
                 || type(of: error) is NSError.Type

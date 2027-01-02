@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Testing
 
@@ -1916,3 +1917,4 @@ struct OAuthEmptyGrantTrackingTests {
         #expect(tokenClient.capturedRequests.map { $0.parameters["grant_type"] } == ["authorization_code"])
     }
 }
+#endif

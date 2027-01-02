@@ -1,3 +1,4 @@
+#if HTTPClient
 import Foundation
 import Logging
 import Synchronization
@@ -4874,4 +4875,5 @@ struct HTTPClientNegotiationTests {
         }
     }
 }
+#endif
 #endif

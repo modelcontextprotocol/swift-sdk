@@ -1,3 +1,4 @@
+#if HTTPClient
 @preconcurrency import Foundation
 import Crypto
 import Synchronization
@@ -1800,4 +1801,5 @@ struct DPoPAuthorizerTests {
         }
     }
 
+#endif
 #endif

@@ -156,7 +156,7 @@ A transport moves JSON-RPC messages between a client and a server. In the SDK a 
 | Transport | Side | Eras | Notes |
 |---|---|---|---|
 | `StdioTransport` | both | both | Newline-delimited JSON over two file descriptors. Apple platforms and Linux (glibc, musl). |
-| `HTTPClientTransport` | client | both | Streamable HTTP, with SSE. |
+| `HTTPClientTransport` | client | both | Streamable HTTP, with SSE (provided by the default `HTTPClient` package trait). |
 | `StatefulHTTPServerTransport` | server | handshake | One instance per `Mcp-Session-Id`. |
 | `StatelessHTTPServerTransport` | server | 2026-07-28 (and sessionless handshake use) | One instance for all requests. |
 | `InMemoryTransport` | both | both | Same process; tests and embedding. |
@@ -200,7 +200,7 @@ fall back to the HTTP status error.
 The HTTP server transports receive request bodies from the host framework. Configure
 request-body limits in that framework.
 
-`HTTPClientTransport` implements Streamable HTTP for the client. Every message is a POST. The reply is JSON or an SSE stream; the transport yields every JSON-RPC message from either.
+`HTTPClientTransport` implements Streamable HTTP for the client. Every message is a POST. The reply is JSON or an SSE stream; the transport yields every JSON-RPC message from either. It is provided by the default-enabled `HTTPClient` package trait; server-only packages can disable that trait (`traits: []`) to omit the HTTP client, OAuth client, and `ServerCard.fetch` APIs on all platforms and avoid a `libcurl` runtime dependency on Linux (see [quick_start.md](quick_start.md#linux-and-package-traits)).
 
 One initializer accepts an optional `requestModifier`, including a trailing closure or an optional
 closure variable. `maximumMessageLength:` comes immediately after `configuration:`.
