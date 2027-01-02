@@ -61,9 +61,11 @@ targets: [
 ]
 ```
 
-For Linux server-only or stdio-only binaries that do not want a `libcurl`
-runtime dependency, disable the default `HTTPClient` package trait (available
-from 1.1.0; see [docs/quick_start.md](docs/quick_start.md#linux-and-package-traits)):
+For server-only or stdio-only packages that do not need `HTTPClientTransport`,
+OAuth client flows, or `ServerCard.fetch` (for example, Linux binaries that do
+not want a `libcurl` runtime dependency), disable the default `HTTPClient`
+package trait (available from 1.1.0; this omits those APIs on Apple platforms as
+well — see [docs/quick_start.md](docs/quick_start.md#linux-and-package-traits)):
 
 ```swift
 .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.1.0", traits: [])

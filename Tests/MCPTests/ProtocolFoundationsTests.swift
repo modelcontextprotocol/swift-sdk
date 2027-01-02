@@ -40,7 +40,6 @@ struct MCPErrorWireTests {
         let oauthWrapped = MCPError.transportError(OAuthAuthorizationError.dpopRequired)
         #expect(oauthWrapped.description == "[-32001] Transport error: \(OAuthAuthorizationError.dpopRequired.description)")
 
-        #if HTTPClient || !canImport(FoundationNetworking)
         let urlError = URLError(
             .cannotConnectToHost,
             userInfo: [
@@ -49,7 +48,6 @@ struct MCPErrorWireTests {
         let urlWrapped = MCPError.transportError(urlError)
         #expect(!urlWrapped.description.contains("secret-pass"))
         #expect(!urlWrapped.description.contains("secret-tok"))
-        #endif
     }
 
     @Test("Resource not found carries data.uri")

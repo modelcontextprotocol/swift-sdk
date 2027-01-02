@@ -259,16 +259,14 @@ struct ClientRetryTests {
             #expect(RetryPolicy.isTransientError(http), "Unwrapped HTTP \(status)")
             #expect(RetryPolicy.isTransientError(MCPError.transportError(http)), "Wrapped HTTP \(status)")
         }
-        #if HTTPClient || !canImport(FoundationNetworking)
-            for code in [
-                URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost,
-                .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
-            ] {
-                let urlError = URLError(code)
-                #expect(RetryPolicy.isTransientError(urlError), "Unwrapped URLError \(code)")
-                #expect(RetryPolicy.isTransientError(MCPError.transportError(urlError)), "Wrapped URLError \(code)")
-            }
-        #endif
+        for code in [
+            URLError.Code.timedOut, .networkConnectionLost, .cannotConnectToHost,
+            .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+        ] {
+            let urlError = URLError(code)
+            #expect(RetryPolicy.isTransientError(urlError), "Unwrapped URLError \(code)")
+            #expect(RetryPolicy.isTransientError(MCPError.transportError(urlError)), "Wrapped URLError \(code)")
+        }
         for errno in [Errno.resourceTemporarilyUnavailable, .interrupted, .timedOut] {
             #expect(RetryPolicy.isTransientError(errno))
             #expect(RetryPolicy.isTransientError(MCPError.transportError(errno)))
@@ -311,29 +309,41 @@ struct ClientRetryTests {
             #expect(!RetryPolicy.isTransientError(http), "HTTP \(status) must not be transient")
             #expect(!RetryPolicy.isTransientError(MCPError.transportError(http)))
         }
-        #if HTTPClient || !canImport(FoundationNetworking)
-            #expect(!RetryPolicy.isTransientError(URLError(.badURL)))
-            #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
-        #endif
+        #expect(!RetryPolicy.isTransientError(URLError(.badURL)))
+        #expect(!RetryPolicy.isTransientError(URLError(.cancelled)))
         #expect(!RetryPolicy.isTransientError(Errno.permissionDenied))
 
-        // CustomNSError in NSURLErrorDomain (matches Linux FoundationNetworking.URLError when HTTPClient is disabled).
+        // CustomNSError and plain NSError in NSURLErrorDomain (e.g. from custom transports).
         struct BridgedURLError: CustomNSError {
-            static var errorDomain: String { "NSURLErrorDomain" }
+            static var errorDomain: String { NSURLErrorDomain }
             let errorCode: Int
         }
         struct OtherDomainError: CustomNSError {
             static var errorDomain: String { "com.example.other" }
             let errorCode: Int
         }
-        for code in [-1001, -1003, -1004, -1005, -1006, -1009] {
+        for code in [
+            URLError.timedOut.rawValue,
+            URLError.cannotFindHost.rawValue,
+            URLError.cannotConnectToHost.rawValue,
+            URLError.networkConnectionLost.rawValue,
+            URLError.dnsLookupFailed.rawValue,
+            URLError.notConnectedToInternet.rawValue,
+        ] {
             let bridged = BridgedURLError(errorCode: code)
             #expect(RetryPolicy.isTransientError(bridged), "Bridged NSURLError \(code)")
             #expect(RetryPolicy.isTransientError(MCPError.transportError(bridged)), "Wrapped bridged NSURLError \(code)")
+
+            let nsError = NSError(domain: NSURLErrorDomain, code: code)
+            #expect(RetryPolicy.isTransientError(nsError), "NSError NSURLErrorDomain \(code)")
+            #expect(RetryPolicy.isTransientError(MCPError.transportError(nsError)), "Wrapped NSError NSURLErrorDomain \(code)")
         }
-        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: -1000)))
-        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: -999)))
-        #expect(!RetryPolicy.isTransientError(OtherDomainError(errorCode: -1001)))
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: URLError.badURL.rawValue)))
+        #expect(!RetryPolicy.isTransientError(BridgedURLError(errorCode: URLError.cancelled.rawValue)))
+        #expect(!RetryPolicy.isTransientError(OtherDomainError(errorCode: URLError.timedOut.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: NSURLErrorDomain, code: URLError.badURL.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: NSURLErrorDomain, code: URLError.cancelled.rawValue)))
+        #expect(!RetryPolicy.isTransientError(NSError(domain: "com.example.other", code: URLError.timedOut.rawValue)))
     }
 
     // MARK: - RFC 9110 Retry-After Parsing & Backoff Math
@@ -1157,7 +1167,6 @@ struct ClientRetryTests {
         }
     }
 
-    #if HTTPClient || !canImport(FoundationNetworking)
     @Test("connectionDidClose during Round 2 of readResource does not sleep or retry")
     func connectionDidCloseDuringRound2DoesNotRetry() async throws {
         let clock = TestClock(autoAdvance: true)
@@ -1276,7 +1285,6 @@ struct ClientRetryTests {
             await client.disconnect()
         }
     }
-    #endif
 
     @Test("disconnect() during Client.perform backoff sleep interrupts immediately with connectionClosed")
     func disconnectDuringBackoffSleepInterruptsRetry() async throws {

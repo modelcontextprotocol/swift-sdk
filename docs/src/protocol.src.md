@@ -200,7 +200,7 @@ fall back to the HTTP status error.
 The HTTP server transports receive request bodies from the host framework. Configure
 request-body limits in that framework.
 
-`HTTPClientTransport` implements Streamable HTTP for the client. Every message is a POST. The reply is JSON or an SSE stream; the transport yields every JSON-RPC message from either. It is provided by the default-enabled `HTTPClient` package trait; server-only Linux packages can disable that trait (`traits: []`) to avoid a `libcurl` runtime dependency (see [quick_start.md](quick_start.md#linux-and-package-traits)).
+`HTTPClientTransport` implements Streamable HTTP for the client. Every message is a POST. The reply is JSON or an SSE stream; the transport yields every JSON-RPC message from either. It is provided by the default-enabled `HTTPClient` package trait; server-only packages can disable that trait (`traits: []`) to omit the HTTP client, OAuth client, and `ServerCard.fetch` APIs on all platforms and avoid a `libcurl` runtime dependency on Linux (see [quick_start.md](quick_start.md#linux-and-package-traits)).
 
 One initializer accepts an optional `requestModifier`, including a trailing closure or an optional
 closure variable. `maximumMessageLength:` comes immediately after `configuration:`.

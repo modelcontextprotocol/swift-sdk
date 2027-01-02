@@ -1,9 +1,5 @@
 import Foundation
 
-#if HTTPClient && canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 #if canImport(System)
     import System
 #else
@@ -323,28 +319,18 @@ extension RetryPolicy {
         if let httpError = current as? HTTPStatusError {
             return [408, 429, 502, 503, 504].contains(httpError.statusCode)
         }
-        #if HTTPClient || !canImport(FoundationNetworking)
-            if let urlError = current as? URLError {
-                switch urlError.code {
-                case .timedOut,
-                    .networkConnectionLost,
-                    .cannotConnectToHost,
-                    .cannotFindHost,
-                    .dnsLookupFailed,
-                    .notConnectedToInternet:
-                    return true
-                default:
-                    return false
-                }
+        if let code = MCPError.urlErrorCode(for: current) {
+            switch URLError.Code(rawValue: code) {
+            case .timedOut,
+                .networkConnectionLost,
+                .cannotConnectToHost,
+                .cannotFindHost,
+                .dnsLookupFailed,
+                .notConnectedToInternet:
+                return true
+            default:
+                return false
             }
-        #endif
-        if let custom = current as? any CustomNSError,
-            type(of: custom).errorDomain == "NSURLErrorDomain"
-        {
-            // ABI-stable NSURLError codes: timedOut (-1001), cannotFindHost (-1003),
-            // cannotConnectToHost (-1004), networkConnectionLost (-1005),
-            // dnsLookupFailed (-1006), notConnectedToInternet (-1009).
-            return [-1001, -1003, -1004, -1005, -1006, -1009].contains(custom.errorCode)
         }
         if let errno = current as? Errno {
             return errno == .resourceTemporarilyUnavailable

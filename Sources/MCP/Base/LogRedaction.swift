@@ -3,9 +3,6 @@ import Foundation
 #if canImport(FoundationModels) && !os(tvOS)
     import FoundationModels
 #endif
-#if HTTPClient && canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
 #if canImport(Network)
     import Network
 #endif
@@ -541,32 +538,30 @@ enum LogRedaction {
         case let annotationError as Tool.HeaderParameter.AnnotationError:
             return peerText(annotationError.description, limit: 512)
         default:
-            #if HTTPClient || !canImport(FoundationNetworking)
-                if let urlError = error as? URLError {
-                    if let failingURL = urlError.failingURL {
-                        return "URLError(code: \(urlError.code.rawValue), url: \(url(failingURL)))"
-                    }
-                    if let failureURLString = urlError.failureURLString, !failureURLString.isEmpty {
-                        return "URLError(code: \(urlError.code.rawValue), url: \(urlString(failureURLString)))"
-                    }
-                    // Only surface SDK-authored OAuthRedirectGuard timeout/size messages; never echo arbitrary
-                    // NSLocalizedDescriptionKey strings that may carry proxy or libcurl URLs.
-                    if let detail = urlError.errorUserInfo[NSLocalizedDescriptionKey] as? String,
-                        detail.hasPrefix("OAuth HTTP ")
-                    {
-                        return "URLError(code: \(urlError.code.rawValue), \(peerText(detail, limit: 256)))"
-                    }
-                    return "URLError(code: \(urlError.code.rawValue))"
+            if let urlError = error as? URLError {
+                if let failingURL = urlError.failingURL {
+                    return "URLError(code: \(urlError.code.rawValue), url: \(url(failingURL)))"
                 }
-            #endif
+                if let failureURLString = urlError.failureURLString, !failureURLString.isEmpty {
+                    return "URLError(code: \(urlError.code.rawValue), url: \(urlString(failureURLString)))"
+                }
+                // Only surface SDK-authored OAuthRedirectGuard timeout/size messages; never echo arbitrary
+                // NSLocalizedDescriptionKey strings that may carry proxy or libcurl URLs.
+                if let detail = urlError.errorUserInfo[NSLocalizedDescriptionKey] as? String,
+                    detail.hasPrefix("OAuth HTTP ")
+                {
+                    return "URLError(code: \(urlError.code.rawValue), \(peerText(detail, limit: 256)))"
+                }
+                return "URLError(code: \(urlError.code.rawValue))"
+            }
             if let custom = error as? any CustomNSError,
-                type(of: custom).errorDomain == "NSURLErrorDomain"
+                type(of: custom).errorDomain == NSURLErrorDomain
             {
                 let userInfo = custom.errorUserInfo
-                if let failingURL = userInfo["NSErrorFailingURLKey"] as? URL {
+                if let failingURL = userInfo[NSURLErrorFailingURLErrorKey] as? URL {
                     return "URLError(code: \(custom.errorCode), url: \(url(failingURL)))"
                 }
-                if let failureURLString = userInfo["NSErrorFailingURLStringKey"] as? String,
+                if let failureURLString = userInfo[NSURLErrorFailingURLStringErrorKey] as? String,
                     !failureURLString.isEmpty
                 {
                     return "URLError(code: \(custom.errorCode), url: \(urlString(failureURLString)))"

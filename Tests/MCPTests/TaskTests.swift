@@ -1149,42 +1149,20 @@ struct StatelessTaskServerTests {
         #expect(done["statusMessage"]?.stringValue?.contains("nope") == true)
     }
 
-    private struct TaskBridgedURLError: CustomNSError, LocalizedError, Sendable {
-        static var errorDomain: String { "NSURLErrorDomain" }
-        let errorCode: Int
-        let failingURL: URL
-        let localizedMessage: String?
-
-        var errorUserInfo: [String: Any] {
-            var info: [String: Any] = [
-                "NSErrorFailingURLKey": failingURL,
-                "NSErrorFailingURLStringKey": failingURL.absoluteString,
-            ]
-            if let localizedMessage { info[NSLocalizedDescriptionKey] = localizedMessage }
-            return info
-        }
-
-        var errorDescription: String? { localizedMessage }
-    }
-
     private static func makeTaskURLError(code: Int, url: URL, localizedMessage: String? = nil) -> any Swift.Error {
-        #if HTTPClient || !canImport(FoundationNetworking)
-            var userInfo: [String: Any] = [
-                NSURLErrorFailingURLErrorKey: url,
-                NSURLErrorFailingURLStringErrorKey: url.absoluteString,
-            ]
-            if let localizedMessage {
-                userInfo[NSLocalizedDescriptionKey] = localizedMessage
-            }
-            let urlCode: URLError.Code = switch code {
-            case -1001: .timedOut
-            case -1004: .cannotConnectToHost
-            default: .unknown
-            }
-            return URLError(urlCode, userInfo: userInfo)
-        #else
-            return TaskBridgedURLError(errorCode: code, failingURL: url, localizedMessage: localizedMessage)
-        #endif
+        var userInfo: [String: Any] = [
+            NSURLErrorFailingURLErrorKey: url,
+            NSURLErrorFailingURLStringErrorKey: url.absoluteString,
+        ]
+        if let localizedMessage {
+            userInfo[NSLocalizedDescriptionKey] = localizedMessage
+        }
+        let urlCode: URLError.Code = switch code {
+        case -1001: .timedOut
+        case -1004: .cannotConnectToHost
+        default: .unknown
+        }
+        return URLError(urlCode, userInfo: userInfo)
     }
 
     @Test("A task failing with transportError(URLError) omits the failing URL from statusMessage")

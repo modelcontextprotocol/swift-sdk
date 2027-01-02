@@ -43,10 +43,8 @@ builds, ensure `libcurl` is installed in the runtime image (for example
 `libcurl4` on Debian/Ubuntu or `libcurl` on RHEL), or cross-compile with the
 Static Linux SDK (musl), which links `libcurl` statically.
 
-For server-only or stdio-only deployments on Linux that do not need
-`HTTPClientTransport`, OAuth client flows, or `ServerCard.fetch`, disable the
-default trait to omit `FoundationNetworking` and remove the `libcurl` runtime
-dependency:
+For server-only or stdio-only packages that do not need `HTTPClientTransport`,
+OAuth client flows, or `ServerCard.fetch`, disable the default trait:
 
 ```swift
 dependencies: [
@@ -54,11 +52,22 @@ dependencies: [
 ]
 ```
 
+Disabling `HTTPClient` removes `HTTPClientTransport`, OAuth 2.1 client flows,
+and `ServerCard.fetch` on all platforms (including Apple platforms); on Linux it
+also omits `FoundationNetworking` and drops the `libcurl` runtime dependency.
 With `traits: []`, `import MCP` still provides `Server`, `Client`,
 `StdioTransport`, `InMemoryTransport`, `NetworkTransport` (on Apple platforms),
 `StatelessHTTPServerTransport`, `StatefulHTTPServerTransport`, server-side
 OAuth validation (`BearerTokenValidator`, `ProtectedResourceMetadataResponder`),
 and `ServerCard` / `ServerCardResponder`.
+
+Under [SE-0450 trait unification](https://github.com/swiftlang/swift-evolution/blob/main/proposals/0450-swiftpm-package-traits.md#trait-unification),
+a dependency declared without `traits:` enables the package's default traits,
+and SwiftPM takes the union of enabled traits across the entire dependency
+graph. An application's `traits: []` is therefore undone if any other package in
+its graph depends on `swift-sdk` without `traits: []`. Libraries built on `MCP`
+that do not need the HTTP client should declare `traits: []` so the final
+application keeps the choice.
 
 ## A stdio server
 

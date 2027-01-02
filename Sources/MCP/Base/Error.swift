@@ -1,9 +1,5 @@
 import Foundation
 
-#if HTTPClient && canImport(FoundationNetworking)
-    import FoundationNetworking
-#endif
-
 /// Information about a required URL elicitation.
 public struct URLElicitationInfo: Hashable, Sendable {
     /// Unique identifier for this elicitation.
@@ -184,22 +180,19 @@ public enum MCPError: Swift.Error, Sendable {
     }
 
     /// Returns the `NSURLErrorDomain` code for `URLError`, a `CustomNSError` bridging
-    /// `NSURLErrorDomain` (including `FoundationNetworking.URLError` on Linux when `HTTPClient` is
-    /// disabled), or an `NSError` in `NSURLErrorDomain`.
+    /// `NSURLErrorDomain`, or an `NSError` in `NSURLErrorDomain`.
     static func urlErrorCode(for error: any Swift.Error) -> Int? {
-        #if HTTPClient || !canImport(FoundationNetworking)
-            if let urlError = error as? URLError {
-                return urlError.code.rawValue
-            }
-        #endif
+        if let urlError = error as? URLError {
+            return urlError.code.rawValue
+        }
         if let custom = error as? any CustomNSError,
-            type(of: custom).errorDomain == "NSURLErrorDomain"
+            type(of: custom).errorDomain == NSURLErrorDomain
         {
             return custom.errorCode
         }
         if type(of: error) is NSError.Type,
             let nsError = (error as Any) as? NSError,
-            nsError.domain == "NSURLErrorDomain"
+            nsError.domain == NSURLErrorDomain
         {
             return nsError.code
         }
