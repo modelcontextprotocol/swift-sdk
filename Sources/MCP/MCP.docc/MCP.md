@@ -335,6 +335,13 @@ with `KeychainOAuthTokenStorage`.
 - ``Annotations``
 - ``Icon``
 
+### Schema Validation
+
+- ``JSONSchemaEngine``
+- ``PreparedJSONSchema``
+- ``JSONSchemaValidationResult``
+- ``JSONSchemaValidationError``
+
 ### Handlers
 
 - ``Server/HandlerContext``

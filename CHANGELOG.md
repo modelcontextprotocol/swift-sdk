@@ -7,6 +7,10 @@ changes and deprecations ([VERSIONING.md](VERSIONING.md#release-notes)).
 
 ### Features
 
+- Add opt-in JSON Schema validation for registered tools (SEP-2106, [#233](https://github.com/modelcontextprotocol/swift-sdk/issues/233)):
+  pass a `JSONSchemaEngine` as `schemaEngine` to `Server.init`. Invalid arguments become
+  tool errors, results that break `outputSchema` and unusable schemas become -32603, and the
+  SDK refuses network `$ref` before the engine sees a schema. The SDK ships no engine.
 - Added redacted `CustomReflectable` conformances to `MCPError` and `HTTPStatusError`, redacted
   `CustomDebugStringConvertible` and `CustomReflectable` conformances to `ResultDecodingError` and
   `OAuthAuthorizationError`, and redacted `CustomStringConvertible`, `CustomDebugStringConvertible`,

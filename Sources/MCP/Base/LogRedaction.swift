@@ -53,7 +53,7 @@ enum LogRedaction {
         return iterator.next() != nil ? result + "..." : result
     }
 
-    private static func isDisallowedDisplayScalar(_ scalar: Unicode.Scalar) -> Bool {
+    static func isDisallowedDisplayScalar(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
         case 0x0000...0x001F,  // C0 controls
             0x007F,  // DEL

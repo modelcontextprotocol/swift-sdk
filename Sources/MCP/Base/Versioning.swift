@@ -123,6 +123,9 @@ public struct ProtocolProfile: Hashable, Sendable {
     /// server decides, and `tasks/get` inlines the outcome.
     public let usesTasksExtension: Bool
 
+    /// `structuredContent` may be any JSON value, not only an object.
+    let allowsNonObjectStructuredContent: Bool
+
     /// The task generation of this revision; `nil` before 2025-11-25.
     var taskGeneration: TaskGeneration? {
         if usesTasksExtension { return .v2 }
@@ -144,5 +147,6 @@ public struct ProtocolProfile: Hashable, Sendable {
         self.allowsPrimingEvents = !stateless && comparable >= Version.v2025_03_26
         self.usesTaskAugmentation = !stateless && comparable >= Version.v2025_11_25
         self.usesTasksExtension = stateless
+        self.allowsNonObjectStructuredContent = stateless
     }
 }

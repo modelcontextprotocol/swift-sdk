@@ -429,6 +429,20 @@ struct ServerSnippetTests {
         #expect(listed.first?.inputSchema == orderTool.inputSchema)
     }
 
+    @Test("Schema validation snippet: invalid arguments become a tool error", arguments: eras)
+    func schemaValidation(mode: Client.ProtocolMode) async throws {
+        let server = await makeValidatingServer()
+        let client = try await connect(server, mode: mode)
+        defer { Task { await client.disconnect(); await server.stop() } }
+        let valid = try await client.callTool(
+            name: "create_order", arguments: ["shipping": ["street": "Main St 1", "city": "Berlin"]])
+        #expect(!valid.isError)
+        #expect(text(valid.content) == "Order created")
+        let invalid = try await client.callTool(name: "create_order", arguments: [:])
+        #expect(invalid.isError)
+        #expect(text(invalid.content) == "Invalid arguments for tool 'create_order': /: missing shipping")
+    }
+
     @Test("Roots are fetched once in a handler, and again after they changed")
     @available(*, deprecated, message: "Tests the deprecated roots API (SEP-2577)")
     func rootsInHandler() async throws {
